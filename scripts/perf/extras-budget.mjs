@@ -51,11 +51,15 @@ export function budgetDelta(before, after, yardstick, fraction, noise = 0) {
 export function evidenceUrl(value) {
   try { return new URL(value); } catch { return null; }
 }
-export const percentile = (values, p) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
-export const positiveSamples = (values) => Array.isArray(values) && values.length >= 100 && values.every((v) => Number.isFinite(v) && v > 0);
+export function percentile(values, p) {
+  return [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
+}
+export function positiveSamples(values) {
+  return Array.isArray(values) && values.length >= 100 && values.every((v) => Number.isFinite(v) && v > 0);
+}
 
 /** Reject labels/rounded medians without the underlying, matched, non-disjoint samples. */
-export function frameEvidence(summary, spec, state) {
+function frameEvidence(summary, spec, state) {
   const m = summary?.meta, s = summary?.scenarios?.[0];
   if (!m || m.machine !== "quiet" || m.contended !== false || m.prof !== "gpu" || !m.uncapped || m.apiLatency !== "replayed"
     || !(m.warmupMs >= 3500) || m.quality !== spec.quality || summary.scenarios.length !== 1 || s?.runs?.length !== 3
@@ -165,7 +169,7 @@ export function observeScoreActivity(stage) {
   requestAnimationFrame(poll);
 }
 
-export async function runFrame(args) {
+async function runFrame(args) {
   return new Promise((done, reject) => {
     const child = spawn(process.execPath, ["scripts/perf/frame.mjs", ...args], { stdio: "inherit" });
     child.once("error", reject);

@@ -4,6 +4,16 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GpuPassProfiler } from "./gpu-passes";
 
 afterEach(() => vi.unstubAllGlobals());
+
+const timerGl = (extensions: string[] = []) => ({
+  RENDERER: 1, VERSION: 2, QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4,
+  getExtension: (name: string) => name === "EXT_disjoint_timer_query_webgl2" ? { TIME_ELAPSED_EXT: 5, GPU_DISJOINT_EXT: 6 } : null,
+  getParameter: (name: number) => name === 6 ? false : "test",
+  getSupportedExtensions: () => extensions,
+  createQuery: () => ({}), beginQuery: vi.fn(), endQuery: vi.fn(), deleteQuery: vi.fn(),
+  getQueryParameter: (_q: unknown, name: number) => name === 3 ? true : 1000000,
+  drawElements: vi.fn(), drawArrays: vi.fn(), drawArraysInstanced: vi.fn(), drawElementsInstanced: vi.fn(), clear: vi.fn(), blitFramebuffer: vi.fn(), generateMipmap: vi.fn(),
+});
 it("leaves rendering alone without timer queries and reports no samples", () => {
   const draw = vi.fn(), render = vi.fn();
   const gl = { getExtension: () => null, getParameter: () => "", getSupportedExtensions: () => [], drawElements: draw };
@@ -21,15 +31,7 @@ it("records material and caster submissions, target sizes and capability metadat
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial());
   mesh.name = "test-hull"; mesh.castShadow = true; scene.add(mesh);
   const before = mesh.onBeforeRender, beforeShadow = mesh.onBeforeShadow;
-  const gl = {
-    RENDERER: 1, VERSION: 2, QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4,
-    getExtension: (name: string) => name === "EXT_disjoint_timer_query_webgl2" ? { TIME_ELAPSED_EXT: 5, GPU_DISJOINT_EXT: 6 } : null,
-    getParameter: (name: number) => name === 6 ? false : "test",
-    getSupportedExtensions: () => ["EXT_disjoint_timer_query_webgl2"],
-    createQuery: () => ({}), beginQuery: vi.fn(), endQuery: vi.fn(), deleteQuery: vi.fn(),
-    getQueryParameter: (_q: unknown, name: number) => name === 3 ? true : 1000000,
-    drawElements: vi.fn(), drawArrays: vi.fn(), drawArraysInstanced: vi.fn(), drawElementsInstanced: vi.fn(), clear: vi.fn(), blitFramebuffer: vi.fn(), generateMipmap: vi.fn(),
-  };
+  const gl = timerGl(["EXT_disjoint_timer_query_webgl2"]);
   const target = new THREE.WebGLRenderTarget(400, 250);
   const renderer = {
     getContext: () => gl, getRenderTarget: () => target, getPixelRatio: () => 1,
@@ -77,15 +79,7 @@ it("P0-01: keeps every draw inside the shadow pass attributed to \"shadow\" when
   group.add(fleet); scene.add(group, hull);
   const prep = vi.fn();
   fleet.onBeforeRender = prep;   // the batched multi-draw preparation must still run inside the shadow pass
-  const gl = {
-    RENDERER: 1, VERSION: 2, QUERY_RESULT_AVAILABLE: 3, QUERY_RESULT: 4,
-    getExtension: (name: string) => name === "EXT_disjoint_timer_query_webgl2" ? { TIME_ELAPSED_EXT: 5, GPU_DISJOINT_EXT: 6 } : null,
-    getParameter: (name: number) => name === 6 ? false : "test",
-    getSupportedExtensions: () => [],
-    createQuery: () => ({}), beginQuery: vi.fn(), endQuery: vi.fn(), deleteQuery: vi.fn(),
-    getQueryParameter: (_q: unknown, name: number) => name === 3 ? true : 1000000,
-    drawElements: vi.fn(), drawArrays: vi.fn(), drawArraysInstanced: vi.fn(), drawElementsInstanced: vi.fn(), clear: vi.fn(), blitFramebuffer: vi.fn(), generateMipmap: vi.fn(),
-  };
+  const gl = timerGl();
   const depthMaterial = new THREE.MeshDepthMaterial();
   const casters = [fleet, hull, fleet];   // the batched fleet first: every later caster draw must stay "shadow"
   const r = renderer();

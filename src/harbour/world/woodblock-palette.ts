@@ -284,13 +284,8 @@ export const WOODBLOCK_MOODS: Record<"dawn" | "noon" | "dusk" | "blueHour" | "ni
   },
 };
 
-/** Parse `#rrggbb` sRGB hex into HSL `{ hDeg: [0..360), s: [0..1], l: [0..1], chroma: [0..1] }`. */
-export function hexToHsl(hex: string): { hDeg: number; s: number; l: number; chroma: number } {
-  const clean = hex.trim().replace(/^#/, "");
-  if (clean.length !== 6) throw new Error(`Expected 6-digit hex color, got "${hex}"`);
-  const r = parseInt(clean.slice(0, 2), 16) / 255;
-  const g = parseInt(clean.slice(2, 4), 16) / 255;
-  const b = parseInt(clean.slice(4, 6), 16) / 255;
+/** Convert normalised sRGB `[0..1]` channels into HSL `{ hDeg: [0..360), s: [0..1], l: [0..1], chroma: [0..1] }`. */
+export function rgbToHsl(r: number, g: number, b: number): { hDeg: number; s: number; l: number; chroma: number } {
   const max = Math.max(r, g, b);
   const min = Math.min(r, g, b);
   const l = (max + min) * 0.5;
@@ -300,6 +295,33 @@ export function hexToHsl(hex: string): { hDeg: number; s: number; l: number; chr
   const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
   const hDeg = (h * 60 + 360) % 360;
   return { hDeg, s, l, chroma: d };
+}
+
+/** Parse `#rrggbb` sRGB hex into HSL `{ hDeg: [0..360), s: [0..1], l: [0..1], chroma: [0..1] }`. */
+export function hexToHsl(hex: string): { hDeg: number; s: number; l: number; chroma: number } {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) throw new Error(`Expected 6-digit hex color, got "${hex}"`);
+  return rgbToHsl(
+    parseInt(clean.slice(0, 2), 16) / 255,
+    parseInt(clean.slice(2, 4), 16) / 255,
+    parseInt(clean.slice(4, 6), 16) / 255,
+  );
+}
+
+/** True if an 8-bit sRGB pixel `[0..255]` falls inside the reserved One Scarlet market-alarm band. */
+export function isAlarmScarletRgb(r8: number, g8: number, b8: number): boolean {
+  const r = r8 / 255, g = g8 / 255, b = b8 / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b);
+  const d = max - min;
+  if (d < ALARM_SCARLET_BAND.minChroma) return false;
+  const l = (max + min) * 0.5;
+  if (l > ALARM_SCARLET_BAND.maxLightness) return false;
+  const denom = 1 - Math.abs(2 * l - 1);
+  const s = denom > 1e-6 ? d / denom : 0;
+  if (s < ALARM_SCARLET_BAND.minSaturation) return false;
+  const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  const hDeg = (h * 60 + 360) % 360;
+  return hDeg >= ALARM_SCARLET_BAND.minHueDeg || hDeg <= ALARM_SCARLET_BAND.maxHueDeg;
 }
 
 /** True if the sRGB color intrudes into the reserved One Scarlet market-alarm band. */

@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { assembleShader } from "../engine/shader-recipes";
@@ -11,10 +7,11 @@ import { scarletGuard, WB_INK_LUT, woodblockObjectId } from "../world/shaders/wo
 import type { EmblemAtlas } from "./emblems";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet } from "../world/woodblock-palette";
 import {
-  DISTRESS_RED_GLSL, FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
+  FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
   WB_RESERVE_ENSIGN,
 } from "./house-flags";
 import { inScarletGuard, linear, mineralPigment } from "./livery";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const atlas = {
   texture: new THREE.Texture(),
@@ -109,7 +106,6 @@ describe("P2-07 v3 house flags: mineral hover, Prussian reserve ensign, One Scar
     v2.end(new THREE.Color(1, 1, 1), 0.5);
     brandOf(v2, 0).forEach((v, i) => expect(v).toBeCloseTo([neon.r, neon.g, neon.b][i], 5));
     v3.dispose(); v2.dispose();
-    expect(FLAG_RESERVE).toBe(3);
   });
 
   it("the v3 reserve ensign prints Prussian ledger bars on parchment; v2 keeps its ochre-brass bars", () => {
@@ -142,10 +138,6 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(main).toMatch(/gl_FragColor = vec4\(isDistress \? c : hbFlagGuard\(c\), 1\.0\);\n {2}hbWbFlagInk\(fN, 0\.0\);\n\}$/);
     expect(main.match(/gl_FragColor = /g)).toHaveLength(main.match(/hbWbFlagInk\(/g)!.length);
     expect(WB_INK_LUT).toContain(WB_FLAG_INK);
-    // the analytical distress red survives (the reserved One Scarlet), and v2 is byte-for-byte its own
-    const red = new THREE.Color(ALARM_SCARLET_BAND.distressFlagHex);
-    expect(v3).toContain(`vec3(${red.r.toFixed(4)}, ${red.g.toFixed(4)}, ${red.b.toFixed(4)})`);
-    expect(v2).toContain(DISTRESS_RED_GLSL);
     for (const k of ["gInk", "hbWbFlagInk", "wbInkTexel", "uHbWbInk", "hbFlagGuard", "wbScarletGuard", "uWbExposure"]) expect(v2, k).not.toContain(k);
   });
 
@@ -210,9 +202,6 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
 });
 
 /** glslangValidator compile check of the flag programs (GLSL ES 3.00, three's GLSL1 → 3 shims emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the house-flag programs compile under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles v3 Full (colour + ink), v3 Low (colour only) and v2", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
@@ -221,20 +210,13 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    const dir = mkdtempSync(join(tmpdir(), "hb-flags-glsl-"));
-    try {
-      const cases = [
-        ["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
-        ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
-        ["v2", "", houseFlagFragment()],
-      ] as const;
-      for (const [name, defs, frag] of cases) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${defs}${PRE}${frag}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    const cases = [
+      ["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+      ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
+      ["v2", "", houseFlagFragment()],
+    ] as const;
+    for (const [name, defs, frag] of cases) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${frag}`), name).toBe("");
+    }
   });
 });

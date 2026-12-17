@@ -3,11 +3,11 @@ import { buildHarbourModel } from "../model/build";
 import type { HarbourPayloads } from "../model/types";
 import * as THREE from "three";
 import type { CameraPreset } from "../engine/camera-rig";
-import { anniversaryLine, HAKKEI_POSE, HAKKEI_TITLE, hakkeiFrame, modelWatch, rankWatch, VANTAGES, watchLandmarks, type HakkeiEnv, type WatchCoin } from "./watch";
+import { anniversaryLine, HAKKEI_POSE, HAKKEI_TITLE, hakkeiFrame, modelWatch, rankWatch, VANTAGES, watchLandmarks, type HakkeiEnv } from "./watch";
+import { watchCoin as coin } from "./__fixtures__/watch";
 
 const NOW = Date.UTC(2026, 10, 8, 12);
 const TODAY = new Date(2026, 10, 8, 12); // the visitor's 8 November
-const coin = (id: string, o: Partial<WatchCoin> = {}): WatchCoin => ({ id, symbol: id.toUpperCase(), supply: 1e9, activeDepeg: false, pegDeviationBps: 2, prevDay: 1e9, maiden: false, ...o });
 const row = (id: string) => ({ id, name: id, symbol: id.toUpperCase(), circulating: { peggedUSD: 1e8 }, circulatingPrevDay: { peggedUSD: 1e8 }, circulatingPrevWeek: { peggedUSD: 1e8 }, circulatingPrevMonth: { peggedUSD: 1e8 }, pegType: "peggedUSD", chains: [], chainCirculating: {} });
 const snap = <T,>(data: T) => ({ data, fetchedAtMs: NOW, meta: { updatedAt: NOW / 1000, ageSeconds: 0, status: "fresh" as const } });
 const model = (deathDates: string[]) => {

@@ -19,13 +19,17 @@ vi.mock("./archipelago-system", () => ({ archipelagoHandoff: () => handoff.curre
 
 afterEach(() => { vi.restoreAllMocks(); handoff.current = null; });
 
+function spySeaMask(rig: SunRig) {
+  vi.spyOn(rig as unknown as { fitShadow(): boolean }, "fitShadow").mockReturnValue(false);
+  return vi.spyOn(SeaShadowMask.prototype, "resolve").mockReturnValue(true);
+}
+
 describe("sea-shadow consumer ownership", () => {
   it("does no low-tier allocation/resolve/mips and resumes only with a completed matching map", () => {
     const rig = new SunRig(1024), quality = { settings: TIERS.low };
     const renderer = { shadowMap: { needsUpdate: false, autoUpdate: false } };
     const ctx = { uniforms: createWorldUniforms(), services: new Map<string, unknown>([["quality", quality], ["ocean", {}]]) as Services, renderer, camera: new THREE.PerspectiveCamera() } as unknown as EngineContext;
-    vi.spyOn(rig as unknown as { fitShadow(): boolean }, "fitShadow").mockReturnValue(false);
-    const resolve = vi.spyOn(SeaShadowMask.prototype, "resolve").mockReturnValue(true);
+    const resolve = spySeaMask(rig);
     const lowMap = new THREE.WebGLRenderTarget(1024, 1024); lowMap.depthTexture = new THREE.DepthTexture(1024, 1024);
     rig.key.shadow.map = lowMap;
     for (let i = 0; i < 5; i++) { renderer.shadowMap.needsUpdate = false; rig.update(ctx, 1 / 60); }
@@ -59,6 +63,21 @@ describe("sea-shadow consumer ownership", () => {
     ctx.services.delete("ocean"); rig.update(ctx, 0);
     expect(sunShadowUniforms.uKeyShadowP.value.x).toBe(0);
     rig.dispose();
+
+    // Constructed target is never resolved before finalize asks three to draw it (even after ocean attaches late).
+    resolve.mockClear();
+    const s = stage("medium");
+    spySeaMask(s.rig);
+    s.rig.update(s.ctx, 0);
+    (s.ctx.services as unknown as Map<string, unknown>).set("ocean", {});
+    s.rig.update(s.ctx, 0);
+    expect(resolve).not.toHaveBeenCalled();
+    beforeRender(s.scene, s.renderer, s.camera);
+    expect(s.renderer.shadowMap.needsUpdate).toBe(true);
+    s.frame(1 / 60);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenLastCalledWith(s.ctx.renderer, s.rig.key.shadow.map!.depthTexture, 2048, s.rig.key.shadow.matrix);
+    s.rig.dispose();
   });
 });
 
@@ -189,26 +208,9 @@ describe("P0-04 shadow target: R8 colour beside three's PCF depth texture", () =
     s.rig.dispose();
   });
 
-  it("never resolves the sea mask from its own target before three has been asked to draw it", () => {
-    const s = stage("medium");   // no ocean yet: the mask is suspended (and dirty)
-    const resolve = vi.spyOn(SeaShadowMask.prototype, "resolve").mockReturnValue(true);
-    vi.spyOn(s.rig as unknown as { fitShadow(): boolean }, "fitShadow").mockReturnValue(false);
-    s.rig.update(s.ctx, 0);                                          // the scene has not rendered: no finalize
-    (s.ctx.services as unknown as Map<string, unknown>).set("ocean", {});
-    s.rig.update(s.ctx, 0);
-    expect(resolve).not.toHaveBeenCalled();                          // the constructed target holds no map yet
-    beforeRender(s.scene, s.renderer, s.camera);                     // finalize asks three for it
-    expect(s.renderer.shadowMap.needsUpdate).toBe(true);
-    s.frame(1 / 60);                                                 // drawn (the stage clears needsUpdate): resolved
-    expect(resolve).toHaveBeenCalledTimes(1);
-    expect(resolve).toHaveBeenLastCalledWith(s.ctx.renderer, s.rig.key.shadow.map!.depthTexture, 2048, s.rig.key.shadow.matrix);
-    s.rig.dispose();
-  });
-
   it("rebuilds with the GreaterEqual compare on a reversed depth buffer, and never resolves the sea mask from an unrendered target", () => {
     const s = stage("high", [["ocean", {}]]);
-    const resolve = vi.spyOn(SeaShadowMask.prototype, "resolve").mockReturnValue(true);
-    vi.spyOn(s.rig as unknown as { fitShadow(): boolean }, "fitShadow").mockReturnValue(false);
+    const resolve = spySeaMask(s.rig);
     (s.renderer as unknown as { state: unknown }).state = { buffers: { depth: { getReversed: () => true } } };
     s.renderer.shadowMap.needsUpdate = false;
     s.rig.update(s.ctx, 0);
@@ -339,8 +341,7 @@ describe("E05 still shadows", () => {
   it("does no sea-mask work on held frames and resolves only a completed matching map", () => {
     const s = stage("high", [["ocean", {}]]);
     s.scene.add(caster("island"));
-    vi.spyOn(s.rig as unknown as { fitShadow(): boolean }, "fitShadow").mockReturnValue(false);
-    const resolve = vi.spyOn(SeaShadowMask.prototype, "resolve").mockReturnValue(true);
+    const resolve = spySeaMask(s.rig);
     const map = new THREE.WebGLRenderTarget(4096, 4096); map.depthTexture = new THREE.DepthTexture(4096, 4096);
     s.rig.key.shadow.map = map;
     expect(s.frame(0)).toBe(true);                 // asked: three renders it this frame (the stage clears needsUpdate)

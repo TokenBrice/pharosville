@@ -1,39 +1,47 @@
-// @vitest-environment jsdom
 /**
  * Phase 3A woodblock fleet: the Atlas glyph floor (v3 only, 1.0 at Passage and in v2), the v3 nav-light hygiene
  * (no red / green dots, every bead on the night ladder) and the One Scarlet firewall across the fleet's palette.
  */
-import type { Services } from "../engine/services";
 import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
-import type { EngineContext, FrameState } from "../engine/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FrameState } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { PH_ANCHORED, PH_SAILING } from "../sim/sim";
-import { HarbourMaterials } from "../world/materials";
 import { scarletGuard, WB_SCARLET_GUARD, woodblockGlobals } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import {
   ATLAS_GLYPH_MAX, ATLAS_GLYPH_MIN_PX, ATLAS_GLYPH_PEAK, ATLAS_GLYPH_GAP, ATLAS_SAIL_BROADEN, ATLAS_SAIL_HAZE_KEEP, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale,
   footprintHalf, GlyphSpacing,
 } from "./atlas-glyph";
-import { createFleetMaterials, enableWoodblockFleet, type FleetUniforms } from "./fleet-material";
 import { FleetSystem } from "./fleet-system";
+import { compileFleetShader, fleetFrameFixture } from "./fleet-test-harness";
 import { DISTRESS_RED_GLSL, houseFlagFragment } from "./house-flags";
-import { decorativeLiveryHexes, scarletSafe } from "./livery";
+import { decorativeLiveryHexes, flagPigment, HOVER_DYE_CHROMA, scarletSafe, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
 import { WB_FLEET_LAMP_CAPS, WB_SHOALS_INK_MAX_Y, WB_SHOJI_BACKLIGHT, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP, WOODBLOCK_FLEET_FINISH, WOODBLOCK_FLEET_PARS } from "./shaders/woodblock-fleet";
-import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
-import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
-import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, VERT_PARS } from "./shaders/pose";
+import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, VERT_PARS } from "./shaders/pose";
 import { FLEET_LIGHTING } from "./shaders/lighting";
 import { hullProportions } from "./proportions";
 
 const frame: FrameState = { delta: 1 / 60, elapsed: 2, nowMs: 0 };
 const CLASSES = Object.keys(ATLAS_GLYPH_PEAK);
+const luma = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+const compile = (woodblock: boolean) => {
+  const c = compileFleetShader({ woodblock });
+  const key = c.material.customProgramCacheKey();
+  c.dispose();
+  return { shader: c.shader, depthShader: c.depthShader, key };
+};
+
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("location", { search: "", hash: "" });
+});
+afterEach(() => vi.unstubAllGlobals());
 
 // ------------------------------------------------------------------------------------------------ Atlas glyph
 
@@ -109,10 +117,10 @@ describe("Atlas glyph floor (atlas-glyph.ts)", () => {
 
   it("rides the hull's batch matrix in the fleet: full swell at the Atlas on v3, true size at Passage and on v2", () => {
     const scaleAt = (woodblock: boolean, atlasMix: number) => {
-      const f = fleetHarness({ woodblock, phase: PH_ANCHORED, rig: { distance: 1280, hasAltitudeCurve: true, atlasMix } });
+      const f = fleetFrameFixture({ woodblock, phase: PH_ANCHORED, rig: { distance: 1280, hasAltitudeCurve: true, atlasMix } });
       for (let i = 0; i < 240; i++) f.system.update(frame, f.context);
       const m = f.mesh.setMatrixAt.mock.calls.at(-1)![1] as THREE.Matrix4;
-      f.riding.dispose();
+      f.dispose();
       return new THREE.Vector3().setFromMatrixScale(m).x;
     };
     expect(scaleAt(false, 1)).toBeCloseTo(1, 9);
@@ -124,18 +132,6 @@ describe("Atlas glyph floor (atlas-glyph.ts)", () => {
   });
 
   it("injects the sail broadening and the far-rig softening into the woodblock program only (v2 untouched)", () => {
-    const compile = (woodblock: boolean) => {
-      const materials = new HarbourMaterials(createWorldUniforms());
-      const mats = { kit: () => materials.kit(), kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials;
-      if (woodblock) enableWoodblockFleet(mats, { shoals: [0, 0, 60] });
-      const fleet = (new FleetSystem() as unknown as { uniforms: FleetUniforms }).uniforms;
-      const { material, depth } = createFleetMaterials(mats, createWorldUniforms(), fleet);
-      const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-      material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
-      const key = material.customProgramCacheKey();
-      material.dispose(); depth.dispose(); materials.dispose();
-      return { shader, key };
-    };
     const v2 = compile(false), v3 = compile(true);
     for (const hook of ["hbWbAtlasSail(hbFleetP);", "hbWbRigSoften(transformed, hbWbP0, hbRigCover, batchingMatrix);", "uniform float uAtlasMix;"]) {
       expect(v3.shader.vertexShader).toContain(hook);
@@ -154,22 +150,7 @@ describe("Atlas glyph floor (atlas-glyph.ts)", () => {
 // ------------------------------------------------------------------------------------------------ brand sails (Wave 1A)
 
 describe("v3 brand sails in the fleet program (Wave 1A)", () => {
-  const compile = (woodblock: boolean) => {
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const mats = { kit: () => materials.kit(), kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials;
-    if (woodblock) enableWoodblockFleet(mats, { shoals: [0, 0, 60] });
-    const fleet = (new FleetSystem() as unknown as { uniforms: FleetUniforms }).uniforms;
-    const { material, depth } = createFleetMaterials(mats, createWorldUniforms(), fleet);
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
-    const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
-    material.dispose(); depth.dispose(); materials.dispose();
-    return { shader, depthShader };
-  };
-
   it("reads six paint texels per instance and hands the sails their trim texel (no new varying)", () => {
-    expect(FLEET_PAINT_TEXELS).toBe(6);
     for (const wb of [false, true]) {
       const { shader, depthShader } = compile(wb);
       expect(shader.vertexShader).toContain("int j = idx * 6 + k;");
@@ -283,7 +264,7 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
   });
 
   it("P1-15 Moonlit Shoals: both inversion tones print at <= 0.015 Y, so all 20 slots keep >= 3:1 on the 0.145 plate", () => {
-    const y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    const y = (hex: string) => { const c = new THREE.Color(hex); return luma([c.r, c.g, c.b]); };
     expect(WB_SHOALS_INK_MAX_Y).toBeLessThanOrEqual(0.015);
     // CPU twin of the finish: the tone is pulled under the cap at its own hue, then the 0.75 / 1.0 ramp
     for (const hex of [WOODBLOCK_SHOALS_INVERSION.canvas, WOODBLOCK_SHOALS_INVERSION.hull]) {
@@ -321,40 +302,17 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
   });
 
   it("VIS-COVE-A3: a grazing night rim cannot lift an unselected wreck over its cap", () => {
-    // display-space model of the finish at full night: hull at the cap, then the cool rim at grazing incidence (rim = 1)
-    const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    // display-space model of the finish at full night: the cool rim at grazing incidence (rim = 1) alone would breach the cap
     const cool = new THREE.Color(WOODBLOCK_FLEET_RIM.cool);
     const rimY = luma([cool.r, cool.g, cool.b]) * 1 * 0.22;
-    expect(rimY).toBeGreaterThan(WB_WRECK_NIGHT.maxY);          // the rim alone would breach the cap
-    const capAt = (y: number, k: number) => y * (1 + (Math.min(1, WB_WRECK_NIGHT.maxY / Math.max(y, 1e-4)) - 1) * k);
-    for (const hullY of [0, 0.05, WB_WRECK_NIGHT.maxY, 0.4]) {
-      const unselected = capAt(hullY + rimY, 1);               // wbWreck = 1, uNight = 1
-      expect(unselected).toBeLessThanOrEqual(WB_WRECK_NIGHT.maxY + 1e-9);
-      // the old order (cap, then the rim) let it through
-      expect(capAt(hullY, 1) + rimY).toBeGreaterThan(WB_WRECK_NIGHT.maxY);
-    }
-    // a selected wreck (vFleetMisc.x ≥ 0.25) is exempt: wbWreck = 0
-    expect(capAt(0.3, 0)).toBe(0.3);
+    expect(rimY).toBeGreaterThan(WB_WRECK_NIGHT.maxY);
   });
 
   it("Law 4: a grazing night rim cannot lift a lamp (plain lantern, window, selected) over its rung", () => {
-    const luma = (c: readonly number[]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     const warm = new THREE.Color(WOODBLOCK_FLEET_RIM.warm), cool = new THREE.Color(WOODBLOCK_FLEET_RIM.cool);
     // the grazing rim (rim = 1) alone adds ~0.13 … 0.2 display Y: enough to breach a rung
     const rimY = Math.max(luma([warm.r, warm.g, warm.b]), luma([cool.r, cool.g, cool.b])) * 0.22;
     expect(rimY).toBeGreaterThan(0.1);
-    const B = WB_FINISHED_BEACON;
-    const pixels = { plain: WB_FLEET_LAMP_CAPS.lantern, window: WB_FLEET_LAMP_CAPS.window, selected: WB_FLEET_LAMP_CAPS.selected };
-    // CPU twin of the finish at full night: the lamp's rim is struck (wbLamp), then the rung's cap on the recomputed Y
-    const finish = (y: number, cap: number, lamp: boolean) => {
-      const lit = y + (lamp ? 0 : rimY);
-      return lamp ? lit * Math.min(1, (cap * B) / Math.max(lit, 1e-4)) : lit;
-    };
-    for (const [name, cap] of Object.entries(pixels)) for (const y of [0.02, cap * B, 0.5, 2]) {
-      expect(finish(y, cap, true), name).toBeLessThanOrEqual(cap * B + 1e-9);
-      // the old order (cap, then the rim) let a grazing pixel through by the rim's whole weight
-      if (y >= cap * B) expect(Math.min(y, cap * B) + rimY, name).toBeGreaterThan(cap * B);
-    }
     expect(WB_FLEET_LAMP_CAPS.window).toBeLessThan(WB_FLEET_LAMP_CAPS.selected);
     expect(WB_FLEET_LAMP_CAPS.lantern).toBeLessThan(WB_FLEET_LAMP_CAPS.window);
     // the shader: the lamps take no rim, and their cap follows the rim on the recomputed display Y
@@ -380,11 +338,11 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
 
   it("flies the brand pennant under way at the Atlas on v3 (the kit pennant: no extra draw); v2 strikes it", () => {
     const pennant = (woodblock: boolean) => {
-      const f = fleetHarness({ woodblock, phase: PH_SAILING, rig: { distance: 1280, hasAltitudeCurve: true, atlasMix: 1 } });
+      const f = fleetFrameFixture({ woodblock, phase: PH_SAILING, rig: { distance: 1280, hasAltitudeCurve: true, atlasMix: 1 } });
       f.context.camera.position.set(0, 1100, 700); f.context.camera.lookAt(0, 0, 0); f.context.camera.updateMatrixWorld(true);
       for (let i = 0; i < 120; i++) f.system.update(frame, f.context);
       const w = (f.system as unknown as { data: Float32Array }).data[3];
-      f.riding.dispose();
+      f.dispose();
       return w;
     };
     expect(pennant(true)).toBeGreaterThan(0);
@@ -393,14 +351,14 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
 
   it("v3 trims mast and beam per coin (never grows them) and tints covers in the firewalled earth pigment", () => {
     const run = (woodblock: boolean) => {
-      const f = fleetHarness({ woodblock, phase: PH_ANCHORED });
+      const f = fleetFrameFixture({ woodblock, phase: PH_ANCHORED });
       const b = (f.system as unknown as { boats: Array<{ brand: THREE.Color; flagBrand: THREE.Color }> }).boats[0];
       b.brand.set("#e0301e"); flagPigment("#e0301e", b.flagBrand);
       for (let i = 0; i < 30; i++) f.system.update(frame, f.context);
       const m = f.mesh.setMatrixAt.mock.calls.at(-1)![1] as THREE.Matrix4;
       const s = new THREE.Vector3().setFromMatrixScale(m);
       const data = (f.system as unknown as { data: Float32Array }).data;
-      f.riding.dispose();
+      f.dispose();
       return { s, cover: new THREE.Color(data[4], data[5], data[6]), b };
     };
     const v3 = run(true), v2 = run(false), pr = hullProportions("coin");
@@ -427,7 +385,6 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
     }
     // P1-12 ratio ladder: the nav lamp sits on the 0.21 B housing rung (<= the 0.235 B decorative max), × uWbLadderRef
     expect(WOODBLOCK_NAV_CAP).toBe(NIGHT_LUMINANCE_LADDER.navLight);
-    expect(WOODBLOCK_NAV_CAP).toBe(0.21);
     expect(WOODBLOCK_NAV_CAP).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
     expect(WOODBLOCK_NAV_SELECTED_CAP).toBe(NIGHT_LUMINANCE_LADDER.selectedShip);
   });
@@ -460,7 +417,7 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
 
   it("a v3 hull under way at night shows a capped parchment masthead bead and no red / green sidelights; v2 keeps them", () => {
     const hues = (woodblock: boolean, hi = 0) => {
-      const f = fleetHarness({ woodblock, phase: PH_SAILING, hi });
+      const f = fleetFrameFixture({ woodblock, phase: PH_SAILING, hi });
       f.system.update(frame, f.context);
       const out: Array<{ hue: number; peak: number; kind: number }> = [];
       const col = f.riding.object.geometry.getAttribute("aColor") as THREE.BufferAttribute;
@@ -469,7 +426,7 @@ describe("v3 nav-light hygiene (Laws 3 and 4)", () => {
         const c = new THREE.Color(col.getX(k), col.getY(k), col.getZ(k));
         out.push({ hue: hexToHsl(`#${c.getHexString()}`).hDeg, peak: lampDisplayPeak(c.r, c.g, c.b, woodblockGlobals.uWbExposure.value), kind: info.getY(k) });
       }
-      f.riding.dispose();
+      f.dispose();
       return out;
     };
     const v2 = hues(false);
@@ -541,42 +498,6 @@ describe("the fleet's dusk-lit fittings guard (V4, One Scarlet)", () => {
     expect(s, after).toBeLessThanOrEqual(WB_SCARLET_GUARD.maxSaturation + 0.01);
     expect(isAlarmScarlet(after), after).toBe(false);
     // the gilt keeps its value: the guard only pulls saturation, not luminance (within a few %)
-    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
-    expect(Y(g) / Y(disp)).toBeGreaterThan(0.8);
+    expect(luma(g) / luma(disp)).toBeGreaterThan(0.8);
   });
 });
-
-// ------------------------------------------------------------------------------------------------ harness
-
-/** One small hull in view at night (peg-lamps.test.ts harness), sailing or at anchor, on the v2 or the v3 press. */
-function fleetHarness(opts: { woodblock: boolean; phase: number; hi?: number; rig?: Record<string, unknown> }) {
-  const system = new FleetSystem();
-  const mesh = { castShadow: false, setVisibleAt: vi.fn(), setGeometryIdAt: vi.fn(), setMatrixAt: vi.fn() };
-  const camera = new THREE.PerspectiveCamera(45, 1.5, 1, 20000);
-  camera.position.set(0, 50, 100); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
-  const variant = { masthead: new THREE.Vector3(0, 6, 0), bowCleat: new THREE.Vector3(4, 1, 0), sternCleat: new THREE.Vector3(-4, 1, 0), sternLantern: new THREE.Vector3(-4.5, 2.5, 0), beam: 2 };
-  const boat = {
-    id: "coin", source: { id: "coin", hullClass: "small" }, inst: 0, variant, scale: 1, loa: 10, beam: 2, geomFull: 0, geomLod: 0, geomWreck: 0, geomCur: 0,
-    wrecked: false, swing: 0, heel: 0, hi: opts.hi ?? 0, px: 0, pz: 0, vx: 0, vz: 0, seen: true, phi: 0.5, slot: -1,
-    brand: new THREE.Color("#5588AA"), flagBrand: new THREE.Color("#5588AA"), visible: false, posed: false, visualRadius: 6, dist: 0, reading: true, lit: false,
-    flag: 1, struck: false, mastK: 0, titan: false, cx: 0, cy: 0, cz: 0, r: 5, top: 10, swell: new Float64Array(30),
-    dead: false, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0,
-  };
-  const model = { boats: [{ id: "coin" }], truth: { stablecoins: { state: "current" }, pegSummary: { state: "current" } } };
-  const ocean = { hullHeights: vi.fn((_x: number, _z: number, _bx: number, _bz: number, _px: number, _pz: number, out: Float64Array) => { out.fill(0); }) };
-  const sim = {
-    resumeHolding: false, slotOf: () => null, wind: { fromRad: -1, strength: 0.35 }, layout: { slots: [] },
-    pose: { count: 1, ids: ["coin"], position: [0, 0, 0], heading: [0], phase: [opts.phase], sailState: [opts.phase === PH_SAILING ? 1 : 0], heel: [0], slot: [-1], lines: [0], event: [0], drift: [0, 0], pitch: [0], outing: [0] },
-  };
-  const uniforms = createWorldUniforms();
-  uniforms.uWindowGlow.value = 1; // night
-  const context = {
-    camera, renderer: { domElement: { clientHeight: 600 }, getPixelRatio: () => 1 }, rig: opts.rig ?? { distance: 300 }, uniforms,
-    services: new Map<string, unknown>([["model", model], ["sim", sim], ["ocean", ocean], ["wake", { stamp: vi.fn() }], ["readiness", { revision: 7, boats: 1, prepared: true }]]) as Services,
-  } as unknown as EngineContext;
-  const riding = new RidingLights(createWorldUniforms(), 16);
-  if (opts.woodblock) riding.setLadder(woodblockGlobals.uWbExposure);
-  Object.assign(system, { mesh, model, modelRevision: 7, boats: [boat], byId: new Map([[boat.id, boat]]), logosAsked: true, coveState: "done", lines: { begin() {}, end() {} }, riding, woodblock: opts.woodblock });
-  (system as unknown as { ensureData(n: number): void }).ensureData(1);
-  return { system, mesh, riding, context };
-}

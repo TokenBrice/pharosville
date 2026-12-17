@@ -730,12 +730,20 @@ export const farRadius = (cls: HullClass) => envelope(cls).radius + hull.loa[cls
 /** `avoid`: [x, z, r] disks (moored and berthed hulls, island shore stations) the anchorages keep 6 m clear of. */
 function farPorts(avoid: Vec3[]): NonNullable<World["zones"]["farPorts"]>["rows"] {
   const rows: NonNullable<World["zones"]["farPorts"]>["rows"] = [], placed: Vec3[] = avoid.map(([x, z, r]): Vec3 => [x, z, r + 4.5]);
-  const clear = ([x, z]: Vec2, r: number) => placed.every(([px, pz, pr]) => Math.hypot(px - x, pz - z) >= r + pr + 1.5)
-    && FAR_GATE.every((a, i) => {
-      const b = FAR_GATE[(i + 1) % FAR_GATE.length], dx = b[0] - a[0], dz = b[1] - a[1], l = dx * dx + dz * dz;
+  const clear = ([x, z]: Vec2, r: number) => {
+    for (let i = 0; i < placed.length; i++) {
+      const p = placed[i], dx = p[0] - x, dz = p[1] - z, minD = r + p[2] + 1.5, lim = minD + 1e-9;
+      if (dx * dx + dz * dz < lim * lim && Math.hypot(dx, dz) < minD) return false;
+    }
+    const gateD = r + 5.5 + 4, gateLim2 = (gateD + 1e-9) ** 2;
+    for (let i = 0; i < FAR_GATE.length; i++) {
+      const a = FAR_GATE[i], b = FAR_GATE[(i + 1) % FAR_GATE.length], dx = b[0] - a[0], dz = b[1] - a[1], l = dx * dx + dz * dz;
       const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / l));
-      return Math.hypot(a[0] + t * dx - x, a[1] + t * dz - z) > r + 5.5 + 4;
-    });
+      const gx = a[0] + t * dx - x, gz = a[1] + t * dz - z;
+      if (gx * gx + gz * gz <= gateLim2 && !(Math.hypot(gx, gz) > gateD)) return false;
+    }
+    return true;
+  };
   // each cove's candidate anchor points, nearest its heart first (a 1.5 m lattice in the cove frame, slowly wobbled)
   const lattice = FAR_COVES.map((cove, k) => {
     const [bx, bz] = cove.back, pts: Array<[number, Vec2]> = [];

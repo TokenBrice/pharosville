@@ -73,10 +73,13 @@ describe("E26 the visible lamp round", () => {
 
   it("matches the shader on the CPU: a smoothstep ignition at d = start + spread × rank", () => {
     const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
+    let maxErr = -Infinity, maxErrAt = "";
     for (const rank of [0, 0.13, 0.5, 0.97, 1]) for (let g = 0; g <= 1.0001; g += 0.0007) {
       const d = LAMP_WAVE_START + LAMP_WAVE_SPREAD * rank;
-      expect(lampGlow(g, rank, LAMP_WAVE_SPREAD, 1)).toBeCloseTo(smooth(d, d + LAMP_RAMP, g) * g, 12);
+      const err = Math.abs(lampGlow(g, rank, LAMP_WAVE_SPREAD, 1) - smooth(d, d + LAMP_RAMP, g) * g);
+      if (!Number.isNaN(maxErr) && !(err <= maxErr)) { maxErr = err; maxErrAt = `rank=${rank} g=${g}`; }
     }
+    expect(maxErr, maxErrAt).toBeLessThan(0.5e-12);
   });
 
   it("walks out at dusk and back in at dawn, and rests on the clock once the round is over", () => {

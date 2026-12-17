@@ -4,6 +4,8 @@ import { boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, stri
 import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
 import { RAIN_FLASH_LIFT } from "./precip";
 
+const CAM = new THREE.PerspectiveCamera();
+
 function rng(seed: number): () => number {
   let s = seed | 0;
   return () => { s = (s + 0x6d2b79f5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
@@ -12,14 +14,18 @@ function rng(seed: number): () => number {
 describe("E24 safe strikes: lightning never seems to hit the Pharos", () => {
   it("places every strike outside the projected Pharos ±4° from one sample (no reroll), inside the view", () => {
     const R = rng(11);
+    let minClear = Infinity, minClearAt = "", maxOverrun = -Infinity, maxOverrunAt = "";
     for (const span of [4, 8, 17, 25, 30]) for (let i = 0; i < 2000; i++) {
       const avoid = (R() * 2 - 1) * (span + 6), th = strikeTh(R(), span, avoid);
-      expect(Math.abs(th - avoid)).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
+      const clear = Math.abs(th - avoid);
+      if (!Number.isNaN(minClear) && !(clear >= minClear)) { minClear = clear; minClearAt = `span=${span} i=${i}`; }
       if (2 * span - (Math.min(span, avoid + PHAROS_CLEAR_DEG) - Math.max(-span, avoid - PHAROS_CLEAR_DEG)) > 1e-6) {
-        expect(th).toBeGreaterThanOrEqual(-span - 1e-9);
-        expect(th).toBeLessThanOrEqual(span + 1e-9);
+        const overrun = Math.abs(th) - span;
+        if (!Number.isNaN(maxOverrun) && !(overrun <= maxOverrun)) { maxOverrun = overrun; maxOverrunAt = `span=${span} i=${i} th=${th}`; }
       }
     }
+    expect(minClear, minClearAt).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
+    expect(maxOverrun, maxOverrunAt).toBeLessThanOrEqual(1e-9);
     // without a hero in view the old uniform spread is kept
     expect(strikeTh(0, 20, null)).toBe(-20);
     expect(strikeTh(0.5, 20, null)).toBe(0);
@@ -27,33 +33,17 @@ describe("E24 safe strikes: lightning never seems to hit the Pharos", () => {
 
   it("keeps the whole bolt (forks and crawlers) clear of the hero", () => {
     const R = rng(5);
+    let minBoltClear = Infinity, minBoltAt = "";
     for (let i = 0; i < 300; i++) {
       const avoid = (R() * 2 - 1) * 20, th = strikeTh(R(), 25, avoid);
       const bolts = buildBolt(0, th, 2 + R() * 6, R);
       fenceBolts(bolts, avoid, th);
-      for (const b of bolts) for (const p of b.pts) expect(Math.abs(p[0] - avoid)).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
-    }
-  });
-
-  it("keeps the photosensitivity limits: at most two flashes a second, none under reduced motion", () => {
-    const frame = (suppressed: boolean): LightningFrame => ({
-      dt: 1 / 60, rate: 60, strikeKm: [2, 18], suppressed, camera: new THREE.PerspectiveCamera(), horizon: 1500,
-      halfFovDeg: 25, bandTopDeg: 5, fwdAz: 0, night: 1, avoidTh: -8,
-    });
-    for (const suppressed of [false, true]) {
-      const l = new Lightning();
-      let last = 0, rising = 0;
-      const perSecond: number[] = [];
-      for (let i = 0; i < 60 * 60; i++) {
-        l.update(frame(suppressed));
-        if (l.flash > 0.3 && last <= 0.3) rising++;
-        last = l.flash;
-        if (i % 60 === 59) { perSecond.push(rising); rising = 0; }
-        if (suppressed) expect(l.flash).toBe(0);
+      for (let bi = 0; bi < bolts.length; bi++) for (let pi = 0; pi < bolts[bi].pts.length; pi++) {
+        const clear = Math.abs(bolts[bi].pts[pi][0] - avoid);
+        if (!Number.isNaN(minBoltClear) && !(clear >= minBoltClear)) { minBoltClear = clear; minBoltAt = `i=${i} bolt=${bi} pt=${pi}`; }
       }
-      expect(Math.max(...perSecond)).toBeLessThanOrEqual(2);
-      l.dispose();
     }
+    expect(minBoltClear, minBoltAt).toBeGreaterThanOrEqual(PHAROS_CLEAR_DEG - 1e-9);
   });
 
   it("lifts the falling drops by 1.2 in a flash (was 2.2): the strike flashes, not every drop", () => {
@@ -88,7 +78,7 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
   }
   const maxInAnySecond = (t: number[]) => t.reduce((m, a, i) => Math.max(m, t.filter((b, j) => j >= i && b - a < 1).length), 0);
   const frame = (dt: number, o: Partial<LightningFrame> = {}): LightningFrame => ({
-    dt, rate: 7.5, strikeKm: [2.5, 9], suppressed: false, camera: new THREE.PerspectiveCamera(), horizon: 1500,
+    dt, rate: 7.5, strikeKm: [2.5, 9], suppressed: false, camera: CAM, horizon: 1500,
     halfFovDeg: 25, bandTopDeg: 5, fwdAz: 0, night: 1, avoidTh: -8, woodblock: true, ...o,
   });
 
@@ -96,14 +86,16 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
     for (const fps of [30, 60, 144]) for (const o of [{}, { rate: 60 }, { backlightTh: 2 }, { night: 0 }] as Partial<LightningFrame>[]) {
       const l = new Lightning();
       l.forced = true;
-      const dt = 1 / fps, series: number[] = [];
-      for (let i = 0; i < fps * 240; i++) { l.update(frame(dt, o)); series.push(l.flash); }
+      const dt = 1 / fps, f = frame(dt, o), series: number[] = [];
+      for (let i = 0; i < fps * 240; i++) { l.update(f); series.push(l.flash); }
       const t = flashes(series, dt);
       expect(t.length, `${fps} fps ${JSON.stringify(o)}`).toBeGreaterThan(10);
       expect(maxInAnySecond(t), `${fps} fps ${JSON.stringify(o)}`).toBeLessThanOrEqual(2);
       // strikes keep their floor: a new main stroke at least 3.5 s after the last
       const strikes = t.filter((a, i) => i === 0 || a - t[i - 1] > 0.5);
-      for (let i = 1; i < strikes.length; i++) expect(strikes[i] - strikes[i - 1]).toBeGreaterThanOrEqual(3.4);
+      let minGap = Infinity;
+      for (let i = 1; i < strikes.length; i++) minGap = Math.min(minGap, strikes[i] - strikes[i - 1]);
+      expect(minGap, `${fps} fps ${JSON.stringify(o)}`).toBeGreaterThanOrEqual(3.4);
       l.dispose();
     }
   });
@@ -111,28 +103,40 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
   it("bounds the flash under DANGER (never past 1) and prints none under reduced motion", () => {
     const l = new Lightning();
     l.forced = true;
-    let peak = 0;
-    for (let i = 0; i < 60 * 120; i++) { l.update(frame(1 / 60)); peak = Math.max(peak, l.flash); expect(l.flash).toBeGreaterThanOrEqual(0); }
+    const f = frame(1 / 60);
+    let peak = -Infinity, minFlash = Infinity, minFlashAt = -1;
+    for (let i = 0; i < 60 * 120; i++) {
+      l.update(f);
+      if (!Number.isNaN(peak) && !(l.flash <= peak)) peak = l.flash;
+      if (!Number.isNaN(minFlash) && !(l.flash >= minFlash)) { minFlash = l.flash; minFlashAt = i; }
+    }
+    expect(minFlash, `frame ${minFlashAt}`).toBeGreaterThanOrEqual(0);
     expect(peak).toBeGreaterThan(0.3);
     expect(peak).toBeLessThanOrEqual(1);
     const r = new Lightning();
     r.forced = true;
+    const sup = frame(1 / 60, { suppressed: true, rate: 60 });
+    let anyFlash = false, flashAt = -1, anyVisible = false, visibleAt = -1;
     for (let i = 0; i < 60 * 120; i++) {
-      r.update(frame(1 / 60, { suppressed: true, rate: 60 }));
-      expect(r.flash).toBe(0);
-      expect(r.mesh.visible).toBe(false);
+      r.update(sup);
+      if (!anyFlash && r.flash !== 0) { anyFlash = true; flashAt = i; }
+      if (!anyVisible && r.mesh.visible) { anyVisible = true; visibleAt = i; }
     }
+    expect(anyFlash, `frame ${flashAt}`).toBe(false);
+    expect(anyVisible, `frame ${visibleAt}`).toBe(false);
     // reduced motion arriving mid-strike: no new flash starts and the afterglow only decays
     l.strikeNow();
-    l.update(frame(1 / 60));
-    let last = l.flash;
+    l.update(f);
+    let last = l.flash, maxRise = -Infinity, maxRiseAt = -1;
     const series: number[] = [];
     for (let i = 0; i < 60 * 30; i++) {
-      l.update(frame(1 / 60, { suppressed: true, rate: 60 }));
-      expect(l.flash).toBeLessThanOrEqual(last + 1e-12);
+      l.update(sup);
+      const rise = l.flash - last;
+      if (!Number.isNaN(maxRise) && !(rise <= maxRise)) { maxRise = rise; maxRiseAt = i; }
       last = l.flash;
       series.push(l.flash);
     }
+    expect(maxRise, `frame ${maxRiseAt}`).toBeLessThanOrEqual(1e-12);
     expect(flashes(series, 1 / 60)).toEqual([]);
     expect(last).toBeLessThan(1e-6);
     l.dispose(); r.dispose();

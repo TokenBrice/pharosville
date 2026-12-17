@@ -1,19 +1,22 @@
-import { acceptanceChecks } from "./v180-fixtures.mjs";
+import { provenance as baseProvenance } from "./v180-fixtures.mjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { SOAK_METRICS, summarizeSoak } from "../../scripts/perf/soak-summary.mjs";
 import { evaluateSteady } from "../../scripts/perf/steady-gate.mjs";
 import { evaluateArrival, observeArrival } from "../../scripts/harbour/arrival-smoke.mjs";
-import { buildReleaseReceipt, readEvidence } from "../../scripts/pharosville/release-receipt.mjs";
 import { probeShader } from "../../scripts/perf/frame.mjs";
 import { trackResources } from "../../scripts/perf/soak-scenarios.mjs";
 import { isBrowserNotice } from "../../scripts/harbour/console-notices.mjs";
 
-const provenance = () => ({ device: { platform: "Linux x86_64", input: "pointer", reducedMotion: false }, gpu: "ANGLE (NVIDIA GeForce RTX 5070 Ti, Vulkan)", browser: "Chrome/142", backend: "Vulkan", driver: "test",
-  buildHash: "build-a", fixtureHash: "fixture-a", viewport: { width: 1600, height: 1000 }, dpr: 1,
-  effectiveState: { hour: 12, quality: "low", weather: { band: "CALM" }, season: { season: "summer" } },
-  deliveryIdentity: { documentHash: "document", assetRegistryHash: "registry" } });
+const provenance = () => {
+  const base = baseProvenance();
+  return {
+    ...base,
+    device: { ...base.device, input: "pointer", reducedMotion: false },
+    effectiveState: { hour: 12, quality: "low", weather: { band: "CALM" }, season: { season: "summer" } },
+  };
+};
 
 const soakSamples = () => ["mounted", "disposed"].flatMap((phase) => Array.from({ length: 12 }, (_, cycle) => ({ cycle, phase, ms: cycle * 180_000,
   ...Object.fromEntries(SOAK_METRICS.map((key) => [key, key === "heapBytes" ? 10_000_000 : 10])) })));
@@ -94,11 +97,10 @@ describe("arrival smoke", () => {
     expect(result).toEqual(r);
     expect(stop).toHaveBeenCalledOnce(); expect(unrender).toHaveBeenCalledOnce();
   });
-  it("local GPU release arm calls arrival beside load; publication remains in release.yml", () => {
+  it("local GPU release arm calls arrival beside load", () => {
     const gate = readFileSync(new URL("../../scripts/pharosville/validate-deploy-gate.mjs", import.meta.url), "utf8");
     expect(gate).toContain('"scripts/harbour/arrival-smoke.mjs"');
     expect(gate.indexOf('"scripts/harbour/arrival-smoke.mjs"')).toBeGreaterThan(gate.indexOf('"scripts/perf/load.mjs"'));
-    expect(readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8")).toContain("gh release create");
   });
 });
 
@@ -148,57 +150,6 @@ describe("steady gate", () => {
     expect(evaluateSteady(software).exitCode).toBe(78);
   });
 });
-
-function release() {
-  const sha = "a".repeat(40);
-  const smoke = { status: "PASS", origin: "https://pharosville.pharos.watch/", sha, buildHash: "build-a", identity: provenance().deliveryIdentity };
-  const evidence = { sha, buildHash: "build-a", fixtures: ["fixture-a"], art: { status: "PASS", reviewer: "art director", evidence: "native contact sheet" },
-    checks: [{ id: "arrival", file: "arrival.json", data: { status: "PASS", provenance: provenance(), observation: arrival().evalResult, consoleErrors: [] } },
-      { id: "soak", file: "soak.json", data: { status: "PASS", meta: { provenance: provenance(), mode: "mounted", warmup: 3, elapsedMs: 1800001 }, samples: soakSamples(), scenarios: ["panels", "hidden-wake", "worker-crash", "context-loss"].map((kind) => ({ kind, status: "PASS" })) } },
-      { id: "steady", file: "steady.json", data: steady() }] };
-  evidence.checks.push({ id: "soak-remount", file: "remount.json", data: { ...evidence.checks[1].data, meta: { ...evidence.checks[1].data.meta, mode: "remount" } } });
-  const cpu = steady(); cpu.meta.prof = "1";
-  evidence.checks.push({ id: "steady-cpu4", file: "cpu.json", data: cpu });
-  const control = steady(); control.meta.prof = "none"; control.meta.cpuThrottle = 1;
-  evidence.checks.push({ id: "steady-control", file: "control.json", data: control });
-  evidence.checks.push(...acceptanceChecks());
-  return { smoke, evidence };
-}
-
-describe("release receipt", () => {
-  it("treats absent evidence files as missing instead of manufacturing a pass", async () => {
-    expect(await readEvidence(new URL("./missing-receipt-file.json", import.meta.url))).toBeNull();
-    expect(buildReleaseReceipt(null).exitCode).toBe(78);
-  });
-  it("extends canonical identity and records real RTX PASS rows plus explicit secondary SKIPs", () => {
-    const { smoke, evidence } = release(); const r = buildReleaseReceipt(smoke, evidence);
-    expect(r.exitCode).toBe(0); expect(r.canonical).toBe(smoke);
-    expect(r.rows.filter((r) => r.status === "SKIP")).toHaveLength(8);
-    expect(r.rows.find((r) => r.id === "Apple Silicon Safari (D14)").reason).toContain("Operator ruling");
-    expect(r.evidence.checks[2].data.scenarios[0].runs[0].timing.deltas).toHaveLength(1800);
-  });
-  it("rejects missing checks, mismatched artifacts/fixtures/canonical host and absent art", () => {
-    for (const mutate of [
-      (_s, e) => e.checks.pop(), (s) => s.origin = "https://preview.pages.dev/", (s) => s.sha = "b".repeat(40),
-      (_s, e) => e.buildHash = "other", (_s, e) => e.fixtures = [], (_s, e) => e.art = null,
-      (s) => s.identity.documentHash = "other",
-    ]) { const { smoke, evidence } = release(); mutate(smoke, evidence); expect(buildReleaseReceipt(smoke, evidence).exitCode).toBe(78); }
-  });
-  it("cannot promote a PASS label without raw samples, scenarios, or the correct profiler arm", () => {
-    for (const mutate of [
-      (e) => e.checks[0].data.observation = null,
-      (e) => e.checks[1].data.samples = [],
-      (e) => e.checks[1].data.scenarios = [],
-      (e) => e.checks[2].data.scenarios[0].runs[0].timing.deltas = [],
-      (e) => e.checks.find((c) => c.id === "steady-cpu4").data.meta.prof = "none",
-    ]) { const { smoke, evidence } = release(); mutate(evidence); expect(buildReleaseReceipt(smoke, evidence).exitCode).toBe(78); }
-  });
-  it("keeps measured failures red even alongside gaps/skips", () => {
-    const { smoke, evidence } = release(); evidence.checks[0].data.status = "FAIL"; evidence.art = null;
-    expect(buildReleaseReceipt(smoke, evidence).exitCode).toBe(1);
-  });
-});
-
 
 describe("shader diagnostic transform", () => {
   it("inserts exactly one loop and a real newline, including when serialized", () => {

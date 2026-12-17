@@ -1,49 +1,28 @@
-// @vitest-environment jsdom
-import type { Services } from "../engine/services";
 import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
-import type { EngineContext, FrameState } from "../engine/types";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FrameState } from "../engine/types";
 import type { ReadingsService } from "../readings/readings-system";
 import type { SprayService } from "../ocean/spray-system";
 import { PH_DOCKED, PH_SAILING } from "../sim/sim";
-import { FleetSystem } from "./fleet-system";
+import { fleetFrameFixture } from "./fleet-test-harness";
 import { MastSignals } from "./storm-cones-mast";
 import { fleetShadowFrustum, rigRadius } from "./visibility";
 import { castFadeUniforms, FADE_FROM } from "../world/shadow-casters";
 
 const frame: FrameState = { delta: 1 / 60, elapsed: 2, nowMs: 0 };
+beforeEach(() => {
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("location", { search: "", hash: "" });
+});
+afterEach(() => vi.unstubAllGlobals());
 
 function fixture(shadows: boolean) {
-  const system = new FleetSystem();
-  const mesh = { castShadow: false, setVisibleAt: vi.fn(), setGeometryIdAt: vi.fn(), setMatrixAt: vi.fn<(inst: number, matrix: THREE.Matrix4) => void>() };
-  const camera = new THREE.PerspectiveCamera(45, 1.5, 1, 2000000);
-  camera.position.set(0, 50, 100); camera.lookAt(0, 0, 0); camera.updateMatrixWorld(true);
-  const sun = { key: new THREE.DirectionalLight() };
-  sun.key.position.set(1000000, 100, 0); sun.key.target.position.set(1000000, 0, 0);
-  Object.assign(sun.key.shadow.camera, { left: -30, right: 30, bottom: -30, top: 30, near: 1, far: 500 });
-  sun.key.shadow.camera.updateProjectionMatrix();
-  const boat = {
-    id: "coin", inst: 0, variant: {}, scale: 1, loa: 10, beam: 2, geomFull: 0, geomLod: 0, geomWreck: 0, geomCur: 0,
-    wrecked: false, swing: 0, heel: 0, hi: 0, px: 1000000, pz: 0, vx: 0, vz: 0, seen: true, phi: 0.5, slot: 0,
-    brand: new THREE.Color("#5588AA"), visible: false, posed: true, visualRadius: 20, dist: 0, reading: true, lit: false,
-    flag: 1, struck: false, mastK: 0, titan: false, cx: 0, cy: 0, cz: 0, r: 5, top: 10, swell: new Float64Array(30),
-    // Living Harbour motion state (07-M2/M6/M8)
-    dead: false, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0,
-  };
-  const model = { boats: [{ id: "coin" }] };
-  const ocean = { hullHeights: vi.fn((_x: number, _z: number, _bx: number, _bz: number, _px: number, _pz: number, out: Float64Array) => { out.set([0.1, 0.2, 0.3, 0.4, 0.5]); }) };
-  const wake = { stamp: vi.fn() };
-  const sim = { pose: { count: 1, ids: ["coin"], position: [1000000, 0, 0], heading: [0], phase: [PH_DOCKED], sailState: [0], heel: [0.1], slot: [-1], lines: [0], event: [0], drift: [0, 0], pitch: [0], outing: [0] }, wind: { fromRad: -1, strength: 0.35 }, layout: { slots: [] } };
-  const context = {
-    camera, renderer: { domElement: { clientHeight: 600 }, getPixelRatio: () => 1 }, rig: { distance: shadows ? 100 : 1000 },
-    services: new Map<string, unknown>([["model", model], ["sim", sim], ["ocean", ocean], ["wake", wake], ["sun", sun], ["readiness", { revision: 7, boats: 1, prepared: true }]]) as Services,
-    uniforms: { uWindowGlow: { value: 0 }, uWindVec: { value: new THREE.Vector2() }, uHemiSky: { value: new THREE.Color(1, 1, 1) }, uSunColor: { value: new THREE.Color(1, 1, 1) }, uNight: { value: 0 } },
-  } as unknown as EngineContext;
-  Object.assign(system, { mesh, model, modelRevision: 7, boats: [boat], byId: new Map([[boat.id, boat]]), logosAsked: true, coveState: "done", lines: { begin() {}, end() {} }, riding: { begin() {}, end() {} } });
-  // Test-only access to the private texture allocator; no renderer / kit setup is needed.
-  const data = system as unknown as { ensureData(n: number): void };
-  data.ensureData(1);
-  return { system, mesh, camera, sun, sim, model, boat, ocean, wake, context };
+  const f = fleetFrameFixture({ phase: PH_DOCKED, shadows, truth: null, riding: false });
+  f.context.uniforms.uWindowGlow.value = 0;
+  f.boat.variant = {}; f.boat.px = 1_000_000; f.boat.slot = 0; f.boat.posed = true; f.boat.visualRadius = 20;
+  f.sim.pose.position[0] = 1_000_000; f.sim.pose.heel[0] = 0.1;
+  f.ocean.hullHeights.mockImplementation((_x, _z, _bx, _bz, _px, _pz, out) => { out.set([0.1, 0.2, 0.3, 0.4, 0.5]); });
+  return f;
 }
 
 it("keeps a compass around small selections at overview and a hull-sized mark up close, preserving scene alpha", () => {

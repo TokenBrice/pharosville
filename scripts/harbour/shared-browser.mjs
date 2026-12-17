@@ -34,7 +34,7 @@ export const PROFILES = {
   igpu: { port: 9336, flags: [], angle: "gl-egl" },
   "igpu-uncapped": { port: 9337, flags: ["--disable-gpu-vsync", "--disable-frame-rate-limit"], angle: "gl-egl" },
 };
-const CHROME = process.platform === "darwin"
+export const CHROME_PATH = process.platform === "darwin"
   ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
   : "/opt/google/chrome/chrome";
 /**
@@ -161,7 +161,7 @@ export async function connectShared(profileName = "standard") {
   try {
     browser = await tryConnect(profile.port);
     if (browser) return browser;
-    const child = spawn(CHROME, [
+    const child = spawn(CHROME_PATH, [
       `--remote-debugging-port=${profile.port}`,
       `--user-data-dir=${ROOT}/profile-${profileName}`,
       "--no-first-run", "--no-default-browser-check", "--disable-session-crashed-bubble",
@@ -182,12 +182,9 @@ export async function connectShared(profileName = "standard") {
 export async function captureLock(profileName = "standard") {
   if (!PROFILES[profileName]) throw new Error(`unknown capture profile: ${profileName}`);
   // ONE capture at a time: background tabs get throttled (1 fps, ghosted frames), measured 2026-10-14.
-  const slots = 1;
   const deadline = Date.now() + 15 * 60_000;
   for (;;) {
-    for (let i = 0; i < slots; i++) {
-      try { return await lock(`capture-global-${i}`, 0); } catch { /* slot busy */ }
-    }
+    try { return await lock("capture-global-0", 0); } catch { /* slot busy */ }
     if (Date.now() > deadline) throw new Error(`timed out waiting for a ${profileName} capture slot`);
     await sleep(300 + Math.random() * 300);
   }

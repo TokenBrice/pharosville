@@ -19,10 +19,3 @@ export type ClipKind = PurifiedClipKind;
 
 /** The kinds in a fixed order (tests, diagnostics). */
 export const CLIP_KINDS = Object.keys(PURIFIED_SYNTHS) as readonly ClipKind[];
-
-/** A wave on the shore (stereo). */
-export const shoreWash = PURIFIED_SYNTHS.shore;
-/** Near thunder: the tearing crack, then the roll. */
-export const thunder = PURIFIED_SYNTHS.thunder;
-/** Far thunder: only the low roll. */
-export const rumble = PURIFIED_SYNTHS.rumble;

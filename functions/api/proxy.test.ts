@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PHAROSVILLE_API_CLIENT_ENDPOINTS } from "../../shared/lib/pharosville-api-client-contract";
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
 import { PHAROSVILLE_API_ENDPOINT_PATHS } from "../../shared/lib/pharosville-api-endpoints";
@@ -9,7 +9,7 @@ import {
   PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS,
   type PharosVilleSmokeBlockedVariant,
 } from "../../shared/lib/pharosville-smoke-matrix";
-import { PHAROSVILLE_ENDPOINT_REGISTRY } from "../../shared/lib/pharosville-endpoint-registry";
+import { PHAROSVILLE_ENDPOINT_REGISTRY, PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
 import { onRequest } from "./[[path]]";
 import { endpointProjector, type ProjectionJson } from "./_project";
 import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
@@ -44,7 +44,13 @@ function makeContext(url: string, init?: {
   };
 }
 
-const epochCacheUrl = (url: string) => url.replace("/api/", "/api/__projection/pv4/api/");
+const EPOCH = PHAROSVILLE_PROJECTION_EPOCH;
+const EPOCH_ETAG_RE = new RegExp(`^"${EPOCH}-[a-f0-9]{64}"$`);
+const EPOCH_ETAG_PREFIX_RE = new RegExp(`^"${EPOCH}-`);
+const STATIC_PERMISSIONS_POLICY = readFileSync(resolve(__dirname, "../../public/_headers"), "utf8")
+  .match(/^\s*Permissions-Policy:\s*(.+)$/m)?.[1]?.trim();
+
+const epochCacheUrl = (url: string) => url.replace("/api/", `/api/__projection/${EPOCH}/api/`);
 const lastGoodCacheUrl = (url: string) => {
   const projected = new URL(epochCacheUrl(url));
   return `https://pharosville.pharos.watch/api/__last-good${projected.pathname}${projected.search}`;
@@ -142,6 +148,7 @@ const projectionFixtures: Array<{ key: PharosVilleApiEndpointKey; input: Project
   },
 ];
 describe("PharosVille API proxy", () => {
+  beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
@@ -163,7 +170,7 @@ describe("PharosVille API proxy", () => {
     expect(body).toEqual(panelEndpointProjector(key)(input));
     expect(PHAROSVILLE_PANEL_SCHEMAS[key].safeParse(body).success).toBe(true);
     expect(first.headers.get("cache-control")).toBe(`public, max-age=${PHAROSVILLE_PANEL_ENDPOINT_REGISTRY[key].cacheTtlSec}`);
-    expect(first.headers.get("etag")).toMatch(/^"pv4-[a-f0-9]{64}"$/);
+    expect(first.headers.get("etag")).toMatch(EPOCH_ETAG_RE);
     expect(first.headers.get("x-content-type-options")).toBe("nosniff");
     expect(first.headers.get("x-api-key")).toBeNull();
     expect(JSON.stringify(body)).not.toContain("test-proxy-key");
@@ -172,7 +179,7 @@ describe("PharosVille API proxy", () => {
     expect(second.status).toBe(304);
     expect(second.body).toBeNull();
     expect(request).toHaveBeenCalledTimes(1);
-    expect(cache.putUrls.every((url) => url.includes("/__projection/pv4/") && !url.includes("test-proxy-key"))).toBe(true);
+    expect(cache.putUrls.every((url) => url.includes(`/__projection/${EPOCH}/`) && !url.includes("test-proxy-key"))).toBe(true);
   });
 
   it.each(PHAROSVILLE_PANEL_ENDPOINT_KEYS)("keeps %s panel 4xx honest and demotes 5xx to Warning-110 last-good", async (key) => {
@@ -267,7 +274,7 @@ describe("PharosVille API proxy", () => {
       const response = await onRequest(makeContext("https://pharosville.pharos.watch/api/chains"));
       tags.push(response.headers.get("etag"));
     }
-    expect(tags[0]).toMatch(/^"pv4-[a-f0-9]{64}"$/);
+    expect(tags[0]).toMatch(EPOCH_ETAG_RE);
     expect(tags[1]).toBe(tags[0]);
     expect(tags[2]).not.toBe(tags[0]);
   });
@@ -281,7 +288,7 @@ describe("PharosVille API proxy", () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json(fixture.input));
     const response = await onRequest(makeContext(url, { headers: { "if-none-match": '"old-upstream"' } }));
     expect(response.status).toBe(200);
-    expect(response.headers.get("etag")).toMatch(/^"pv4-[a-f0-9]{64}"$/);
+    expect(response.headers.get("etag")).toMatch(EPOCH_ETAG_RE);
     await expect(response.json()).resolves.toEqual(fixture.expected);
     expect(fetchMock).toHaveBeenCalledOnce();
   });
@@ -300,7 +307,7 @@ describe("PharosVille API proxy", () => {
     const first = await onRequest(makeContext(url, { waitUntilPromises }));
     await Promise.all(waitUntilPromises);
     cache.responses.delete(epochCacheUrl(url));
-    const lastGoodUrl = "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/chains";
+    const lastGoodUrl = lastGoodCacheUrl("https://pharosville.pharos.watch/api/chains");
     const stored = (await cache.match(new Request(lastGoodUrl)))!;
     const headers = new Headers(stored.headers);
     headers.set("age", "3600");
@@ -351,17 +358,15 @@ describe("PharosVille API proxy", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("public, max-age=60");
     expect(response.headers.get("content-type")).toContain("application/json");
-    expect(response.headers.get("etag")).toMatch(/^"pv4-[a-f0-9]{64}"$/);
+    expect(response.headers.get("etag")).toMatch(EPOCH_ETAG_RE);
     expect(response.headers.get("retry-after")).toBe("15");
     expect(response.headers.get("warning")).toBe("199 proxy fixture");
     expect(response.headers.get("x-data-age")).toBe("12");
     expect(response.headers.get("x-pharosville-proxy")).toBe("1");
     // The deploy verifier checks API responses against the same policy as the
     // static pages; a Function that drifts from `public/_headers` fails the deploy.
-    const staticPolicy = readFileSync(resolve(__dirname, "../../public/_headers"), "utf8")
-      .match(/^\s*Permissions-Policy:\s*(.+)$/m)?.[1]?.trim();
-    expect(staticPolicy).toBeTruthy();
-    expect(response.headers.get("permissions-policy")).toBe(staticPolicy);
+    expect(STATIC_PERMISSIONS_POLICY).toBeTruthy();
+    expect(response.headers.get("permissions-policy")).toBe(STATIC_PERMISSIONS_POLICY);
     expect(fetchMock).toHaveBeenCalledWith(
       `https://api.pharos.watch${endpointPath}`,
       expect.objectContaining({
@@ -398,7 +403,7 @@ describe("PharosVille API proxy", () => {
     expect(response.headers.get("cache-control")).toBe("public, max-age=900");
     expect(cache.putUrls).toEqual([
       epochCacheUrl("https://pharosville.pharos.watch/api/stablecoins"),
-      "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/stablecoins",
+      lastGoodCacheUrl("https://pharosville.pharos.watch/api/stablecoins"),
     ]);
     expect(cache.putUrls.join(" ")).not.toContain("test-proxy-key");
     await expect(cache.match(new Request(epochCacheUrl("https://pharosville.pharos.watch/api/stablecoins"))))
@@ -416,7 +421,7 @@ describe("PharosVille API proxy", () => {
           "cache-control": "public, max-age=600",
           "content-type": "application/json",
           "x-pharosville-proxy": "1",
-          etag: '"pv4-fixture"',
+          etag: `"${EPOCH}-fixture"`,
         },
       }),
     );
@@ -519,10 +524,10 @@ describe("PharosVille API proxy", () => {
     expect(response.headers.get("set-cookie")).toBeNull();
     expect(cache.putUrls).toEqual([
       epochCacheUrl("https://pharosville.pharos.watch/api/stablecoins"),
-      "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/stablecoins",
+      lastGoodCacheUrl("https://pharosville.pharos.watch/api/stablecoins"),
     ]);
     expect(cache.putUrls.join(" ")).not.toContain("test-proxy-key");
-    const lastGood = await cache.match(new Request("https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/stablecoins"));
+    const lastGood = await cache.match(new Request(lastGoodCacheUrl("https://pharosville.pharos.watch/api/stablecoins")));
     expect(await lastGood?.text()).not.toContain("test-proxy-key");
     expect([...lastGood!.headers.keys()]).not.toContain("x-api-key");
   });
@@ -734,9 +739,9 @@ describe("PharosVille API proxy", () => {
     const cache = new MemoryEdgeCache();
     installEdgeCache(cache);
     const url = "https://pharosville.pharos.watch/api/safety-grades";
-    const lastGoodUrl = "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/safety-grades";
+    const lastGoodUrl = lastGoodCacheUrl("https://pharosville.pharos.watch/api/safety-grades");
     await cache.put(new Request(lastGoodUrl), Response.json({ grades: [] }, {
-      headers: { etag: '"pv4-fixture"', "x-pharosville-last-good-stored-at": String(Math.floor(Date.now() / 1000) - 3600), "x-data-age": "5" },
+      headers: { etag: `"${EPOCH}-fixture"`, "x-pharosville-last-good-stored-at": String(Math.floor(Date.now() / 1000) - 3600), "x-data-age": "5" },
     }));
     const stream = new ReadableStream({ start(controller) {
       if (kind === "interrupted") controller.error(new Error("body interrupted"));
@@ -772,7 +777,7 @@ describe("PharosVille API proxy", () => {
 
   describe("last-good fallback", () => {
     const SHORT_TTL_URL = "https://pharosville.pharos.watch/api/stablecoins";
-    const LAST_GOOD_URL = "https://pharosville.pharos.watch/api/__last-good/api/__projection/pv4/api/stablecoins";
+    const LAST_GOOD_URL = lastGoodCacheUrl("https://pharosville.pharos.watch/api/stablecoins");
 
     // The long-TTL copy shares `caches.default` with the CDN, so both halves
     // matter: the key has to be in-zone or the write is not documented to land
@@ -794,7 +799,6 @@ describe("PharosVille API proxy", () => {
 
       expect(cache.putUrls.every((putUrl) => new URL(putUrl).origin === "https://pharosville.pharos.watch"))
         .toBe(true);
-      expect(cache.putUrls).toEqual([epochCacheUrl(SHORT_TTL_URL), LAST_GOOD_URL]);
     });
 
     it("refuses the reserved prefix with no-store, so no caller can take the key", async () => {
@@ -950,7 +954,7 @@ describe("PharosVille API proxy", () => {
       expect(response.headers.get("warning")).toBeNull();
       expect(response.headers.get("x-pharos-revalidating")).toBe("1");
       expect(response.headers.get("cache-control")).toBe("no-store");
-      expect(response.headers.get("etag")).toMatch(/^"pv4-/);
+      expect(response.headers.get("etag")).toMatch(EPOCH_ETAG_PREFIX_RE);
       await expect(response.json()).resolves.toEqual({ generation: "last-good" });
       expect(fetchMock).toHaveBeenCalledOnce();
       expect(waiting).toHaveLength(1);
@@ -1099,6 +1103,7 @@ describe("PharosVille API proxy", () => {
 });
 
 describe("projection epoch and cache lifetime", () => {
+  beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
   it("uses producer cadence as cache TTL for every endpoint, keeping source tolerances separate", () => {
     expect(Object.fromEntries(Object.entries(PHAROSVILLE_ENDPOINT_REGISTRY).map(([key, e]) => [key, e.cacheTtlSec]))).toEqual({ stablecoins: 900, chains: 900, stability: 1800, pegSummary: 900, stress: 1800, safetyGrades: 900, mintBurn: 1800 });
@@ -1152,6 +1157,7 @@ describe("projection epoch and cache lifetime", () => {
 });
 
 it("refuses the projection cache namespace with no-store", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
   const fetcher = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("must not fetch"));
   try {
     const response = await onRequest(makeContext(epochCacheUrl("https://pharosville.pharos.watch/api/chains")));

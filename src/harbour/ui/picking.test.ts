@@ -9,6 +9,8 @@ import type { HarbourLayout } from "../layout/types";
 import layoutJson from "../data/layout.json";
 import { islandAt } from "./places";
 import { acropolisSide } from "./place-index";
+import type { CoveMarkLike } from "./services";
+import { boxesSoup } from "./__fixtures__/bvh-boxes";
 
 const disposals: Array<() => void> = [];
 afterEach(() => { for (const dispose of disposals.splice(0)) dispose(); });
@@ -105,12 +107,23 @@ describe("visible candidate selection", () => {
     expect(f.analytic.pickPlaces(...f.point(0, 2, 0))).toBeNull();
   });
 
-  it("reuses the cached canvas rect for picks and groundAt until a resize invalidates it", () => {
+  it("shares camera preparation per frame and reuses the cached canvas rect until a resize invalidates it", () => {
     const f = fixture([]);
+    const layout = f.ctx.services.get("layout") as unknown as { landmarks: unknown[] };
+    layout.landmarks = [{ id: "pharos", name: "The Pharos", position: [0, 0, 0], footprint: 10 }];
     const spy = vi.spyOn(f.ctx.renderer.domElement, "getBoundingClientRect");
-    f.analytic.groundAt(...f.point(0, 0, 0));
+    const matrix = vi.spyOn(f.ctx.camera, "updateMatrixWorld");
+    f.analytic.beginFrame();
+    for (let i = 0; i < 20; i++) f.analytic.screenPosition({ kind: "landmark", id: "pharos" });
+    f.analytic.endFrame();
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(matrix).toHaveBeenCalledTimes(1);
     spy.mockClear();
+    f.analytic.beginFrame();
+    f.analytic.screenPosition({ kind: "landmark", id: "pharos" });
+    f.analytic.endFrame();
+    expect(spy).not.toHaveBeenCalled();
+    expect(matrix).toHaveBeenCalledTimes(2);
     f.analytic.pick(...f.point(0, 4, 0));
     f.analytic.groundAt(...f.point(0, 0, 0));
     expect(spy).not.toHaveBeenCalled();
@@ -118,6 +131,7 @@ describe("visible candidate selection", () => {
     f.analytic.groundAt(...f.point(0, 0, 0));
     expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
+    matrix.mockRestore();
   });
 
   it("skips the analytic all-boat scan when the fleet picker has already hit a boat", () => {
@@ -139,19 +153,9 @@ describe("visible candidate selection", () => {
   });
 });
 
-type V3 = [number, number, number];
-/** Axis-aligned solid boxes as a flat triangle soup (two per face). */
-function boxes(...list: Array<[V3, V3]>): Float32Array {
-  const out: number[] = [];
-  for (const [[x0, y0, z0], [x1, y1, z1]] of list) {
-    const c: V3[] = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
-    for (const [a, b, cc, d] of [[0, 1, 2, 3], [5, 4, 7, 6], [4, 0, 3, 7], [1, 5, 6, 2], [3, 2, 6, 7], [4, 5, 1, 0]]) out.push(...c[a], ...c[b], ...c[cc], ...c[a], ...c[cc], ...c[d]);
-  }
-  return new Float32Array(out);
-}
 // The fixture's camera sits at (0, 80, 160) looking at the origin: sight lines to a hull at the origin
 // cross z = 40 at y = 20 + 0.75 h. An arch stands there: piers x −6…−3 and 3…6, deck 30…34 m.
-const ARCH = boxes([[-6, 0, 39], [-3, 40, 41]], [[3, 0, 39], [6, 40, 41]], [[-6, 30, 39], [6, 34, 41]]);
+const ARCH = boxesSoup([[-6, 0, 39], [-3, 40, 41]], [[3, 0, 39], [6, 40, 41]], [[-6, 30, 39], [6, 34, 41]]);
 
 describe("exact BVH occlusion (archipelago)", () => {
   it("picks a vessel seen through the open arch and rejects one hidden behind its pier", () => {
@@ -169,11 +173,11 @@ describe("exact BVH occlusion (archipelago)", () => {
   it("keeps a visible mast tip over a cliff pickable, and the hull behind it not", () => {
     const f = fixture([{ id: "mast", x: 0, z: 0 }]);
     // a cliff 24.5 m high: hides the hull body (20.45 m on the sight line) and the sail centre (23 m), not the masthead (26 m)
-    f.ctx.services.set("occlusion", buildOcclusionBVH(boxes([[-20, 0, 39], [20, 24.5, 41]])) as never);
+    f.ctx.services.set("occlusion", buildOcclusionBVH(boxesSoup([[-20, 0, 39], [20, 24.5, 41]])) as never);
     expect(f.analytic.hidden("mast")).toBe(false);
     expect(f.analytic.pick(...f.point(0, 8, 0))).toEqual({ kind: "boat", id: "mast" });
     expect(f.analytic.pick(...f.point(0, 0.6, 0))).toBeNull();
-    f.ctx.services.set("occlusion", buildOcclusionBVH(boxes([[-20, 0, 39], [20, 30, 41]])) as never);
+    f.ctx.services.set("occlusion", buildOcclusionBVH(boxesSoup([[-20, 0, 39], [20, 30, 41]])) as never);
     expect(f.analytic.hidden("mast")).toBe(true);
   });
 
@@ -186,7 +190,7 @@ describe("exact BVH occlusion (archipelago)", () => {
       islands: [{ id: "island-ethereum", chain: "Ethereum", land: [{ outer: [[-30, -60], [30, -60], [30, -20], [-30, -20]], holes: [] }], harbourIds: ["pier-ethereum"], cellIds: [], bounds: { min: [-30, 0, -60], max: [30, 3, -20] }, center: [0, -40], maxElevation: 3 }],
       seaZones: [{ id: "roads", name: "The Roads", kind: "roads", polygon: [[-500, -500], [500, -500], [500, 500], [-500, 500]], labelAnchor: [0, 0] }],
     });
-    f.ctx.services.set("occlusion", buildOcclusionBVH(new Float32Array([...ARCH, ...boxes([[-30, -1, -60], [30, 3, -20]])])) as never);
+    f.ctx.services.set("occlusion", buildOcclusionBVH(new Float32Array([...ARCH, ...boxesSoup([[-30, -1, -60], [30, 3, -20]])])) as never);
     // through the opening to the water beyond
     expect(f.analytic.pick(...f.point(0, 0, 0))).toEqual({ kind: "landmark", id: "the-roads" });
     // the arch's pier itself: solid, not water, and no harbour
@@ -319,5 +323,43 @@ describe("v3 set pieces and the Red Passage on the shipped layout", () => {
     const [x, y] = point(at.clone().add(new THREE.Vector3(0, 3, 0)));
     expect(analytic.pick(x, y)).toEqual({ kind: "landmark", id: "the-roads" });
     expect(analytic.worldPosition({ kind: "landmark", id: "passage" })).toEqual(analytic.worldPosition({ kind: "landmark", id: "the-roads" }));
+  });
+});
+
+describe("cove picking: offset nameboards and the ridge", () => {
+  function coveFixture(marks: CoveMarkLike[]) {
+    const camera = new THREE.PerspectiveCamera(25, 1.6, 1, 5000);
+    camera.position.set(0, 80, 160); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
+    const canvas = document.createElement("canvas");
+    canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1600, height: 1000 }) as DOMRect;
+    const layout = { deckY: 0, hull: { mastAboveDeck: {}, loa: {} }, landmarks: [], piers: [], zones: {}, seaLevel: 0 } as unknown as HarbourLayout;
+    const cove = { marks, mark: (id: string) => marks.find((m) => m.id === id) ?? null, focus: () => {} };
+    const ctx = { camera, renderer: { domElement: canvas }, services: new Map<string, unknown>([["layout", layout], ["cove", cove], ["ground", { heightAt: () => -10 }]]) } as unknown as EngineContext;
+    const picking = new AnalyticPicking(ctx);
+    disposals.push(() => picking.dispose());
+    const point = (x: number, y: number, z: number) => { const v = new THREE.Vector3(x, y, z).project(camera); return [(v.x + 1) * 800, (1 - v.y) * 500] as const; };
+    return { ctx, picking, point };
+  }
+  const wreck = (id: string, x: number, z: number, lamp: [number, number, number] | null = null): CoveMarkLike => ({ id, x, y: 0, z, top: 2, len: 3, memorial: false, lamp });
+
+  it("picks a wreck by her nameboard post 4.57 m off her hull origin (MUSD, rank 21)", () => {
+    const f = coveFixture([wreck("musd", 0, 0, [-4.57, 2.2, 0])]);
+    // the board on its post, well outside the hull's own circle
+    const [bx, by] = f.point(-4.57, 1.4, 0), [hx, hy] = f.point(0, 0.9, 0);
+    expect(Math.hypot(bx - hx, by - hy)).toBeGreaterThan(30);
+    expect(f.picking.pickPlaces(bx, by)).toEqual({ kind: "wreck", id: "musd" });
+    // the hull itself still answers
+    expect(f.picking.pickPlaces(hx, hy)).toEqual({ kind: "wreck", id: "musd" });
+  });
+
+  it("lets no wreck hidden behind the cove's ridge steal the pick", () => {
+    // two wrecks on one sight line: "behind" lies beyond a ridge (seen from the camera at z = 160), "front" before it
+    const f = coveFixture([wreck("behind", 0, -30), wreck("front", 0.3, 0)]);
+    f.ctx.services.set("occlusion", buildOcclusionBVH(boxesSoup([[-20, 0, -22], [20, 12, -18]])) as never);
+    const [x, y] = f.point(0, 0.9, -30);
+    expect(f.picking.pickPlaces(x, y)).not.toEqual({ kind: "wreck", id: "behind" });
+    // with no ridge, the nearer-on-screen wreck answers again
+    f.ctx.services.delete("occlusion");
+    expect(f.picking.pickPlaces(x, y)).toEqual({ kind: "wreck", id: "behind" });
   });
 });

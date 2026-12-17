@@ -495,20 +495,30 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
       expect(pool.mesh.customDepthMaterial).toBeUndefined();
       const classes = new Set<number>();
       const canopy = WOODBLOCK_FLORA_CANOPY[pool.protoId]!;
-      const pal = { [WB_VEG_LEAF.bark]: linear(WOODBLOCK_FLORA_PIGMENTS.bark), leaf: linear(WOODBLOCK_FLORA_PIGMENTS[canopy]) };
+      const envelope = (pal: readonly string[]) => {
+        const stops = linear(pal);
+        return {
+          loR: Math.min(...stops.map((c) => c.r)) - 1e-6, hiR: Math.max(...stops.map((c) => c.r)) + 1e-6,
+          loG: Math.min(...stops.map((c) => c.g)) - 1e-6, hiG: Math.max(...stops.map((c) => c.g)) + 1e-6,
+          loB: Math.min(...stops.map((c) => c.b)) - 1e-6, hiB: Math.max(...stops.map((c) => c.b)) + 1e-6,
+        };
+      };
+      const barkEnv = envelope(WOODBLOCK_FLORA_PIGMENTS.bark);
+      const leafEnv = envelope(WOODBLOCK_FLORA_PIGMENTS[canopy]);
+      let bad: string | null = null;
       for (let i = 0; i < col.count; i++) {
         const k = leaf.getX(i);
         classes.add(k);
-        const stops = k === WB_VEG_LEAF.bark ? pal[WB_VEG_LEAF.bark]! : pal.leaf;
+        if (bad !== null) continue;
+        const env = k === WB_VEG_LEAF.bark ? barkEnv : leafEnv;
         // inside the palette's per-channel envelope (the stops are lerped)
-        for (const ch of ["r", "g", "b"] as const) {
-          const v = [col.getX(i), col.getY(i), col.getZ(i)][["r", "g", "b"].indexOf(ch)]!;
-          expect(v).toBeGreaterThanOrEqual(Math.min(...stops.map((c) => c[ch])) - 1e-6);
-          expect(v).toBeLessThanOrEqual(Math.max(...stops.map((c) => c[ch])) + 1e-6);
-        }
-        expect(col.getW(i)).toBeGreaterThanOrEqual(0.5);
-        expect(col.getW(i)).toBeLessThanOrEqual(1);
+        const r = col.getX(i), g0 = col.getY(i), b = col.getZ(i), a = col.getW(i);
+        if (!(r >= env.loR && r <= env.hiR)) bad = `${pool.protoName} v${i} r=${r}`;
+        else if (!(g0 >= env.loG && g0 <= env.hiG)) bad = `${pool.protoName} v${i} g=${g0}`;
+        else if (!(b >= env.loB && b <= env.hiB)) bad = `${pool.protoName} v${i} b=${b}`;
+        else if (!(a >= 0.5 && a <= 1)) bad = `${pool.protoName} v${i} a=${a}`;
       }
+      expect(bad, pool.protoName).toBeNull();
       const expected = pool.protoName.startsWith("pine_") || pool.protoName.startsWith("cypress_") || pool.protoName.startsWith("olive_")
         ? WB_VEG_LEAF.evergreen : pool.protoName.startsWith("almond_") ? WB_VEG_LEAF.blossom : WB_VEG_LEAF.deciduous;
       expect([...classes].sort(), pool.protoName).toEqual([WB_VEG_LEAF.bark, expected].sort());
@@ -591,30 +601,35 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
         const leaf = (i: number) => Math.floor(col.getW(i) * 16 + 0.5) !== 0;
         // no duplicated foliage position (every pad seam is welded)
         const seen = new Set<string>();
+        let dup: string | null = null;
         for (let i = 0; i < pos.count; i++) {
           if (!leaf(i)) continue;
-          const key = [pos.getX(i), pos.getY(i), pos.getZ(i)].map((v) => Math.round(v * 1e4)).join();
-          expect(seen.has(key)).toBe(false);
+          const key = `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
+          if (seen.has(key)) { dup = `pine ${id} v${i} ${key}`; break; }
           seen.add(key);
         }
+        expect(dup, `pine ${id}`).toBeNull();
         // smooth shading: no foliage triangle is flat-shaded (three identical normals); the normal varies across each
         // triangle as a dome would (shared, welded vertices make it continuous from triangle to triangle)
-        let flat = 0, tris = 0;
+        let flat = 0, tris = 0, maxDev = 0;
         const dots: number[] = [];
         const a = new THREE.Vector3(), b = new THREE.Vector3();
         for (let t = 0; t < idx.count; t += 3) {
-          const v = [idx.getX(t), idx.getX(t + 1), idx.getX(t + 2)];
-          if (!v.every(leaf)) continue;
+          const i0 = idx.getX(t), i1 = idx.getX(t + 1), i2 = idx.getX(t + 2);
+          if (!leaf(i0) || !leaf(i1) || !leaf(i2)) continue;
+          const v = [i0, i1, i2];
           tris++;
           let mn = 1;
           for (let k = 0; k < 3; k++) {
             a.fromBufferAttribute(nor, v[k]!); b.fromBufferAttribute(nor, v[(k + 1) % 3]!);
-            expect(Math.abs(a.length() - 1)).toBeLessThan(1e-4);
+            const dev = Math.abs(a.length() - 1);
+            if (!Number.isNaN(maxDev) && !(dev <= maxDev)) maxDev = dev;
             mn = Math.min(mn, a.dot(b));
           }
           if (mn > 0.9999) flat++;
           dots.push(mn);
         }
+        expect(maxDev, `pine ${id}`).toBeLessThan(1e-4);
         expect(tris).toBeGreaterThan(50);
         expect(flat, `pine ${id}`).toBe(0);
         dots.sort((x, y) => x - y);

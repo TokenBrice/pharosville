@@ -1,19 +1,16 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import type { WaterfallAnchorV3 } from "../layout/types";
-import { kasumiAlpha, kasumiNightCap, KIGO_MIST, KIGO_PIGMENTS } from "../life/kigo-drift";
+import { kasumiAlpha, kasumiNightCap, KIGO_MIST, KIGO_PIGMENTS, kigoSites } from "../life/kigo-drift";
 import { lagoonFrom } from "../life/koi";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import {
-  plungesIntoLagoon, WATERFALL_NIGHT_RUNG, WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT, Waterfalls,
-  waterfallNightCap, waterfallSeed, waterfallValue,
+  plungesIntoLagoon, WATERFALL_NIGHT_RUNG, WATERFALL_NIGHT_VALUE, WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT,
+  WATERFALL_SEGMENTS, waterfallFrame, waterfallNightCap, waterfallRibbonGeometry, Waterfalls, waterfallSeed, waterfallValue,
 } from "./waterfalls";
 import { WB_FINISHED_BEACON, WOODBLOCK_TOKENS } from "./woodblock-palette";
-import { woodblockGlobals } from "./shaders/woodblock";
+import { WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
 
 const falls = (layout as unknown as { waterfalls: WaterfallAnchorV3[] }).waterfalls;
 const mainOf = (frag: string) => frag.slice(frag.indexOf("void main()"));
@@ -148,11 +145,50 @@ describe("P2-03 carved jade taki", () => {
     expect(WATERFALL_RIBBON_FRAG.match(/uTime/g)!.length).toBe(3);   // the declaration, the scroll and the rings
     w.dispose();
   });
+
+  const anchor: WaterfallAnchorV3 = { id: "wf1", top: [10, 42, 5], bottom: [14, 18, 9], widthM: 6, mistOrigin: [16, 17, 12] };
+
+  it("builds a ribbon from the notch lip to the pool, widening as it falls", () => {
+    const g = waterfallRibbonGeometry(anchor);
+    const pos = g.getAttribute("position");
+    expect(pos.count).toBe((WATERFALL_SEGMENTS + 1) * 2);
+    const top = new THREE.Vector3().fromBufferAttribute(pos, 0).add(new THREE.Vector3().fromBufferAttribute(pos, 1)).multiplyScalar(0.5);
+    const n = pos.count;
+    const bot = new THREE.Vector3().fromBufferAttribute(pos, n - 2).add(new THREE.Vector3().fromBufferAttribute(pos, n - 1)).multiplyScalar(0.5);
+    expect(top.toArray().map((v) => +v.toFixed(5))).toEqual(anchor.top);
+    expect(bot.toArray().map((v) => +v.toFixed(5))).toEqual(anchor.bottom);
+    const w0 = new THREE.Vector3().fromBufferAttribute(pos, 0).distanceTo(new THREE.Vector3().fromBufferAttribute(pos, 1));
+    const w1 = new THREE.Vector3().fromBufferAttribute(pos, n - 2).distanceTo(new THREE.Vector3().fromBufferAttribute(pos, n - 1));
+    expect(w0).toBeCloseTo(6, 5);
+    expect(w1).toBeGreaterThan(w0);
+    const f = waterfallFrame(anchor);
+    expect(Math.abs(f.across.dot(f.fall))).toBeLessThan(1e-9);
+    g.dispose();
+  });
+
+  it("ends in inland kasumi (the kigo drift's card at its foot), never sea-level foam rings", () => {
+    const w = new Waterfalls([anchor]);
+    // P3-01: the fall draws no mist of its own; the kigo drift hangs one kasumi card over its foot
+    expect(w.group.children.some((o) => /mist/i.test(o.name))).toBe(false);
+    expect(w.group.children.some((o) => /foam|ring|breaker/i.test(o.name))).toBe(false);
+    const card = kigoSites({ islands: [], bridges: [], waterfalls: [anchor], seaLevel: 0 }).mist[0]!;
+    expect([card.x, card.z]).toEqual([anchor.mistOrigin[0], anchor.mistOrigin[2]]);
+    expect(card.y).toBeGreaterThan(anchor.mistOrigin[1]);
+    const sheet = w.group.children.find((o) => o.name === "waterfall-wf1") as THREE.Mesh;
+    expect((sheet.material as THREE.ShaderMaterial).fragmentShader).toContain(WOODBLOCK_OBJECT_IDS.waterfall.toFixed(1));
+    w.setLite(true);
+    expect(w.materials.every((m) => "HB_LITE" in m.defines)).toBe(true);
+    w.dispose();
+  });
+
+  it("dims the waterfalls at night and under storm", () => {
+    expect(waterfallValue(0, 0)).toBe(1);
+    expect(waterfallValue(1, 0)).toBeCloseTo(WATERFALL_NIGHT_VALUE, 5);
+    expect(WATERFALL_NIGHT_VALUE).toBeCloseTo(0.34, 5);
+    expect(waterfallValue(0, 1)).toBeLessThan(0.7);
+  });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the taki ribbon compiles under glslangValidator (GLSL ES 3.00)", () => {
   const VERT_PREFIX = `
 precision highp float;
@@ -166,22 +202,15 @@ precision highp float;
 precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
 `;
-  const compile = (dir: string, name: string, src: string) => {
-    const file = join(dir, name);
-    writeFileSync(file, src);
-    try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); return ""; } catch (err) { return String((err as { stdout?: Buffer }).stdout ?? err); }
-  };
   for (const lite of [false, true]) {
     it(lite ? "Low (HB_LITE)" : "Full", () => {
       const w = new Waterfalls(falls);
       w.setLite(lite);
       const d = lite ? "#define HB_LITE \n" : "";
-      const dir = mkdtempSync(join(tmpdir(), "taki-glsl-"));
       try {
-        expect(compile(dir, "ribbon.vert", `#version 300 es\n${d}${VERT_PREFIX}${WATERFALL_RIBBON_VERT}`)).toBe("");
-        expect(compile(dir, "ribbon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${WATERFALL_RIBBON_FRAG}`)).toBe("");
+        expect(compileGlsl("ribbon.vert", `#version 300 es\n${d}${VERT_PREFIX}${WATERFALL_RIBBON_VERT}`)).toBe("");
+        expect(compileGlsl("ribbon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${WATERFALL_RIBBON_FRAG}`)).toBe("");
       } finally {
-        rmSync(dir, { recursive: true, force: true });
         w.dispose();
       }
     });

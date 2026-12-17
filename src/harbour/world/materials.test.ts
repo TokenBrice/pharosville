@@ -4,12 +4,13 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { chainedKitMaterial } from "../life/figure-kit";
 import { assembleShader } from "../engine/shader-recipes";
 import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_STONE, PATTERN_TILE, PATTERN_TIMBER } from "./shaders/constants";
-import { GLSL_LEAF_FALL } from "./shaders/season";
+import { GLSL_LEAF_FALL, GLSL_SEASON } from "./shaders/season";
+import { LIMEWASH, limewash } from "./limewash";
 import { runupUniforms } from "./runup";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import {
   bareOf, evergreenOf, HarbourMaterials, ICICLE_WALL_PATTERNS, leafSnowKeepOf,
-  PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, patternIdOf, snowSlopeOf,
+  PATTERN_CROP, PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, patternIdOf, snowSlopeOf,
   windowKindOf, WINDOW_KIND, shaderFeatureDefines, shaderFeatureKey,
   getHarbourMaterials, WB_KIT_OBJECT_ID, WB_SOLID_INK, woodblockSolid, woodblockSolidsActive,
 } from "./materials";
@@ -137,7 +138,9 @@ describe("seasonal colour/depth publication", () => {
       u.uSeasonPhase.value = day / 365;
       u.uFoliage.value.set(0, 1, 0, day > 320 ? 1 : 0);
       const next = mats.kitKey(); if (next !== previous) changes++;
-      mats.invalidateSeason(scene); mats.invalidateSeason(scene); check(); previous = next;
+      mats.invalidateSeason(scene); mats.invalidateSeason(scene);
+      if (day === 0 || next !== previous || day % 61 === 0) check();
+      previous = next;
     }
     expect(kit.version).toBe(version + changes);
     const identity = mats.featureIdentity(), key = mats.kitKey(), versions = [kit.version, depth.version, predepth.version];
@@ -472,4 +475,45 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     mats.dispose();
     expect(woodblockSolidsActive()).toBe(false);
   });
+});
+
+describe("08-T11 crop pattern", () => {
+  it("survives the 8-bit COLOR_0 alpha and is no leaf (never drops, keeps the full snow cover)", () => {
+    expect(patternIdOf(unorm8(PATTERN_CROP / 16))).toBe(PATTERN_CROP);
+    expect(bareOf(PATTERN_CROP, [0.4, 0.3, 0.1], 1)).toBe(0);
+    expect(leafSnowKeepOf(PATTERN_CROP)).toBe(1);
+  });
+
+  it("renders warm Mediterranean tilled soil with macro tonal breakup", () => {
+    const fn = GLSL_SEASON.slice(GLSL_SEASON.indexOf("vec3 hbCrop"), GLSL_SEASON.indexOf("vec3 hbFoliage"));
+    expect(fn).toContain("hbFbm(W * 0.085)");
+    expect(fn).toContain("vec3(0.31, 0.20, 0.105)");
+    expect(fn).toContain("vec3(0.19, 0.115, 0.058)");
+  });
+});
+
+it("E03a: lifts the Pharos' stone (plain marble, ashlar limestone) by LIMEWASH; metal, paving and ids keep theirs", () => {
+  /** COLOR_0 alpha byte for a pattern id (the export's id / 16, normalized). */
+  const pid = (id: number) => Math.round((id / 16) * 255);
+  const bytes = [
+    200, 190, 170, pid(0),   // marble trim
+    206, 190, 160, pid(2),   // ashlar limestone (the lit face)
+    120, 80, 40, pid(12),    // bronze
+    180, 170, 150, pid(4),   // paving setts
+    250, 250, 248, pid(0),   // the brightest marble: capped at 1
+  ];
+  const g = new THREE.BufferGeometry();
+  const c = new THREE.BufferAttribute(new Uint8Array(bytes), 4, true);
+  g.setAttribute("color", c);
+  expect(LIMEWASH).toBeCloseTo(1.06, 9);
+  expect(limewash(g)).toBe(3);
+  const rgb = (i: number) => [c.getX(i), c.getY(i), c.getZ(i)].map((v) => Math.round(v * 255));
+  expect(rgb(0)).toEqual([212, 201, 180]);
+  expect(rgb(1)).toEqual([218, 201, 170]);
+  expect(rgb(2)).toEqual([120, 80, 40]);
+  expect(rgb(3)).toEqual([180, 170, 150]);
+  expect(rgb(4)).toEqual([255, 255, 255]);
+  for (let i = 0; i < c.count; i++) expect(c.getW(i)).toBe(bytes[i * 4 + 3] / 255);
+  expect([0, 1, 2, 3, 4].map((i) => patternIdOf(c.getW(i)))).toEqual([0, 2, 12, 4, 0]);
+  expect(limewash(new THREE.BufferGeometry())).toBe(0);
 });

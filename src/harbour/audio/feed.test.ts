@@ -48,6 +48,30 @@ function place(ctx: EngineContext, x: number, y: number, z: number): void {
   rig.camera.position.x = x; rig.camera.position.y = y; rig.camera.position.z = z;
 }
 
+type TestMoment = { event: { id?: string; kind: string; coinId: string | null } };
+function momentEvents(current: TestMoment | null = null) {
+  let listener: ((m: TestMoment) => void) | null = null;
+  const events = {
+    current,
+    onMoment(fn: (m: TestMoment) => void) {
+      listener = fn;
+      if (current) fn(current);
+      return () => { listener = null; };
+    },
+  } as unknown as ServiceMap["events"];
+  return { events, fire: (m: TestMoment) => listener!(m) };
+}
+
+function fakeNow(start: number, autoStep = 0) {
+  let now = start;
+  const spy = vi.spyOn(performance, "now").mockImplementation(() => (autoStep ? (now += autoStep) : now));
+  return { get: () => now, add: (ms: number) => { now += ms; }, spy };
+}
+
+function age(feeder: Feeder, now = performance.now(), ms = 13_000): void {
+  (feeder as unknown as { startedAt: number }).startedAt = now - ms;
+}
+
 describe("sound feed: independent sea and weather truth", () => {
   it("seeds live koi rings silently and consumes resets, repeats and suppressed rings without replay", () => {
     const { feeder, services, amb, ctx } = world();
@@ -620,8 +644,7 @@ describe("sound feed: the music's truth (true staleness, the foreseen beam, a ca
     const motion = { reduced: false };
     services.set("readings", readings as unknown as ServiceMap["readings"]);
     services.set("motion", motion as unknown as ServiceMap["motion"]);
-    let now = 1000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => (now += 250));
+    const clock = fakeNow(1000, 250);
     try {
       feeder.feed(0);                                                          // the first pose seeds the camera's speed
       expect(feeder.feed(0).calmPsi).toBe(true);
@@ -635,7 +658,7 @@ describe("sound feed: the music's truth (true staleness, the foreseen beam, a ca
       expect(feeder.feed(0).calmPsi).toBe(false);
       readings.psi.lit = true; motion.reduced = true;
       expect(feeder.feed(0).calmPsi).toBe(false);
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it("passes the foreseen beam crossing when it is still ahead of the audio clock, else null", () => {
@@ -661,7 +684,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
     try {
       // toro present and lit: rings even without any model wrecks
       let w = world();
-      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      age(w.feeder);
       w.services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
@@ -671,7 +694,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
 
       // toro present and dark: silent even when a dead wreck's anniversary is in the model
       w = world();
-      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      age(w.feeder);
       w.services.set("life", { toro: { count: 0, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
       w.feeder.feed(0);
@@ -680,7 +703,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
 
       // fallback (no toro): a dead wreck's anniversary rings
       w = world();
-      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      age(w.feeder);
       w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
@@ -688,7 +711,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
 
       // fallback filters out wrecks whose id is still a live boat
       w = world();
-      (w.feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+      age(w.feeder);
       w.services.set("model", { boats: [{ id: "gone" }], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).not.toHaveBeenCalled();
@@ -698,7 +721,7 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
 
   it("waits for toro.checked and stays armed while dark, ringing once a later clock bump brings lanterns", () => {
     const { services, feeder, spies } = world();
-    (feeder as unknown as { startedAt: number }).startedAt = performance.now() - 13_000;
+    age(feeder);
     const toro = { count: 0, clock: 0, checked: false };
     services.set("life", { toro } as unknown as ServiceMap["life"]);
     try {
@@ -726,21 +749,12 @@ describe("sound feed: Wreck Cove's anniversary bell follows the live lanterns", 
 describe("sound feed: late subscriber and passing hulls", () => {
   it("does not replay the moment already on stage when subscribing to events late", () => {
     const { services, feeder, spies } = world();
-    const current = { event: { id: "m1", kind: "death", coinId: "gone" } };
-    let listener: ((m: { event: { id: string; kind: string; coinId: string | null } }) => void) | null = null;
-    const events = {
-      current,
-      onMoment(fn: (m: { event: { id: string; kind: string; coinId: string | null } }) => void) {
-        listener = fn;
-        fn(current);
-        return () => { listener = null; };
-      },
-    };
-    services.set("events", events as unknown as ServiceMap["events"]);
+    const { events, fire } = momentEvents({ event: { id: "m1", kind: "death", coinId: "gone" } });
+    services.set("events", events);
     try {
       feeder.feed(0);
       expect(spies.coveBell).not.toHaveBeenCalled();
-      listener!({ event: { id: "m2", kind: "death", coinId: "gone" } });
+      fire({ event: { id: "m2", kind: "death", coinId: "gone" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
     } finally { feeder.dispose(); }
   });
@@ -861,16 +875,15 @@ describe("sound feed: reduced-motion guards", () => {
     const { services, feeder, spies } = world();
     const motion = { reduced: true };
     services.set("motion", motion as unknown as ServiceMap["motion"]);
-    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
-    const events = { current: null, onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; } };
-    services.set("events", events as unknown as ServiceMap["events"]);
+    const { events, fire } = momentEvents();
+    services.set("events", events);
     try {
       feeder.feed(0);
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).not.toHaveBeenCalled();
       motion.reduced = false;
       feeder.feed(0);
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
     } finally { feeder.dispose(); }
   });
@@ -881,25 +894,24 @@ describe("sound feed: Phase 3B rituals", () => {
     const { services, feeder, ctx } = world();
     services.set("readings", { psi: { lit: true, reach: 0.5, band: "BEDROCK" }, fog: 0 } as unknown as ServiceMap["readings"]);
     services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
-    let now = 1000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = fakeNow(1000);
     try {
       expect(feeder.feed(0).calmPsi).toBe(false);                              // no earlier pose: speed unknown, not still
-      now += 250;
+      clock.add(250);
       expect(feeder.feed(0).calmPsi).toBe(true);
-      now += 250;
+      clock.add(250);
       ctx.rig.camera.position.x = 10;                                          // 40 m/s: moving
       expect(feeder.feed(0).calmPsi).toBe(false);
-      now += 250;
+      clock.add(250);
       expect(feeder.feed(0).calmPsi).toBe(true);                               // stopped
-      now += 250;
+      clock.add(250);
       ctx.rig.camera.position.x = 10.25;                                       // 1 m/s: still calm
       expect(feeder.feed(0).calmPsi).toBe(true);
-      now += 5000;                                                             // a long pause: speed unknown again
+      clock.add(5000);                                                         // a long pause: speed unknown again
       expect(feeder.feed(0).calmPsi).toBe(false);
-      now += 250;
+      clock.add(250);
       expect(feeder.feed(0).calmPsi).toBe(true);
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it.each([1, -1])("foresees a crossing 6 s ahead for Awakening and kyū without booking a breath (direction %i)", (direction) => {
@@ -995,43 +1007,36 @@ describe("sound feed: Phase 3B rituals", () => {
 
   it("coalesces death bonshō to at most 1/h, never letting DEWS DANGER or a second death ring it", () => {
     const { services, feeder, spies } = world();
-    let now = 50_000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
-    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
-    services.set("events", {
-      current: null,
-      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
-    } as unknown as ServiceMap["events"]);
+    const clock = fakeNow(50_000);
+    const { events, fire } = momentEvents();
+    services.set("events", events);
     try {
       services.set("weather", { state: { level: 4, wind: 1 }, precip: { rain: 1 } } as unknown as ServiceMap["weather"]);
       feeder.feed(0);
       expect(spies.coveBell).not.toHaveBeenCalled();                           // DEWS DANGER never rings the death bell
       expect(DEATH_BONSHO_GAP_SEC).toBe(3600);
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
-      now += 1000;
-      listener!({ event: { kind: "death", coinId: "gone-again" } });
+      clock.add(1000);
+      fire({ event: { kind: "death", coinId: "gone-again" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
-      listener!({ event: { kind: "dews-band", coinId: null } });
+      fire({ event: { kind: "dews-band", coinId: null } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
-      now += DEATH_BONSHO_GAP_SEC * 1000 - 1000;                              // exactly one hour since the first death
-      listener!({ event: { kind: "death", coinId: "gone-third" } });
+      clock.add(DEATH_BONSHO_GAP_SEC * 1000 - 1000);                           // exactly one hour since the first death
+      fire({ event: { kind: "death", coinId: "gone-third" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(2);
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it("prefers the Phase 3A bonshō when present for a death moment", () => {
     const { services, feeder, amb, spies } = world();
     const bonsho = vi.fn();
     (amb as unknown as { bonsho: typeof bonsho }).bonsho = bonsho;
-    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
-    services.set("events", {
-      current: null,
-      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
-    } as unknown as ServiceMap["events"]);
+    const { events, fire } = momentEvents();
+    services.set("events", events);
     try {
       feeder.feed(0);
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(bonsho).toHaveBeenCalledTimes(1);
       expect(spies.coveBell).not.toHaveBeenCalled();
     } finally { feeder.dispose(); }
@@ -1039,41 +1044,37 @@ describe("sound feed: Phase 3B rituals", () => {
 
   it("rings the anniversary with the 9 s ma and defers it past a recent death bonshō", () => {
     expect(ANNIVERSARY_MA_SEC).toBe(9);
-    let now = 50_000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = fakeNow(50_000);
     const first = world();
-    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
     try {
-      (first.feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
+      age(first.feeder, clock.get());
       first.services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       first.feeder.feed(0);
       expect(first.spies.anniversary).toHaveBeenCalledTimes(1);
       expect(first.spies.anniversary).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ANNIVERSARY_MA_SEC);
 
       const w = world();
-      (w.feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
-      w.services.set("events", {
-        current: null,
-        onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
-      } as unknown as ServiceMap["events"]);
+      age(w.feeder, clock.get());
+      const { events, fire } = momentEvents();
+      w.services.set("events", events);
       const toro = { count: 0, clock: 1, checked: true };
       w.services.set("life", { toro } as unknown as ServiceMap["life"]);
       w.feeder.feed(0);
       expect(w.spies.anniversary).not.toHaveBeenCalled();
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(w.spies.coveBell).toHaveBeenCalledTimes(1);
       toro.count = 2; toro.clock = 2;
       w.feeder.feed(0);
       expect(w.spies.anniversary).not.toHaveBeenCalled();                     // within 30 s of death: deferred
-      now += 29_000;
+      clock.add(29_000);
       w.feeder.feed(0);
       expect(w.spies.anniversary).not.toHaveBeenCalled();
-      now += 1_000;
+      clock.add(1_000);
       w.feeder.feed(0);
       expect(w.spies.anniversary).toHaveBeenCalledTimes(1);
       expect(w.spies.anniversary).toHaveBeenLastCalledWith(expect.any(Number), expect.any(Number), ANNIVERSARY_MA_SEC);
       w.feeder.dispose();
-    } finally { first.feeder.dispose(); nowSpy.mockRestore(); }
+    } finally { first.feeder.dispose(); clock.spy.mockRestore(); }
   });
 
   it("alternates mint and burn ripples when both qualify (the burn is never starved), else the ambience's own chime", () => {
@@ -1095,12 +1096,9 @@ describe("sound feed: Phase 3B rituals", () => {
     const { services, feeder, amb, spies } = world();
     const state = amb as unknown as { active: boolean };
     state.active = false;
-    let moment: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    const { events, fire: moment } = momentEvents();
     let docking: ((e: { kind: string; id: string; x: number; z: number }) => void) | null = null;
-    services.set("events", {
-      current: null,
-      onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { moment = fn; return () => { moment = null; }; },
-    } as unknown as ServiceMap["events"]);
+    services.set("events", events);
     services.set("sim", {
       onEvent(fn: (e: { kind: string; id: string; x: number; z: number }) => void) { docking = fn; return () => { docking = null; }; },
     } as unknown as ServiceMap["sim"]);
@@ -1120,26 +1118,22 @@ describe("sound feed: Phase 3B rituals", () => {
   });
 
   it("a death never tolls inside the anniversary's ma (and its first 3 s of ring)", () => {
-    let now = 50_000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = fakeNow(50_000);
     const { services, feeder, spies } = world();
-    let listener: ((m: { event: { kind: string; coinId: string | null } }) => void) | null = null;
+    const { events, fire } = momentEvents();
     try {
-      (feeder as unknown as { startedAt: number }).startedAt = now - 13_000;
-      services.set("events", {
-        current: null,
-        onMoment(fn: (m: { event: { kind: string; coinId: string | null } }) => void) { listener = fn; return () => { listener = null; }; },
-      } as unknown as ServiceMap["events"]);
+      age(feeder, clock.get());
+      services.set("events", events);
       services.set("life", { toro: { count: 2, clock: 1, checked: true } } as unknown as ServiceMap["life"]);
       feeder.feed(0);
       expect(spies.anniversary).toHaveBeenCalledTimes(1);
-      now += (ANNIVERSARY_MA_SEC + 2) * 1000;
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      clock.add((ANNIVERSARY_MA_SEC + 2) * 1000);
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).not.toHaveBeenCalled();
-      now += 1_500;
-      listener!({ event: { kind: "death", coinId: "gone" } });
+      clock.add(1_500);
+      fire({ event: { kind: "death", coinId: "gone" } });
       expect(spies.coveBell).toHaveBeenCalledTimes(1);
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it("fires sparse Mint/Burn ripples only while displayed activity is near and not banked/reduced", () => {
@@ -1154,8 +1148,7 @@ describe("sound feed: Phase 3B rituals", () => {
       plots: new Map([["p0", { kind: "mint" }], ["p1", { kind: "burn" }]]), yard: undefined,
     };
     services.set("civic", civic as unknown as ServiceMap["civic"]);
-    let now = 100_000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = fakeNow(100_000);
     try {
       place(ctx, 100, 10, 0);
       feeder.feed(0);
@@ -1163,49 +1156,48 @@ describe("sound feed: Phase 3B rituals", () => {
       expect(ripples).toHaveBeenLastCalledWith("mint", expect.any(Number), 0.5);
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(1);
-      now += 20_000;
+      clock.add(20_000);
       civic.banked = true;
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(1);                                // banked: silent
       civic.banked = false;
       civic.plots = new Map([["p0", { kind: "customs" }]]);
       place(ctx, -100, 10, 0);
-      now += 20_000;
+      clock.add(20_000);
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(1);                                // unrendered: silent
       civic.plots = new Map([["p1", { kind: "burn" }]]);
-      now += 20_000;
+      clock.add(20_000);
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(2);
       expect(ripples).toHaveBeenLastCalledWith("burn", expect.any(Number), 0.6);
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(2);                                // sparse after a quiet gap
       services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
-      now += 20_000;
+      clock.add(20_000);
       feeder.feed(0);
       expect(ripples).toHaveBeenCalledTimes(2);                                // reduced motion: silent
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it("calls cameraGlide only when moving fast and motion is not reduced", () => {
     const { services, feeder, ctx, spies } = world();
-    let now = 1000;
-    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const clock = fakeNow(1000);
     try {
       feeder.feed(0);
       expect(spies.cameraGlide).not.toHaveBeenCalled();
-      now += 250;
+      clock.add(250);
       ctx.rig.camera.position.x = 10;                                          // 40 m/s
       services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
       feeder.feed(0);
       expect(spies.cameraGlide).not.toHaveBeenCalled();
       services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
-      now += 250;
+      clock.add(250);
       ctx.rig.camera.position.x = 20;
       feeder.feed(0);
       expect(spies.cameraGlide).toHaveBeenCalledTimes(1);
       expect(spies.cameraGlide.mock.calls[0]![0]).toBeCloseTo(Math.min(1, (40 - 20) / 140), 5);
-    } finally { nowSpy.mockRestore(); feeder.dispose(); }
+    } finally { clock.spy.mockRestore(); feeder.dispose(); }
   });
 
   it("polls the lamp wave on feed(): the first poll seeds silently and dusk punctuation dispatches chimes", () => {

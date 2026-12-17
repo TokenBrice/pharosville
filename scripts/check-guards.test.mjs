@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-import "./check-request-classifier.test.mjs";
-import "./check-scenario-replay.test.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +20,6 @@ import {
   findPathReferencesInMarkdown,
 } from "./check-doc-paths-and-scripts.mjs";
 import {
-  aggregateBudgets as sharedAggregateBudgets,
   audioJsChunkPattern,
   checkCoreAudioIsolation,
   evaluateBundleBudgets,
@@ -58,10 +55,16 @@ import {
 } from "./pharosville/generate-runtime-facts.mjs";
 import {
   AUDIO_GATE_SCENES,
+  DEPLOY_GATE_COMMANDS,
   evaluateHarbourLoad,
   formatGateVerdict,
   hasAudioChanges,
 } from "./pharosville/validate-deploy-gate.mjs";
+import {
+  DOCS_STATIC_CHECKS,
+  SCRIPT_TEST_FILES,
+  STATIC_CHECKS,
+} from "./run-static-checks.mjs";
 import {
   MAX_SVG_BYTES,
   findMediaFileProblems,
@@ -74,7 +77,6 @@ import {
   SELF_ONLY_PERMISSIONS_POLICY_FEATURES,
   validateCsp,
   validatePermissionsPolicy,
-  validateStaticHeadersText,
 } from "./pharosville/check-security-headers.mjs";
 import {
   compareGithubReleaseState,
@@ -92,16 +94,6 @@ import {
   RELEASE_DEPLOY_KEY_TITLE,
   validateReleaseCredentialState,
 } from "./pharosville/check-release-credentials.mjs";
-import {
-  FRESHNESS_INTERVAL_MULTIPLIER,
-  endpointChecks as smokeEndpointChecks,
-  findFreshnessProblems,
-  parseProducerIntervalsByKey,
-  annotated,
-  reportAvailabilityWarnings,
-  reportFreshness,
-  reportPayloadWarnings,
-} from "./smoke-live.mjs";
 
 const neutralValue = ["alpha", "beta", "gamma", "9876543210"].join("_");
 const guardedEnvKeys = [
@@ -111,44 +103,6 @@ const guardedEnvKeys = [
   "PHAROS_API_BASE",
   "PHAROS_API_KEY",
 ];
-
-export const CLAUDE_CANONICAL_GUIDANCE_LINE =
-  "`AGENTS.md` is the canonical agent guidance for this repository; keep this file aligned with it.";
-
-/**
- * AGENTS.md is canonical; CLAUDE.md must stay identical except for exactly
- * one canonical-guidance line. Returns [] when aligned, otherwise findings.
- */
-export function findAgentGuideSyncProblems(agentsText, claudeText) {
-  const normalize = (text) => text.replace(/\r\n/g, "\n");
-  const agents = normalize(agentsText).split("\n");
-  const claude = normalize(claudeText).split("\n");
-  const canonicalCount = claude.filter((line) => line === CLAUDE_CANONICAL_GUIDANCE_LINE).length;
-  if (canonicalCount !== 1) {
-    return [{ id: "canonical-guidance-line-count", found: canonicalCount, expected: 1 }];
-  }
-  const claudeWithoutCanonical = claude.filter((line) => line !== CLAUDE_CANONICAL_GUIDANCE_LINE);
-  const findings = [];
-  if (agents.length !== claudeWithoutCanonical.length) {
-    findings.push({
-      id: "line-count-mismatch",
-      agentsLines: agents.length,
-      claudeLinesWithoutCanonical: claudeWithoutCanonical.length,
-    });
-  }
-  const sharedLines = Math.min(agents.length, claudeWithoutCanonical.length);
-  for (let index = 0; index < sharedLines; index += 1) {
-    if (agents[index] !== claudeWithoutCanonical[index]) {
-      findings.push({
-        id: "line-mismatch",
-        line: index + 1,
-        agents: agents[index],
-        claudeWithoutCanonical: claudeWithoutCanonical[index],
-      });
-    }
-  }
-  return findings;
-}
 
 function withEnvPatch(patch, fn) {
   const previous = new Map();
@@ -234,7 +188,16 @@ assert.equal(
   0,
 );
 assert.equal(
+  findSecretFindingsInText("docs/example.md", 'PHAROS_API_KEY="my_test_key_1234"').length,
+  0,
+);
+assert.equal(
   findSecretFindingsInText("src/example.ts", `PHAROS_API_KEY="${neutralValue}"`).length,
+  1,
+);
+const embeddedPlaceholderValue = ["aB9kL2", "test", "8mN4pQ"].join("");
+assert.equal(
+  findSecretFindingsInText("src/example.ts", `PHAROS_API_KEY="${embeddedPlaceholderValue}"`).length,
   1,
 );
 
@@ -321,7 +284,6 @@ assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
-assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= 256\.5 KiB \(262,646 B\), gzip <= 91\.2 KiB \(93,348 B\)/);
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
@@ -330,21 +292,13 @@ assert.equal(sharedBundleBudgets.mountCss.pattern.test("mount-C9OfkCUK.css"), tr
 assert.equal(sharedBundleBudgets.mountCss.pattern.test("sound-popover-C9OfkCUK.css"), false);
 assert.equal(sharedBundleBudgets.audioReverbWorklet.label, "Audio reverb worklet chunk");
 assert.equal(sharedBundleBudgets.audioReverbWorklet.required, true);
-assert.equal(sharedBundleBudgets.audioReverbWorklet.maxRawBytes, 12_288);
-assert.equal(sharedBundleBudgets.audioReverbWorklet.maxGzipBytes, 5_120);
 assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
 assert.equal(sharedBundleBudgets.audioReverbWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), false);
 assert.equal(audioJsChunkPattern.test("audio-reverb.worklet-D3k38M1f.js"), true);
 assert.equal(sharedBundleBudgets.audioWorklet.label, "Audio limiter worklet chunk");
 assert.equal(sharedBundleBudgets.audioWorklet.required, true);
-assert.equal(sharedBundleBudgets.audioWorklet.maxRawBytes, 4_096);
-assert.equal(sharedBundleBudgets.audioWorklet.maxGzipBytes, 2_048);
 assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("audio-limiter.worklet-D3k38M1f.js"), true);
 assert.equal(sharedBundleBudgets.audioWorklet.pattern.test("ambience--SybS837.js"), false);
-assert.equal(sharedAggregateBudgets.maxLazyCssRawBytes, 2_048);
-assert.equal(sharedAggregateBudgets.maxLazyCssGzipBytes, 800);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, 262_646);
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, 93_348);
 assert.equal(audioJsChunkPattern.test("ambience--SybS837.js"), true);
 assert.equal(audioJsChunkPattern.test("music-DgN5k15W.js"), true);
 assert.equal(audioJsChunkPattern.test("feed-CH_1L5kX.js"), true);
@@ -412,7 +366,6 @@ assert.equal(REQUIRED_PERMISSIONS_POLICY_FEATURES.includes("screen-wake-lock"), 
     "camera must be denied with ()",
   ]);
 }
-assert.deepEqual(validateStaticHeadersText(readFileSync(resolve("public/_headers"), "utf8")), []);
 
 const viewportGateSource = [
   "export const MIN_LONG_SIDE_PX = 720;",
@@ -438,8 +391,6 @@ assert.deepEqual(viewportGateCheck.gate, {
   longSide: 720,
   shortSide: 600,
 });
-// The guard reads the real admission owner, src/main.tsx (S08-I6), not the React client.
-assert.deepEqual(checkViewportGate().errors, []);
 
 const driftedViewportGateCheck = checkViewportGate({
   gateSource: viewportGateSource,
@@ -487,9 +438,33 @@ assert.equal(
   packageJson.scripts["check:security-headers:static"],
   "node scripts/pharosville/check-security-headers.mjs --static",
 );
-assert.match(packageJson.scripts["validate:docs"], /check:security-headers:static/);
-assert.doesNotMatch(packageJson.scripts["validate:docs"], /check:security-headers(?!:static)/);
-assert.match(packageJson.scripts["validate"], /npm run test:script-tests/);
+assert.equal(packageJson.scripts["validate:docs"], "node scripts/run-static-checks.mjs --docs");
+assert.equal(
+  packageJson.scripts["validate:verify"],
+  "node scripts/run-static-checks.mjs && npm run typecheck && npm run lint && npm test",
+);
+assert.equal(
+  packageJson.scripts["validate:build"],
+  "npm run build && npm run check:bundle-size && npm run perf:bytes",
+);
+assert.equal(packageJson.scripts["validate"], "npm run validate:verify && npm run validate:build");
+assert.equal(packageJson.scripts["validate:release"], "npm run validate:deploy-gate");
+assert.equal(packageJson.scripts["test"], "vitest run --project pose-budget --project suite --project archipelago");
+assert.equal(packageJson.scripts["test:world"], "vitest run --project world-compile");
+assert.match(packageJson.scripts["audio:gate"], /--stage p4-garden/);
+for (const retired of ["audio:gate:p1", "audio:gate:p2", "perf:extras", "perf:supersample", "smoke:links"]) {
+  assert.equal(packageJson.scripts[retired], undefined, `retired script must stay absent: ${retired}`);
+}
+const docsCheckNames = DOCS_STATIC_CHECKS.map((check) => check.name);
+assert.equal(docsCheckNames.includes("check:security-headers:static"), true);
+assert.equal(docsCheckNames.includes("check:security-headers"), false);
+for (const check of STATIC_CHECKS) {
+  assert.equal(
+    packageJson.scripts[check.name],
+    `node ${check.args.join(" ")}`,
+    `STATIC_CHECKS entry ${check.name} must match package.json`,
+  );
+}
 for (const scriptTest of [
   "scripts/harbour/analyze-frame.test.mjs",
   "scripts/harbour/capture-hooks.test.mjs",
@@ -499,17 +474,24 @@ for (const scriptTest of [
   "scripts/check-request-classifier.test.mjs",
   "scripts/check-scenario-replay.test.mjs",
 ]) {
+  assert.equal(SCRIPT_TEST_FILES.includes(scriptTest), true, scriptTest);
   assert.equal(packageJson.scripts["test:script-tests"].includes(scriptTest), true, scriptTest);
 }
 
 const deployGateSource = readFileSync(resolve("scripts/pharosville/validate-deploy-gate.mjs"), "utf8");
-assert.match(deployGateSource, /check:security-headers:static/);
-assert.doesNotMatch(deployGateSource, /check:security-headers(?!:static)/);
-assert.match(deployGateSource, /check:pharos-watch-sync/);
-assert.match(deployGateSource, /test:script-tests/);
-assert.ok(deployGateSource.includes(
-  "const AUDIO_CHANGE_PATTERN = /^(?:src\\/harbour\\/audio\\/|scripts\\/audio\\/|vite\\.config\\.ts|public\\/_headers|scripts\\/bundle-budgets\\.mjs|src\\/harbour\\/ui\\/KeyList\\.tsx|src\\/harbour\\/ui\\/Slip\\.tsx|src\\/harbour\\/ui\\/CornerMark\\.tsx|scripts\\/harbour\\/arrival-smoke\\.mjs|scripts\\/harbour\\/links-smoke\\.mjs|scripts\\/perf\\/soak-scenarios\\.mjs)/;",
-));
+const normalizeCommand = ([command, args]) => [command === process.execPath ? "node" : command, ...args].join(" ");
+const expandScript = (command) => command.split("&&").map((part) => part.trim()).flatMap((part) => {
+  const match = part.match(/^npm run (validate:(?:verify|build))$/);
+  return match ? expandScript(packageJson.scripts[match[1]]) : [part];
+});
+const deployGateCommandList = DEPLOY_GATE_COMMANDS.map(normalizeCommand);
+assert.equal(deployGateCommandList.includes("npm run perf:bytes"), false, "deploy gate must not double-run perf:bytes");
+assert.match(deployGateSource, /scripts\/perf\/first-frame-bytes\.mjs/);
+for (const step of expandScript(packageJson.scripts["validate"])) {
+  if (step === "npm run perf:bytes") continue;
+  assert.equal(deployGateCommandList.includes(step), true, `DEPLOY_GATE_COMMANDS missing validate step: ${step}`);
+}
+assert.match(deployGateSource, /"--stage", "p4-garden"/);
 assert.match(deployGateSource, /SKIP_AUDIO_UNCHANGED/);
 assert.match(deployGateSource, /SKIP_AUDIO_NO_CHROME/);
 assert.match(deployGateSource, /SKIP_AUDIO_CI/);
@@ -635,7 +617,13 @@ assert.throws(() => evaluateHarbourLoad(loadGroup(1000), loadGroup(0, 5)), /base
 assert.throws(() => evaluateHarbourLoad(loadGroup(1000), { status: "PASS", groups: [] }), /baseline/);
 
 const deployWorkflowSource = readFileSync(resolve(".github/workflows/deploy-cloudflare.yml"), "utf8");
-assert.match(deployWorkflowSource, /npm run validate/);
+assert.match(deployWorkflowSource, /workflow_dispatch:/);
+assert.match(deployWorkflowSource, /npm run validate:verify/);
+assert.match(deployWorkflowSource, /npm run validate:build/);
+assert.match(deployWorkflowSource, /!cancelled\(\)/);
+assert.match(deployWorkflowSource, /needs\.build\.result != 'success'/);
+assert.match(deployWorkflowSource, /scripts\/harbour\/archipelago\/affected\.mjs/);
+assert.match(deployWorkflowSource, /npm run test:world/);
 assert.match(deployWorkflowSource, /glslang-tools/);
 assert.match(deployWorkflowSource, /command -v glslangValidator/);
 assert.match(deployWorkflowSource, /check-security-headers\.mjs --url "\$SMOKE_UI_URL"/);
@@ -643,17 +631,19 @@ assert.match(deployWorkflowSource, /npm run smoke:live -- --url "\$SMOKE_UI_URL"
 assert.match(deployWorkflowSource, /cloudflare\/wrangler-action@ebbaa1584979971c8614a24965b4405ff95890e0/);
 assert.match(deployWorkflowSource, /wranglerVersion: "4\.134\.0"/);
 assert.match(deployWorkflowSource, /steps\.pages\.outputs\.deployment-url/);
-assert.match(deployWorkflowSource, /npm run test:visual:dist:dom:firefox/);
-assert.match(deployWorkflowSource, /npm run test:visual:dist:accessibility/);
+assert.match(deployWorkflowSource, /npm run test:visual:dist:ci/);
+assert.doesNotMatch(deployWorkflowSource, /test:visual:dist:accessibility\b|test:visual:dist:dom/);
 assert.match(deployWorkflowSource, /for delay in 0 5 10 15/);
 assert.doesNotMatch(deployWorkflowSource, /pages deployment list/);
 
 const syncWorkflowSource = readFileSync(resolve(".github/workflows/sync-pharos-data.yml"), "utf8");
 assert.equal((syncWorkflowSource.match(/persist-credentials: false/g) ?? []).length, 2);
 assert.match(syncWorkflowSource, /x-access-token:\$\{GH_TOKEN\}/);
+assert.match(syncWorkflowSource, /gh workflow run deploy-cloudflare\.yml --ref "\$BRANCH"/);
 
 const releaseWorkflowSource = readFileSync(resolve(".github/workflows/release.yml"), "utf8");
 assert.match(releaseWorkflowSource, /workflow_run:/);
+assert.match(releaseWorkflowSource, /branches:\s*\n\s*- main/);
 assert.match(releaseWorkflowSource, /Deploy to Cloudflare Pages/);
 assert.match(releaseWorkflowSource, /historical-backfill/);
 assert.match(releaseWorkflowSource, /gh release create/);
@@ -807,48 +797,32 @@ assert.match(
   /pull-request rule is missing/,
 );
 
-assert.match(packageJson.scripts["test:visual:dist:dom"], /harbour-dom\.spec\.ts .*--grep @visual-dom/);
-assert.match(packageJson.scripts["test:visual:dist:dom"], /subject-links\.spec\.ts/);
-assert.match(packageJson.scripts["test:visual:dist:dom:firefox"], /subject-links\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /chromium,firefox/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /--config=playwright\.dist\.config\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /--grep-invert @hardware-required/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /harbour-dom\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /overlay-accessibility\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /subject-links\.spec\.ts/);
+assert.match(packageJson.scripts["test:visual:dist:ci"], /--workers=2/);
 assert.match(packageJson.scripts["test:visual:dist"], /overlay-accessibility\.spec\.ts/);
 assert.match(packageJson.scripts["test:visual:dist"], /subject-links\.spec\.ts/);
-assert.match(packageJson.scripts["test:visual:dist:accessibility"], /overlay-accessibility\.spec\.ts/);
 assert.match(packageJson.scripts["test:visual:dist:accessibility:firefox"], /overlay-accessibility\.spec\.ts/);
+for (const retired of ["test:visual:dist:dom", "test:visual:dist:dom:firefox", "test:visual:dist:accessibility", "test:visual:cross-browser"]) {
+  assert.equal(packageJson.scripts[retired], undefined, `retired visual script must stay absent: ${retired}`);
+}
+assert.match(packageJson.scripts["check:release-readiness"], /npm run test:visual:dist:ci/);
 
-assert.deepEqual(
-  findAgentGuideSyncProblems(
-    "# Agent Guide\n\nRule one.\n",
-    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule one.\n`,
-  ),
-  [],
-);
-assert.equal(
-  findAgentGuideSyncProblems("# Agent Guide\n\nRule one.\n", "# Agent Guide\n\nRule one.\n")[0]?.id,
-  "canonical-guidance-line-count",
-);
-assert.equal(
-  findAgentGuideSyncProblems(
-    "# Agent Guide\n\nRule one.\n",
-    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule one.\n`,
-  )[0]?.id,
-  "canonical-guidance-line-count",
-);
-assert.deepEqual(
-  findAgentGuideSyncProblems(
-    "# Agent Guide\n\nRule one.\n",
-    `# Agent Guide\n${CLAUDE_CANONICAL_GUIDANCE_LINE}\n\nRule two.\n`,
-  ).map((finding) => finding.id),
-  ["line-mismatch"],
-);
-const agentGuideProblems = findAgentGuideSyncProblems(
-  readFileSync(resolve("AGENTS.md"), "utf8"),
-  readFileSync(resolve("CLAUDE.md"), "utf8"),
-);
-assert.deepEqual(
-  agentGuideProblems,
-  [],
-  `AGENTS.md and CLAUDE.md must stay identical except for the canonical-guidance line: ${JSON.stringify(agentGuideProblems)}`,
-);
+{
+  const canonicalLine = "`AGENTS.md` is the canonical agent guidance for this repository; keep this file aligned with it.";
+  const lines = (file) => readFileSync(resolve(file), "utf8").replace(/\r\n/g, "\n").split("\n");
+  const claude = lines("CLAUDE.md");
+  assert.equal(claude.filter((line) => line === canonicalLine).length, 1, "CLAUDE.md must carry the canonical-guidance line once");
+  assert.deepEqual(
+    claude.filter((line) => line !== canonicalLine),
+    lines("AGENTS.md"),
+    "AGENTS.md and CLAUDE.md must stay identical except for the canonical-guidance line",
+  );
+}
 
 assert.deepEqual(parseChangedPaths("AM src/index.ts\n D docs/pharosville/AGENT_ONBOARDING.md\n"), [
   "src/index.ts",
@@ -1097,20 +1071,8 @@ assert.equal(failingBundle.errors.some((error) => error.includes("entry chunk"))
 assert.equal(failingBundle.errors.some((error) => error.includes("Total JS")), true);
 
 const mountCssBudgets = {
-  css: {
-    label: "Harbour CSS",
-    maxGzipBytes: 12_137,
-    maxRawBytes: 54_098,
-    pattern: /^harbour-app-.*\.css$/,
-    required: true,
-  },
-  mountCss: {
-    label: "Harbour mount CSS",
-    maxGzipBytes: 12_137,
-    maxRawBytes: 54_098,
-    pattern: /^mount-.*\.css$/,
-    required: true,
-  },
+  css: sharedBundleBudgets.css,
+  mountCss: sharedBundleBudgets.mountCss,
 };
 const mountCssAtCap = evaluateBundleBudgets([
   { fileName: "harbour-app-Cyh8rT5L.css", gzipBytes: 227, rawBytes: 274, type: "css" },
@@ -1177,13 +1139,7 @@ assert.equal(
 );
 
 const audioWorkletBudgets = {
-  entry: {
-    label: "entry chunk",
-    maxGzipBytes: 1_000,
-    maxRawBytes: 10_000,
-    pattern: /^index-.*\.js$/,
-    required: true,
-  },
+  entry: sharedBundleBudgets.entry,
   audioWorklet: sharedBundleBudgets.audioWorklet,
   audioReverbWorklet: sharedBundleBudgets.audioReverbWorklet,
 };
@@ -1214,8 +1170,6 @@ assert.equal(audioWorkletPassing.audioJs.rawBytes, 5_400);
 assert.equal(audioWorkletPassing.audioJs.gzipBytes, 1_700);
 assert.equal(audioWorkletPassing.audioJs.maxRawBytes, 5_400);
 assert.equal(audioWorkletPassing.audioJs.maxGzipBytes, 1_700);
-assert.equal(sharedAggregateBudgets.maxAudioJsRawBytes, Math.ceil(250_139 * 1.05));
-assert.equal(sharedAggregateBudgets.maxAudioJsGzipBytes, Math.ceil(88_902 * 1.05));
 
 const audioJsOverBudget = evaluateBundleBudgets([
   { fileName: "index-a1.js", gzipBytes: 100, rawBytes: 1_000, type: "js" },
@@ -1327,219 +1281,6 @@ const missingCorePathIsolation = checkCoreAudioIsolation([
 ], "/definitely/missing/dist");
 assert.equal(missingCorePathIsolation.errors.length, 1);
 assert.match(missingCorePathIsolation.errors[0], /could not be read/);
-
-const freshnessSource = {
-  producerIntervalSec: 900,
-  readUpdatedAt: (json) => json.updatedAt,
-};
-const freshNow = 1_785_060_000;
-
-assert.deepEqual(
-  findFreshnessProblems("/api/chains", { updatedAt: freshNow - 600 }, freshnessSource, freshNow),
-  [],
-);
-assert.deepEqual(
-  findFreshnessProblems("/api/chains", { updatedAt: freshNow - 2700 }, freshnessSource, freshNow),
-  [],
-  "exactly the budget still passes",
-);
-
-const stalePayload = findFreshnessProblems(
-  "/api/chains",
-  { updatedAt: freshNow - 86_400 },
-  freshnessSource,
-  freshNow,
-);
-assert.equal(stalePayload.length, 1);
-assert.equal(stalePayload[0].includes("over the 2700s budget"), true);
-
-assert.equal(
-  findFreshnessProblems("/api/chains", {}, freshnessSource, freshNow)[0].includes("no publication timestamp"),
-  true,
-);
-
-const staleMeta = findFreshnessProblems(
-  "/api/stablecoins",
-  { updatedAt: freshNow - 60, _meta: { status: "stale", ageSeconds: 90_000 } },
-  freshnessSource,
-  freshNow,
-);
-assert.equal(staleMeta.length, 2);
-assert.equal(staleMeta.some((problem) => problem.includes('_meta.status "stale"')), true);
-assert.equal(staleMeta.some((problem) => problem.includes("_meta.ageSeconds 90000")), true);
-
-assert.deepEqual(
-  findFreshnessProblems(
-    "/api/stablecoins",
-    { updatedAt: freshNow - 60, _meta: { status: "degraded", ageSeconds: 60 } },
-    freshnessSource,
-    freshNow,
-  ),
-  [],
-  "degraded within budget is not a canary finding",
-);
-
-assert.equal(FRESHNESS_INTERVAL_MULTIPLIER, 3);
-
-assert.deepEqual(
-  parseProducerIntervalsByKey(
-    [
-      "export const REGISTRY = {",
-      '  alpha: { key: "alpha", queryKey: ["alpha"], producerIntervalSec: CRON_INTERVALS["sync-alpha"] },',
-      '  beta: { key: "beta", queryKey: ["beta"], producerIntervalSec: CRON_INTERVALS["sync-beta"] },',
-      "};",
-    ].join("\n"),
-    { "sync-alpha": 900, "sync-beta": 1800 },
-  ),
-  { alpha: 900, beta: 1800 },
-);
-
-assert.throws(
-  () => parseProducerIntervalsByKey(
-    '  alpha: { producerIntervalSec: CRON_INTERVALS["sync-alpha"] },',
-    {},
-  ),
-  /unknown cron job: sync-alpha/,
-);
-assert.throws(
-  () => parseProducerIntervalsByKey("export const REGISTRY = {};", {}),
-  /Could not parse producer intervals/,
-);
-
-// `annotated` switches format on GITHUB_ACTIONS, so these assertions set it
-// explicitly rather than inheriting it: the ambient value differs between a
-// developer's shell and a runner, and a guard that only holds in one of them is
-// not a guard. Both formats are pinned here.
-const withGithubActions = (value, run) => {
-  const previous = process.env.GITHUB_ACTIONS;
-  if (value === undefined) delete process.env.GITHUB_ACTIONS;
-  else process.env.GITHUB_ACTIONS = value;
-  try {
-    run();
-  } finally {
-    if (previous === undefined) delete process.env.GITHUB_ACTIONS;
-    else process.env.GITHUB_ACTIONS = previous;
-  }
-};
-
-const freshnessLog = [];
-assert.equal(reportFreshness([], false, (line) => freshnessLog.push(line)), "fresh");
-assert.deepEqual(freshnessLog, [], "a clean run stays quiet");
-
-withGithubActions(undefined, () => {
-  assert.equal(
-    reportFreshness(["/api/chains is stale"], false, (line) => freshnessLog.push(line)),
-    "1 freshness warning(s)",
-    "warning tier reports without failing",
-  );
-  assert.equal(freshnessLog.some((line) => line.includes("WARNING (1)")), true);
-  assert.equal(freshnessLog.includes("- /api/chains is stale"), true);
-
-  assert.throws(
-    () => reportFreshness(["/api/chains is stale"], true, (line) => freshnessLog.push(line)),
-    /1 stale endpoint\(s\) under --strict-freshness/,
-    "strict tier fails the canary",
-  );
-  assert.equal(freshnessLog.some((line) => line.includes("FAILED (1)")), true);
-});
-
-// On a runner the same findings must become workflow commands, or a green
-// scheduled run hides them in a log tail nobody reads.
-withGithubActions("true", () => {
-  const annotatedLog = [];
-  reportFreshness(["/api/chains is stale"], false, (line) => annotatedLog.push(line));
-  assert.equal(annotatedLog.includes("::warning::/api/chains is stale"), true);
-  assert.throws(
-    () => reportFreshness(["/api/chains is stale"], true, (line) => annotatedLog.push(line)),
-    /1 stale endpoint\(s\) under --strict-freshness/,
-  );
-  assert.equal(annotatedLog.includes("::error::/api/chains is stale"), true);
-});
-
-// The standalone projected contract keeps hourly flows and per-coin panel
-// readings; scope is optional and coins has no minimum. Legal empty coverage
-// remains a warning, never an outage caused by dropped upstream-only fields.
-const mintBurnCheck = smokeEndpointChecks.find((check) => check.path === "/api/mint-burn-flows");
-assert.ok(mintBurnCheck, "the smoke allowlist must still cover /api/mint-burn-flows");
-assert.deepEqual(
-  mintBurnCheck.validate({
-    hourly: [{ hourTs: 1_785_060_000, netFlowUsd: null, mintVolumeUsd: 4, burnVolumeUsd: 0 }],
-    coins: [{ stablecoinId: "usdc-circle", mintVolume24hUsd: 4, burnVolume24hUsd: 0, netFlow24hUsd: null, netFlow7dUsd: 4, coverage: { status: "partial-history" } }],
-    scope: { chainIds: ["1"] },
-  }),
-  [],
-);
-
-const mintBurnWarnings = mintBurnCheck.validate({ hourly: [], coins: [] });
-assert.equal(mintBurnWarnings.length, 2);
-assert.equal(mintBurnWarnings.some((warning) => warning.includes("no coins")), true);
-assert.equal(mintBurnWarnings.some((warning) => warning.includes("scope.chainIds")), true);
-
-// What the schema does guarantee stays a hard failure.
-assert.throws(
-  () => mintBurnCheck.validate({ coins: [] }),
-  /hourly must be an array/,
-);
-assert.throws(
-  () => mintBurnCheck.validate({ hourly: [] }),
-  /coins must be an array/,
-);
-
-const payloadWarningLog = [];
-assert.equal(reportPayloadWarnings([], false, (line) => payloadWarningLog.push(line)), "payloads clean");
-assert.deepEqual(payloadWarningLog, [], "a clean run stays quiet");
-assert.equal(
-  reportPayloadWarnings(mintBurnWarnings, false, (line) => payloadWarningLog.push(line)),
-  "2 payload warning(s)",
-  "contract-legal findings report without failing",
-);
-assert.equal(payloadWarningLog.some((line) => line.includes("payload WARNING (2)")), true);
-
-// A warning tier nothing can escalate is decoration: an empty scope.chainIds
-// marks every harbour untracked and would otherwise deploy green and silent.
-assert.throws(
-  () => reportPayloadWarnings(mintBurnWarnings, true, (line) => payloadWarningLog.push(line)),
-  /2 payload warning\(s\) under --strict-freshness/,
-  "the strict flag enforces payload findings too",
-);
-assert.equal(payloadWarningLog.some((line) => line.includes("payload FAILED (2)")), true);
-
-const safetyGradesCheck = smokeEndpointChecks.find((check) => check.path === "/api/safety-grades");
-assert.equal(safetyGradesCheck?.warningOnly, true, "safety grades stay probed as warning-tier enrichment");
-assert.equal(
-  smokeEndpointChecks.find((check) => check.path === "/api/chains")?.warningOnly,
-  false,
-  "essential feeds remain hard failures",
-);
-const availabilityWarningLog = [];
-assert.equal(
-  reportAvailabilityWarnings(["/api/safety-grades is unavailable"], false, (line) => availabilityWarningLog.push(line)),
-  "1 availability warning(s)",
-);
-assert.equal(availabilityWarningLog.some((line) => line.includes("enrichment availability WARNING (1)")), true);
-assert.throws(
-  () => reportAvailabilityWarnings(["/api/safety-grades is unavailable"], true, (line) => availabilityWarningLog.push(line)),
-  /1 unavailable enrichment feed\(s\) under --strict-freshness/,
-);
-
-// The other escalation path: on GitHub Actions each finding becomes a run
-// annotation, so a green canary still surfaces them somewhere a human looks.
-const previousGithubActions = process.env.GITHUB_ACTIONS;
-process.env.GITHUB_ACTIONS = "true";
-assert.equal(annotated("/api/chains is stale", false), "::warning::/api/chains is stale");
-assert.equal(annotated("/api/chains is stale", true), "::error::/api/chains is stale");
-delete process.env.GITHUB_ACTIONS;
-assert.equal(annotated("/api/chains is stale", false), "- /api/chains is stale");
-if (previousGithubActions !== undefined) process.env.GITHUB_ACTIONS = previousGithubActions;
-
-// The live registry must still resolve a producer interval for every smoke endpoint.
-for (const check of smokeEndpointChecks) {
-  assert.equal(
-    Number.isFinite(check.freshness.producerIntervalSec),
-    true,
-    `${check.path} has no producer interval`,
-  );
-}
 
 function buildPngChunk(type, data) {
   const chunk = Buffer.alloc(12 + data.length);

@@ -117,6 +117,8 @@ export interface MusicOptions {
   layers?: Partial<Record<MusicLayerName, AudioNode>>;
   /** No timers: the caller drives step(); the silk bank is baked at once (offline renders). */
   manual?: boolean;
+  /** When `manual` is true, synchronously bake PCM voice banks in the constructor (default true). */
+  bakeSync?: boolean;
   /** The engine's one voice pool: every one-shot is admitted to its "music" lane. */
   voices?: VoicePool;
   /** Layer B started or stopped singing (the ambience's 561 Hz pocket follows). */
@@ -292,7 +294,7 @@ export class Music {
     this.bronze = bronze;
     this.bakeQueue = ([this.silk, marimba, water, bronze] as Array<BakeableBank | null>)
       .filter((b): b is BakeableBank => b !== null);
-    if (this.manual) {
+    if (this.manual && options.bakeSync !== false) {
       for (const bank of this.bakeQueue) {
         if (bank === this.silk && this.silkReleased) continue;
         try { bank.bakeAllSync(); } catch { /* a context without buffers: the live stand-in plays instead */ }

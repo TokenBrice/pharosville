@@ -238,9 +238,22 @@ export function hardEdgeDistance(idx: HardEdgeIndex, x: number, z: number): numb
   if (idx.deep[c]) return -idx.range;
   if (!list) return Infinity;
   const ids = idx.solids[c]!, cin = idx.centreIn[c]!, nS = ids.length;
+  const cx = idx.minX + (i + 0.5) * idx.cell, cz = idx.minZ + (j + 0.5) * idx.cell, seg = idx.seg;
+  if (nS === 1) {
+    let parity = cin[0], best = Infinity;
+    for (let n = 0; n < list.length; n++) {
+      const o = list[n] * 4;
+      const ax = seg[o], az = seg[o + 1], bx = seg[o + 2], bz = seg[o + 3];
+      const d2 = segDistSq(x, z, ax, az, bx, bz);
+      if (d2 < best) best = d2;
+      if (crosses(cx, cz, x, z, ax, az, bx, bz)) parity ^= 1;
+    }
+    const d = Math.sqrt(best);
+    if (parity) return d > 0 ? -(d < idx.range ? d : idx.range) : -0;
+    return d <= idx.range ? d : Infinity;
+  }
   const parity = nS <= 64 ? PARITY : new Uint8Array(nS), best = nS <= 64 ? BEST : new Float64Array(nS);
   for (let s = 0; s < nS; s++) { parity[s] = cin[s]; best[s] = Infinity; }
-  const cx = idx.minX + (i + 0.5) * idx.cell, cz = idx.minZ + (j + 0.5) * idx.cell, seg = idx.seg;
   for (let n = 0; n < list.length; n++) {
     const k = list[n], o = k * 4;
     const ax = seg[o], az = seg[o + 1], bx = seg[o + 2], bz = seg[o + 3];

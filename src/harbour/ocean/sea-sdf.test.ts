@@ -62,23 +62,30 @@ describe("sea SDF fallback", () => {
 describe("NSD1 depth taper (v3 bake only)", () => {
   it("matches the untapered profile wherever it is <= 24 m, and stays continuous and monotonic across the taper", () => {
     expect(DEPTH_TAPER_M.from).toBe(24);
+    let bad: string | null = null;
     for (const [x, z, e] of [[0, 0, 0], [-504.7, -316.4, 0.6], [123.4, -77.7, -0.8], [-235, -180, 0.2]] as const) {
       let prev = stylisedDepth(0.02, x, z, e);
       for (let d = 0.04; d <= 400; d += 0.02) {
         const raw = untaperedDepth(d, x, z, e), v = stylisedDepth(d, x, z, e);
-        if (raw <= DEPTH_TAPER_M.from) expect(v).toBe(raw);
-        expect(v).toBeGreaterThanOrEqual(prev);
-        expect(v - prev).toBeLessThan(0.1);   // continuous: no jump at the taper's knee or floor
+        if (!bad && raw <= DEPTH_TAPER_M.from && !Object.is(v, raw)) bad = `${x},${z} d=${d} v=${v} raw=${raw}`;
+        else if (!bad && !(v >= prev)) bad = `${x},${z} d=${d} v=${v} prev=${prev}`;
+        else if (!bad && !(v - prev < 0.1)) bad = `${x},${z} d=${d} jump=${v - prev} prev=${prev} v=${v}`;   // continuous: no jump at the taper's knee or floor
         prev = v;
       }
     }
+    expect(bad).toBeNull();
     // the taper itself: identity, C0 / C1 at both ends, the open-water floor by from + span
     const floor = DEPTH_SHELF_M + DEPTH_DROP_M, a = DEPTH_TAPER_M.from, b = a + DEPTH_TAPER_M.span;
     expect(taperDepth(a)).toBe(a);
     expect(taperDepth(a + 1e-6) - a).toBeLessThan(1e-6);
     expect(taperDepth(b)).toBeCloseTo(floor, 9);
     expect(floor - taperDepth(b - 1e-4)).toBeLessThan(1e-4);
-    for (let r = a; r < floor; r += 0.01) expect(taperDepth(r + 0.01)).toBeGreaterThanOrEqual(taperDepth(r));
+    let badTaper: string | null = null;
+    for (let r = a; r < floor; r += 0.01) {
+      const cur = taperDepth(r), next = taperDepth(r + 0.01);
+      if (!badTaper && !(next >= cur)) badTaper = `r=${r} next=${next} cur=${cur}`;
+    }
+    expect(badTaper).toBeNull();
   });
 
   it("leaves the v2 runtime fallback (buildSeaSdf) on the original untapered depth", () => {
@@ -95,12 +102,17 @@ describe("NSD1 depth taper (v3 bake only)", () => {
     for (let k = 0; k < n * n; k++) signed[k] = land[k] ? -(toSea[k]! - 0.5) * cell : (toLand[k]! - 0.5) * cell;
     const enc = shoreEnclosure(land, n, signed, cell);
     const c01 = (v: number) => Math.round(Math.min(1, Math.max(0, v)) * 255);
-    let differs = 0;
+    let differs = 0, mismatches = 0, firstBad: string | undefined;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       const k = j * n + i, x = minX + (i + 0.5) * sx, z = minZ + (j + 0.5) * sz;
-      expect(d[k * 4 + 1]).toBe(c01(untaperedDepth(signed[k]!, x, z, enc[k]) / SDF_DEPTH_RANGE));
+      const want = c01(untaperedDepth(signed[k]!, x, z, enc[k]) / SDF_DEPTH_RANGE);
+      if (d[k * 4 + 1] !== want) {
+        mismatches++;
+        firstBad ??= `k=${k} got=${d[k * 4 + 1]} want=${want}`;
+      }
       if (c01(stylisedDepth(signed[k]!, x, z, enc[k]) / SDF_DEPTH_RANGE) !== d[k * 4 + 1]) differs++;
     }
+    expect(mismatches, firstBad).toBe(0);
     // the taper would have changed the deep water: the fallback really is the untapered profile
     expect(differs).toBeGreaterThan(0);
   });
@@ -176,7 +188,14 @@ describe("P1-15 warped bathymetry (stylisedDepth)", () => {
     const e = shoreEnclosure(land, n, coast, cell);
     expect(e[115 * n + 80]).toBeGreaterThan(0.3);        // the head of the bay, 5 m off its shore
     expect(e[32 * n + 80]).toBeLessThan(-0.3);           // 2 m off the spit's tip
-    for (const v of e) { expect(v).toBeGreaterThanOrEqual(-1); expect(v).toBeLessThanOrEqual(1); }
+    let min = Infinity, max = -Infinity, nonFinite = 0;
+    for (const v of e) {
+      if (!Number.isFinite(v)) nonFinite++;
+      else { if (v < min) min = v; if (v > max) max = v; }
+    }
+    expect(nonFinite).toBe(0);
+    expect(min).toBeGreaterThanOrEqual(-1);
+    expect(max).toBeLessThanOrEqual(1);
   });
 
   it("feeds the fallback's G channel: 0 on land, the shelf off the coast", () => {

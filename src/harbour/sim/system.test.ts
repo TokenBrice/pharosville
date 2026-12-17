@@ -1,4 +1,5 @@
 import type { Services } from "../engine/services";
+import { deferred } from "../engine/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import type { EngineContext, FrameState } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
@@ -55,8 +56,6 @@ vi.mock("./sim", () => ({ PH_APPROACHING: 3, PH_DOCKED: 0, PH_MOORED: 4, Harbour
   constructor(model: Model, _layout?: unknown, _nowMs?: number, _coast?: unknown, _planner?: unknown, fields?: unknown) {
     this.model = model; this.plan = { key: model.planKey }; state.sims.push(this); state.simFields.push(fields);
   }
-  seedLegTimes() {}
-  seedOutings() {}
   knownPlainPaths() { return []; }
   resumeOpacity = 1;
   planRevision = 1;
@@ -67,11 +66,6 @@ vi.mock("./sim", () => ({ PH_APPROACHING: 3, PH_DOCKED: 0, PH_MOORED: 4, Harbour
   resumeMotion() {}
 } }));
 
-function deferred<T>() {
-  let resolve!: (value: T) => void, reject!: (error: Error) => void;
-  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
-  return { promise, resolve, reject };
-}
 const frame = { nowMs: 100, elapsed: 0, delta: 0 } as FrameState;
 let system: DataSystem, ctx: EngineContext;
 let warm: { promise: Promise<void>; resolve(value: void): void; reject(error: Error): void };
@@ -99,7 +93,13 @@ async function begin() {
   state.feed!.publish("stablecoins"); state.feed!.publish("pegSummary");
 }
 async function flush() { for (let i = 0; i < 16; i++) await Promise.resolve(); }
+async function settle() { await vi.runOnlyPendingTimersAsync(); await flush(); }
 async function startPreparation() { warm.resolve(); await flush(); await vi.runOnlyPendingTimersAsync(); }
+async function ready() { await begin(); await startPreparation(); paths.resolve({}); await flush(); }
+function setHidden(hidden: boolean) {
+  Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
 
 describe("single-owner prepared adoption", () => {
   it("builds the sim locally on boot without awaiting the background worker's layout or fields", async () => {
@@ -177,14 +177,6 @@ describe("single-owner prepared adoption", () => {
     expect(state.warm!.prepare).not.toHaveBeenCalled();
   });
 
-  it("coalesces optional arrivals without restarting allocation", async () => {
-    await begin(); await startPreparation(); state.feed!.publish("stress");
-    paths.resolve({}); await flush();
-    expect(state.warm!.prepare).toHaveBeenCalledOnce();
-    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
-    expect(ctx.services.get("model")).toMatchObject({ readings: { stress: 2 } });
-  });
-
   it("coalesces delayed optional snapshots during the worker wait into one plan and one first revision", async () => {
     const commits: number[] = [];
     const bridge = new FleetPreparation();
@@ -196,7 +188,7 @@ describe("single-owner prepared adoption", () => {
     state.feed!.publish("mintBurn", 5);
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
     paths.resolve({}); await flush();
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
     expect(commits).toEqual([1]);
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
@@ -207,13 +199,12 @@ describe("single-owner prepared adoption", () => {
     const commits: number[] = [];
     const bridge = new FleetPreparation();
     ctx.services.set("fleet-preparation", bridge);
-    await begin(); await startPreparation();
-    paths.resolve({}); await flush();
+    await ready();
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
     state.feed!.publish("safetyGrades", 3);
     state.feed!.publish("stress", 4);
     state.feed!.publish("mintBurn", 5);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.prepared).toBe(false);
 
     const staging = deferred<void>();
@@ -226,7 +217,7 @@ describe("single-owner prepared adoption", () => {
     await flush();
     expect(calls).toBe(1);
     state.feed!.publish("stress", 6);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.prepared).toBe(false);
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
 
@@ -234,14 +225,14 @@ describe("single-owner prepared adoption", () => {
     expect(commits).toEqual([1]);
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: null, stress: null, mintBurn: null } });
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(1);
     expect(commits).toEqual([1]);
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
 
     ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
     system.update(frame, ctx);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
     expect(commits).toEqual([1, 2]);
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
@@ -249,40 +240,40 @@ describe("single-owner prepared adoption", () => {
   });
 
   it("releases content-deferred updates after the 3s partial-fleet wait once the committed revision renders", async () => {
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
     state.feed!.publish("safetyGrades", 3);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(1);
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
 
     ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 1 });
     system.update({ ...frame, nowMs: 100 }, ctx);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(1);
 
     system.update({ ...frame, nowMs: 3_100 }, ctx);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(1);
 
     system.update({ ...frame, nowMs: 3_101 }, ctx);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3 } });
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
   });
 
   it("re-checks truth freshness while content updates wait for first render", async () => {
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
     state.feed!.publish("safetyGrades", 3);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(1);
 
     const later = Date.now() + 50_000;
     vi.setSystemTime(later);
     system.update({ ...frame, nowMs: later }, ctx);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(system.readiness.revision).toBe(2);
     expect(ctx.services.get("model")).toMatchObject({ truth: { stablecoins: { state: "stale" } }, readings: { safetyGrades: 3 } });
   });
@@ -292,13 +283,13 @@ describe("single-owner prepared adoption", () => {
     const bridge = new FleetPreparation();
     ctx.services.set("fleet-preparation", bridge);
     bridge.register(async (_model, _plan, revision) => ({ revision, commit() { commits.push(revision); }, dispose() {} }));
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
     expect(commits).toEqual([1]);
     expect(state.warm!.prepare).toHaveBeenCalledOnce();
 
     state.feed!.publish("safetyGrades", 1);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(state.warm!.prepare).toHaveBeenCalledTimes(2);
     expect(commits).toEqual([1, 2]);
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
@@ -317,13 +308,13 @@ describe("single-owner prepared adoption", () => {
       if (calls === 2) await staging.promise;
       return { revision, commit() { commits.push(revision); }, dispose() {} };
     });
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     expect(commits).toEqual([1]);
     ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
     system.update({ ...frame, nowMs: 100 }, ctx);
 
     state.feed!.publish("stress", 4);
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(calls).toBe(2);
     expect(system.readiness.revision).toBe(1);
 
@@ -331,7 +322,7 @@ describe("single-owner prepared adoption", () => {
     await flush();
     staging.resolve();
     await flush();
-    await vi.runOnlyPendingTimersAsync(); await flush();
+    await settle();
     expect(commits).toEqual([1, 2]);
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { stress: 4, safetyGrades: 1 } });
@@ -352,7 +343,7 @@ describe("single-owner prepared adoption", () => {
   });
 
   it("does not plan again for a nonstructural refresh and increments only installed revisions", async () => {
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
     system.update(frame, ctx);
     state.feed!.publish("stress"); system.update(frame, ctx);
@@ -405,12 +396,11 @@ describe("single-owner prepared adoption", () => {
 
   it("ages saved readings during recovery and installs the freshest feed after a restart", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     state.fail!(new Error("worker crashed"));
     expect(system.status).toMatchObject({ phase: "recovering", unavailable: false, attempt: 0, reason: "crash", message: "Fleet updates paused. Showing saved readings." });
     state.feed!.publish("stablecoins", 3);
-    Object.defineProperty(document, "hidden", { value: true, configurable: true });
-    document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(true);
     await vi.advanceTimersByTimeAsync(50_000);
     system.update({ ...frame, nowMs: Date.now() }, ctx);
     await vi.advanceTimersByTimeAsync(0);
@@ -418,7 +408,7 @@ describe("single-owner prepared adoption", () => {
     expect(system.readiness.boats).toBe(2);
     const recovered = deferred<object>();
     state.warm = { done: Promise.resolve(), prepare: vi.fn(() => recovered.promise), stop: vi.fn() };
-    Object.defineProperty(document, "hidden", { value: false, configurable: true }); document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(false);
     await vi.advanceTimersByTimeAsync(1001);
     state.feed!.publish("stablecoins", 4);
     recovered.resolve({}); await flush();
@@ -536,7 +526,7 @@ describe("single-owner prepared adoption", () => {
 describe("model-build failure containment", () => {
   it("releases preparation and accepts a good refresh without declaring the worker broken", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     const installed = ctx.services.get("model");
     const poses = state.sims[0].poseAt.mock.calls.length;
     ctx.services.set("fleet-frame", { revision: 1, boats: 2, drawn: 2 });
@@ -547,7 +537,7 @@ describe("model-build failure containment", () => {
     expect(state.sims[0].poseAt).toHaveBeenCalledTimes(poses);
     expect(warn).toHaveBeenCalledWith("[harbour] model-build unavailable", expect.any(Error));
     state.buildError = false;
-    state.feed!.publish("stablecoins", 3); await vi.runOnlyPendingTimersAsync(); await flush();
+    state.feed!.publish("stablecoins", 3); await settle();
     expect(state.warm!.prepare).toHaveBeenCalledTimes(2);
     expect(state.sims[0].model.boats).toHaveLength(3);
     expect(system.readiness.prepared).toBe(true);
@@ -559,7 +549,7 @@ describe("fleet publication barrier", () => {
     const bridge = new FleetPreparation(), rendering = deferred<PreparedFleet>(), commit = vi.fn(), dispose = vi.fn();
     ctx.services.set("fleet-preparation", bridge);
     bridge.register(async () => rendering.promise);
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     expect(state.sims[0].setModel).not.toHaveBeenCalled(); expect(system.readiness.prepared).toBe(false);
     rendering.resolve({ revision: 1, commit, dispose }); await flush();
     expect(state.sims[0].setModel).toHaveBeenCalledOnce(); expect(commit).toHaveBeenCalledOnce(); expect(dispose).toHaveBeenCalledOnce();
@@ -570,7 +560,7 @@ describe("fleet publication barrier", () => {
     const bridge = new FleetPreparation(), rendering = deferred<PreparedFleet>(), commit = vi.fn(), dispose = vi.fn();
     ctx.services.set("fleet-preparation", bridge);
     bridge.register(async () => rendering.promise);
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     state.feed!.publish("stablecoins", 3);
     rendering.resolve({ revision: 1, commit, dispose }); await flush();
     expect(state.sims[0].setModel).not.toHaveBeenCalled(); expect(commit).not.toHaveBeenCalled(); expect(dispose).toHaveBeenCalledOnce();
@@ -580,24 +570,24 @@ describe("fleet publication barrier", () => {
 
 describe("ongoing paths and tab return", () => {
   it("discards a late path reply after a newer plan is installed", async () => {
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     const sim = ctx.services.get("sim")!;
     const reply = deferred<{ planRevision: number; layoutKey: string; paths: [] }>();
     state.warm!.paths = vi.fn(() => reply.promise);
     vi.mocked(sim.pathRequests).mockReturnValue({ now: [[0, 1, "medium", 0]], soon: [] });
     system.update(frame, ctx);
     expect(state.warm!.paths).toHaveBeenCalledOnce();
-    state.feed!.publish("stablecoins", 3); await vi.runOnlyPendingTimersAsync(); await flush();
+    state.feed!.publish("stablecoins", 3); await settle();
     reply.resolve({ planRevision: 1, layoutKey: "2", paths: [] }); await flush();
     expect(sim.seedPaths).not.toHaveBeenCalled();
   });
 
   it.each([1000, 21_600_000])("conceals a %i ms UTC catch-up with a 250 ms fade and one history reset", async (hiddenMs) => {
-    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    await ready();
     const sim = ctx.services.get("sim")!;
-    Object.defineProperty(document, "hidden", { configurable: true, value: true }); document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(true);
     vi.setSystemTime(Date.now() + hiddenMs);
-    Object.defineProperty(document, "hidden", { configurable: true, value: false }); document.dispatchEvent(new Event("visibilitychange"));
+    setHidden(false);
     const at = Date.now(), before = vi.mocked(sim.poseAt).mock.calls.length;
     system.update({ ...frame, nowMs: at }, ctx);
     system.update({ ...frame, nowMs: at + 100 }, ctx);
@@ -613,7 +603,7 @@ describe("ongoing paths and tab return", () => {
 });
 
 it.each(["revision", "layout", "valid"])("checks %s identity before adopting a route refill", async (kind) => {
-  await begin(); await startPreparation(); paths.resolve({}); await flush();
+  await ready();
   const sim = ctx.services.get("sim")!;
   state.warm!.paths = vi.fn(async () => ({ planRevision: kind === "revision" ? 999 : sim.planRevision, layoutKey: kind === "layout" ? "wrong" : sim.plan.key, paths: [] }));
   vi.mocked(sim.pathRequests).mockReturnValue({ now: [[0, 1, "medium", 0]], soon: [] });
@@ -623,7 +613,7 @@ it.each(["revision", "layout", "valid"])("checks %s identity before adopting a r
 
 it("gives a restarted worker the installed plan even when the feed has not changed", async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
-  await begin(); await startPreparation(); paths.resolve({}); await flush();
+  await ready();
   state.fail!(new Error("lost worker"));
   const prepare = vi.fn(async () => ({}));
   state.warm = { done: Promise.resolve(), prepare, stop: vi.fn() };
@@ -633,13 +623,12 @@ it("gives a restarted worker the installed plan even when the feed has not chang
 });
 
 it("restores full presence when hidden again during a return fade", async () => {
-  await begin(); await startPreparation(); paths.resolve({}); await flush();
+  await ready();
   const sim = ctx.services.get("sim")!;
-  const hide = (hidden: boolean) => { Object.defineProperty(document, "hidden", { configurable: true, value: hidden }); document.dispatchEvent(new Event("visibilitychange")); };
-  hide(true); hide(false);
+  setHidden(true); setHidden(false);
   const now = Date.now(); system.update({ ...frame, nowMs: now }, ctx); system.update({ ...frame, nowMs: now + 100 }, ctx);
   expect(sim.resumeOpacity).toBeCloseTo(0.2);
-  hide(true); expect(sim.resumeOpacity).toBe(1);
+  setHidden(true); expect(sim.resumeOpacity).toBe(1);
 });
 
 describe("worker plan fingerprint", () => {

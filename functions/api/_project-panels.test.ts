@@ -18,8 +18,7 @@ describe("on-demand panel contract", () => {
     expect(panelEndpointProjector(key)(null)).toBeNull();
     expect(panelEndpointProjector(key)({})).toEqual({});
     const gzipBytes = gzipSync(JSON.stringify(projected)).byteLength;
-    process.stdout.write(`[panel projection] ${key}: ${gzipBytes} gzip bytes\n`);
-    expect(gzipBytes).toBeLessThanOrEqual(key === "dexLiquidity" ? 30_000 : 10_000);
+    expect(gzipBytes).toBeLessThanOrEqual(key === "dexLiquidity" ? 16_000 : 10_000);
   });
 
   it("preserves ongoing/empty events, null and absent evidence", () => {

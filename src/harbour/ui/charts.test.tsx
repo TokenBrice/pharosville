@@ -72,17 +72,13 @@ describe("dated PSI observations", () => {
 
   it("uses the same known-methodology requirement for ranges and signed changes", () => {
     expect(psiRange([row(day, 90), row(day + 86400, 40)])).toBe("40.0 – 90.0");
+    expect(psiChange([row(day, 1), row(day + 86400, 3)])).toBe("+2.0 points.");
+    expect(psiChange([row(day, 3), row(day + 86400, 1)])).toBe("−2.0 points.");
     for (const methodologyVersion of ["v2", null, ""]) {
       const observations = [row(day, 90), { date: day + 86400, score: 40, methodologyVersion }];
       expect(psiRange(observations)).toBe(PSI_COMPARISON_UNAVAILABLE);
       expect(psiChange(observations)).toBe(PSI_COMPARISON_UNAVAILABLE);
     }
-  });
-
-  it("requires known compatible methodology for signed point changes", () => {
-    expect(psiChange([row(day, 1), row(day + 86400, 3)])).toBe("+2.0 points.");
-    expect(psiChange([row(day, 3), row(day + 86400, 1)])).toBe("−2.0 points.");
-    expect(psiChange([row(day, 1), row(day + 86400, 3, "v2")])).toBe(PSI_COMPARISON_UNAVAILABLE);
     expect(psiChange([{ date: day, score: 1 }, { date: day + 1, score: 2 }])).toBe(PSI_COMPARISON_UNAVAILABLE);
   });
 

@@ -1,11 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import { PREPARATION_DEFINES } from "../engine/types";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import { KOI_COUNT, KOI_RIPPLE_SLOTS, lagoonFrom, type KoiLagoon } from "../life/koi";
 import {
   createKoiLagoonMaterial, KOI_LAGOON_FRAG, KOI_LAGOON_INK, KOI_LAGOON_LIFT, KOI_LAGOON_NIGHT_RUNG,
@@ -177,10 +174,7 @@ describe("P2-02 KoiLagoonSurface: one opaque Pass-A printed disc", () => {
   });
 });
 
-/** glslangValidator compile check (GLSL ES 3.00, three's GLSL3 prefix emulated). Skipped where it is not installed. */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
+/** glslangValidator compile check (GLSL ES 3.00, three's GLSL3 prefix emulated). */
 describe.skipIf(!GLSLANG)("KoiLagoonSurface compiles under glslangValidator (GLSL ES 3.00)", () => {
   const VERT_PREFIX = `
 precision highp float;
@@ -194,21 +188,11 @@ precision highp float;
 precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
 `;
-  const compile = (dir: string, name: string, src: string) => {
-    const file = join(dir, name);
-    writeFileSync(file, src);
-    try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); return ""; } catch (err) { return String((err as { stdout?: Buffer }).stdout ?? err); }
-  };
   for (const lite of [false, true]) {
     it(lite ? "Low (HB_LITE)" : "Full", () => {
       const d = lite ? "#define HB_LITE \n" : "";
-      const dir = mkdtempSync(join(tmpdir(), "koi-lagoon-glsl-"));
-      try {
-        expect(compile(dir, "lagoon.vert", `#version 300 es\n${d}${VERT_PREFIX}${KOI_LAGOON_VERT}`)).toBe("");
-        expect(compile(dir, "lagoon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${KOI_LAGOON_FRAG}`)).toBe("");
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
+      expect(compileGlsl("lagoon.vert", `#version 300 es\n${d}${VERT_PREFIX}${KOI_LAGOON_VERT}`)).toBe("");
+      expect(compileGlsl("lagoon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${KOI_LAGOON_FRAG}`)).toBe("");
     });
   }
 });

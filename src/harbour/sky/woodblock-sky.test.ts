@@ -5,10 +5,6 @@
  * three-magnitude organic starfield, Subaru, Canopus and the hero moon on their Law 4 rungs with an indigo earthshine
  * (P1-11), the rayless graded sun and the Atlas dissolve. glslangValidator compiles the dome (Full / Low) where installed.
  */
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { hexToHsl, HORIZON_PAPER, inWarmHueGuard, isAlarmScarlet, NIGHT_HORIZON_INDIGO, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
@@ -16,13 +12,15 @@ import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock
 import {
   CANOPUS, canopusDir, CLOUD_EASE, CLOUD_HIGH_DETAIL, CLOUD_LAYERS, CLOUD_LOBES, CLOUD_NIGHT_ALPHA, CLOUD_TONES, cloudCell, cloudFade, cloudPresence,
   COASTAL_RIDGE, CRAG_MEAN, cragNoise, EARTHSHINE, HORIZON_FADE_DEG, horizonFade, KUMOGATA, kumogataLobes, kumogataSdf, type KumogataLobe,
-  LOW_RANGES_DETAIL, lumaOf, MID_CLOUD_TOP, MILKY_SILVER, MOON_AUREOLE, MOON_LIT_RUNG, MOON_RADIUS, MOON_SCALE, MOON_SHADER_CAP, MOON_TINT,
+  LOW_RANGES_DETAIL, lumaOf, MID_CLOUD_TOP, moonLit, skyDir, STAR_BAND, starBandOffsetDeg, stormSkyCover, worldRayFromNdc, MILKY_SILVER, MOON_AUREOLE, MOON_LIT_RUNG, MOON_RADIUS, MOON_SCALE, MOON_SHADER_CAP, MOON_TINT,
   moonLitPeakY, NIGHT_SKY, RAIN_CURTAINS, RAIN_NEEDLES, RANGE_HORIZON_ANCHOR, rangeFootDepression, rangeRelief, rangeReliefTaper, rangeTop,
   rangeValleyMist, rayAzEl, ridgeEnvelope, ridgeNoise, SEABIRDS, SHAKKEI_SEA_EDGE_M, SKY_DECORATIVE_HEXES, SKY_GRADE, skyGradePassage, snowSkyK,
   STAR_LAYERS, STAR_PEAK, STAR_RUNG, STORM_BREAK, stormBreak, STORM_TIERS, SUBARU, subaruDirs, SUN_DISC_RAMP, SUN_RADIUS, twinPeakProfile,
   TWIN_PEAK, WASHES, WB_STORM_SKY_GLSL, WoodblockSkyDome, WOODBLOCK_SKY_FRAG, WOODBLOCK_SKY_VERT, YUKIZORA, type WoodblockSkyState,
 } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
+import { moonStationClearOfLantern, WOODBLOCK_MOON_EAST_DEG } from "./sky-system";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const TAU = 2 * Math.PI;
 
@@ -264,7 +262,7 @@ describe("P1-08 sculpted kumogata banks", () => {
   /** The bank's silhouette on a grid: covered width, height, area (rad²) under a season stretch. */
   const measure = (lobes: readonly KumogataLobe[], st = 1) => {
     const x1 = Math.max(...lobes.map((l) => (Math.abs(l.x) + l.r * l.fx) * st)), top = (1.2 * Math.max(...lobes.map((l) => l.y + l.r))) / st;
-    const N = 240, M = 120, dx = (2 * x1) / N, dy = top / M;
+    const N = 160, M = 80, dx = (2 * x1) / N, dy = top / M;
     let area = 0, lo = Infinity, hi = -Infinity, height = 0;
     for (let a = 0; a <= N; a++) for (let b = 0; b <= M; b++) {
       const x = -x1 + dx * a, y = dy * b + 1e-9;
@@ -272,11 +270,18 @@ describe("P1-08 sculpted kumogata banks", () => {
     }
     return { width: hi - lo, height, area };
   };
-  /** The crown's top edge at x (season-neutral, the smooth union): bisected on the bank's signed distance. */
-  const crown = (lobes: readonly KumogataLobe[], x: number) => {
-    if (!(kumogataSdf(x, 1e-9, lobes) > 0)) return 0;
-    let lo = 0, hi = 2 * Math.max(...lobes.map((l) => l.y + l.r));
-    for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes) > 0) lo = mid; else hi = mid; }
+  const bankMemo = new Map<string, ReturnType<typeof measure>>();
+  const measureBank = (layer: number, k: number, st = 1) => {
+    const key = `${layer}:${k}:${st}`;
+    let hit = bankMemo.get(key);
+    if (!hit) { hit = measure(kumogataLobes(layer, hashes[k]!), st); bankMemo.set(key, hit); }
+    return hit;
+  };
+  /** The crown's top edge at x (the smooth union): bisected on the bank's signed distance. */
+  const crown = (lobes: readonly KumogataLobe[], x: number, st = 1) => {
+    if (!(kumogataSdf(x, 1e-9, lobes, st) > 0)) return 0;
+    let lo = 0, hi = (2 * Math.max(...lobes.map((l) => l.y + l.r))) / st;
+    for (let it = 0; it < 26; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes, st) > 0) lo = mid; else hi = mid; }
     return lo;
   };
   /** Rounded summits along a crown profile standing at least `prom` above the saddles either side. */
@@ -294,11 +299,11 @@ describe("P1-08 sculpted kumogata banks", () => {
 
   it("are ~6.5:1 / ~7:1 Edo cloud scrolls, never the old 17.5:1 surfboard, with 3..5 scalloped crowns", () => {
     expect(CLOUD_LAYERS.map((l) => l.aspect)).toEqual([7, 6.5]);
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 20)) {
-      const lobes = kumogataLobes(layer, j);
+    for (const layer of [0, 1]) for (let k = 0; k < 20; k++) {
+      const lobes = kumogataLobes(layer, hashes[k]!);
       expect(lobes.length).toBeGreaterThanOrEqual(3);
       expect(lobes.length).toBeLessThanOrEqual(CLOUD_LOBES);
-      const m = measure(lobes);
+      const m = measureBank(layer, k);
       expect(m.width / m.height).toBeGreaterThan(CLOUD_LAYERS[layer]!.aspect * 0.85);
       expect(m.width / m.height).toBeLessThan(CLOUD_LAYERS[layer]!.aspect * 1.2);
       expect(m.width / m.height).toBeLessThan(9);
@@ -350,11 +355,7 @@ describe("P1-08 sculpted kumogata banks", () => {
       const x1 = Math.max(...lobes.map((b) => Math.abs(b.x) + b.r * b.fx)) * st;
       let crest = 0;
       for (let k = 0; k <= 200; k++) {
-        const x = -x1 + (k * 2 * x1) / 200;
-        let lo = 0, hi = 0.1;
-        if (!(kumogataSdf(x, 1e-9, lobes, st) > 0)) continue;
-        for (let it = 0; it < 40; it++) { const mid = (lo + hi) / 2; if (kumogataSdf(x, mid, lobes, st) > 0) lo = mid; else hi = mid; }
-        crest = Math.max(crest, lo);
+        crest = Math.max(crest, crown(lobes, -x1 + (k * 2 * x1) / 200, st));
       }
       // the highest shelf (base + baseVar) plus the crown stays under the slice's top
       expect(l.base + l.baseVar + crest).toBeLessThan(MID_CLOUD_TOP);
@@ -362,8 +363,8 @@ describe("P1-08 sculpted kumogata banks", () => {
   });
 
   it("sit on one flat shelf (nothing below it, the underside covered straight across)", () => {
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 12)) for (const st of [0.85, 1, 1.22]) {
-      const lobes = kumogataLobes(layer, j), w = measure(lobes, st).width;
+    for (const layer of [0, 1]) for (let hi = 0; hi < 12; hi++) for (const st of [0.85, 1, 1.22]) {
+      const lobes = kumogataLobes(layer, hashes[hi]!), w = measureBank(layer, hi, st).width;
       for (let k = -20; k <= 20; k++) {
         const x = (k / 20) * 0.4 * w;
         expect(kumogataSdf(x, -1e-5, lobes, st)).toBeLessThan(0);
@@ -382,10 +383,10 @@ describe("P1-08 sculpted kumogata banks", () => {
   });
 
   it("let the season shape a bank, never its painted area (the cover stays DEWS)", () => {
-    for (const layer of [0, 1]) for (const j of hashes.slice(0, 6)) {
-      const lobes = kumogataLobes(layer, j), one = measure(lobes);
+    for (const layer of [0, 1]) for (let k = 0; k < 6; k++) {
+      const one = measureBank(layer, k);
       for (const st of [0.85, 1.22]) {
-        const m = measure(lobes, st);
+        const m = measureBank(layer, k, st);
         expect(m.area / one.area).toBeGreaterThan(0.97);
         expect(m.area / one.area).toBeLessThan(1.03);
         expect(m.width / one.width).toBeCloseTo(st, 1);
@@ -823,28 +824,114 @@ describe("D3-04 the dome's horizon haze (CPU mirror of the fragment at elevation
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the sky dome compiles under glslangValidator (GLSL ES 3.00, three's GLSL3 prefix)", () => {
-  const compile = (name: string, src: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "wb-sky-glsl-"));
-    try {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
   for (const lite of [false, true]) {
     const d = lite ? "#define HB_LITE\n" : "";
     it(`dome fragment${lite ? " (HB_LITE)" : ""}`, () => {
-      expect(compile("sky.frag", `#version 300 es\n${d}#define varying in\nprecision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n${WOODBLOCK_SKY_FRAG}`)).toBe("");
+      expect(compileGlsl("sky.frag", `#version 300 es\n${d}#define varying in\nprecision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n${WOODBLOCK_SKY_FRAG}`)).toBe("");
     });
     it(`dome vertex${lite ? " (HB_LITE)" : ""}`, () => {
-      expect(compile("sky.vert", `#version 300 es\n${d}#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\nuniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nin vec3 position;\n${WOODBLOCK_SKY_VERT}`)).toBe("");
+      expect(compileGlsl("sky.vert", `#version 300 es\n${d}#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\nuniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nin vec3 position;\n${WOODBLOCK_SKY_VERT}`)).toBe("");
     });
   }
+});
+
+const D2R = Math.PI / 180;
+
+function rigCamera(target: [number, number, number], distance: number, pitchDeg: number, yawDeg: number, fov: number, aspect = 16 / 9): THREE.PerspectiveCamera {
+  const cam = new THREE.PerspectiveCamera(fov, aspect, 1, 20000);
+  const p = pitchDeg * D2R, y = yawDeg * D2R;
+  cam.position.set(target[0] + Math.sin(y) * Math.cos(p) * distance, target[1] + Math.sin(p) * distance, target[2] + Math.cos(y) * Math.cos(p) * distance);
+  cam.lookAt(...target);
+  cam.updateMatrixWorld();
+  cam.updateProjectionMatrix();
+  return cam;
+}
+
+const rayOf = (cam: THREE.PerspectiveCamera, x: number, y: number) => rayAzEl(worldRayFromNdc(x, y, cam.projectionMatrixInverse, cam.matrixWorld));
+
+describe("world-azimuth woodblock sky dome", () => {
+  it("rotates truthfully with the ±40° yaw orbit (world azimuth, not screen)", () => {
+    for (const yaw of [-40, -28, 0, 25, 40]) {
+      const cam = rigCamera([-8, 16, -50], 410, 15, yaw, 37);
+      expect(rayOf(cam, 0, 0).az).toBeCloseTo(-yaw * D2R, 4);
+    }
+    // the same world direction keeps its azimuth whichever way the camera turns
+    const a = rigCamera([0, 0, 0], 300, 10, 0, 40), b = rigCamera([0, 0, 0], 300, 10, 20, 40);
+    const dir = new THREE.Vector3(0.3, 0.05, -1).normalize();
+    const ndc = (cam: THREE.PerspectiveCamera) => dir.clone().add(cam.position).project(cam);
+    const na = ndc(a), nb = ndc(b);
+    expect(rayOf(a, na.x, na.y).az).toBeCloseTo(rayOf(b, nb.x, nb.y).az, 3);
+  });
+
+  it("shows the horizon at Passage and Waterline, and lets it exit at Atlas pitch", () => {
+    const passage = rigCamera([-8, 16, -50], 410, 15, 0, 37);
+    const waterline = rigCamera([0, 0, 0], 135, 7.5, -28, 42);
+    const atlas = rigCamera([0, 0, 15], 1280, 58, 0, 44);
+    expect(rayOf(passage, 0, 1).el).toBeGreaterThan(0);
+    expect(rayOf(waterline, 0, 1).el).toBeGreaterThan(0);
+    expect(rayOf(atlas, 0, 1).el).toBeLessThan(-0.3);
+    expect(rayOf(atlas, 1, 1).el).toBeLessThan(0);
+  });
+
+  it("phases the moon and renders sun / storm without rays or swimming stars", () => {
+    expect(moonLit(0.5, 0, 1, true) && moonLit(-0.5, 0, 1, true)).toBe(true);
+    expect(moonLit(0.5, 0, 0, true) || moonLit(-0.5, 0, 0, true)).toBe(false);
+    expect(moonLit(0.5, 0, 0.5, true)).toBe(true);
+    expect(moonLit(-0.5, 0, 0.5, true)).toBe(false);
+    expect(moonLit(-0.5, 0, 0.5, false)).toBe(true);
+    // stars hash world-direction cells (they turn with the world, never with the screen)
+    expect(WOODBLOCK_SKY_FRAG).toContain("floor(q)");
+    expect(WOODBLOCK_SKY_FRAG).not.toMatch(/vNdc\s*\*\s*\d|gl_FragCoord/);
+    const dome = new WoodblockSkyDome();
+    expect(dome.mesh.renderOrder).toBe(50);
+    expect(dome.material.depthFunc).toBe(THREE.LessEqualDepth);
+    expect(dome.material.depthWrite).toBe(false);
+    expect(dome.material.glslVersion).toBe(THREE.GLSL3);
+    expect(dome.material.uniforms.uSunCore!.value.getHexString()).toBe(new THREE.Color(WOODBLOCK_TOKENS.sunDiscCore).getHexString());
+    dome.setLite(true);
+    expect("HB_LITE" in dome.material.defines).toBe(true);
+    dome.dispose();
+  });
+});
+
+describe("aizuri-e storm sky, the painted moon station and the Milky Way (moved from the woodblock renderer suite)", () => {
+  it("the aizuri-e storm sky: tiered decks, mist horizon, needles", () => {
+    expect([...STORM_TIERS]).toEqual([...STORM_TIERS].sort((a, b) => a - b));
+    expect(WOODBLOCK_SKY_FRAG).toContain("wbStormSky(");
+    expect(WOODBLOCK_SKY_FRAG).not.toMatch(/gl_FragCoord/);
+    expect(WB_STORM_SKY_GLSL).not.toMatch(/gl_FragCoord|vNdc/);
+    expect(WB_STORM_SKY_GLSL).toContain(RAIN_NEEDLES.rain.toFixed(2));
+    expect(stormSkyCover(0)).toBe(0);
+    expect(stormSkyCover(1)).toBe(1);
+    expect(WOODBLOCK_MOON_EAST_DEG).toBe(18);
+  });
+
+  it("keeps the painted moon 18° east of the Pharos lantern, inside the card", () => {
+    // Passage: lantern just west of centre, the moon's station kisses it → 18° east of the lantern
+    expect(moonStationClearOfLantern(-2.8, -5.5, 30)).toBeCloseTo(12.5, 6);
+    // a station already clear of the lantern (Waterline over the channel) is kept
+    expect(moonStationClearOfLantern(-2.8, -24, 30)).toBe(-2.8);
+    expect(moonStationClearOfLantern(-2.8, 21, 30)).toBe(-2.8);
+    // lantern outside the frame → untouched
+    expect(moonStationClearOfLantern(-2.8, -40, 30)).toBe(-2.8);
+    // narrow kakemono: as far east as the card allows if it still clears half the offset…
+    const narrow = moonStationClearOfLantern(-2.8, 0, 14);
+    expect(narrow).toBeCloseTo(14 - 2.6, 6);
+    expect(narrow).toBeGreaterThanOrEqual(WOODBLOCK_MOON_EAST_DEG / 2);
+    // …else west of the lantern, still inside the card
+    const west = moonStationClearOfLantern(-2.8, 6, 14);
+    expect(west).toBeLessThanOrEqual(6 - WOODBLOCK_MOON_EAST_DEG / 2);
+    expect(west).toBeGreaterThanOrEqual(-(14 - 2.6));
+  });
+
+  it("lowers the first storm-sky tier and lifts the Milky Way off the Waterline masthead", () => {
+    expect(STORM_TIERS[0]).toBeLessThan(0.026);
+    // Waterline (az -19.8°, pitched up 15.3°, 46° fov, 16:10): the core crosses the upper-right corner; the hero
+    // masthead top (frame px ~1480,600 → az 10.5°, el 9°) stays two core widths off it, the frame centre a halo off
+    const deg = Math.PI / 180;
+    expect(Math.abs(starBandOffsetDeg(skyDir(9.8 * deg, 26.3 * deg)))).toBeLessThan(STAR_BAND.coreDeg);
+    expect(Math.abs(starBandOffsetDeg(skyDir(10.5 * deg, 9 * deg)))).toBeGreaterThanOrEqual(2 * STAR_BAND.coreDeg);
+    expect(Math.abs(starBandOffsetDeg(skyDir(-19.8 * deg, 15.3 * deg)))).toBeGreaterThanOrEqual(2 * STAR_BAND.haloDeg);
+  });
 });

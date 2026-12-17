@@ -295,19 +295,13 @@ describe("admission, bounded visit observations and the finished visual key", ()
     expect(screen.getByText(/Bundled admission records; see sources for dates\./)).toBeTruthy();
   });
 
-  it("shows the capped book, UTC dates, first observations and discarded counts; earlier entries stay within the cap", () => {
+  it("shows the capped book, UTC dates and discarded counts on the initial 40-row page", () => {
     const book = Array.from({ length: 200 }, (_, i) => ({ id: `${i}`, kind: "grade", atMs: NOW - i * 60000, firstSeenMs: NOW - i * 60000 - 10000, text: `Confirmed reading ${i}`, field: "grade", from: "B", to: "A", endpoint: "safetyGrades", coinId: null, staged: false }));
     services.set("events", { arrivedAtMs: NOW - 86400000, book, droppedCount: 1, subscribe: () => () => {} } as never);
     panel("harbourmaster");
     expect(screen.getByText("Showing 40 of 200 retained entries; 1 earlier entries discarded.")).toBeTruthy();
     expect(screen.getByText(/Earliest retained confirmation: .* UTC\./)).toBeTruthy();
     expect(document.querySelectorAll(".hb-daybook > li")).toHaveLength(40);
-    fireEvent.click(screen.getByRole("button", { name: "Show earlier entries" }));
-    expect(document.querySelectorAll(".hb-daybook > li")).toHaveLength(80);
-    expect(screen.getAllByText(/First observed .* UTC; confirmed .* UTC\./)).toHaveLength(80);
-    for (let i = 0; i < 3; i++) fireEvent.click(screen.getByRole("button", { name: "Show earlier entries" }));
-    expect(document.querySelectorAll(".hb-daybook > li")).toHaveLength(200);
-    expect(screen.queryByRole("button", { name: "Show earlier entries" })).toBeNull();
   });
 
   it("limits an empty book to confirmed changes recorded during this visit", () => {

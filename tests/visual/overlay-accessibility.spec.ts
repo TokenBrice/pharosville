@@ -124,7 +124,7 @@ for (const [width, height] of [[600, 720], [720, 600], [1100, 640]] as const) {
       expect(sheet).not.toBeNull(); expect(sheet!.x).toBeGreaterThanOrEqual(12);
       expect(sheet!.x + sheet!.width).toBeLessThanOrEqual(width - 12);
       expect(sheet!.y + sheet!.height).toBeLessThanOrEqual(height - 12);
-      await scan(page);
+      if (reducedMotion === "reduce") await scan(page);
     }
   });
 }

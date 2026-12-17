@@ -25,14 +25,16 @@ describe("the Stroll Garden's koi (v3 archipelago life, printed in the Koi Lagoo
     const reach = 0.78 * KOI_SCALE + 0.3;
     const paths = koiPaths();
     expect(paths.some((p) => p.eight === 1) && paths.some((p) => p.eight === 0)).toBe(true);
+    let maxE = -Infinity, maxEAt = "";
     for (const p of paths) {
       expect(p.scale).toBeLessThanOrEqual(KOI_PATH_MAX);
       for (let t = 0; t < 3600; t += 7.3) {
         const [x, z] = koiAt(l, p, t);
         const e = Math.hypot((x - l.x) / (l.rx - reach), (z - l.z) / (l.rz - reach));
-        expect(e).toBeLessThan(1);
+        if (!Number.isNaN(maxE) && !(e <= maxE)) { maxE = e; maxEAt = `t=${t}`; }
       }
     }
+    expect(maxE, maxEAt).toBeLessThan(1);
   });
 
   it("glide lazily, some each way round (6-8 koi, every lap over a minute)", () => {
@@ -58,23 +60,32 @@ describe("the Stroll Garden's koi (v3 archipelago life, printed in the Koi Lagoo
   it("kiss the surface sparsely: at most two rings at once, one at a time apart, and none while the clock holds", () => {
     const l = lagoonFrom(hole)!;
     const ritual = new KoiRippleRitual(l, koiPaths());
-    const births: number[] = [];
-    let maxLive = 0;
+    const births = new Set<number>();
+    const pigments = new Set(Object.keys(KOI_PIGMENTS));
+    let maxLive = 0, maxAge = -Infinity, maxAgeAt = "", maxRingE = -Infinity, maxRingAt = "", badPigment = "";
     for (let t = 0; t < 600; t += 0.1) {
       ritual.step(t);
       maxLive = Math.max(maxLive, ritual.ripples.length);
-      for (const r of ritual.ripples) if (!births.includes(r.t0)) births.push(r.t0);
       for (const r of ritual.ripples) {
-        expect(t - r.t0).toBeLessThan(KOI_RIPPLE_LIFE);
+        births.add(r.t0);
+        const age = t - r.t0;
+        if (!Number.isNaN(maxAge) && !(age <= maxAge)) { maxAge = age; maxAgeAt = `t=${t}`; }
         // each ring sits where a koi was, inside the water
-        expect(Math.hypot((r.x - l.x) / l.rx, (r.z - l.z) / l.rz)).toBeLessThan(1);
-        expect(Object.keys(KOI_PIGMENTS)).toContain(r.pigment);
+        const e = Math.hypot((r.x - l.x) / l.rx, (r.z - l.z) / l.rz);
+        if (!Number.isNaN(maxRingE) && !(e <= maxRingE)) { maxRingE = e; maxRingAt = `t=${t}`; }
+        if (!badPigment && !pigments.has(r.pigment)) badPigment = r.pigment;
       }
     }
+    expect(maxAge, maxAgeAt).toBeLessThan(KOI_RIPPLE_LIFE);
+    expect(maxRingE, maxRingAt).toBeLessThan(1);
+    expect(badPigment).toBe("");
     expect(maxLive).toBeGreaterThan(0);
     expect(maxLive).toBeLessThanOrEqual(KOI_RIPPLE_SLOTS);
     expect(KOI_RIPPLE_SLOTS).toBeLessThanOrEqual(2);
-    for (let i = 1; i < births.length; i++) expect(births[i] - births[i - 1]).toBeGreaterThanOrEqual(KOI_RIPPLE_GAP);
+    const birthList = [...births];
+    let minGap = Infinity;
+    for (let i = 1; i < birthList.length; i++) minGap = Math.min(minGap, birthList[i] - birthList[i - 1]);
+    expect(minGap).toBeGreaterThanOrEqual(KOI_RIPPLE_GAP);
     // reduced motion holds the clock: a held clock schedules nothing new and the live ring stays put
     const held = new KoiRippleRitual(l, koiPaths());
     held.step(30);

@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { createWorldUniforms, type WorldUniforms } from "../engine/uniforms";
-import { HarbourMaterials } from "../world/materials";
+import { type WorldUniforms } from "../engine/uniforms";
 import type { EmblemAtlas } from "./emblems";
-import { createFleetMaterials, FLEET_PAINT_TEXELS, type FleetUniforms } from "./fleet-material";
+import { FLEET_PAINT_TEXELS, type FleetUniforms } from "./fleet-material";
+import { compileFleetShader } from "./fleet-test-harness";
 import { linear, setWoodblockLivery, TITAN_MINERAL_LIVERY } from "./livery";
 import { agroundSurfStrength, contactStrength, FleetSystem } from "./fleet-system";
 import { HouseFlags } from "./house-flags";
@@ -13,24 +13,12 @@ import { RIG_FLOOR_PX, rigCoverage } from "./shaders/pose";
 import { TITANS, titanFor } from "./titans";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 
-interface FleetHarness { uniforms: FleetUniforms }
-
 // No renderer/GL context: exercise the injected shader and shared-uniform contracts only.
 describe("fleet material atlas/season ownership", () => {
   it("uses the original combined-atlas gradients for sails and covers and inherits the seasonal shader key", () => {
     let season = "leaf";
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const kit = materials.kit();
-    kit.customProgramCacheKey = () => `kit_${season}`;
-    // Test-only access to the same private uniform seam used by the upload harness.
-    const system = new FleetSystem() as unknown as FleetHarness;
-    const fleet = system.uniforms;
-    const world = {} as WorldUniforms;
-    const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, world, fleet);
+    const { material, depth, shader, depthShader, fleet, dispose } = compileFleetShader({ kitKey: () => `kit_${season}` });
     const key = material.customProgramCacheKey(), depthKey = depth.customProgramCacheKey();
-    // Three's callback type also carries renderer internals unused by this source-only hook.
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
     expect(shader.uniforms).toMatchObject({
       uEmblems: fleet.uEmblems, uEmblemGrid: fleet.uEmblemGrid,
     });
@@ -41,8 +29,6 @@ describe("fleet material atlas/season ownership", () => {
     expect(shader.fragmentShader).toContain("vec2(ex.x * sx * 0.97 * uEmblemGrid.z, -ex.y * 0.97 * uEmblemGrid.w)");
     expect(shader.fragmentShader).toContain("vec2((cell.x + inset.x) * uEmblemGrid.z, 1.0 - (cell.y + inset.y) * uEmblemGrid.w)");
     expect(shader.vertexShader).toContain("float phase = hbPaintTexel(idx, 2).w");
-    const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
     expect(depthShader.uniforms.uFleetPaint).toBe(fleet.uFleetPaint);
     expect(depthShader.vertexShader).toContain("float phase = hbFleetPhase(idx)");
     expect(depthShader.vertexShader).toContain("phase * 1.7");
@@ -51,8 +37,7 @@ describe("fleet material atlas/season ownership", () => {
     expect(material.customProgramCacheKey()).not.toBe(key);
     expect(material.customProgramCacheKey()).toContain("kit_bare");
     expect(depth.customProgramCacheKey()).toBe(depthKey); // classic fleet depth has no seasonal kit hook
-    material.dispose(); depth.dispose(); materials.dispose();
-    for (const uniform of [fleet.uFleetData, fleet.uFleetPaint, fleet.uEmblems, fleet.uBoards]) uniform.value.dispose();
+    dispose();
   });
 });
 
@@ -86,12 +71,7 @@ describe("fleet emblem slots on atlas column 0", () => {
   });
 
   it("rounds before every mod/floor in the fleet and the house-flag shaders", () => {
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const kit = materials.kit();
-    const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
-    const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, {} as WorldUniforms, fleet);
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    const { shader, dispose } = compileFleetShader({ depth: false });
     const frag = shader.fragmentShader;
     expect(frag).toContain("float hbFleetSlot() { return floor(vFleetBrand.a + 0.5); }");
     expect(frag).toContain("float board = -hbFleetSlot() - 10.0;");
@@ -104,8 +84,7 @@ describe("fleet emblem slots on atlas column 0", () => {
     expect(flagFrag).toContain("float slot = floor(vSlot + 0.5);");
     expect(flagFrag).toContain("vec2 cell = vec2(mod(slot, uEmblemGrid.x), floor(slot / uEmblemGrid.x));");
     expect(flagFrag).not.toMatch(/mod\(vSlot|floor\(vSlot \//);
-    material.dispose(); depth.dispose(); materials.dispose(); flags.mesh.geometry.dispose(); (flags.mesh.material as THREE.Material).dispose();
-    for (const uniform of [fleet.uFleetData, fleet.uFleetPaint, fleet.uEmblems, fleet.uBoards]) uniform.value.dispose();
+    dispose(); flags.mesh.geometry.dispose(); (flags.mesh.material as THREE.Material).dispose();
   });
 });
 
@@ -171,12 +150,7 @@ describe("rig hairlines", () => {
   });
 
   it("holds the colour pass's rig at the floor and leaves the shadow twin and struck rigs as they were", () => {
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const kit = materials.kit();
-    const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
-    const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, {} as WorldUniforms, fleet);
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    const { shader, depthShader, dispose } = compileFleetShader();
     const vert = shader.vertexShader;
     expect(vert).toContain("float hbRigCover = hbRigFloor(transformed, hbFleetN, batchingMatrix);");
     expect(vert).toContain("if (hbRigCover < 1.0) vFleetLamp = -hbRigCover;");
@@ -189,12 +163,9 @@ describe("rig hairlines", () => {
     expect(frag).toContain(`if (vFleetLamp < 0.0) outgoingLight = mix(vec3(dot(mix(uAerialHaze, uHorizon, 0.4), vec3(0.2126, 0.7152, 0.0722)) * ${RIG_AIR.toFixed(2)}), outgoingLight, -vFleetLamp);`);
     expect(frag.indexOf("outgoingLight += hbHoverSheen(")).toBeLessThan(frag.indexOf("if (vFleetLamp < 0.0) outgoingLight"));
     // the shadow twin keeps the true rig
-    const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
     expect(depthShader.vertexShader).not.toContain("hbRigFloor");
     expect(depthShader.vertexShader).toContain("if (hbFleetStruck(a.w)) p = vec3(0.0);");
-    material.dispose(); depth.dispose(); materials.dispose();
-    for (const uniform of [fleet.uFleetData, fleet.uFleetPaint, fleet.uEmblems, fleet.uBoards]) uniform.value.dispose();
+    dispose();
   });
 });
 
@@ -202,18 +173,13 @@ describe("rig hairlines", () => {
 // -39 at night: negative light, NaN after tone mapping, scrubbed to black sails on the selected ship.
 describe("hover / selection sail sheen at night", () => {
   it("fades out as the lamps come up and can never add negative light", () => {
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const kit = materials.kit();
-    const system = new FleetSystem() as unknown as FleetHarness;
-    const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, {} as WorldUniforms, system.uniforms);
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
+    const { shader, dispose } = compileFleetShader({ depth: false });
     expect(shader.fragmentShader).toContain("hi * max(1.0 - uLamp, 0.0)");
     expect(shader.fragmentShader).not.toMatch(/hi \* \(1\.0 - uLamp\)/);
     const factor = (lamp: number) => Math.max(1 - lamp, 0);
     expect(factor(0.4)).toBeCloseTo(0.6, 6);
     for (const lamp of [1, 2, 20, 40.4]) expect(factor(lamp)).toBe(0);
-    material.dispose(); depth.dispose(); materials.dispose();
+    dispose();
   });
 });
 
@@ -239,14 +205,9 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     expect(color.getX(0)).toBeCloseTo(0.8, 5);
     gWithAo.dispose(); gNoAo.dispose(); baked.dispose();
 
-    const materials = new HarbourMaterials(createWorldUniforms());
-    const kit = materials.kit();
-    const fleet = (new FleetSystem() as unknown as FleetHarness).uniforms;
-    const { material, depth } = createFleetMaterials({ kit: () => kit, kitKey: () => "", track: () => undefined } as unknown as HarbourMaterials, createWorldUniforms(), fleet);
+    const { material, depth, shader, depthShader, dispose } = compileFleetShader();
     expect(material.customProgramCacheKey()).toMatch(/^hb_fleet_v17_/);
     expect(depth.customProgramCacheKey()).toBe("hb_fleet_depth_v8");
-    const shader = { ...THREE.ShaderLib.standard, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, {} as THREE.WebGLRenderer);
     expect(shader.vertexShader).toContain("attribute vec3 aPaint;");
     expect(shader.vertexShader).toContain("varying vec4 vPaintC;");
     expect(shader.vertexShader).toContain("vHullSea.x = batchingMatrix[3].y;");
@@ -264,13 +225,10 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     expect(agroundSurfStrength(0)).toBeGreaterThanOrEqual(1.05);
     expect(agroundSurfStrength(0)).toBeGreaterThan(contactStrength(1));
     expect(agroundSurfStrength(1)).toBeGreaterThan(agroundSurfStrength(0));
-    const depthShader = { ...THREE.ShaderLib.depth, uniforms: {} } as THREE.WebGLProgramParametersWithUniforms;
-    depth.onBeforeCompile(depthShader, {} as THREE.WebGLRenderer);
     expect(depthShader.vertexShader).toContain("attribute vec3 aPaint;");
     expect(depthShader.vertexShader).toContain("hbDockedYardJitter(");
     expect(depthShader.vertexShader).toContain("hbDeckModuleDropped(");
-    material.dispose(); depth.dispose(); materials.dispose();
-    for (const uniform of [fleet.uFleetData, fleet.uFleetPaint, fleet.uEmblems, fleet.uBoards]) uniform.value.dispose();
+    dispose();
   });
 
   it("registers all Top-10 Titans and falls back safely when GLBs are not loaded yet", () => {

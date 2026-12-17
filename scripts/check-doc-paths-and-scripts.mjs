@@ -34,32 +34,6 @@ const repoRootPathPattern =
 const repoRootPathStartPattern =
   /^(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/)/;
 
-// npm scripts deleted with the Garden Observatory world at the Harbour cutover
-// (2026-10-14). Dated plans under agents/ still quote them as records of how
-// that world was validated; nothing executes those plans any more. Accepted
-// ONLY under agents/: every onboarding doc must name live scripts.
-export const RETIRED_AGENT_RECORD_SCRIPTS = new Set([
-  "check:pharosville-colors",
-  "check:garden-models",
-  "check:garden-luts",
-  "compile:garden-assets",
-  "test:perf",
-  "test:perf:reference",
-  "test:visual:dist:interaction",
-  "test:visual:dist:static",
-  "test:visual:dist:motion",
-  "test:visual:no-reuse",
-  "test:visual:accessibility",
-  "capture:triptych",
-]);
-
-// Scripts of OTHER repositories quoted by research records under agents/
-// (the Harbour reboot's ClaudeVille anatomy cites its `art:analyze`). Never
-// executed here; accepted ONLY under agents/.
-export const EXTERNAL_AGENT_RECORD_SCRIPTS = new Set([
-  "art:analyze",
-]);
-
 const ignoredReferencePattern =
   /^(?:https?:|mailto:|#|\/(?:api|pharosville)(?:\/|$)|[a-z]+:)/i;
 
@@ -78,8 +52,7 @@ export function listTrackedMarkdownFiles(repoRoot = process.cwd()) {
     // Active repository plans are documentation contracts and must not carry
     // stale paths or commands. Delete completed plans instead of exempting
     // the entire planning directory.
-    .filter((path) => !path.startsWith("docs/superpowers/plans/"))
-    .filter((path) => !path.startsWith("docs/superpowers/specs/"));
+    .filter((path) => !path.startsWith("docs/superpowers/"));
 }
 
 export function findDocumentedNpmRunCommands(text) {
@@ -197,18 +170,11 @@ export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, pa
   for (const file of markdownFiles) {
     const text = typeof file.text === "string" ? file.text : readFileSync(resolve(repoRoot, file.path), "utf8");
     for (const command of findDocumentedNpmRunCommands(text)) {
-      if (!packageScripts.has(command.scriptName)
-        && !(file.path.startsWith("agents/")
-          && (RETIRED_AGENT_RECORD_SCRIPTS.has(command.scriptName) || EXTERNAL_AGENT_RECORD_SCRIPTS.has(command.scriptName)))) {
+      if (!packageScripts.has(command.scriptName)) {
         missingScripts.push({ filePath: file.path, ...command });
       }
     }
 
-    // Plans and handoffs under agents/ are dated records: they name files the
-    // tree had, or will have, at the time — a later deletion or a plan for a
-    // module not yet written must not fail the docs gate. Script names are
-    // still checked everywhere because they are executed, not remembered.
-    if (file.path.startsWith("agents/")) continue;
     for (const reference of findPathReferencesInMarkdown(file.path, text)) {
       const resolved = resolveReferencePath(repoRoot, file.path, reference.target);
       if (!resolved) continue;

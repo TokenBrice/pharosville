@@ -8,8 +8,9 @@
  *
  *   node scripts/audio/mix-report.mjs --out outputs/audio/mix-report.json
  *     [--url http://localhost:5203]      use this dev server instead of spawning an ephemeral Vite below
- *     [--stage p1-ambience|p2-music|p3-full|p4-garden]   target stage (default p3-full)
- *     [--hybrid | --procedural-only]     preload all hybrid samples or use synthesis alone (default)
+ *     [--stage p4-garden]                target stage (default p4-garden)
+ *     [--hybrid]                         preload all hybrid samples (default: procedural synthesis alone)
+ *                                        (the retired --procedural-only is refused with exit 2)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
  *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
@@ -28,26 +29,18 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseMixReportArgs } from "./mix-report-args.mts";
 import { mixTargets, STAGE_REQUIRED_SCENES } from "./mix-targets.mts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const VALID_STAGES = new Set(Object.keys(STAGE_REQUIRED_SCENES));
-const args = {};
-for (let i = 2; i < process.argv.length; i++) {
-  const a = process.argv[i];
-  if (!a.startsWith("--")) continue;
-  const n = process.argv[i + 1];
-  if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
-}
+const { args, error: argError } = parseMixReportArgs(process.argv.slice(2));
+if (argError) { console.error(argError); process.exit(2); }
 const useHybrid = args.hybrid === true;
-if (useHybrid && args["procedural-only"] === true) {
-  console.error("mix-report: --hybrid and --procedural-only are mutually exclusive");
-  process.exit(2);
-}
 const hybridMode = useHybrid ? "hybrid" : "procedural";
 const modeLabel = useHybrid ? "hybrid" : "proc";
-const stage = String(args.stage ?? "p3-full");
-if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected p1-ambience|p2-music|p3-full|p4-garden)`); process.exit(2); }
+const stage = String(args.stage ?? "p4-garden");
+if (!VALID_STAGES.has(stage)) { console.error(`mix-report: unknown --stage ${stage} (expected ${[...VALID_STAGES].join("|")})`); process.exit(2); }
 const explicitUrl = typeof args.url === "string" ? args.url.replace(/\/$/, "") : null;
 const out = resolve(String(args.out ?? "outputs/audio/mix-report.json"));
 const label = String(args.label ?? "");
@@ -83,6 +76,33 @@ function wav([L, R], sr, bits = 32) {
 
 const r1 = (x) => (typeof x === "number" && Number.isFinite(x) ? Math.round(x * 10) / 10 : null);
 const r3 = (x) => (typeof x === "number" && Number.isFinite(x) ? Math.round(x * 1000) / 1000 : null);
+const ROUND_1 = ["integrated", "laptop", "momentaryMax", "shortTermMax", "shortTermMin", "lra", "samplePeak", "centroid", "crest", "arrivalCentroidHz", "laptopLoss", "monoFoldLoss", "hornFloor", "hornOverFloor"];
+const ROUND_3 = ["truePeak", "flatness", "chromaInScale", "energyAbove250", "firstOnsetSec", "duty"];
+const mapValues = (obj, fn) => Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, fn(v)]));
+
+/** Compact display copy: rounded numbers only for JSON/console readability, never fed back into mixTargets. */
+function roundDisplayRow(rawRow) {
+  const row = { ...rawRow };
+  for (const k of ROUND_1) if (rawRow[k] !== undefined) row[k] = r1(rawRow[k]);
+  for (const k of ROUND_3) if (rawRow[k] !== undefined) row[k] = r3(rawRow[k]);
+  row.phrases = rawRow.phrases.map(r1);
+  row.stereo = { sm: r1(rawRow.stereo.sm), corr: r3(rawRow.stereo.corr) };
+  row.chroma12 = rawRow.chroma12.map(r3);
+  row.stems = mapValues(rawRow.stems, r1);
+  row.stemSnr = rawRow.stemSnr
+    ? { integratedDiff: r1(rawRow.stemSnr.integratedDiff), activeDiff: r1(rawRow.stemSnr.activeDiff), activeShare: r3(rawRow.stemSnr.activeShare) }
+    : null;
+  if (rawRow.horns) { row.horns = rawRow.horns.map(r1); row.hornLevels = rawRow.hornLevels.map(r1); }
+  if (rawRow.onramp) {
+    row.onramp = {
+      ...rawRow.onramp,
+      firstLap: r1(rawRow.onramp.firstLap), firstWash: r1(rawRow.onramp.firstWash), firstGull: r1(rawRow.onramp.firstGull),
+      washes: rawRow.onramp.washes.map(r1), bells: rawRow.onramp.bells.map(r1),
+      momentary: mapValues(rawRow.onramp.momentary, r1),
+    };
+  }
+  return row;
+}
 
 async function checkout(base) {
   try { const r = await fetch(`${base}/__pharosville/checkout`); return r.ok ? await r.json() : null; } catch { return null; }
@@ -205,9 +225,7 @@ try {
   });
   await page.evaluate((m) => window.__mix.validateMuteTargets(m), mute);
   const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
-  // Preserve the original 26-scene run for earlier stages.
-  const defaults = stage === "p4-garden" ? names : names.filter((name) => STAGE_REQUIRED_SCENES["p3-full"].includes(name));
-  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : defaults;
+  const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
 
   let snapshotReceipt = null;
   if (wantSnapshot) {
@@ -284,7 +302,6 @@ try {
       ambienceSirenCount: metrics.ambienceSirenCount,
       energyAbove250: metrics.energyAbove250,
       firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz,
-      onsets: { firstOnsetSec: metrics.onsets.firstOnsetSec, arrivalCentroidHz: metrics.onsets.arrivalCentroidHz },
       laptopLoss: metrics.laptopLoss, monoFoldLoss: metrics.monoFoldLoss,
       limiterMode: metrics.limiterMode ?? info.limiterMode ?? null,
       airMode: info.airMode ?? null,
@@ -322,40 +339,7 @@ try {
       };
     }
     rawScenes[name] = rawRow;
-    // Compact report copy: rounded numbers only for display/JSON readability, never fed back into mixTargets.
-    const row = {
-      ...rawRow,
-      integrated: r1(rawRow.integrated), laptop: r1(rawRow.laptop), momentaryMax: r1(rawRow.momentaryMax),
-      shortTermMax: r1(rawRow.shortTermMax), shortTermMin: r1(rawRow.shortTermMin), lra: r1(rawRow.lra),
-      samplePeak: r1(rawRow.samplePeak), truePeak: r3(rawRow.truePeak),
-      phrases: rawRow.phrases.map(r1),
-      centroid: r1(rawRow.centroid), flatness: r3(rawRow.flatness), crest: r1(rawRow.crest),
-      stereo: { sm: r1(rawRow.stereo.sm), corr: r3(rawRow.stereo.corr) },
-      chroma12: rawRow.chroma12.map(r3), chromaInScale: r3(rawRow.chromaInScale),
-      energyAbove250: r3(rawRow.energyAbove250),
-      firstOnsetSec: r3(rawRow.firstOnsetSec), arrivalCentroidHz: r1(rawRow.arrivalCentroidHz),
-      onsets: { firstOnsetSec: r3(rawRow.onsets.firstOnsetSec), arrivalCentroidHz: r1(rawRow.onsets.arrivalCentroidHz) },
-      laptopLoss: r1(rawRow.laptopLoss), monoFoldLoss: r1(rawRow.monoFoldLoss),
-      stems: Object.fromEntries(Object.entries(rawRow.stems).map(([stem, lufs]) => [stem, r1(lufs)])),
-      stemSnr: rawRow.stemSnr
-        ? { integratedDiff: r1(rawRow.stemSnr.integratedDiff), activeDiff: r1(rawRow.stemSnr.activeDiff), activeShare: r3(rawRow.stemSnr.activeShare) }
-        : null,
-    };
-    if (rawRow.horns) {
-      row.horns = rawRow.horns.map(r1);
-      row.hornFloor = r1(rawRow.hornFloor);
-      row.hornLevels = rawRow.hornLevels.map(r1);
-      row.hornOverFloor = r1(rawRow.hornOverFloor);
-    }
-    if (rawRow.duty !== undefined) row.duty = r3(rawRow.duty);
-    if (rawRow.onramp) {
-      row.onramp = {
-        ...rawRow.onramp,
-        firstLap: r1(rawRow.onramp.firstLap), firstWash: r1(rawRow.onramp.firstWash), firstGull: r1(rawRow.onramp.firstGull),
-        washes: rawRow.onramp.washes.map(r1), bells: rawRow.onramp.bells.map(r1),
-        momentary: Object.fromEntries(Object.entries(rawRow.onramp.momentary).map(([t, v]) => [t, r1(v)])),
-      };
-    }
+    const row = roundDisplayRow(rawRow);
     scenes[name] = row;
     const stemText = Object.entries(row.stems).filter(([, v]) => v != null).map(([stem, v]) => `${stem.slice(0, 4)} ${v}`).join(" ");
     const sirenText = row.ambienceSirenCount !== row.sirenCount

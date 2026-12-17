@@ -170,7 +170,7 @@ describe("depeg event records", () => {
     expect(rows[4].textContent).toContain("Backfill record.");
     expect(screen.getByText("Showing 30 of 45 recorded events.")).toBeTruthy();
     expect(screen.getByText("Methodology: depeg-v1")).toBeTruthy();
-    expect(list.querySelectorAll("time[datetime]")).toHaveLength(59);
+    for (const row of rows) expect(row.querySelector("time[datetime]")).toBeTruthy();
   });
 
   it("never turns an empty result into a safety claim and discloses missing methodology", async () => {

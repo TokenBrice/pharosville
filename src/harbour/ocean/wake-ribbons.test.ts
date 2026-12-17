@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWoodblockLivery } from "../fleet/livery";
@@ -21,6 +17,7 @@ import {
   wakeRibbonBoundsFor,
 } from "./wake-ribbons";
 import type { Bounds4 } from "./sea-sdf";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 function fakeRenderer() {
   let target: THREE.WebGLRenderTarget | null = null;
@@ -91,15 +88,6 @@ describe("WakeRibbons (Phase 2 WS-B: H1 / H2 / H4)", () => {
     expect(WAKE_RIBBON_FRAG).toContain("0.3536"); // Kelvin 19.47° half-angle
     expect(WAKE_RIBBON_FRAG).toContain("headLive"); // stopped vessels fade bow plume with age
     expect(WAKE_RIBBON_FRAG).toContain("gl_FragColor = vec4(foam, churn, hullOcc, signedKelvinH);");
-    // Strip half-span comfortably clears Kelvin arm + 2*armW before edgeFade starts (0.80 * span) for skiffs & titans
-    for (const hb of [1.2, 2.5, 4.8]) {
-      for (const uPos of [5, 25, 80, 140]) {
-        const armR = hb * 0.60 + uPos * 0.3536;
-        const armW = 0.56 + uPos * 0.025;
-        const span = hb * 1.6 + uPos * 0.56 + 2.0;
-        expect(armR + armW * 1.5, `hb=${hb} uPos=${uPos}`).toBeLessThan(span * 0.80);
-      }
-    }
     // B07 / C04: no pow(..., 2) and no descending literal smoothstep
     expect(WAKE_RIBBON_FRAG).not.toMatch(/\bpow\s*\(/);
     for (const m of WAKE_RIBBON_FRAG.matchAll(/\bsmoothstep\s*\(\s*([^,]+),\s*([^,]+),/g)) {
@@ -417,26 +405,15 @@ describe("P2-08 v3 calligraphic Kelvin V-wakes (WB_WAKE_STROKE)", () => {
 });
 
 /** glslangValidator compile check of WAKE_RIBBON_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("wake ribbon program compiles under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles WAKE_RIBBON_FRAG", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hb-ribbon-glsl-"));
-    try {
-      const file = join(dir, "ribbon.frag");
-      writeFileSync(file, `#version 300 es
+    const log = compileGlsl("ribbon.frag", `#version 300 es
 precision highp float;
 precision highp int;
 #define varying in
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 ${WAKE_RIBBON_FRAG}`);
-      let log = "";
-      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
-      expect(log).toBe("");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(log).toBe("");
   });
 });

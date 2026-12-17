@@ -187,28 +187,36 @@ describe("per-coin hull pick (Wave 4A)", () => {
 describe("Wave 4A hulls stay inside their class envelopes", () => {
   const originals = (cls: string) => KIT.filter((h) => h.class === cls && h.family !== "titan" && !(h.id in WAVE_4A));
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  /** Hull-frame bounds of a kit GLB over its set AND furled shapes (boom groups unswung). */
-  const bounds = async (file: string) => {
-    const data = readFileSync(`public/harbour/kit/${file}`);
-    const gltf = await loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
-    gltf.scene.updateMatrixWorld(true);
-    const bb = new THREE.Box3(), v = new THREE.Vector3(), d = new THREE.Vector3();
-    gltf.scene.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh) return;
-      const pos = m.geometry.attributes.position, furl = m.morphTargetDictionary?.furl;
-      const mp = furl != null ? m.geometry.morphAttributes.position?.[furl] : undefined;
-      for (let i = 0; i < pos.count; i++) {
-        bb.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
-        if (mp) {
-          d.fromBufferAttribute(mp, i);
-          if (!m.geometry.morphTargetsRelative) d.sub(v.fromBufferAttribute(pos, i));
-          bb.expandByPoint(v.fromBufferAttribute(pos, i).add(d).applyMatrix4(m.matrixWorld));
-        }
-      }
-      m.geometry.dispose();
-    });
-    return bb;
+  const boundsCache = new Map<string, Promise<THREE.Box3>>();
+  /** Hull-frame bounds of a kit GLB over its set AND furled shapes (boom groups unswung), memoized per file. */
+  const bounds = (file: string): Promise<THREE.Box3> => {
+    let hit = boundsCache.get(file);
+    if (!hit) {
+      hit = (async () => {
+        const data = readFileSync(`public/harbour/kit/${file}`);
+        const gltf = await loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
+        gltf.scene.updateMatrixWorld(true);
+        const bb = new THREE.Box3(), v = new THREE.Vector3(), d = new THREE.Vector3();
+        gltf.scene.traverse((o) => {
+          const m = o as THREE.Mesh;
+          if (!m.isMesh) return;
+          const pos = m.geometry.attributes.position, furl = m.morphTargetDictionary?.furl;
+          const mp = furl != null ? m.geometry.morphAttributes.position?.[furl] : undefined;
+          for (let i = 0; i < pos.count; i++) {
+            bb.expandByPoint(v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+            if (mp) {
+              d.fromBufferAttribute(mp, i);
+              if (!m.geometry.morphTargetsRelative) d.sub(v.fromBufferAttribute(pos, i));
+              bb.expandByPoint(v.fromBufferAttribute(pos, i).add(d).applyMatrix4(m.matrixWorld));
+            }
+          }
+          m.geometry.dispose();
+        });
+        return bb;
+      })();
+      boundsCache.set(file, hit);
+    }
+    return hit;
   };
   const masthead = (id: string) => (airDrafts as Array<{ id: string; masthead_m: number }>).find((h) => h.id === id)!.masthead_m;
 

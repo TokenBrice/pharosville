@@ -9,7 +9,22 @@ import type { ChartFont, SeaZone, SeaZoneKind } from "./types";
 import { VERT_NIGHT_INK } from "./lettering";
 
 const F = font as unknown as ChartFont;
+const L = layout as unknown as HarbourLayout;
 const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
+const PIER_OBS: FitObstacle[] = L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 })));
+const FITTED_OBS: FitObstacle[] = [...PIER_OBS, ...bridgeObstacles(L.bridges)];
+const CROWD = zoneCrowd(L.zones);
+let pierSolveCache: LabelSpec[] | undefined;
+const solvePierChart = () => (pierSolveCache ??= placeLabels(labelSpecs(zones), zones, F, { obstacles: PIER_OBS }));
+const fittedCache = new Map<number, LabelSpec[]>();
+const solveFitted = (aspect: number) => {
+  let hit = fittedCache.get(aspect);
+  if (!hit) {
+    hit = placeLabels(labelSpecs(zones), zones, F, { obstacles: FITTED_OBS, crowd: CROWD, views: fittedLabelViews(L, aspect) });
+    fittedCache.set(aspect, hit);
+  }
+  return hit;
+};
 
 const square = (cx: number, cz: number, h: number): Array<[number, number]> => [[cx - h, cz - h], [cx + h, cz - h], [cx + h, cz + h], [cx - h, cz + h]];
 const inside = ([x, z]: readonly [number, number], poly: ReadonlyArray<readonly [number, number]>): boolean => {
@@ -80,7 +95,6 @@ describe("chart lettering: v3 Atlas depth and north", () => {
   });
 
   it("prints the sea names at the fitted Atlas's own distance in a portrait window (fit-normalised fade)", () => {
-    const L = layout as unknown as HarbourLayout;
     const hero = heroPoints(L), foot = footPoints(L);
     const specs = labelSpecs(zones);
     for (const aspect of [600 / 720, 720 / 600, 4 / 3, 16 / 10]) {
@@ -184,10 +198,8 @@ describe("chart lettering: collision solver", () => {
   });
 
   it("the real chart: no two names overlap, and none is lost", () => {
-    const piers = (layout as unknown as { piers: Array<{ segments: Array<{ a: [number, number]; b: [number, number]; width: number }> }> }).piers;
-    const obstacles: FitObstacle[] = piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 })));
     const specs = labelSpecs(zones);
-    const out = placeLabels(specs, zones, F, { obstacles });
+    const out = solvePierChart();
     expect(out.length).toBe(specs.length);
     for (let i = 0; i < out.length; i++) for (let j = i + 1; j < out.length; j++) {
       expect(footprintsOverlap(labelFootprint(out[i], F), labelFootprint(out[j], F)), `${out[i].id} × ${out[j].id}`).toBe(false);
@@ -208,11 +220,8 @@ describe("chart lettering: collision solver", () => {
   });
 
   it("preserves the recorded pre-cache chart placements, scores and tie order exactly", () => {
-    const obstacles = layout.piers.flatMap((p) => p.segments.map((g): FitObstacle => ({
-      a: [g.a[0], g.a[1]], b: [g.b[0], g.b[1]], halfWidth: g.width / 2,
-    })));
     const specs = labelSpecs(zones);
-    const out = placeLabels(specs, zones, F, { obstacles });
+    const out = solvePierChart();
     // v3's five sea features (the eight harbours are never lettered), each at its authored anchor and inside its water;
     // the Red Passage steps its caps down (9.5/19 -> 7.22/14.44) to fit the channel between the Pharos crag and the acropolis.
     const tilt = readableAngle(0, ARCHIPELAGO_NORTH);
@@ -226,9 +235,9 @@ describe("chart lettering: collision solver", () => {
     ]);
     for (const s of out.filter((x) => x.id !== "shoals")) expect(inside(s.anchor, zones.find((z) => z.id === s.id)!.polygon), s.id).toBe(true);
     // deterministic: a second solve repeats the first exactly
-    expect(placeLabels(labelSpecs(zones), zones, F, { obstacles })).toEqual(out);
+    expect(placeLabels(labelSpecs(zones), zones, F, { obstacles: PIER_OBS })).toEqual(out);
     const shoals = specs.find((s) => s.id === "shoals")!;
-    const ranked = rankPlacements(shoals, zones.find((z) => z.id === shoals.id)!, F, { obstacles });
+    const ranked = rankPlacements(shoals, zones.find((z) => z.id === shoals.id)!, F, { obstacles: PIER_OBS });
     const first = Array.from({ length: 4 }, () => ranked.next().value!);
     expect(first.map((c) => ({ anchor: c.spec.anchor, score: c.score, fit: c.fit }))).toEqual([
       // v3 names level to canonical north, so the solver slides them east–west along their own baseline
@@ -258,7 +267,6 @@ describe("chart lettering: collision solver", () => {
 });
 
 describe("crowd-aware Atlas names: the Far Ports' anchored rows (VIS-CART-03)", () => {
-  const L = layout as unknown as HarbourLayout;
   const rows = L.zones.farPorts!.rows;
   const noRows = () => zoneCrowd(Object.fromEntries(Object.entries(L.zones).map(([k, v]) => [k, { ...(v as object), rows: undefined }])));
 
@@ -278,10 +286,6 @@ describe("crowd-aware Atlas names: the Far Ports' anchored rows (VIS-CART-03)", 
   });
 
   it("prints THE FAR PORTS on clear water beside its rows in the fitted views, every name still placed", () => {
-    const obstacles: FitObstacle[] = [
-      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
-      ...bridgeObstacles(L.bridges),
-    ];
     const hulls = zoneCrowd({ farPorts: L.zones.farPorts });
     // glyph ink samples that land on an anchored far-port hull's water
     const SAMPLES = [[0.3, 0.3], [0.45, 0.45], [0.6, 0.62], [0.3, 0.62], [0.6, 0.3]] as const;
@@ -292,10 +296,10 @@ describe("crowd-aware Atlas names: the Far Ports' anchored rows (VIS-CART-03)", 
     }).length, 0);
     for (const aspect of [16 / 10, 720 / 600, 600 / 720]) {
       const views = fittedLabelViews(L, aspect);
-      const out = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views });
+      const out = solveFitted(aspect);
       expect(out.map((s) => s.id).sort(), `aspect ${aspect}`).toEqual(["far-ports", "passage", "reserve-anchorage", "shoals", "wreck-cove"]);
       const fp = out.find((s) => s.id === "far-ports")!;
-      const before = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: noRows(), views }).find((s) => s.id === "far-ports")!;
+      const before = placeLabels(labelSpecs(zones), zones, F, { obstacles: FITTED_OBS, crowd: noRows(), views }).find((s) => s.id === "far-ports")!;
       expect(onHulls(fp), `aspect ${aspect}`).toBeLessThanOrEqual(1);
       expect(onHulls(fp), `aspect ${aspect}`).toBeLessThan(onHulls(before));
       for (const s of out.filter((x) => x.id !== "far-ports")) expect(onHulls(s), s.id).toBe(0);
@@ -304,7 +308,6 @@ describe("crowd-aware Atlas names: the Far Ports' anchored rows (VIS-CART-03)", 
 });
 
 describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
-  const L = layout as unknown as HarbourLayout;
 
   it("includes bridge deck obstacles and stamps bridge deck and piers into sightGridSteps", () => {
     const obs = bridgeObstacles(L.bridges);
@@ -349,10 +352,6 @@ describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
 
   it("keeps every glyph of THE RED PASSAGE unoccluded by the Heptastadion bridge at 16:10, 4:3, 720x600 and 600x720", () => {
     const hepta = L.bridges!.find((b) => b.id === "bridge-heptastadion")!;
-    const obstacles: FitObstacle[] = [
-      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
-      ...bridgeObstacles(L.bridges),
-    ];
     const CIVIC_HEIGHT: Record<string, number> = { customs: 26, mint: 30, burn: 26, shipyard: 14, registry: 20, stormstation: 22 };
     const tall: SightBlock[] = [
       ...(L.civic ?? []).map((c) => ({ x: c.position[0], z: c.position[2], hx: c.footprint[0] / 2, hz: c.footprint[1] / 2, r: c.rotationY, h: c.position[1] + (CIVIC_HEIGHT[c.kind] ?? 18) })),
@@ -375,11 +374,12 @@ describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
     for (const aspect of [16 / 10, 4 / 3, 720 / 600, 600 / 720]) {
       const views = fittedLabelViews(L, aspect);
       const heart = views[1]!;
-      const out = placeLabels(specs, zones, F, { obstacles, heightAt, seaLevel: L.seaLevel, views });
+      const out = placeLabels(specs, zones, F, { obstacles: FITTED_OBS, heightAt, seaLevel: L.seaLevel, views });
       const passage = out.find((s) => s.id === "passage");
       expect(passage, `aspect ${aspect}`).toBeDefined();
       const [ex, ey, ez] = heart.eye;
       const crownNdc = [...heart.project(bridgeMid[0], 44.2, bridgeMid[1])!];
+      let minMargin = Infinity, minMarginAt = "", nullNdcAt = "", minNdcDiff = Infinity, minNdcAt = "";
       for (const q of layoutLabel(passage!, F)) {
         if (q.slot < 0) continue;
         for (const [s, t] of FINE) {
@@ -391,19 +391,23 @@ describe("bridge-aware Red Passage lettering (P0-13 / VIS-CART-01)", () => {
           const reach = Math.min(hd, (140 - 0.5) / Math.max(rise, 1e-3));
           for (let d = 3; d < reach; d += 3) {
             const f = d / hd;
-            expect(heightAt(x + (ex - x) * f, z + (ez - z) * f), `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`).toBeLessThanOrEqual(0.5 + rise * d);
+            const margin = 0.5 + rise * d - heightAt(x + (ex - x) * f, z + (ez - z) * f);
+            if (!Number.isNaN(minMargin) && !(margin >= minMargin)) { minMargin = margin; minMarginAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)}) d=${d}`; }
           }
           const ndc = heart.project(x, 0, z);
-          expect(ndc).not.toBeNull();
-          expect(ndc![1], `glyph above bridge crown at aspect ${aspect}`).toBeGreaterThan(crownNdc[1]);
+          if (ndc === null) { if (!nullNdcAt) nullNdcAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`; continue; }
+          const diff = ndc[1] - crownNdc[1];
+          if (!Number.isNaN(minNdcDiff) && !(diff >= minNdcDiff)) { minNdcDiff = diff; minNdcAt = `aspect=${aspect} (${x.toFixed(1)},${z.toFixed(1)})`; }
         }
       }
+      expect(minMargin, minMarginAt).toBeGreaterThanOrEqual(0);
+      expect(nullNdcAt).toBe("");
+      expect(minNdcDiff, `glyph above bridge crown at ${minNdcAt}`).toBeGreaterThan(0);
     }
   });
 });
 
 describe("THE SHOALS off the bright reef plate (p3 07/08/38)", () => {
-  const L = layout as unknown as HarbourLayout;
   const SAMPLES = [[0.3, 0.3], [0.45, 0.45], [0.6, 0.62], [0.3, 0.62], [0.6, 0.3]] as const;
   const inkOn = (s: LabelSpec, disc: readonly [number, number, number]) => layoutLabel(s, F).filter((q) => q.slot >= 0).reduce((n, q) => n + SAMPLES.filter(([u, v]) => {
     const x = q.c[0][0] + (q.c[1][0] - q.c[0][0]) * u + (q.c[3][0] - q.c[0][0]) * v, z = q.c[0][1] + (q.c[1][1] - q.c[0][1]) * u + (q.c[3][1] - q.c[0][1]) * v;
@@ -421,13 +425,9 @@ describe("THE SHOALS off the bright reef plate (p3 07/08/38)", () => {
   });
 
   it("sets THE SHOALS on the dark water off the reef rim in every fitted view, every name still placed", () => {
-    const obstacles: FitObstacle[] = [
-      ...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))),
-      ...bridgeObstacles(L.bridges),
-    ];
     const shoals = zones.find((z) => z.id === "shoals")!;
     for (const aspect of [16 / 10, 4 / 3, 720 / 600, 600 / 720]) {
-      const out = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views: fittedLabelViews(L, aspect) });
+      const out = solveFitted(aspect);
       expect(out.map((s) => s.id).sort(), `aspect ${aspect}`).toEqual(["far-ports", "passage", "reserve-anchorage", "shoals", "wreck-cove"]);
       const s = out.find((x) => x.id === "shoals")!, disc = shoalsReefDisc(s, shoals)!;
       expect(inkOn(s, disc), `aspect ${aspect}`).toBe(0);

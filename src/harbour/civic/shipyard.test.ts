@@ -19,7 +19,15 @@ function coloredBox(name: string, material: THREE.Material): THREE.Mesh {
   return mesh;
 }
 
-function fixture(lod: string | undefined) {
+interface FixtureOpts {
+  id?: string;
+  file?: string;
+  nodes?: Array<{ name: string; origin: [number, number, number] }>;
+  buildLod?: (material: THREE.Material) => THREE.Group;
+  slipY?: number;
+}
+
+function fixture(lod: string | undefined, opts: FixtureOpts = {}) {
   const material = new THREE.MeshStandardMaterial();
   material.name = "hb_kit";
   const stage = new THREE.Group();
@@ -28,19 +36,22 @@ function fixture(lod: string | undefined) {
     ["/harbour/civic/hull-stages.glb", { scene: stage }],
   ]);
   if (lod) {
-    const h = new THREE.Group();
-    const mesh = coloredBox("lod", material);
-    const paint = new Float32Array(mesh.geometry.attributes.position.count).fill(1);
-    const brand = new Float32Array(mesh.geometry.attributes.position.count).fill(1);
-    mesh.geometry.setAttribute("_paint", new THREE.BufferAttribute(paint, 1));
-    mesh.geometry.setAttribute("_brand", new THREE.BufferAttribute(brand, 1));
-    h.add(mesh);
+    const h = opts.buildLod ? opts.buildLod(material) : (() => {
+      const group = new THREE.Group();
+      const mesh = coloredBox("lod", material);
+      const paint = new Float32Array(mesh.geometry.attributes.position.count).fill(1);
+      const brand = new Float32Array(mesh.geometry.attributes.position.count).fill(1);
+      mesh.geometry.setAttribute("_paint", new THREE.BufferAttribute(paint, 1));
+      mesh.geometry.setAttribute("_brand", new THREE.BufferAttribute(brand, 1));
+      group.add(mesh);
+      return group;
+    })();
     kits.set(`/harbour/kit/${lod}`, { scene: h });
   }
   const manifest = {
     hulls: [{
-      id: "test_hull", file: "full.glb", ...(lod ? { lod } : {}), family: "usd", class: "medium", loa_m: 10,
-      nodes: [
+      id: opts.id ?? "test_hull", file: opts.file ?? "full.glb", ...(lod ? { lod } : {}), family: "usd", class: "medium", loa_m: 10,
+      nodes: opts.nodes ?? [
         { name: "masthead_light", origin: [0, 8, 0] },
         { name: "bow_cleat", origin: [4, 1, 0] },
         { name: "stern_cleat", origin: [-4, 1, 0] },
@@ -61,13 +72,15 @@ function fixture(lod: string | undefined) {
     },
     releaseGltf: async () => {},
   } as unknown as AssetStore;
+  const slipY = opts.slipY ?? 0;
   const root = new THREE.Group();
+  root.position.set(0, slipY, 0);
   const slip = new THREE.Object3D();
   slip.name = "slip_0";
   root.add(slip);
   root.updateMatrixWorld(true);
   const plot = {
-    plot: { id: "shipyard", kind: "shipyard", position: [0, 0, 0] as [number, number, number], rotationY: 0, footprint: [10, 10] as [number, number] },
+    plot: { id: "shipyard", kind: "shipyard", position: [0, slipY, 0] as [number, number, number], rotationY: 0, footprint: [10, 10] as [number, number] },
     spec: {
       file: "shipyard.glb", footprint: [10, 10], nodes: [], loa_m: 13, keel_bottom_y: -1.34,
       slips: [{ name: "slip_0", origin: [0, 0, 0] as [number, number, number], toe: [0, 0, 1] as [number, number, number], slope_rad: 0, max_loa_m: 34, width_m: 9 }],
@@ -132,11 +145,6 @@ describe("Shipyard SIGNAL flags obey One Scarlet (P0-06)", () => {
 
 describe("Shipyard grounding and ghost-sail stripping (P0-08)", () => {
   it("recomputes morph-baked bounds so rigged slip hulls sit on their blocks and strips ghost sails without harming boot-tops", async () => {
-    const material = new THREE.MeshStandardMaterial();
-    material.name = "hb_kit";
-    const stage = new THREE.Group();
-    for (const name of ["keel_only", "ribs", "planked", "painted"]) stage.add(coloredBox(name, material));
-
     // Build a single-mesh quantized-style "lod" geometry (scale 10, pos.y 6 -> hull metres = local * 10 + 6):
     //   tri 0: hull bottom/body (_brand=0, unmoved, hull y ∈ [-1.035, 0.60])
     //   tri 1: hull boot-top    (_brand=1, unmoved, hull y ∈ [-0.07, 0.43] — MUST survive per W3-06 B1)
@@ -188,57 +196,22 @@ describe("Shipyard grounding and ghost-sail stripping (P0-08)", () => {
     // Pre-cache morph-inflated bounding box (exactly what GLTFLoader / Three leaves before bakeMorph)
     g.computeBoundingBox();
 
-    const lodMesh = new THREE.Mesh(g, material);
-    lodMesh.name = "lod";
-    lodMesh.position.set(0, OY, 0);
-    lodMesh.scale.set(S, S, S);
-    lodMesh.morphTargetInfluences = [0];
-    lodMesh.morphTargetDictionary = { furl: 0 };
-    const lodScene = new THREE.Group();
-    lodScene.add(lodMesh);
-
-    const kits = new Map<string, { scene: THREE.Group }>([
-      ["/harbour/civic/hull-stages.glb", { scene: stage }],
-      ["/harbour/kit/corbita_lod.glb", { scene: lodScene }],
-    ]);
-    const manifest = {
-      hulls: [{
-        id: "corbita", file: "corbita.glb", lod: "corbita_lod.glb", family: "usd", class: "medium", loa_m: 10,
-        nodes: [],
-      }],
-    };
-    const assets = {
-      json: async () => manifest,
-      gltf: async (url: string) => kits.get(url)!,
-      releaseGltf: async () => {},
-    } as unknown as AssetStore;
-
     const slipY = 2.4;
-    const root = new THREE.Group();
-    root.position.set(0, slipY, 0);
-    const slip = new THREE.Object3D();
-    slip.name = "slip_0";
-    root.add(slip);
-    root.updateMatrixWorld(true);
-    const plot = {
-      plot: { id: "shipyard", kind: "shipyard", position: [0, slipY, 0] as [number, number, number], rotationY: 0, footprint: [10, 10] as [number, number] },
-      spec: {
-        file: "shipyard.glb", footprint: [10, 10], nodes: [], loa_m: 13, keel_bottom_y: -1.34,
-        slips: [{ name: "slip_0", origin: [0, 0, 0] as [number, number, number], toe: [0, 0, 1] as [number, number, number], slope_rad: 0, max_loa_m: 34, width_m: 9 }],
-        berths: [],
+    const f = fixture("corbita_lod.glb", {
+      id: "corbita", file: "corbita.glb", nodes: [], slipY,
+      buildLod: (material) => {
+        const lodMesh = new THREE.Mesh(g, material);
+        lodMesh.name = "lod";
+        lodMesh.position.set(0, OY, 0);
+        lodMesh.scale.set(S, S, S);
+        lodMesh.morphTargetInfluences = [0];
+        lodMesh.morphTargetDictionary = { furl: 0 };
+        const lodScene = new THREE.Group();
+        lodScene.add(lodMesh);
+        return lodScene;
       },
-      root,
-      nodes: new Map<string, THREE.Object3D>([["slip_0", slip]]),
-    };
-    const stageSpec: ManifestKind = { file: "hull-stages.glb", footprint: null, nodes: [], loa_m: 13, keel_bottom_y: -1.34 };
-    const coin: PrelaunchCoin = {
-      id: "test-coin", name: "Test Coin", symbol: "TEST", pegCurrency: "USD", pegType: "peggedUSD",
-      launchPhase: "launching-soon", expectedLaunchDate: null, logo: null, brandColor: "#1E5AA8", llamaId: null,
-    };
-    const mats = { apply: () => {}, kit: () => material } as unknown as HarbourMaterials;
-    const boards = { alloc: () => null, stage: async () => {}, ctx: null } as unknown as CivicBoards;
-
-    const yard = await Shipyard.build(plot as never, mats, boards, [coin], stageSpec, assets, null);
+    });
+    const yard = await Shipyard.build(f.plot as never, f.mats, f.boards, [f.coin], f.stageSpec, f.assets, null);
     try {
       const placed = (yard as unknown as { placed: Array<{ keel: number; hull: THREE.BufferGeometry }> }).placed[0];
       // Grounding: keel must be real -1.035 m (not stale morph-inflated -8.795 m)
@@ -254,7 +227,7 @@ describe("Shipyard grounding and ghost-sail stripping (P0-08)", () => {
       expect(hullBox.max.y).toBeCloseTo(slipY + (0.6 - -1.035) * 1.75, 2);
     } finally {
       yard.dispose();
-      material.dispose();
+      f.material.dispose();
       g.dispose();
     }
   });

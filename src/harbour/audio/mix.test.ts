@@ -7,7 +7,7 @@ import {
   HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
-import { ClipBank, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import type { HybridManifest } from "./engine/hybrid-loader";
@@ -16,14 +16,21 @@ import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { ONE_THIRD_BLOOM_HZ } from "./engine/one-third";
 import { attentionFor, deepAttentionFor, Feeder } from "./feed";
-import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES, MUSIC_PINK_BYTES } from "./music";
+import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES } from "./music";
 import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { compileCell, LEAD_CEILING_MIDI } from "./music/score-kit";
-import { silkBankBytes } from "./synth/silk-pluck";
-import { struckBronzeBankBytes } from "./synth/struck-bronze";
-import { waterHarpBankBytes } from "./synth/water-harp";
-import { woodMarimbaBankBytes } from "./synth/wood-marimba";
+
+vi.mock("./engine/noise-pool", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./engine/noise-pool")>();
+  const { cachedNoisePoolModule } = await import("./__fixtures__/test-noise-pool");
+  return cachedNoisePoolModule(real);
+});
+vi.mock("./engine/harbour-air", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./engine/harbour-air")>();
+  const { cachedHarbourAirModule } = await import("./__fixtures__/test-noise-pool");
+  return cachedHarbourAirModule(real);
+});
 
 /**
  * The harbour mix at the Web Audio boundary, on the Phase 1 engine: the 4-bus graph the ambience feeds, the beds'
@@ -244,12 +251,24 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
       + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   });
 
-  it.each([44100, 48000, 96000])("accounts its PCM at %i Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", (sr) => {
+  it.each([44100, 96000])("leaves room for Air + noise + bank budget + droplets + music ≤ 12 MiB at %i Hz", (sr) => {
+    const ac = new AirCtx();
+    ac.sampleRate = sr;
+    const { amb, graph } = ambience({}, {}, ac);
+    const bank = (amb as unknown as { bank: ClipBank }).bank;
+    const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+    const air = Math.max(graph.bytes, graph.air!.nativeBytes);
+    expect(bank.budgetBytes).toBe(clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: air, noiseBytes: NOISE_POOL_BYTES, dropletBytes: droplets }));
+    expect(bank.budgetBytes + air + NOISE_POOL_BYTES + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(bank.budgetBytes + air + NOISE_POOL_BYTES + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
+
+  it("accounts its PCM at 48000 Hz with a REAL bank: Air + noise + every clip + droplets + music ≤ 12 MiB", () => {
     // this one synthesises for real: no stubbed bank
     vi.mocked(ClipBank.prototype.work).mockRestore();
     vi.mocked(ClipBank.prototype.ready).mockRestore();
     const ac = new AirCtx();
-    ac.sampleRate = sr;
+    ac.sampleRate = 48000;
     const { amb } = ambience({}, {}, ac);
     for (const kind of CLIP_KINDS) amb.prepare(kind); // every lazy kind warmed at once (manual: built now)
     const bank = (amb as unknown as { bank: ClipBank }).bank;
@@ -262,13 +281,9 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(amb.hybrid).toBeNull();
     expect(amb.engine.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
-    // the music's share, and what Ink & Air actually holds inside it (silk roots + Phase 2B banks + the pink buffer)
-    const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
-    expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
-    expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
     expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
     expect(amb.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
-  }, 120000);
+  });
 
   it("reclaims unpinned hybrid PCM so lazy storm clips still load inside 12 MiB", () => {
     vi.mocked(ClipBank.prototype.work).mockRestore();

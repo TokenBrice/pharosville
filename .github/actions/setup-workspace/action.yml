@@ -1,19 +1,32 @@
 name: Setup Workspace
-description: Install the pinned Node version and a clean PharosVille dependency tree.
+description: Install the pinned Node version and (optionally) a cached PharosVille dependency tree.
 
 inputs:
-  node-version:
-    description: Node.js version to install.
+  install-deps:
+    description: Install npm dependencies into node_modules (cached by OS release, arch, Node version, and package.json/lockfile/.npmrc).
     required: false
-    default: "24"
+    default: "true"
 
 runs:
   using: composite
   steps:
-    - uses: actions/setup-node@v6
+    - id: node
+      uses: actions/setup-node@v6
       with:
-        node-version: ${{ inputs.node-version }}
-        cache: npm
-        cache-dependency-path: package-lock.json
-    - shell: bash
+        node-version-file: .node-version
+    - name: Read OS release version
+      id: os
+      if: inputs.install-deps == 'true'
+      shell: bash
+      run: echo "version-id=$(. /etc/os-release 2>/dev/null && printf '%s' "${VERSION_ID:-unknown}" || printf 'unknown')" >> "$GITHUB_OUTPUT"
+    - name: Cache node_modules
+      id: node-modules-cache
+      if: inputs.install-deps == 'true'
+      uses: actions/cache@v4
+      with:
+        path: node_modules
+        key: ${{ runner.os }}-${{ steps.os.outputs.version-id }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package.json', 'package-lock.json', '.npmrc') }}
+    - name: Install dependencies
+      if: inputs.install-deps == 'true' && steps.node-modules-cache.outputs.cache-hit != 'true'
+      shell: bash
       run: npm ci

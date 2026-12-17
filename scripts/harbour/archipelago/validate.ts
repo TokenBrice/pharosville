@@ -30,7 +30,7 @@ import { GC_ARCHETYPES, GROUNDCOVER_FILE } from "./groundcover";
 import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
-  BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, coveStackOutline, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
+  BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
   propFootprint, restY, SHELF_FLOOR, slotEnvelope, slotFootprint, slotPostMargin, TAIL_RANK, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
@@ -338,13 +338,25 @@ export function checkReefStacks(w: World, stacks = reefStacks()) {
   let least = Infinity;
   for (const [k, { height, outline }] of stacks.entries()) {
     assert(height >= 1.8 && height <= 4.8, `Reef stack ${k} height ${height}`);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (const [ox, oz] of outline) {
+      if (ox < minX) minX = ox;
+      if (ox > maxX) maxX = ox;
+      if (oz < minZ) minZ = oz;
+      if (oz > maxZ) maxZ = oz;
+    }
+    const pad = 0.5 + 1e-6, loX = minX - pad, hiX = maxX + pad, loZ = minZ - pad, hiZ = maxZ + pad;
     for (const p of w.zones.shoals!.slots) {
       const gap = polygonGap(outline, [[p[0], p[2]]]) - swing;
       assert(gap >= REEF_CLEARANCE, `Reef stack ${k} overlaps a Shoals slot (${gap.toFixed(2)} m)`);
       least = Math.min(least, gap);
+      const dx = p[0] - eye[0], dz = p[2] - eye[2];
+      if ((dx >= 0 ? p[0] : eye[0]) < loX || (dx >= 0 ? eye[0] : p[0]) > hiX
+        || (dz >= 0 ? p[2] : eye[2]) < loZ || (dz >= 0 ? eye[2] : p[2]) > hiZ) continue;
       for (let i = 0; i <= 2048; i++) {
-        const t = i / 2048, q: Vec2 = [eye[0] + (p[0] - eye[0]) * t, eye[2] + (p[2] - eye[2]) * t];
-        if (polygonGap(outline, [q]) <= 0.5) assert(eye[1] + (p[1] - eye[1]) * t > height + 0.5, `Reef stack ${k} hides a Shoals hull`);
+        const t = i / 2048, qx = eye[0] + dx * t, qz = eye[2] + dz * t;
+        if (qx < loX || qx > hiX || qz < loZ || qz > hiZ) continue;
+        if (polygonGap(outline, [[qx, qz]]) <= 0.5) assert(eye[1] + (p[1] - eye[1]) * t > height + 0.5, `Reef stack ${k} hides a Shoals hull`);
       }
     }
     for (const e of w.lanesV3) for (let i = 1; i < e.path.length; i++)
@@ -514,9 +526,6 @@ function pointInRing(poly: Vec2[], [x, z]: Vec2) {
   }
   return c;
 }
-/** The cove's stack outlines (for the reef-stack style checks). */
-export const coveStacks = () => COVE_STACKS.map((_, k) => coveStackOutline(k));
-
 /** The Acropolis forum's stonework, planters and stoa as plan rectangles. */
 export function forumRects(): Vec2[][] {
   const r = ([x0, z0, x1, z1]: number[]): Vec2[] => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];

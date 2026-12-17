@@ -85,6 +85,11 @@ describe("honest landmark facts without a model", () => {
     }
     expect(PANEL_LANDMARKS.has("tide-gauge")).toBe(false);
   });
+  it("gives the new buildings a fact without the tide board", () => {
+    expect(landmarkFact("mint", null, null).fact).toMatch(/no flow reading/);
+    expect(landmarkFact("slipway", null, null, { yard: 43 }).fact).toBe("43 records · Awaiting admission to the tracked fleet.");
+    expect(landmarkFact("customs-house", null, null).fact).not.toMatch(/tide/);
+  });
 });
 
 const boat = (over: Partial<Boat> = {}): Boat => ({

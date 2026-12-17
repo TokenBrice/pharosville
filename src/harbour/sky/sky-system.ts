@@ -78,8 +78,6 @@ const stormOf = (cover: number) => THREE.MathUtils.smoothstep(cover, 0.38, 0.75)
 const D2R = Math.PI / 180;
 /** Season weights when no season service runs (spring, summer, autumn, winter). */
 const SUMMER = [0, 1, 0, 0] as const;
-/** The legacy card is gone; SkyCameraFrame.update only writes `mesh.visible`, so a sink keeps its horizon geometry live. */
-const NO_SKY_CARD = { visible: false } as unknown as THREE.Mesh;
 
 /**
  * v3: the crescent floats over the starry Red Passage east of the Pharos lantern, never kissing its gallery: the
@@ -182,11 +180,6 @@ export class SkySystem implements WorldSystem {
   private front: SkyFront | null = null;
   /** +1: the front travels toward +th (it comes from the left of the view); fixed when it starts */
   private frontSide = 1;
-  private readonly bd = {
-    uCam: { value: new THREE.Vector3() }, uFwdAzV: { value: 0 }, uR: { value: 1500 }, uSpan: { value: 0.5 },
-    uYBot: { value: -3 }, uYTop: { value: 100 }, uPxDeg: { value: 0.025 },
-  };
-  private readonly parallax = { value: new THREE.Vector4() };
   private readonly moonDir = new THREE.Vector3();
   /** v3: the painted sun's world direction (domeSunPaintedDir), shared by the dome disc, the glint and the god-ray anchor */
   private readonly paintedSun = new THREE.Vector3();
@@ -377,7 +370,7 @@ export class SkySystem implements WorldSystem {
     W.uSunColor.value.multiplyScalar(1 - nightK * 0.25 * (1 - illum));
 
     // Only the horizon geometry is cached; all hour/weather/glint/cloud work below stays live.
-    this.camera.update(ctx, NO_SKY_CARD, this.bd, this.parallax);
+    this.camera.update(ctx);
     const { fwdAz, halfH, pitch, R, depr, rightX, rightZ } = this.camera.geometry;
 
     // ---- clouds: wind drifts the dome's clouds eastward round the whole circle in world azimuth (rad)

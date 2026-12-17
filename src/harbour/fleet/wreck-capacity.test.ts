@@ -1,26 +1,41 @@
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
+import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import manifestJson from "../../../public/harbour/kit/manifest.json";
 import type { AssetStore } from "../engine/assets";
 import type { EngineContext, PreparationService } from "../engine/types";
+import type { HarbourModel } from "../model/types";
+import type { HarbourSim } from "../sim/sim";
 import type { KitManifest } from "./hull-kit";
 import { bakeGltf, loadWreckKit, validateWreckCapacity } from "./hull-kit";
 import { FleetSystem } from "./fleet-system";
 
 const manifest = manifestJson as unknown as KitManifest;
+const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+const parsed = new Map<string, Promise<GLTF>>();
+const parsedResources = new Set<THREE.BufferGeometry | THREE.Material>();
+function parseWreck(path: string): Promise<GLTF> {
+  let hit = parsed.get(path);
+  if (!hit) {
+    const data = readFileSync(`public${path}`), buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+    hit = loader.parseAsync(buffer, "").then((gltf) => {
+      gltf.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { parsedResources.add(m.geometry); for (const mat of Array.isArray(m.material) ? m.material : [m.material]) parsedResources.add(mat); } });
+      return gltf;
+    });
+    parsed.set(path, hit);
+  }
+  return hit;
+}
+afterAll(() => {
+  for (const resource of parsedResources) resource.dispose();
+  parsedResources.clear(); parsed.clear();
+});
 
 describe("reserved wreck geometry", () => {
   it("keeps generated counts current and exactly matches the installed GLTFLoader/bake layout", async () => {
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder), resources: Array<THREE.BufferGeometry | THREE.Material> = [];
-    const assets = { gltf: async (path: string) => {
-      const data = readFileSync(`public${path}`), buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
-      const gltf = await loader.parseAsync(buffer, "");
-      gltf.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) resources.push(m.geometry, ...(Array.isArray(m.material) ? m.material : [m.material])); });
-      return gltf;
-    } } as unknown as AssetStore;
+    const assets = { gltf: parseWreck } as unknown as AssetStore;
     const submit = vi.fn(async <T>(work: () => T) => work());
     const items = await loadWreckKit(assets, manifest, new Set(manifest.wreck_kit!.items.map((item) => item.id)), { submit } as unknown as PreparationService);
     expect(items.size).toBe(20); expect(submit.mock.calls.length).toBeGreaterThan(20);
@@ -30,14 +45,11 @@ describe("reserved wreck geometry", () => {
       expect(() => validateWreckCapacity({ ...item, capacity: { full: { vertices: 1, indices: 1 } } }, loaded.full, loaded.bare)).toThrow("capacity mismatch");
       loaded.full.dispose(); loaded.bare?.dispose();
     }
-    for (const resource of new Set(resources)) resource.dispose();
   });
 
   it("adds deferred cove geometry without replacing any sailing-fleet attribute allocation", async () => {
-    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     const item = manifest.wreck_kit!.items.find((it) => it.id === "wreck_great_hulk")!;
-    const data = readFileSync(`public/harbour/kit/${item.file}`);
-    const gltf = await loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
+    const gltf = await parseWreck(`/harbour/kit/${item.file}`);
     const material = new THREE.MeshStandardMaterial(), services = new Map();
     const ctx = { scene: new THREE.Scene(), services, assets: { gltf: async () => gltf } } as unknown as EngineContext;
     const system = new FleetSystem(), f = system as unknown as {
@@ -53,6 +65,38 @@ describe("reserved wreck geometry", () => {
     expect(resize).not.toHaveBeenCalled(); expect(f.mesh.geometry).toBe(geometry); expect(geometry.index).toBe(index);
     for (const [name, attribute] of Object.entries(attributes)) expect(geometry.attributes[name]).toBe(attribute);
     f.mesh.dispose(); base.dispose(); material.dispose(); f.uniforms.uFleetData.value.dispose(); f.uniforms.uFleetPaint.value.dispose();
-    gltf.scene.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) { m.geometry.dispose(); for (const mat of Array.isArray(m.material) ? m.material : [m.material]) mat.dispose(); } });
+  });
+
+  it("stages fallback wreck matrices while hidden and keeps the previous complete scenery until publication", async () => {
+    const jobs: Array<() => void> = [], visible = new Map<number, boolean>();
+    let next = 1;
+    const mesh = {
+      addInstance: vi.fn(() => next++), deleteInstance: vi.fn(), instanceCount: 0, maxInstanceCount: 100,
+      setVisibleAt: vi.fn((id: number, shown: boolean) => visible.set(id, shown)), setMatrixAt: vi.fn(),
+    };
+    const prep = { submit: <T>(work: (deadline: number) => T) => new Promise<T>((resolve, reject) => { jobs.push(() => { try { resolve(work(-Infinity)); } catch (error) { reject(error); } }); }) } as unknown as PreparationService;
+    const ctx = { services: new Map<string, unknown>([["preparation", prep], ["ground", { heightAt: () => 1 }]]) } as unknown as EngineContext;
+    const fleet = new FleetSystem(), internal = fleet as unknown as {
+      ensureData(count: number): void; wreckInst: Array<{ inst: number }>;
+      placeWrecks(model: HarbourModel, sim: HarbourSim): void; wreckAbort: AbortController;
+      uniforms: { uFleetData: THREE.IUniform<THREE.Texture>; uFleetPaint: THREE.IUniform<THREE.Texture> };
+    };
+    const geometry = new THREE.BoxGeometry();
+    Object.assign(fleet, { mesh, ctx, coveState: "done", geomIds: new Map([["wreck_a", 0], ["wreck_b", 1], ["wreck_c", 2]]),
+      kit: { props: new Map(["wreck_a", "wreck_b", "wreck_c"].map((id) => [id, { geometry, loa: 10 }])) },
+      wreckInst: [{ inst: 0 }],
+    });
+    internal.ensureData(100);
+    const model = { boats: [], readings: { wrecks: [{ id: "dead", name: "Dead", symbol: "D", deathDate: "2020-01-01", peakMcap: 1000 }] } } as unknown as HarbourModel;
+    const sim = { pose: { count: 0 }, layout: { wrecks: [0], loa: { large: 18 }, slots: [{ id: "wreck/a", x: 0, z: 0, cls: "large", heading: 0 }] } } as unknown as HarbourSim;
+    const step = async () => { jobs.shift()?.(); for (let i = 0; i < 8; i++) await Promise.resolve(); };
+    internal.placeWrecks(model, sim); await step();
+    expect(internal.wreckInst).toEqual([{ inst: 0 }]); expect(mesh.deleteInstance).not.toHaveBeenCalled();
+    expect(mesh.setMatrixAt).toHaveBeenCalledOnce(); expect(visible.get(1)).toBe(false);
+    await step();
+    expect(mesh.deleteInstance).toHaveBeenCalledExactlyOnceWith(0); expect(internal.wreckInst[0].inst).toBe(1); expect(visible.get(1)).toBe(true);
+    internal.placeWrecks(model, sim); await step(); internal.wreckAbort.abort(); await step();
+    expect(mesh.deleteInstance).toHaveBeenLastCalledWith(2); expect(internal.wreckInst[0].inst).toBe(1);
+    internal.uniforms.uFleetData.value.dispose(); internal.uniforms.uFleetPaint.value.dispose(); geometry.dispose();
   });
 });

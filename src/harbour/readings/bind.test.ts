@@ -1,10 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import type { HarbourPayloads } from "../model/types";
 import {
   applyDevOverrides, deriveTargets, lampStepForBand, mastForBand, reachForScore, seaStepForShare, tideFromFraction, tideFromPct,
   TIDE_FULL_SCALE_PCT,
 } from "./bind";
+import { sceneParams } from "./scene-params";
 
 const NOW = 1_790_000_000_000;
 const fresh = { updatedAt: NOW / 1000 - 60, ageSeconds: 60, status: "fresh" as const };
@@ -157,5 +158,21 @@ describe("readings → world targets", () => {
     expect(t.landmarks.harbour.state).toBe("stale");
     expect(applyDevOverrides(t, new URLSearchParams("psi=none")).psi.lit).toBe(false);
     expect(applyDevOverrides(t, new URLSearchParams("dews=DANGER"))).toMatchObject({ cones: 4, pennant: true });
+  });
+});
+
+describe("sceneParams", () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it("keeps the requested composition without pinning market conditions on a public link", () => {
+    vi.stubEnv("DEV", false);
+    const q = sceneParams("?season=spring&t=6.5&view=heart&sea=3&debugWake=1&debugSea=2&cloud=1&wind=1&lamp=2&reach=1&front=DANGER&rainbow=1&squall=1");
+    expect(q.toString()).toBe("season=spring&t=6.5&view=heart");
+  });
+
+  it("lets invalid development controls fall through to the model", () => {
+    vi.stubEnv("DEV", true);
+    expect(sceneParams("?sea=NaN&lamp=3&reach=Infinity&wind=bad&cloud=").toString()).toBe("");
+    expect(sceneParams("?sea=0&lamp=2&reach=0.4&wind=0").toString()).toBe("sea=0&lamp=2&reach=0.4&wind=0");
   });
 });

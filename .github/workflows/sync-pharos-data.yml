@@ -6,7 +6,9 @@ name: Sync pharos-watch data
 # `npm run sync:pharos-watch` against a read-only checkout of pharos-watch,
 # rebuilds the sail-emblem atlas from the synced logos (assets/harbour/emblems.png
 # reference + public/harbour/emblems.{webp,avif,json}, sharp only, byte-identical
-# to a local build) and opens (or refreshes) ONE pull
+# to a local build), republishes the archipelago world when a synced file is a
+# compiler input (compilerClosure(), else checkStage() fails "Compiler changed")
+# and opens (or refreshes) ONE pull
 # request from the `sync/pharos-watch` branch when the data changed. The branch
 # is pushed with --force-with-lease against the head seen when the job started,
 # so a commit pushed to it mid-run is never clobbered. It never deploys and
@@ -35,6 +37,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     env:
@@ -74,28 +77,76 @@ jobs:
         run: |
           set -o pipefail
           npm run sync:pharos-watch -- --source "$SOURCE_DIR" | tee "$RUNNER_TEMP/sync-summary.txt"
+      - name: Check for synced data changes
+        id: changes
+        run: |
+          paths=(data/logos.json data/brand-colors.json data/pharos-watch-sync.json public/logos src/harbour/data/prelaunch.json shared/data/dead-stablecoins.json shared/data/stablecoins/listing-policy.json shared/data/stablecoins/runtime-active-ids.json shared/data/stablecoins/runtime-slim.json shared/data/stablecoins/social-cards.json)
+          if git diff --quiet -- "${paths[@]}" && [ -z "$(git ls-files --others --exclude-standard -- "${paths[@]}")" ]; then
+            echo "pharos-watch data unchanged: skipping emblem rebuild and pull request."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Rebuild the sail-emblem atlas
+        if: steps.changes.outputs.changed == 'true'
         run: node scripts/harbour/build-emblems.mjs
+      - name: Check whether the synced data feeds the archipelago compiler
+        id: world
+        if: steps.changes.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          # Synced files inside compilerClosure() (today shared/data/dead-stablecoins.json and
+          # shared/data/stablecoins/runtime-slim.json) are hashed into the manifest's `compiler`
+          # field, so checkStage() fails "Compiler changed" unless the world is republished.
+          { git diff --name-only; git ls-files --others --exclude-standard; } | sort -u > "$RUNNER_TEMP/sync-changed.txt"
+          hits=$(node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { compilerClosure } from "./scripts/harbour/archipelago/closure.mjs";
+            const closure = new Set(await compilerClosure());
+            const changed = readFileSync(process.argv[1], "utf8").split("\n").filter(Boolean);
+            console.log(changed.filter((file) => closure.has(file)).join("\n"));
+          ' "$RUNNER_TEMP/sync-changed.txt")
+          if [ -n "$hits" ]; then
+            printf 'compiler inputs changed by the sync:\n%s\n' "$hits"
+            echo "rebuild=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "rebuild=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Rebuild, check and publish the archipelago world
+        id: world_build
+        if: steps.world.outputs.rebuild == 'true'
+        run: |
+          set -euo pipefail
+          rm -rf outputs/world-stage
+          npm run world:build -- --out outputs/world-stage
+          npm run world:check -- --stage outputs/world-stage
+          npm run world:publish -- --stage outputs/world-stage
+          rm -rf outputs/world-stage
+          echo "world_rebuilt=true" >> "$GITHUB_OUTPUT"
       - name: Check the synced data
+        if: steps.changes.outputs.changed == 'true'
         run: |
           npm run check:pharos-watch-sync
           npm run check:runtime-media
       - name: Open or refresh the sync pull request
+        if: steps.changes.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          WORLD_REBUILT: ${{ steps.world_build.outputs.world_rebuilt == 'true' }}
         run: |
           set -euo pipefail
-          # the atlas is rebuilt every run but only ships WITH a data change, never on its own
+          world_paths=(assets/harbour/archipelago-manifest.json assets/harbour/sea-sdf.png public/harbour/archipelago-west.glb public/harbour/archipelago-west.glb.gz public/harbour/archipelago-east.glb public/harbour/archipelago-east.glb.gz public/harbour/archipelago-outer.glb public/harbour/archipelago-outer.glb.gz public/harbour/occlusion.bvh public/harbour/archipelago-flora.bin public/harbour/archipelago-groundcover.bin public/harbour/sea-sdf.webp public/harbour/fairways.png src/harbour/data/layout.json src/harbour/data/sim-seeds.json)
           paths=(data/logos.json data/brand-colors.json data/pharos-watch-sync.json public/logos src/harbour/data/prelaunch.json shared/data/dead-stablecoins.json shared/data/stablecoins/listing-policy.json shared/data/stablecoins/runtime-active-ids.json shared/data/stablecoins/runtime-slim.json shared/data/stablecoins/social-cards.json)
-          if git diff --quiet -- "${paths[@]}" && [ -z "$(git ls-files --others --exclude-standard -- "${paths[@]}")" ]; then
-            echo "pharos-watch data unchanged: no pull request."
-            exit 0
-          fi
           source_sha=$(git -C "$SOURCE_DIR" rev-parse --short=12 HEAD)
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git add -A -- "${paths[@]}" assets/harbour/emblems.png public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
+          world_changed=""
+          if [ "$WORLD_REBUILT" = "true" ]; then
+            git add -A -- "${world_paths[@]}"
+            world_changed=$(git diff --cached --name-only -- "${world_paths[@]}")
+          fi
           git commit -m "data: sync pharos-watch @ $source_sha"
           # Credentials are not persisted on the checkout; authenticate only this push.
           git push --force-with-lease="refs/heads/$BRANCH:$BRANCH_LEASE" \
@@ -109,10 +160,29 @@ jobs:
             echo '```'
             echo
             echo "The sail-emblem atlas (assets/harbour/emblems.png + public/harbour/emblems.{webp,avif,json}) was rebuilt from the synced logos in this run."
-            echo "A pull request opened by GITHUB_TOKEN does not start other workflows: close and reopen it (or push to it) to run the deploy validation."
+            if [ "$WORLD_REBUILT" = "true" ]; then
+              echo
+              echo "Synced compiler inputs changed, so the archipelago world was rebuilt, checked and republished (\`world:build\` → \`world:check\` → \`world:publish\`)."
+              if [ "$world_changed" = "assets/harbour/archipelago-manifest.json" ]; then
+                echo "Only \`assets/harbour/archipelago-manifest.json\` changed: a metadata-only compiler-hash refresh; no generated world payload changed."
+              elif [ -z "$world_changed" ]; then
+                echo "No world file changed after republishing."
+              else
+                echo "Generated world payloads changed — review them before merging:"
+                echo
+                printf -- '- `%s`\n' $world_changed
+                if printf '%s\n' $world_changed | grep -qx 'src/harbour/data/layout.json'; then
+                  echo
+                  echo "**\`src/harbour/data/layout.json\` changed.** After reviewing the layout, update the pinned digests in \`scripts/audio/v3-snapshots.mts\` by hand and verify with \`npm run audio:snapshot\` and \`npm run audio:gate\` (this workflow does not edit them)."
+                fi
+              fi
+            fi
+            echo
+            echo "Deploy validation (\`deploy-cloudflare.yml\`) is dispatched automatically against \`$BRANCH\`."
           } > "$RUNNER_TEMP/pr-body.md"
           if [ "$(gh pr list --head "$BRANCH" --base main --state open --json number --jq length)" = "0" ]; then
             gh pr create --base main --head "$BRANCH" --title "data: sync pharos-watch @ $source_sha" --body-file "$RUNNER_TEMP/pr-body.md"
           else
             gh pr edit "$BRANCH" --title "data: sync pharos-watch @ $source_sha" --body-file "$RUNNER_TEMP/pr-body.md"
           fi
+          gh workflow run deploy-cloudflare.yml --ref "$BRANCH"

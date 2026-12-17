@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import {
+  ALL_DISCONNECTED, asAc, asNode, band, cents, created, FakeBiquad, FakeBufferSource, FakeContext, FakeDelay,
+  FakeGain, FakeOsc, FakePanner, FakeParam, ofKind, outOf, pitch, spectrum, StereoContext,
+} from "../__fixtures__/fake-audio";
+import { allFinite, sameSamples } from "../__fixtures__/pcm";
 import { passMagnitudeDb } from "../engine/filters";
 import {
   BAMBOO_BASE_WEIGHTS, BAMBOO_CHIFF_PEAK, BAMBOO_FLUTE_GAIN_SCALE, BAMBOO_PAN_LIMIT, bambooHarmonics, bambooVibratoCurve, triggerBambooFlute,
@@ -19,185 +24,6 @@ import {
   silkT60, velocityGain,
 } from "./silk-pluck";
 
-// ---------------------------------------------------------------------------------------------------------
-// a lightweight AudioContext stub that records automation and connections
-// ---------------------------------------------------------------------------------------------------------
-
-type ParamEvent =
-  | { kind: "set"; time: number; value: number }
-  | { kind: "linear" | "exp"; time: number; value: number }
-  | { kind: "target"; time: number; value: number; tau: number }
-  | { kind: "curve"; time: number; dur: number; curve: Float32Array };
-
-/** The clock params read their computed `value` from (a browser reports the value at currentTime). */
-let clock: () => number = () => 0;
-class FakeParam {
-  events: ParamEvent[] = [];
-  private readonly now = clock;
-  constructor(private base: number) {}
-  get value(): number { return this.events.length ? this.at(this.now()) : this.base; }
-  set value(v: number) { this.base = v; }
-  private add(e: ParamEvent) {
-    for (const c of this.events) {
-      if (c.kind === "curve" && e.time > c.time && e.time < c.time + c.dur) throw new Error("NotSupportedError: event inside a curve");
-      if (e.kind === "curve" && c.time >= e.time && c.time < e.time + e.dur) throw new Error("NotSupportedError: curve over an event");
-    }
-    this.events.push(e);
-    this.events.sort((a, b) => a.time - b.time);
-    return this;
-  }
-  setValueAtTime(value: number, time: number) { return this.add({ kind: "set", time, value }); }
-  linearRampToValueAtTime(value: number, time: number) { return this.add({ kind: "linear", time, value }); }
-  exponentialRampToValueAtTime(value: number, time: number) {
-    if (!(value !== 0)) throw new RangeError("exponential ramp to 0");
-    return this.add({ kind: "exp", time, value });
-  }
-  setTargetAtTime(value: number, time: number, tau: number) { return this.add({ kind: "target", time, value, tau }); }
-  setValueCurveAtTime(curve: Float32Array, time: number, dur: number) { return this.add({ kind: "curve", time, dur, curve: Float32Array.from(curve) }); }
-  cancelScheduledValues(time: number) { this.events = this.events.filter((e) => e.time < time); return this; }
-  /** Approximate Web Audio automation value at `t`. */
-  at(t: number): number {
-    let v = this.base, lastT = 0, target: { value: number; tau: number; t0: number; v0: number } | null = null;
-    const tgt = (x: number) => (target ? target.value + (target.v0 - target.value) * Math.exp(-(x - target.t0) / target.tau) : v);
-    for (const e of this.events) {
-      if (e.kind === "linear" || e.kind === "exp") {
-        const v0 = tgt(lastT);
-        if (e.time > t) {
-          const x = (t - lastT) / (e.time - lastT || 1);
-          return e.kind === "linear" ? v0 + (e.value - v0) * x : v0 * Math.pow(e.value / v0, x);
-        }
-        v = e.value; lastT = e.time; target = null;
-        continue;
-      }
-      if (e.time > t) break;
-      v = tgt(e.time); target = null;
-      if (e.kind === "set") v = e.value;
-      else if (e.kind === "target") target = { value: e.value, tau: e.tau, t0: e.time, v0: v };
-      else {
-        const c = e as Extract<ParamEvent, { kind: "curve" }>;
-        if (t < c.time + c.dur) {
-          const x = ((t - c.time) / c.dur) * (c.curve.length - 1), i = Math.floor(x);
-          return c.curve[i] + (c.curve[Math.min(i + 1, c.curve.length - 1)] - c.curve[i]) * (x - i);
-        }
-        v = c.curve[c.curve.length - 1]; lastT = c.time + c.dur;
-        continue;
-      }
-      lastT = e.time;
-    }
-    return tgt(t);
-  }
-}
-
-class FakeNode {
-  readonly out = new Set<unknown>();
-  disconnects = 0;
-  constructor(readonly ctx: FakeContext, readonly kind: string) { ctx.nodes.push(this); }
-  readonly ports: [unknown, number, number][] = [];
-  connect<T>(dest: T, output = 0, input = 0): T { this.ports.push([dest, output, input]); this.out.add(dest); return dest; }
-  disconnect() { this.disconnects++; this.out.clear(); }
-}
-class FakeGain extends FakeNode { readonly gain = new FakeParam(1); }
-class FakeBiquad extends FakeNode {
-  type = "lowpass"; readonly frequency = new FakeParam(350); readonly Q = new FakeParam(1); readonly gain = new FakeParam(0); readonly detune = new FakeParam(0);
-}
-class FakePanner extends FakeNode { readonly pan = new FakeParam(0); }
-class FakeSource extends FakeNode {
-  started: number | null = null; stoppedAt: number | null = null; offset = 0; onended: (() => void) | null = null; ended = false;
-  start(t = 0, offset = 0) { if (this.started !== null) throw new Error("InvalidStateError: started twice"); this.started = t; this.offset = offset; }
-  stop(t = 0) { if (this.started === null) throw new Error("InvalidStateError: not started"); this.stoppedAt = t; }
-  end() { if (this.ended || this.started === null) return; this.ended = true; this.onended?.(); }
-}
-class FakeOsc extends FakeSource {
-  readonly frequency = new FakeParam(440); readonly detune = new FakeParam(0); wave: unknown = null;
-  setPeriodicWave(w: unknown) { this.wave = w; }
-}
-class FakeBufferSource extends FakeSource {
-  buffer: FakeBuffer | null = null; loop = false; readonly playbackRate = new FakeParam(1); readonly detune = new FakeParam(0);
-}
-class FakeBuffer {
-  readonly data: Float32Array[];
-  constructor(readonly numberOfChannels: number, readonly length: number, readonly sampleRate: number) {
-    this.data = Array.from({ length: numberOfChannels }, () => new Float32Array(length));
-  }
-  get duration() { return this.length / this.sampleRate; }
-  copyToChannel(src: Float32Array, ch: number) { this.data[ch].set(src); }
-  getChannelData(ch: number) { return this.data[ch]; }
-}
-class FakeContext {
-  currentTime = 0;
-  constructor() { clock = () => this.currentTime; }
-  readonly sampleRate = 48000;
-  readonly nodes: FakeNode[] = [];
-  readonly waves: { re: Float32Array; im: Float32Array }[] = [];
-  readonly destination = new FakeGain(this, "destination");
-  createGain() { return new FakeGain(this, "gain"); }
-  createBiquadFilter() { return new FakeBiquad(this, "biquad"); }
-  createStereoPanner() { return new FakePanner(this, "panner"); }
-  createOscillator() { return new FakeOsc(this, "osc"); }
-  createBufferSource() { return new FakeBufferSource(this, "buffer-source"); }
-  createBuffer(ch: number, len: number, sr: number) { return new FakeBuffer(ch, len, sr); }
-  createPeriodicWave(re: Float32Array, im: Float32Array) { const w = { re: Float32Array.from(re), im: Float32Array.from(im) }; this.waves.push(w); return w; }
-  sources() { return this.nodes.filter((n): n is FakeSource => n instanceof FakeSource); }
-  oscs() { return this.nodes.filter((n): n is FakeOsc => n instanceof FakeOsc); }
-  endAll() { for (const s of this.sources()) s.end(); }
-}
-class FakeDelay extends FakeNode { readonly delayTime = new FakeParam(0); }
-class StereoContext extends FakeContext {
-  createChannelSplitter() { return new FakeNode(this, "splitter"); }
-  createChannelMerger() { return new FakeNode(this, "merger"); }
-  createDelay() { return new FakeDelay(this, "delay"); }
-}
-const asAc = (c: FakeContext) => c as unknown as BaseAudioContext;
-const asNode = (n: FakeNode) => n as unknown as AudioNode;
-/** A voice's output gain, as the stub param. */
-const outOf = (v: { gain: GainNode } | null | undefined) => (v?.gain.gain as unknown as FakeParam);
-const ofKind = <T extends FakeNode>(ctx: FakeContext, cls: new (...a: never[]) => T, from = 0) => ctx.nodes.slice(from).filter((n): n is T => n instanceof cls);
-/** Every node created since `from`, except the destination. */
-const created = (ctx: FakeContext, from: number) => ctx.nodes.slice(from).filter((n) => n !== ctx.destination);
-const ALL_DISCONNECTED = (ns: FakeNode[]) => ns.every((n) => n.disconnects > 0);
-
-// ---------------------------------------------------------------------------------------------------------
-// analysis helpers
-// ---------------------------------------------------------------------------------------------------------
-
-function spectrum(x: Float32Array): Float64Array {
-  const N = 1024, p = new Float64Array(N / 2);
-  for (let o = 0; o + N <= x.length; o += N / 2) {
-    const re = new Float64Array(N), im = new Float64Array(N);
-    for (let i = 0; i < N; i++) re[i] = x[o + i] * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
-    for (let i = 1, j = 0; i < N; i++) {
-      let b = N >> 1;
-      for (; j & b; b >>= 1) j ^= b;
-      j ^= b;
-      if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]]; }
-    }
-    for (let len = 2; len <= N; len <<= 1) {
-      const a = (-2 * Math.PI) / len, h = len >> 1;
-      for (let i = 0; i < N; i += len) for (let k = 0; k < h; k++) {
-        const c = Math.cos(a * k), s = Math.sin(a * k), u = i + k + h;
-        const xr = re[u] * c - im[u] * s, xi = re[u] * s + im[u] * c;
-        re[u] = re[i + k] - xr; im[u] = im[i + k] - xi; re[i + k] += xr; im[i + k] += xi;
-      }
-    }
-    for (let k = 0; k < N / 2; k++) p[k] += re[k] ** 2 + im[k] ** 2;
-  }
-  return p;
-}
-function band(p: Float64Array, sr: number, lo: number, hi: number): number {
-  let s = 0;
-  const df = sr / 1024;
-  for (let k = 0; k < p.length; k++) if (k * df >= lo && k * df < hi) s += p[k];
-  return s;
-}
-/** Autocorrelation pitch over [a, b) s near `f` (± 6 %), parabolic peak. */
-function pitch(x: Float32Array, sr: number, a: number, b: number, f: number): number {
-  const i0 = Math.floor(a * sr), i1 = Math.floor(b * sr);
-  const ac = (lag: number) => { let s = 0; for (let i = i0; i + lag < i1; i++) s += x[i] * x[i + lag]; return s; };
-  let best = 0, bestV = -Infinity;
-  for (let lag = Math.floor(sr / f / 1.06); lag <= Math.ceil((sr / f) * 1.06); lag++) { const v = ac(lag); if (v > bestV) { bestV = v; best = lag; } }
-  const y0 = ac(best - 1), y2 = ac(best + 1), d = (y0 - y2) / (2 * (y0 - 2 * bestV + y2));
-  return sr / (best + (Number.isFinite(d) ? d : 0));
-}
 /** 3–5 kHz power over 200–1200 Hz power of a harmonic series `amps[k − 1]` at f0, through `gainAt(f)`, in dB. */
 function harmonicHighOverWarmDb(f0: number, amps: ArrayLike<number>, gainAt: (f: number) => number): number {
   let hi = 0, warm = 0;
@@ -209,7 +35,6 @@ function harmonicHighOverWarmDb(f0: number, amps: ArrayLike<number>, gainAt: (f:
   return 10 * Math.log10((hi + 1e-30) / warm);
 }
 const lpGain = (fc: number) => (f: number) => 10 ** (passMagnitudeDb("lowpass", f, fc, -3.0103, 48000) / 20);
-const cents = (a: number, b: number) => 1200 * Math.log2(a / b);
 const MiB = 1024 * 1024;
 /** The everyday 3-limit lattice (D3 · 3^a · 2^b), never F or F♯. */
 const LATTICE = (() => {
@@ -225,8 +50,16 @@ const LATTICE = (() => {
 // silk pluck: the pure Karplus–Strong bake
 // ---------------------------------------------------------------------------------------------------------
 
+const bakeCache = new Map<string, ReturnType<typeof bakeSilkRootNow>>();
+function cachedBake(hz: number, seed: number): ReturnType<typeof bakeSilkRootNow> {
+  const key = `${hz}:${seed}`;
+  let entry = bakeCache.get(key);
+  if (!entry) { entry = bakeSilkRootNow(hz, seed); bakeCache.set(key, entry); }
+  return entry;
+}
+
 describe("silk pluck — the Jaffe–Smith KS bake", () => {
-  const bakes = SILK_ROOTS.map((r) => bakeSilkRootNow(r.hz, 7));
+  const bakes = SILK_ROOTS.map((r) => cachedBake(r.hz, 7));
 
   it("bakes nine exact 3-limit lattice roots (D G A over three octaves), no F / F♯", () => {
     expect(SILK_ROOTS.map((r) => r.name)).toEqual(["D3", "G3", "A3", "D4", "G4", "A4", "D5", "G5", "A5"]);
@@ -257,11 +90,17 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
     expect(silkDamping(SILK_D3_HZ * 6)).toBeCloseTo(0.08, 6);
   });
 
-  it.each(SILK_ROOTS.map((r, i) => [r.name, i] as const))("%s: finite, no DC, silent at both ends, below full scale", (_n, i) => {
+  it.each(SILK_ROOTS.map((r, i) => [r.name, i] as const))("%s: finite, no DC, silent at both ends, below full scale", (name, i) => {
     const b = bakes[i];
     expect(b.sr).toBe(b.rootHz <= 247.8 ? 16000 : 28000);
-    let mean = 0, peak = 0;
-    for (const v of b.pcm) { expect(Number.isFinite(v)).toBe(true); mean += v; peak = Math.max(peak, Math.abs(v)); }
+    let mean = 0, peak = 0, nonFinite = 0;
+    for (const v of b.pcm) {
+      if (!Number.isFinite(v)) nonFinite++;
+      mean += v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    expect(nonFinite, name).toBe(0);
     expect(Math.abs(mean / b.pcm.length)).toBeLessThan(1e-3);
     expect(peak).toBeGreaterThan(0.5);
     expect(peak).toBeLessThanOrEqual(0.85 + 1e-6);
@@ -277,7 +116,7 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
 
   it("keeps every fundamental within 6 dB of the strongest partial on cancellation-prone seeds", () => {
     for (const { hz } of SILK_ROOTS) for (const seed of [1, 2, 7, 10, 11, 211, 4242]) {
-      const { pcm, sr } = bakeSilkRootNow(hz, seed);
+      const { pcm, sr } = cachedBake(hz, seed);
       const p = spectrum(pcm);
       const partial = (k: number) => band(p, sr, k * hz - 40, k * hz + 40);
       let strongest = partial(1);
@@ -292,7 +131,7 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
   });
 
   it.each(SILK_ROOTS.map((r, i) => [r.name, i] as const))("%s: 3–5 kHz at least 18 dB under 200–1200 Hz", (_n, i) => {
-    for (const b of [bakes[i], bakeSilkRootNow(SILK_ROOTS[i].hz, 4242)]) {
+    for (const b of [bakes[i], cachedBake(SILK_ROOTS[i].hz, 4242)]) {
       const p = spectrum(b.pcm);
       expect(10 * Math.log10(band(p, b.sr, 3000, 5000) / band(p, b.sr, 200, 1200))).toBeLessThanOrEqual(-18);
     }
@@ -311,9 +150,11 @@ describe("silk pluck — the Jaffe–Smith KS bake", () => {
   });
 
   it("is deterministic per seed and yields at most every SLICE samples", () => {
-    const a = bakeSilkRootNow(SILK_ROOTS[3].hz, 11).pcm, b = bakeSilkRootNow(SILK_ROOTS[3].hz, 11).pcm, c = bakeSilkRootNow(SILK_ROOTS[3].hz, 12).pcm;
-    expect(a).toEqual(b);
-    expect(a).not.toEqual(c);
+    const a = cachedBake(SILK_ROOTS[3].hz, 11).pcm;
+    const b = bakeSilkRootNow(SILK_ROOTS[3].hz, 11).pcm; // fresh determinism oracle
+    const c = cachedBake(SILK_ROOTS[3].hz, 12).pcm;
+    expect(sameSamples(a, b)).toBe(true);
+    expect(sameSamples(a, c)).toBe(false);
     const g = silkPluckSynth(SILK_ROOTS[0].hz, 1);
     let yields = 0;
     for (let s = g.next(); !s.done; s = g.next()) yields++;
@@ -434,10 +275,10 @@ describe("silk pluck — bank and trigger", () => {
   });
 
   it("the live stand-in rings exactly as long as the baked root will (no length jump once baked)", () => {
+    const live = new FakeContext(), baked = new FakeContext();
+    const a = createSilkPluckBank(asAc(live), 3), b = createSilkPluckBank(asAc(baked), 3);
+    b.bakeAllSync();
     for (const f of [SILK_D3_HZ, SILK_D3_HZ * 9 / 8, SILK_D3_HZ * 2 * 27 / 16, SILK_D3_HZ * 6]) {
-      const live = new FakeContext(), baked = new FakeContext();
-      const a = createSilkPluckBank(asAc(live), 3), b = createSilkPluckBank(asAc(baked), 3);
-      b.bakeAllSync();
       const va = a.trigger(0, f, 10, 0.7, { destination: asNode(live.destination) });
       const vb = b.trigger(0, f, 10, 0.7, { destination: asNode(baked.destination) });
       const root = SILK_ROOTS[nearestSilkRoot(f)].hz;
@@ -967,6 +808,18 @@ describe("reed air — the five-pipe shō pad", () => {
     reed.dispose();
   });
 
+  it("reads each stub param's value on its own context's clock, even with contexts interleaved", () => {
+    const a = new FakeContext(), b = new FakeContext();                     // b is newer: a shared clock would read b's time
+    a.currentTime = 1; b.currentTime = 0;
+    const ga = a.createGain().gain, gb = b.createGain().gain;
+    for (const g of [ga, gb]) { g.setValueAtTime(0, 0); g.linearRampToValueAtTime(1, 1); }
+    expect(ga.value).toBe(1);
+    expect(gb.value).toBe(0);
+    b.currentTime = 0.5;
+    expect(ga.value).toBe(1);
+    expect(gb.value).toBeCloseTo(0.5, 12);
+  });
+
   it("holdRamp falls back to the ramp's analytical value when cancelAndHoldAtTime is missing", () => {
     const p = new FakeParam(0), param = p as unknown as AudioParam;
     expect((p as unknown as { cancelAndHoldAtTime?: unknown }).cancelAndHoldAtTime).toBeUndefined();
@@ -1076,8 +929,9 @@ describe("baren — the printer's rubbing pad", () => {
   it("shares one compact 38 KB pink buffer, finite, centred and seamlessly loopable", () => {
     const pcm = bakeSharedPink();
     expect(pcm.length * 4).toBe(38400);
+    expect(allFinite(pcm), "shared pink").toBe(true);
     let mean = 0;
-    for (const v of pcm) { expect(Number.isFinite(v)).toBe(true); mean += v; }
+    for (const v of pcm) mean += v;
     expect(Math.abs(mean / pcm.length)).toBeLessThan(1e-2);
     // No 0-sealed dropout across the wrap boundary: seam-window RMS stays comparable to the body.
     const win = 64;

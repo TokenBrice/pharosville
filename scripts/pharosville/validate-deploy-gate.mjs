@@ -5,25 +5,18 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
+import { CHROME_PATH } from "../harbour/shared-browser.mjs";
+import { STATIC_CHECKS, runStaticChecks } from "../run-static-checks.mjs";
 
 // Deliberately BROADER than CI. The runners have no GPU, so CI gates on the
-// DOM/accessibility contract (`test:visual:dist:dom`); the full visual lane can
-// only run on real hardware, which is here. See docs/pharosville/TESTING.md.
-const DEPLOY_GATE_COMMANDS = [
+// DOM/accessibility contract (`test:visual:dist:ci`); the full visual lane can
+// only run on real hardware, which is here. `perf:bytes` runs once inside the
+// perf tripwire below (not duplicated in this list). See docs/pharosville/TESTING.md.
+export const DEPLOY_GATE_COMMANDS = [
   ["npm", ["run", "typecheck"]],
   ["npm", ["run", "lint"]],
   ["npm", ["test"]],
-  ["npm", ["run", "test:guard-scripts"]],
-  ["npm", ["run", "test:script-tests"]],
-  ["npm", ["run", "check:committed-secrets"]],
-  ["npm", ["run", "check:doc-paths-and-scripts"]],
-  ["npm", ["run", "check:runtime-facts"]],
-  ["npm", ["run", "check:release-contract"]],
-  ["npm", ["run", "check:viewport-gate"]],
-  ["npm", ["run", "check:security-headers:static"]],
-  ["npm", ["run", "check:pharos-watch-sync"]],
-  ["npm", ["run", "check:runtime-media"]],
-  ["npm", ["run", "check:harbour-contracts"]],
+  [process.execPath, ["scripts/run-static-checks.mjs"]],
   ["npm", ["run", "build"]],
   ["npm", ["run", "check:bundle-size"]],
   ["npm", ["run", "test:visual:dist"]],
@@ -123,16 +116,10 @@ export function hasAudioChanges(cwd = process.cwd()) {
   return [...(committed ?? []), ...working].some((path) => AUDIO_CHANGE_PATTERN.test(path));
 }
 
-function operatorChromePath() {
-  // Match shared-browser.mjs's operator Chrome, never fall back to bundled Chromium.
-  return process.platform === "darwin"
-    ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "/opt/google/chrome/chrome";
-}
-
 const isCi = () => (process.env.CI && process.env.CI !== "false") || process.env.GITHUB_ACTIONS === "true";
 
 async function probeRealGpu() {
-  if (!existsSync(operatorChromePath())) return { available: false, reason: "Operator real-GPU Chrome is unavailable." };
+  if (!existsSync(CHROME_PATH)) return { available: false, reason: "Operator real-GPU Chrome is unavailable." };
   const { captureLock, connectShared } = await import("../harbour/shared-browser.mjs");
   const release = await captureLock();
   let page;
@@ -175,7 +162,7 @@ async function runAudioGate({ cwd, out, force = false }) {
     console.log("SKIP_AUDIO_CI: audio checks are manual before release; PR CI stays 100% pure Node.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
-  if (!existsSync(operatorChromePath())) {
+  if (!existsSync(CHROME_PATH)) {
     console.log("SKIP_AUDIO_NO_CHROME: Operator real-GPU Chrome is absent; the audio gate was NOT measured.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
@@ -320,11 +307,15 @@ function announceVerdict(perfOutcome) {
   console.log(`\n${verdict}`);
 }
 
-function runDeployGate(cwd = process.cwd(), { forceAudio = false } = {}) {
+async function runDeployGate(cwd = process.cwd(), { forceAudio = false } = {}) {
   console.log("Running local deploy gate equivalent to .github/workflows/deploy-cloudflare.yml pre-deploy jobs.");
   for (const [command, args] of DEPLOY_GATE_COMMANDS) {
     console.log(`\n> ${formatCommand(command, args)}`);
-    execFileSync(command, args, { cwd, stdio: "inherit" });
+    if (args[0] === "scripts/run-static-checks.mjs") {
+      await runStaticChecks({ cwd, checks: STATIC_CHECKS });
+    } else {
+      execFileSync(command, args, { cwd, stdio: "inherit" });
+    }
   }
   const perfOutcome = runPerfTripwires(cwd, forceAudio);
   announceVerdict(perfOutcome);
@@ -360,6 +351,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(1);
     }
   } else {
-    runDeployGate(process.cwd(), { forceAudio: values.audio === true });
+    await runDeployGate(process.cwd(), { forceAudio: values.audio === true });
   }
 }

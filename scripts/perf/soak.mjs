@@ -14,6 +14,7 @@ const { values: a } = parseArgs({ options: {
   cycles: { type: "string", default: "12" }, refreshes: { type: "string", default: "3" }, settle: { type: "string", default: "3000" }, warmup: { type: "string", default: "3" },
   width: { type: "string", default: "1600" }, height: { type: "string", default: "1000" }, dpr: { type: "string", default: "1" },
   profile: { type: "string", default: "standard" }, machine: { type: "string", default: "contended" }, gc: { type: "boolean" }, audio: { type: "boolean" },
+  // --assert is a documented alias; assertion is the default unless --diagnostic is passed.
   assert: { type: "boolean" }, diagnostic: { type: "boolean" }, mode: { type: "string", default: "remount" },
   minutes: { type: "string", default: "30" }, interval: { type: "string", default: "30000" }, "reduced-motion": { type: "boolean" },
   faults: { type: "boolean" },

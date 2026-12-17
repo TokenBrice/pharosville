@@ -5,8 +5,7 @@ import { createWorldUniforms } from "../../engine/uniforms";
 import type { Engine } from "../../engine/engine";
 import type { EngineContext, WorldSystem } from "../../engine/types";
 import { buildHarbourModel } from "../../model/build";
-import type { HarbourPayloads } from "../../model/types";
-import { projectedFixtures, TRUTH_NOW } from "../../__fixtures__/projection";
+import { projectedPayloads, TRUTH_NOW } from "../../__fixtures__/projection";
 import { HarbourUIStore } from "../store";
 import { newLedgerContext } from "../ledger-state";
 import layout from "../../data/layout.json";
@@ -14,7 +13,7 @@ import type { HarbourLayout } from "../../layout/types";
 
 export function panelFixture(width = 1600, height = 1000, opts: { restore?: boolean; current?: boolean } = {}) {
   if (!opts.restore) history.replaceState(null, "", "/");
-  const payloads = Object.fromEntries(Object.entries(projectedFixtures()).map(([key, data]) => [key, { data, meta: (data as { _meta?: unknown })._meta, fetchedAtMs: TRUTH_NOW }])) as HarbourPayloads;
+  const payloads = projectedPayloads();
   const model = buildHarbourModel(payloads, TRUTH_NOW);
   if (opts.current === false) model.truth.stablecoins.state = "unknown";
   const canvas = document.createElement("canvas"), camera = new THREE.PerspectiveCamera(25, width / height), rig = new CameraRig(camera);

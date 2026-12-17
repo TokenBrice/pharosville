@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PreparationQueue } from "./preparation-queue";
 
 /** A real-time frame clock: each rAF callback runs as its own macrotask, like a browser frame. */
@@ -108,5 +108,45 @@ describe("post-frame preparation drain", () => {
     expect(queue.stats.submitted).toBe(3);
     queue.dispose();
     vi.restoreAllMocks();
+  });
+});
+
+describe("shared presentation allowance", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("window", globalThis);
+    vi.stubGlobal("requestIdleCallback", undefined);
+  });
+
+  it("shares 2 ms between concurrent jobs, prioritises visible work and counts indivisible overruns", async () => {
+    let cpu = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now() + cpu);
+    const queue = new PreparationQueue(), order: string[] = [];
+    const run = (name: string, cost = 1) => () => { order.push(name); cpu += cost; };
+    const jobs = [queue.submit(run("background"), { priority: "background" }), queue.submit(run("visible")), queue.submit(run("next"))];
+    await vi.advanceTimersByTimeAsync(16);
+    expect(order).toEqual(["visible", "next"]); expect(queue.stats.pending).toBe(1);
+    await vi.advanceTimersByTimeAsync(16); await Promise.all(jobs);
+    expect(queue.stats.overruns).toBe(0);
+    const slow = queue.submit(run("driver", 3));
+    await vi.advanceTimersByTimeAsync(16); await slow;
+    expect(queue.stats).toMatchObject({ overruns: 1, maxOverrunMs: 1, submitted: 4 });
+    queue.dispose(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("ages background work and releases cancelled waiters without starving", async () => {
+    let cpu = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => Date.now() + cpu);
+    const queue = new PreparationQueue(), controller = new AbortController(), background = vi.fn();
+    const cancelled = queue.submit(() => {}, { signal: controller.signal });
+    const rejection = expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+    controller.abort(); await rejection;
+    const pending = queue.submit(background, { priority: "background" });
+    const visible = async () => { for (let i = 0; i < 30; i++) await queue.submit(() => { cpu += 2; }); };
+    const flood = visible();
+    await vi.advanceTimersByTimeAsync(1000); await Promise.all([pending, flood]);
+    expect(background).toHaveBeenCalledOnce(); expect(queue.stats.maxQueueAgeMs).toBeLessThan(300);
+    const disposed = queue.submit(() => {}), disposedRejection = expect(disposed).rejects.toMatchObject({ name: "AbortError" });
+    queue.dispose(); await disposedRejection; expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import listingPolicyVirtual from "virtual:pharosville-listing-policy";
 import { buildListingPolicy, buildSocialCards, REVIEWED_LIVE_ADAPTER_FUND_LINKS } from "../../scripts/harbour/sync-listing-policy.mjs";
 import { buildPrelaunchBook } from "../../scripts/harbour/sync-prelaunch.mjs";
-import { buildRuntimeActiveIds, buildRuntimeSlim } from "../../scripts/harbour/sync-check.mjs";
+import { buildRuntimeActiveIds, buildRuntimeSlim } from "../../scripts/harbour/sync-runtime.mjs";
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
 
 describe("sync-listing-policy (Listing Policy 2.0)", () => {
@@ -193,6 +193,24 @@ describe("buildRuntimeActiveIds & buildRuntimeSlim Policy 2.0 filtering", () => 
       "var-a",
       "extra-active",
     ]);
+  });
+
+  it("uses canonical order, excludes missing/pre-launch/frozen/excluded rows, and admits an absent status", () => {
+    const sample = [
+      { id: "active" },
+      { id: "pre", status: "pre-launch" },
+      { id: "frozen", status: "frozen" },
+      { id: "delisted", status: "delisted" },
+      { id: "untracked" },
+      { id: "explicit", status: "active" },
+      { id: "excluded-coin", status: "active" },
+    ];
+    expect(JSON.parse(buildRuntimeActiveIds(sample, ["explicit", "pre", "missing", "active", "frozen"]))).toEqual(["explicit", "active"]);
+    expect(JSON.parse(buildRuntimeActiveIds(
+      sample,
+      ["explicit", "pre", "missing", "active", "frozen", "delisted", "excluded-coin"],
+      { listingClassById: { "excluded-coin": "excluded" } },
+    ))).toEqual(["explicit", "active", "untracked"]);
   });
 
   it("emits non-excluded pre-launch and frozen-with-obituary rows in canonical order", () => {

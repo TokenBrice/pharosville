@@ -5,6 +5,8 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { extname, join, normalize, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
+import { HYBRID_KINDS, HYBRID_TIERS } from "../../src/harbour/audio/engine/hybrid-loader.ts";
+import { isCompleteGlb } from "../harbour/glb-json.mjs";
 
 const repoRoot = process.cwd();
 const publicRoot = resolve(repoRoot, "public");
@@ -455,7 +457,7 @@ function validateHarbourMedia() {
 
 function validateGlbHeader(mediaPath, sourcePath) {
   const bytes = readFileSync(join(publicRoot, mediaPath.slice(1)));
-  if (bytes.length < 20 || bytes.toString("latin1", 0, 4) !== "glTF" || bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length) {
+  if (!isCompleteGlb(bytes)) {
     errors.push(`${sourcePath} file cannot render: ${mediaPath} is not a complete glTF 2 binary`);
   }
 }
@@ -551,8 +553,8 @@ function validateAudioManifest() {
     ids.add(entry.id);
     if (!provenance.includes(`\`${entry.id}\``)) errors.push(`${doc} is missing ${entry.id}`);
     const checks = {
-      kind: ["nature", "piano", "flute", "koto", "bell"].includes(entry.kind),
-      tier: ["b", "c"].includes(entry.tier),
+      kind: HYBRID_KINDS.includes(entry.kind),
+      tier: HYBRID_TIERS.includes(entry.tier),
       sampleRate: [16000, 22050, 24000, 44100, 48000].includes(entry.sampleRate),
       channels: entry.channels === 1 || entry.channels === 2,
       delaySamples: Number.isInteger(entry.delaySamples) && entry.delaySamples >= 0,

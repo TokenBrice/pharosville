@@ -1,7 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
@@ -12,8 +10,9 @@ import layout from "../data/layout.json";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
-import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle } from "./labels";
+import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
 import type { ChartFont, SeaZone } from "./types";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
@@ -136,9 +135,6 @@ describe("v3 shiro-nuki: day names cut white from the sea block (VIS-CART-02)", 
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the v3 lettering compiles under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles FRAG_SHIRO's keyline (halo) and paper passes", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition;
@@ -147,16 +143,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    const dir = mkdtempSync(join(tmpdir(), "hb-lettering-glsl-"));
-    try {
-      for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
-        const file = join(dir, `${name}.frag`);
-        writeFileSync(file, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`);
-        let err = "";
-        try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (e) { err = String((e as { stdout?: Buffer }).stdout ?? e); }
-        expect(err, name).toBe("");
-      }
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
+      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`), name).toBe("");
+    }
   });
 });
 
@@ -164,14 +153,22 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   const L = layout as unknown as HarbourLayout, F = font as unknown as ChartFont;
   const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
   const noonSea = lin("#0a4466");
+  const PORTRAIT = 600 / 720;
+  let portraitSolved: { placed: LabelSpec[]; views: ReturnType<typeof fittedLabelViews>; scale: number; camDist: number } | undefined;
+  const getPortrait = () => {
+    if (!portraitSolved) {
+      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L), footPoints(L));
+      const scale = atlasFitScale(L, PORTRAIT), camDist = letteringDistance(fitted.distance, scale);
+      const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
+      const views = fittedLabelViews(L, PORTRAIT);
+      const placed = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views });
+      portraitSolved = { placed, views, scale, camDist };
+    }
+    return portraitSolved;
+  };
   /** TS twin of VERT_NIGHT_INK's vA and FRAG_SHIRO's fade by day (edge and coast clear), the faintest grain. */
-  const composite = (aspect: number, id: string, useFit = true) => {
-    const fitted = fitPresetToAspect(L.camera.presets.overview, aspect, heroPoints(L), footPoints(L));
-    const scale = atlasFitScale(L, aspect), camDist = letteringDistance(fitted.distance, scale);
+  const composite = (spec: LabelSpec, views: ReturnType<typeof fittedLabelViews>, scale: number, camDist: number, useFit = true) => {
     const fit = useFit ? mix(1, Math.max(scale, 1), smoothstep(460, 1000, camDist)) : 1;
-    const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
-    const views = fittedLabelViews(L, aspect);
-    const spec = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views }).find((x) => x.id === id)!;
     const box = labelFootprint(spec, F).at(-1)!, [ex, ey, ez] = views[0].eye;
     const cx = box.reduce((a, c) => a + c[0], 0) / 4, cz = box.reduce((a, c) => a + c[1], 0) / 4;
     const h = Math.hypot(ex - cx, ez - cz), sinEl = ey / Math.hypot(h, ey);
@@ -194,13 +191,15 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   });
 
   it("composites THE FAR PORTS and RESERVE ANCHORAGE at >= 4.5:1 over deep water at 600×720", () => {
+    const { placed, views, scale, camDist } = getPortrait();
     for (const id of ["far-ports", "reserve-anchorage"]) {
-      const { a, h, scale } = composite(600 / 720, id);
+      const spec = placed.find((x) => x.id === id)!;
+      const { a, h } = composite(spec, views, scale, camDist);
       expect(scale).toBeGreaterThan(1.6);
       expect(h).toBeGreaterThan(1300);   // the raw distance the far fade would read
       expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), a), noonSea), id).toBeGreaterThanOrEqual(4.5);
       // the raw distance halved the print: the defect this replaces
-      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), composite(600 / 720, id, false).a), noonSea), id).toBeLessThan(4.5);
+      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), composite(spec, views, scale, camDist, false).a), noonSea), id).toBeLessThan(4.5);
     }
   });
 

@@ -30,7 +30,7 @@ import { BRAND_ENTRY, planBrandColors } from "./sync-brand-colors.mjs";
 import { planLogos } from "./sync-logos.mjs";
 import { buildPrelaunchBook } from "./sync-prelaunch.mjs";
 import { buildListingPolicy, buildSocialCards, LISTING_POLICY_PATH, SOCIAL_CARDS_PATH } from "./sync-listing-policy.mjs";
-import { buildRuntimeSlim, RUNTIME_SLIM, buildRuntimeActiveIds, RUNTIME_ACTIVE_IDS } from "./sync-check.mjs";
+import { buildRuntimeSlim, RUNTIME_SLIM, buildRuntimeActiveIds, RUNTIME_ACTIVE_IDS } from "./sync-runtime.mjs";
 import { loadCanonicalOrder, loadListingDecisions, loadRedirects, loadRegistry, loadReservesDomain, SOURCE_PATHS } from "./sync-source.mjs";
 
 const run = promisify(execFile);
@@ -38,7 +38,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
 const DEFAULT_PAYLOAD = "https://pharosville.pharos.watch/api/stablecoins";
-export const STAMP = "data/pharos-watch-sync.json";
+const STAMP = "data/pharos-watch-sync.json";
 const FILES = {
   logos: "data/logos.json",
   brand: "data/brand-colors.json",
@@ -57,7 +57,11 @@ const git = async (cwd, ...a) => (await run("git", a, { cwd, maxBuffer: 1 << 26 
 
 async function resolveSource() {
   const repo = opt("--repo", null);
-  if (!repo) return { dir: resolve(opt("--source", "/home/ahirice/Documents/git/pharos-watch")), cleanup: async () => {} };
+  if (!repo) {
+    const source = opt("--source", null);
+    if (!source) throw new Error("Supply --source <pharos-watch checkout> or --repo <git url>.");
+    return { dir: resolve(source), cleanup: async () => {} };
+  }
   const dir = await mkdtemp(join(tmpdir(), "pharos-watch-"));
   const ref = opt("--ref", "main");
   await git(dir, "init", "--quiet");

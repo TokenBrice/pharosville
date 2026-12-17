@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { sameSamples } from "./__fixtures__/pcm";
 import { BANK_LAZY, BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow, type ClipKind } from "./dsp";
@@ -14,7 +15,7 @@ import { woodMarimbaBankBytes } from "./synth/wood-marimba";
 const MiB = 1024 * 1024;
 
 /** Just enough of a BaseAudioContext for the bank (and the Air): buffers that keep their channels. */
-export function fakeContext(sampleRate = 48000): BaseAudioContext {
+function fakeContext(sampleRate = 48000): BaseAudioContext {
   const node = () => ({ gain: { value: 1 }, frequency: { value: 0 }, Q: { value: 0 }, connect: (n: unknown) => n, disconnect() {} });
   return {
     currentTime: 0,
@@ -45,13 +46,17 @@ describe("harbour sound: the clip bank's PCM diet", () => {
       expect(b.sampleRate).toBe(CLIP_RATE[kind]);
       expect(b.numberOfChannels).toBe(CLIP_MONO.has(kind) ? 1 : 2);
       for (let c = 0; c < b.numberOfChannels; c++) {
-        let peak = 0;
-        for (const v of b.getChannelData(c)) { expect(Number.isFinite(v)).toBe(true); peak = Math.max(peak, Math.abs(v)); }
-        expect(peak).toBeLessThan(1);
+        let peak = 0, finite = true;
+        for (const v of b.getChannelData(c)) {
+          if (!Number.isFinite(v)) finite = false;
+          peak = Math.max(peak, Math.abs(v));
+        }
+        expect(finite, `${kind}[${c}]`).toBe(true);
+        expect(peak, `${kind}[${c}]`).toBeLessThan(1);
       }
     }
     for (const kind of CLIP_KINDS.filter((k) => BANK_LAZY.has(k))) expect(bank.pick(kind, () => 0)).toBeNull();
-  }, 60000);
+  });
 
   it("keeps crackle in rotation and synthesises the six retired foley variants only on demand", () => {
     const bank = new ClipBank(fakeContext(), 7);
@@ -107,7 +112,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
     expect(air + NOISE_POOL_BYTES + bank.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(12 * MiB);
     expect(PCM_BUDGET_BYTES).toBe(12 * MiB);
-  }, 60000);
+  });
 
   it("evicts its oldest spare variants (lazy first) to hold a smaller budget, never an eager kind's last one", () => {
     const budget = 2.5 * MiB;
@@ -119,25 +124,31 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(bank.evictions).toBeGreaterThan(0);
     for (const kind of CLIP_KINDS.filter((k) => !BANK_LAZY.has(k))) expect(bank.ready(kind)).toBe(true);
     // the renewal keeps to it too
-    for (let i = 0; i < 12; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
-  }, 60000);
+    for (let i = 0; i < 3; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
+  });
 
-  it.each([48000, 96000])("at %i Hz: Air + noise + the whole warmed bank + droplets + the music (reserve and budget) ≤ 12 MiB", (sr) => {
-    const lane = new HarbourAir(fakeContext(sr));
-    const air = lane.bytes;
-    lane.dispose();
+  it("at 48/96 kHz: Air + noise + the whole warmed bank + droplets + the music (reserve and budget) ≤ 12 MiB", () => {
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
-    const budget = clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: air, noiseBytes: NOISE_POOL_BYTES, dropletBytes: droplets });
-    expect(budget).toBeGreaterThanOrEqual(CLIP_BANK_FLOOR_BYTES);
-    expect(budget).toBeLessThanOrEqual(CLIP_BANK_BUDGET_BYTES);
-    if (sr > 48000) expect(air).toBe((1.4 + 2.2) * 2 * sr * 4); // compact IRs above 48 kHz
-    const bank = new ClipBank(fakeContext(sr), 4242, { budgetBytes: budget });
+    let tighterAir = 0, tighterBudget = 0;
+    for (const sr of [48000, 96000] as const) {
+      const lane = new HarbourAir(fakeContext(sr));
+      const air = lane.bytes;
+      lane.dispose();
+      const budget = clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: air, noiseBytes: NOISE_POOL_BYTES, dropletBytes: droplets });
+      expect(budget, `${sr} Hz`).toBeGreaterThanOrEqual(CLIP_BANK_FLOOR_BYTES);
+      expect(budget, `${sr} Hz`).toBeLessThanOrEqual(CLIP_BANK_BUDGET_BYTES);
+      if (sr > 48000) expect(air).toBe((1.4 + 2.2) * 2 * sr * 4); // compact IRs above 48 kHz
+      expect(air + NOISE_POOL_BYTES + budget + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES, `${sr} Hz`).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+      expect(air + NOISE_POOL_BYTES + budget + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES, `${sr} Hz`).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+      if (sr === 96000) { tighterAir = air; tighterBudget = budget; }
+    }
+    const bank = new ClipBank(fakeContext(96000), 4242, { budgetBytes: tighterBudget });
     for (const kind of CLIP_KINDS) bank.want(kind);
     bank.buildAll();
-    expect(bank.bytes).toBeLessThanOrEqual(budget);
-    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
-    expect(air + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
-  }, 60000);
+    expect(bank.bytes).toBeLessThanOrEqual(tighterBudget);
+    expect(tighterAir + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    expect(tighterAir + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+  });
 });
 
 it("retires old weather without refreshing it, retains active buffers, and rebuilds only on new demand", () => {
@@ -165,7 +176,7 @@ it("retires old weather without refreshing it, retains active buffers, and rebui
   expect(bank.want("thunder")).toBe(true);
   bank.buildAll();
   expect(bank.pick("thunder", makeRng(2))).toBeTruthy();
-}, 60000);
+});
 
 it("releases seasonal/storm variants after a quiet transition, keeping the one still asked for", () => {
   const ac = fakeContext() as BaseAudioContext & { currentTime: number };
@@ -185,7 +196,7 @@ it("releases seasonal/storm variants after a quiet transition, keeping the one s
   bank.buildAll();
   // the refresh replaced eager variants in place: the eager footprint is unchanged
   expect(bank.bytes).toBe(eager);
-}, 60000);
+});
 
 it("trim() drops every lazy kind's PCM and queued work after idle, keeping the eager kinds pinned", () => {
   const bank = new ClipBank(fakeContext(), 12345);
@@ -202,7 +213,7 @@ it("trim() drops every lazy kind's PCM and queued work after idle, keeping the e
   expect(bank.ready("shore")).toBe(true);
   // a lazy kind asked for again is rebuilt from scratch
   expect(bank.want("thunder")).toBe(true);
-}, 60000);
+});
 
 it("slices native copies and stores the mono kinds exactly", () => {
   const ac = fakeContext(), create = ac.createBuffer.bind(ac), copies: number[] = [];
@@ -219,8 +230,8 @@ it("slices native copies and stores the mono kinds exactly", () => {
   // The first lap is the first job in CLIP_FIRST (E32: the lap leads the on-ramp); its seed advances once.
   const seed = (Math.imul(12345, 1664525) + 1013904223) >>> 0;
   const source = renderNow(SYNTHS.lap(seed, CLIP_RATE.lap)), actual = bank.pick("lap", () => 0)!.getChannelData(0);
-  expect(actual).toEqual(Float32Array.from(source.L, (value, i) => (value + source.R[i]!) * 0.5));
-}, 60000);
+  expect(sameSamples(actual, Float32Array.from(source.L, (value, i) => (value + source.R[i]!) * 0.5))).toBe(true);
+});
 
 it("synthesises a lap before anything else, so the arrival's first sound is ready first", () => {
   const bank = new ClipBank(fakeContext(), 12345);

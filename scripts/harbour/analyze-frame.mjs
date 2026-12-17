@@ -4,11 +4,11 @@ import { parseArgs } from "node:util";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-/** Pixel boxes [x,y,width,height], at 1600×1000 heart view. Explicit boxes are REQUIRED for other framing.
+/** Required pixel boxes [x,y,width,height] in physical pixels.
  * Tower: lit face only; band: sky/sea behind the hero (tower excluded); fire: lantern/fire;
- * region: open basin, excluding chrome. Defaults are starting regions, not landmark detection.
+ * region: open basin, excluding chrome.
  */
-export const DEFAULT_BOXES = { tower: [760, 330, 16, 65], band: [560, 210, 480, 300], fire: [746, 270, 55, 55], region: [300, 600, 1000, 250] };
+const BOX_KEYS = ["tower", "band", "fire", "region"];
 export function box(value, width, height) {
   const b = typeof value === "string" ? value.split(",").map(Number) : value;
   if (!Array.isArray(b) || b.length !== 4 || !b.every(Number.isInteger) || b[0] < 0 || b[1] < 0 || b[2] <= 0 || b[3] <= 0 || b[0] + b[2] > width || b[1] + b[3] > height) throw new Error("Box must be x,y,width,height inside the image");
@@ -50,7 +50,10 @@ export function speckDensity(lightness, width, height, region, threshold = 85, m
 /** RGB/sRGB input; brightest-0.7% cutoff ties receive proportional weight (no scan-order bias). */
 export function analyzePixels(data, width, height, options = {}) {
   if (!(width > 0 && height > 0) || data.length !== width * height * 3) throw new Error("Expected packed RGB pixels");
-  const boxes = Object.fromEntries(Object.entries(DEFAULT_BOXES).map(([key, value]) => [key, box(options[key] ?? value, width, height)]));
+  const boxes = Object.fromEntries(BOX_KEYS.map((key) => {
+    if (options[key] == null) throw new Error(`Missing required --${key} box (x,y,width,height)`);
+    return [key, box(options[key], width, height)];
+  }));
   const luminance = new Float64Array(width * height), lightness = new Float64Array(width * height);
   let towerSum = 0, regionL = 0, regionS = 0;
   for (let i = 0; i < luminance.length; i++) {
@@ -88,7 +91,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const { values: a, positionals } = parseArgs({ allowPositionals: true, options: {
     help: { type: "boolean" }, tower: { type: "string" }, band: { type: "string" }, fire: { type: "string" }, region: { type: "string" }, "speck-l": { type: "string" }, "max-speck-area": { type: "string" },
   } });
-  if (a.help) console.log("Usage: node scripts/harbour/analyze-frame.mjs IMAGE.png [--tower x,y,w,h --band x,y,w,h --fire x,y,w,h --region x,y,w,h] [--speck-l 85 --max-speck-area 9]\nBoxes use physical pixels; defaults describe 1600×1000 heart view. Metrics screen captures; they do not approve art. See scripts/perf/README.md.");
+  if (a.help) console.log("Usage: node scripts/harbour/analyze-frame.mjs IMAGE.png --tower x,y,w,h --band x,y,w,h --fire x,y,w,h --region x,y,w,h [--speck-l 85 --max-speck-area 9]\nAll four boxes are required and use physical pixels. Metrics screen captures; they do not approve art. See scripts/perf/README.md.");
   else {
     try {
       if (!positionals[0]) throw new Error("Supply a PNG");

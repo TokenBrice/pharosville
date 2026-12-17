@@ -458,6 +458,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
   type Rig = {
     amb: Record<string, unknown> | null; music: unknown; ac: unknown; mode: SoundMode; snapshot: SoundSnapshot;
     musicFailed: boolean;
+    applyPrefs(): void;
     reconcile(): void;
   };
   function modeRig() {
@@ -508,6 +509,17 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     expect(amb.setModeGates).toHaveBeenLastCalledWith({ ambience: true, music: false, cue: true });
     expect(music.dispose).toHaveBeenCalledOnce();
     expect(c.music).toBeNull();
+    // Non-default stored v2 record is restored verbatim and applied on boot/reconcile.
+    localStorage.setItem(SOUND_STORAGE_KEY, JSON.stringify({ v: 2, volume: 4, balance: "sea", output: "mono", soften: true, mode: "music", musicCues: false }));
+    const saved = modeRig();
+    saved.c.applyPrefs();
+    saved.c.reconcile();
+    expect(saved.ctl.snapshot).toMatchObject({ mode: "music", volume: 4, balance: "sea", output: "mono", soften: true, musicCues: false });
+    expect(saved.amb.setVolumeStep).toHaveBeenCalledWith(4);
+    expect(saved.amb.setBalance).toHaveBeenCalledWith("sea");
+    expect(saved.amb.setOutputMode).toHaveBeenCalledWith("mono");
+    expect(saved.amb.setSoftenSudden).toHaveBeenCalledWith(true);
+    expect(saved.amb.setModeGates).toHaveBeenLastCalledWith({ ambience: false, music: true, cue: false });
   });
 
   it.each(["music", "harbour-music"] as const)("requests %s before the feeder resolves and tolerates a missing score", async (mode) => {

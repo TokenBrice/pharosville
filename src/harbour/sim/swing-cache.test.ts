@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { approach, targetSwing, wrapAngle } from "../fleet/variants";
 import { buildHarbourModel } from "../model/build";
 import type { Slot } from "./layout-graph";
 import { HarbourSim, windVeer } from "./sim";
@@ -13,9 +14,11 @@ function reference(sim: HarbourSim, r: { lag: number; yawA: number; yawP: number
     + r.yawA * Math.sin((TAU * t) / r.yawP + r.phi) + 0.07 * Math.sin((TAU * t) / r.yawP2 + r.phi * 2.3);
 }
 
+const bareSim = () => new HarbourSim(buildHarbourModel({}, T0_MS), makeLayout(), T0_MS);
+
 describe("swing heading caches", () => {
   it("returns the uncached heading exactly for authored slots, re-used extra indices and every instant", () => {
-    const sim = new HarbourSim(buildHarbourModel({}, T0_MS), makeLayout(), T0_MS);
+    const sim = bareSim();
     const internal = sim as unknown as { t: number; tmp: Float64Array; swingHeading(r: unknown, s: Slot): void };
     const r = { lag: 37, yawA: 0.31, yawP: 61, yawP2: 23, phi: 1.7 };
     const authored = sim.layout.slots.slice(0, 6);
@@ -28,6 +31,23 @@ describe("swing heading caches", () => {
         internal.swingHeading(r, s);
         expect(internal.tmp[10]).toBe(reference(sim, r, s, t));
       }
+    }
+  });
+});
+
+describe("one display wind", () => {
+  it("keeps cloth trim on the flags' wind at both veer extremes without changing planning wind", () => {
+    const sim = bareSim();
+    const planning = sim.wind.fromRad;
+    for (const veer of [-0.23, 0.23]) {
+      sim.wind.veer = veer;
+      const display = sim.wind.displayFromRad;
+      const flagTo = display + Math.PI, clothFrom = Math.atan2(-Math.sin(flagTo), -Math.cos(flagTo));
+      expect(wrapAngle(clothFrom - display)).toBeCloseTo(0, 12);
+      for (const h of [planning - 0.1, planning + 0.1]) expect(targetSwing(h, display, 1)).toBeCloseTo(targetSwing(h, clothFrom, 1), 12);
+      const beforeTack = targetSwing(display - 1e-6, display, 1), afterTack = targetSwing(display + 1e-6, display, 1);
+      expect(Math.abs(approach(beforeTack, afterTack, 0.01) - beforeTack)).toBeCloseTo(0.01, 12);
+      expect(sim.wind.fromRad).toBe(planning);
     }
   });
 });

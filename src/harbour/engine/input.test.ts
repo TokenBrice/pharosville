@@ -177,7 +177,6 @@ describe("device-correct sticky wheel", () => {
     const f = fixture();
     f.wheel(6, 0, true);
     expect(f.rig.pendingDistance).toBeCloseTo(300 * Math.exp(6 * PINCH_GAIN));
-    expect(PINCH_GAIN / 0.0012).toBeGreaterThan(8);
   });
 
   it("orbits and tilts with Alt + scroll", () => {

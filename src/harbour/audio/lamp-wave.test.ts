@@ -1,8 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { lampJitter, lampRank } from "../lights/lamp-wave";
 import {
-  buildLampAnchors, computeLampJitter, computeLampRank, LAMP_WAVE_HZ, LAMP_WAVE_START, LampWaveTracker,
-  MIN_ARRIVE_GAP_SEC, MIN_WALL_GAP_SEC, type LampAnchor, type LampWaveParams,
+  LAMP_ARRIVE_WIDTH as LIGHTS_LAMP_ARRIVE_WIDTH,
+  LAMP_WAVE_SPREAD as LIGHTS_LAMP_WAVE_SPREAD,
+  LAMP_WAVE_START as LIGHTS_LAMP_WAVE_START,
+  lampJitter,
+  lampRank,
+} from "../lights/lamp-wave";
+import {
+  buildLampAnchors, computeLampJitter, computeLampRank, LAMP_ARRIVE_WIDTH, LAMP_WAVE_HZ, LAMP_WAVE_SPREAD,
+  LAMP_WAVE_START, LampWaveTracker, MIN_ARRIVE_GAP_SEC, MIN_WALL_GAP_SEC, type LampAnchor, type LampWaveParams,
 } from "./lamp-wave";
 
 const wave = (o: Partial<LampWaveParams> = {}): LampWaveParams => ({
@@ -15,9 +21,12 @@ const panOf = (x: number, _z: number) => Math.max(-1, Math.min(1, x / 100));
 describe("lamp-wave: pure CPU mirror and anchors", () => {
   it("uses the exact 3-limit D–G–A–D'–A' lattice with zero F/F♯", () => {
     expect(LAMP_WAVE_HZ).toEqual([293.66, (293.66 * 4) / 3, (293.66 * 3) / 2, 587.32, (587.32 * 3) / 2]);
-    expect(LAMP_WAVE_HZ[0]).toBe(293.66);
-    expect(LAMP_WAVE_HZ[2]).toBeCloseTo(440.49, 5);
-    expect(LAMP_WAVE_HZ[4]).toBeCloseTo(880.98, 5);
+  });
+
+  it("pins lamp-wave timing constants against lights/lamp-wave", () => {
+    expect(LAMP_WAVE_START).toBe(LIGHTS_LAMP_WAVE_START);
+    expect(LAMP_WAVE_SPREAD).toBe(LIGHTS_LAMP_WAVE_SPREAD);
+    expect(LAMP_ARRIVE_WIDTH).toBe(LIGHTS_LAMP_ARRIVE_WIDTH);
   });
 
   it("mirrors lights/lamp-wave's jitter and rank math exactly, including fromEdge", () => {

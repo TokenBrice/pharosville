@@ -19,8 +19,8 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const dist = await realpath(resolve(values.dist));
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
-const [{ build }, { loadEnv }, { loadWorktreeSharedPharosEnv }] = await Promise.all([
-  import("esbuild"), import("vite"), import("../pharosville/local-api-env.mjs"),
+const [{ build }, { loadEnv }, { loadWorktreeSharedPharosEnv }, { parseCloudflareHeaders }] = await Promise.all([
+  import("esbuild"), import("vite"), import("../pharosville/local-api-env.mjs"), import("../pharosville/check-security-headers.mjs"),
 ]);
 const config = { ...loadWorktreeSharedPharosEnv(root), ...loadEnv("development", root, "PHAROS_API_"), ...process.env };
 if (!config.PHAROS_API_KEY?.trim()) throw new Error("Local API configuration missing; use npm run setup:local-api-key");
@@ -28,21 +28,11 @@ if (!config.PHAROS_API_KEY?.trim()) throw new Error("Local API configuration mis
 const env = { PHAROS_API_BASE: config.PHAROS_API_BASE ?? "https://api.pharos.watch", PHAROS_API_KEY: config.PHAROS_API_KEY };
 const result = await build({ entryPoints: [resolve(root, "functions/api/[[path]].ts")], bundle: true, platform: "node", format: "esm", write: false, logLevel: "silent" });
 const { onRequest } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
-const rules = [];
-let rule;
-for (const line of (await readFile(resolve(root, "public/_headers"), "utf8")).split(/\r?\n/)) {
-  if (!line.trim() || line.trimStart().startsWith("#")) continue;
-  if (!/^\s/.test(line)) {
-    // Pages placeholders match one path segment; its single splat may span nested directories.
-    const escaped = line.trim().replace(/[.+?^${}()|[\]\\]/g, "\\$&")
-      .replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*");
-    rule = { pattern: new RegExp(`^${escaped}$`), headers: {} };
-    rules.push(rule);
-  } else {
-    const match = line.match(/^\s+([\w-]+):\s*(.*)$/);
-    if (match && rule) rule.headers[match[1].toLowerCase()] = match[2];
-  }
-}
+// Pages placeholders match one path segment; its single splat may span nested directories.
+const rules = [...parseCloudflareHeaders(await readFile(resolve(root, "public/_headers"), "utf8"))].map(([route, headers]) => ({
+  pattern: new RegExp(`^${route.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*")}$`),
+  headers: Object.fromEntries(headers),
+}));
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".gz": "application/gzip", ".glb": "model/gltf-binary", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json" };
 const compressBr = promisify(brotliCompress), compressGzip = promisify(gzip);
 function accepts(header, encoding) {

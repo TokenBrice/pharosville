@@ -12,6 +12,7 @@ import { acquireDirLock } from "./shared-browser.mjs";
 import { installFittedPresetHelper, presetPlan } from "./shot.mjs";
 import { auditVisualFile, auditVisualPixels, isAlarmScarletRgb, visualGuardVerdict } from "./check-visual-guards.mjs";
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
+import { fitPresetToAspect, heroPoints } from "../../src/harbour/layout/framing.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -123,20 +124,23 @@ test("installFittedPresetHelper matches fitted home() semantics by default and h
   assert.deepEqual(win16.__harbourFittedPreset("home"), homePose);
   assert.deepEqual(win16.__harbourFittedPreset("heart"), homePose);
 
-  // Explicit override or different view computes the exact v3 fitArchipelago framing (16:10 -> x=-64.07, d=420.42)
+  // Explicit override or different view matches fitPresetToAspect(heart, aspect, heroPoints(layout))
+  const hero = heroPoints(layout);
+  const expectedHeart = fitPresetToAspect(layout.camera.presets.heart, 1.6, hero);
   const winAtlasUrl = makeWindow(1.6, "?view=atlas");
   runInNewContext(`(${installFittedPresetHelper.toString()})({ rawPreset: false })`, { window: winAtlasUrl, URLSearchParams, Object, Math, Error });
   const fittedHeart = winAtlasUrl.__harbourFittedPreset("heart");
-  assert.ok(Math.abs(fittedHeart.target[0] - (-64.07)) < 0.05, `expected fitted x ~ -64.07, got ${fittedHeart.target[0]}`);
-  assert.ok(Math.abs(fittedHeart.distance - 420.42) < 0.05, `expected fitted d ~ 420.42, got ${fittedHeart.distance}`);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(fittedHeart.target[i] - expectedHeart.target[i]) < 1e-6, `target[${i}] mismatch: ${fittedHeart.target[i]} vs ${expectedHeart.target[i]}`);
+  assert.ok(Math.abs(fittedHeart.distance - expectedHeart.distance) < 1e-6, `distance mismatch: ${fittedHeart.distance} vs ${expectedHeart.distance}`);
 
-  // Portrait 600x720 applies kakemono +6 deg pitch and backs out to ~800.38 m
+  // Portrait 600x720 matches fitPresetToAspect (including kakemono +6 deg pitch)
+  const expectedPortrait = fitPresetToAspect(layout.camera.presets.heart, 600 / 720, hero);
   const winPortrait = makeWindow(600 / 720, "?view=atlas");
   runInNewContext(`(${installFittedPresetHelper.toString()})({ rawPreset: false })`, { window: winPortrait, URLSearchParams, Object, Math, Error });
   const portraitHeart = winPortrait.__harbourFittedPreset("heart", { apply: true });
-  assert.equal(portraitHeart.pitchDeg, 21);
-  assert.ok(Math.abs(portraitHeart.target[0] - (-82.53)) < 0.1);
-  assert.ok(Math.abs(portraitHeart.distance - 800.38) < 0.1);
+  assert.equal(portraitHeart.pitchDeg, expectedPortrait.pitchDeg);
+  for (let i = 0; i < 3; i++) assert.ok(Math.abs(portraitHeart.target[i] - expectedPortrait.target[i]) < 1e-6, `portrait target[${i}] mismatch`);
+  assert.ok(Math.abs(portraitHeart.distance - expectedPortrait.distance) < 1e-6, `portrait distance mismatch`);
   assert.equal(applied.length, 1);
   assert.equal(applied[0].snap, true);
 

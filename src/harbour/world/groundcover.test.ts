@@ -853,19 +853,23 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
       [1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1], [0.5, 0.5, 0, 0], [0, 0.5, 0.5, 0], [0, 0, 0.5, 0.5], [0.5, 0, 0, 0.5],
     ];
     let n = 0;
+    const bad: string[] = [];
     for (let arch = 0; arch < ARCHETYPE_COUNT; arch++) {
       for (const part of [0, 1]) for (const bladeT of [0, 0.25, 0.5, 0.75, 1]) for (const v of [0, 0.2, 0.45, 0.6, 0.8, 1]) {
         for (const season of seasons) {
           const c = groundCoverPigment(arch, part, bladeT, v, season);
           // the pigment itself, its shade and core bands, and its night value
           for (const k of [1, 0.54, 0.26, 0.29]) {
-            const hex = toHex(c.map((x) => x * k));
-            expect(isAlarmScarlet(hex), `${GROUNDCOVER_ARCHETYPES[arch]} part ${part} t ${bladeT} v ${v} ${season.join("/")} ×${k} ${hex}`).toBe(false);
+            const hex = toHex([c[0]! * k, c[1]! * k, c[2]! * k]);
+            if (isAlarmScarlet(hex) && bad.length < 10) {
+              bad.push(`${GROUNDCOVER_ARCHETYPES[arch]} part ${part} t ${bladeT} v ${v} ${season.join("/")} ×${k} ${hex}`);
+            }
             n++;
           }
         }
       }
     }
+    expect(bad).toEqual([]);
     expect(n).toBeGreaterThan(5000);
     // flowers: soft spring blossom, softened (desaturated) in winter, never scarlet; rocks never shift with the season
     const flowers = GROUNDCOVER_ARCHETYPES.indexOf("flowers"), rocks = GROUNDCOVER_ARCHETYPES.indexOf("rocks");

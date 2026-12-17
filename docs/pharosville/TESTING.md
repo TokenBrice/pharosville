@@ -13,7 +13,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | --- | --- | --- |
 | Harbour data, model, sim, readings | `npx vitest run src/harbour` | focused scenario test |
 | Engine, systems, shaders, fleet, UI | `npx vitest run src/harbour` | `npm run preview` (real GPU) |
-| Archipelago compiler, world cells | `npx vitest run --project archipelago` | `npm run world:check` |
+| Archipelago compiler, world cells | `npx vitest run --project archipelago` | `npm run test:world`, `npm run world:check` |
 | Script tooling (`scripts/`) | `npm run test:script-tests` | the script's own `--help` |
 | Shell, viewport gate, first paint | `npm test -- src/client.test.tsx` | `npm run check:viewport-gate`, `npm run test:visual` |
 | Runtime GLB, texture, poster, logo | `npm run check:runtime-media` | `npm run preview` |
@@ -26,10 +26,12 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Suite | Command | Covers |
 | --- | --- | --- |
 | Vitest suite (`pose-budget`, `suite`, `archipelago`) | `npm test` | `src/**`, `functions/**`, `shared/**`, `tests/qa/**`, and `scripts/harbour/archipelago/{archipelago,botany}.test.ts` (including `woodblock-renderer.test.ts` and the 700-hull pose budget) |
-| Node script tests | `npm run test:script-tests` | guard, request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (wired into `npm run validate`) |
+| Archipelago world compile (`world-compile`) | `npm run test:world` | Full archipelago compiler suite, `scripts/harbour/archipelago/compile.test.ts` (run on affected PRs and before deploy in CI `world` job) |
+| Node script tests | `npm run test:script-tests` | request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (guards live in `npm run test:guard-scripts`; static checks run in parallel via `scripts/run-static-checks.mjs` inside `npm run validate:verify`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
-| Playwright dist DOM + subject links | `npm run test:visual:dist:dom` | `harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`, and `subject-links.spec.ts` (`@visual-dom`) |
-| Playwright accessibility | `npm run test:visual:dist:accessibility` | Chromium + Firefox `@visual-accessibility` across `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` (wired into CI `visual` job) |
+| Playwright dist suite | `npm run test:visual:dist` | built `dist/` visual specs (Chromium by default) |
+| Playwright dist CI lane | `npm run test:visual:dist:ci` | Chromium + Firefox `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` (`--grep-invert @hardware-required --workers=2`; 36 tests; wired into CI `visual` job). `subject-links.spec.ts` is tagged `@hardware-required`, so it is excluded here and runs only as local hardware coverage |
+| Playwright dist accessibility (Firefox) | `npm run test:visual:dist:accessibility:firefox` | Firefox `@visual-accessibility` run in the local deploy gate |
 
 **GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
 every woodblock program variant with `glslangValidator` (GLSL ES 3.00). The
@@ -59,8 +61,10 @@ only, never pixels:
 - an admitted desktop viewport mounts the world canvas, or, without WebGL2,
   keeps the poster with an honest failure message and the links.
 
-`npm run test:visual:cross-browser` runs the accessibility subset in Chromium
-and Firefox.
+`npm run test:visual:dist:ci` runs the non-hardware DOM and accessibility specs
+(`harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`; 36 tests) against `dist/`
+in Chromium and Firefox. `subject-links.spec.ts` is tagged `@hardware-required`,
+so CI excludes it; it runs only as local hardware coverage.
 
 ## Looks and frame time: real GPU only
 
@@ -100,28 +104,14 @@ npm run preview -- --url http://localhost:5173/ --width 1600 --height 1000 --log
 
 ### The CI visual lane renders no world
 
-Reproduced in `mcr.microsoft.com/playwright:v1.59.1-noble`, the CI image at the
-time (`deploy-cloudflare.yml` has since moved to `v1.63.0-noble`; the finding
-has not been re-measured there):
-
-- **Firefox gets no WebGL context at all** — not with `webgl.force-enabled`,
-  `webgl.disabled`, `webgl.forbid-software`, `LIBGL_ALWAYS_SOFTWARE`,
-  `GALLIUM_DRIVER=llvmpipe` or `MOZ_ENABLE_WEBRENDER`. Locally Firefox is fine
-  both on the GPU and forced to software GL, so this is the container.
-  The Firefox half therefore proves the intentional graphics-denied contract.
-  It does not prove a rendered fleet.
-- **Default Chromium can reach SwiftShader and block DOM assertions** —
-  omitting hardware flags does not prevent software WebGL. The original motion
-  lane timed out on `locator.screenshot` at 180s; the expanded dense-data DOM
-  cases also stalled while their correct caveat ledger was already present.
-
-**How it is resolved.** CI gates on `@visual-dom` in
-`tests/visual/harbour-dom.spec.ts`: the contract a visitor whose browser cannot
-render the world is owed, which is precisely what a GPU-less runner is. Under CI
-Chromium launches with `--disable-webgl` unless `PHAROSVILLE_VISUAL_GPU=1`, so
-the Harbour's boot fails deterministically and the lane proves the poster, the
-arrival guide, the failure message and the links stay useful, and that a
-blocked viewport requests nothing.
+CI runners have no GPU: Firefox exposes no WebGL context in the container, and
+default Chromium can reach SwiftShader and stall on DOM assertions (see
+`tests/helpers/playwright-config.ts`). CI therefore gates on the GPU-less
+contract via `npm run test:visual:dist:ci` (`--grep-invert @hardware-required`).
+Under CI Chromium launches with `--disable-webgl` unless
+`PHAROSVILLE_VISUAL_GPU=1`, so the Harbour's boot fails deterministically and
+the lane proves the poster, the arrival guide, the failure message and the links
+stay useful, and that a blocked viewport requests nothing.
 
 The hardware startup cases are tagged `@hardware-required`: they require a real
 renderer identity, the current matching prepared/rendered revision, the replay's
@@ -138,15 +128,16 @@ details, sound choices, stale/outage details, existing recovery content, the hel
 and controls sheet with its preferences and the native postcard dialog, with
 keyboard, Escape and focus-return assertions, and checks that search and the
 sheet fit 600×720, 720×600 and 1100×640 in normal and reduced motion. It works
-against either dev or dist and adds no production route. `test:visual:dist`,
-`test:visual:dist:dom` and `test:visual:dist:dom:firefox` run it beside
-`harbour-dom.spec.ts`, so CI's visual job runs it in Chromium and Firefox and
-the deploy gate in Chromium. The small jsdom harness test proves only
-component/store wiring.
+against either dev or dist and adds no production route. `test:visual:dist:ci`
+runs it beside `harbour-dom.spec.ts` in Chromium and Firefox for CI's `visual`
+job (36 tests; the `@hardware-required` `subject-links.spec.ts` is local hardware
+coverage only); the local deploy gate runs `test:visual:dist`
+(Chromium) and `test:visual:dist:accessibility:firefox`.
 
 `tests/fixtures/scenarios/` holds shared `{epoch, steps:[{atMs,responses}]}`
-replays for current, valid-empty, pending, storm, two-poll depeg/recovery,
-unknown/stale/outage and malformed→good data. The shared helper in
+replays for current, valid-empty, pending, two-poll depeg/recovery,
+unknown/stale/outage and malformed→good data (`storm` is derived from `current`
+in `src/qa-scenarios.test.ts`). The shared helper in
 `tests/helpers/scenario.ts` preserves response headers and bodies, permits bounded
 failure/delay injection (at most five seconds), and advances its clock explicitly.
 Golden accepts the same files via `--snapshot FILE --at-ms MS`; soak accepts
@@ -184,14 +175,13 @@ opened) and keeps JSON/WAV/spectrogram evidence under `outputs/audio/`:
 | `npm run audio:report` | render fixed-scale `summary.png`, spectrogram/band heatmap, `normalized.json` and `index.md` from a report |
 | `npm run audio:sim` | full 4 seeds × 8 h pure-Node score simulation (`scripts/audio/score-sim.mts`) |
 | `npm run audio:gate` | full 29-scene `p4-garden` gate with snapshot verification (pass `-- --hybrid` for Option C) |
-| `npm run audio:gate:p1` / `npm run audio:gate:p2` | stage-only ambience or music gates |
 | `npm run audio:audit` | `p4-garden` hybrid audit with 32-bit float WAVs under `outputs/audio-review/audit` |
-| `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build the `?worker&url` worklet spike and verify production headers/CSP |
+| `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build a throwaway `?worker&url` worklet page and verify production headers/CSP |
 
 The offline probe renders through `OfflineAudioContext(10)`: five stereo pairs
 (master, music, ambience, cue, air) split and merged by `wireStemProbe` so each
 stem's loudness, correlation and separation is measured without touching a
-device. The `p3-full` stage renders all 26 scenes of `scripts/audio/mix-scenes.ts`
+device. The `p4-garden` stage renders all 29 scenes of `scripts/audio/mix-scenes.ts`
 and requires `limiterMode === "worklet"` on every scene, plus the honest
 unavailable veil gates such as `unavailable-differs-from-calm` (≥ 1.5 LU or
 ≥ 25 Hz centroid against `music-on`). The diagnostic `--allow-native-limiter`
@@ -202,7 +192,7 @@ deploy-gate arm stays fast.
 
 The score laws run two ways: Vitest drives `runScoreSim({ fast: true })`
 (2 seeds × 4 h; the plan budget is `< 2 s` isolated locally and `< 8 s` in CI,
-with a 4 s parallel-Vitest guard) in `src/harbour/audio/mix-report.test.ts`,
+with no wall-clock assertion) in `src/harbour/audio/mix-report.test.ts`,
 while `npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
 
 **Deploy-gate audio arm.** `scripts/pharosville/validate-deploy-gate.mjs` runs
@@ -223,83 +213,37 @@ audio/GPU arms. The outer deploy gate consumes that child exit 78 as a skipped
 perf tripwire, continues, and reports `PHAROSVILLE_DEPLOY_GATE: PASS_PERF_SKIPPED`
 with a warning annotation rather than a measured pass.
 
-## Performance harness
+## Performance harness and shader matrix
 
-Maintained tooling is in `scripts/perf/`; see its [usage and measurement
-caveats](../../scripts/perf/README.md). Every entry point accepts `--help`.
-The harness never changes the runtime scenery, simulation, fade or quality.
+Maintained tooling is in `scripts/perf/`; see its [README](../../scripts/perf/README.md)
+for full origin, load, frame, golden, soak, comparison and measurement-caveat
+details. Every entry point accepts `--help` and never alters runtime scenery,
+simulation, fade or quality.
 
 ```bash
 npm run perf:origin -- --dist dist --port 4180
-npm run perf:load -- --url 'http://127.0.0.1:4180/?t=12&view=heart&intro=0' --runs 5 --config fast4g --arm both --out outputs/perf/load/summary.json
 npm run perf:bytes -- --dist dist --json outputs/perf/bytes.json
+npm run perf:load -- --url 'http://127.0.0.1:4180/?t=12&view=heart&intro=0' --runs 5 --config fast4g --arm both --out outputs/perf/load/summary.json
 ```
 
-Build separately before starting an origin. Unlike `vite preview`, the origin
-applies `public/_headers`, compression and validators and runs the real Pages
-API proxy with Vite's server-side environment loading; the key is never printed.
-It is HTTP/1.1 without Cloudflare edge caching, not a substitute for live CDN
-transport/cache checks.
+`perf:bytes` is the **CI-safe** static byte ledger: it tracks built HTML hints,
+eager manifest/scenery/shell assets, `public/harbour/` media and
+`public/og-card.png` against `scripts/perf/budgets.json` (measured +5%, failing
+closed on regressions, unbudgeted files or missing budget keys). It runs in
+`validate:build` immediately after `check:bundle-size` and requires no
+browser, GPU or API key.
 
-`perf:load` interleaves `--url` and optional `--compare-url` A/B arms, with
-`none|cable|fast4g|fast4g+cpu4|igpu` configurations. Cold and repeat are distinct;
-repeat seeds and revisits inside the same shared capture lock. It reports
-poster image load, the first engine frame, the first frame with any boats,
-and the first complete, prepared nonempty fleet matching the current revision.
-It also records the first enabled chart control after reveal, permission to
-load decorations, crossfade start, poster removal, completed same-origin
-wire bytes, requests, true network 304s and boot phases. Image load does
-not establish paint time. Control availability does not measure input delay.
-Decoration requests can start while a slow feed is pending. A missing
-milestone stays null. JSON summaries include
-medians/min/max, per-run load averages and a `contended` flag; `--baseline FILE`
-adds median deltas against reviewed summaries in `scripts/perf/baselines/`.
-Require quiet-machine n≥5 cold fast4g and n≥3 other arms before attributing wins.
-Completed-before-frame responses omit partial bodies and can move across the
-observation boundary: they are not the immutable first-frame dependency ledger.
+`perf:frame`, `perf:golden`, `perf:soak` and `perf:compare` run manual real-GPU
+lanes through `scripts/harbour/shot.mjs` and its shared lock. For real-driver
+GLSL ES 3.00 compile/link checks beyond `glslangValidator`, run the shader
+matrix harness against a running Vite dev server:
 
-`perf:bytes` is the **CI-safe** static ledger: built HTML hints plus eager
-manifest files, layout, core scenery, slot metadata, shell/poster/fonts, and a
-separate full Harbour media inventory. Budgets in `scripts/perf/budgets.json`
-start at measured bytes +5%; regressions and unbudgeted media fail. It runs in
-`validate` immediately after `check:bundle-size` and requires no browser/GPU/key.
-Text compression estimates are labeled estimates, not measured CDN wire bytes.
+```bash
+node scripts/harbour/shader-matrix.mjs --url http://localhost:5173/
+```
 
-`perf:frame`, `perf:golden`, `perf:soak` and `perf:compare` expose the manual
-frame/resource, deterministic still/motion, lifecycle and comparison lanes.
-Use their `--help`; all GPU captures go through `shot.mjs` and the shared lock.
-Inspect every image/filmstrip pair: a numerical pass cannot approve scenery
-or motion changes. Record GPU/driver/browser, viewport/DPR, quality,
-thermal/battery state and contention alongside evidence.
-
-Use `?prof=gpu` for completed, frame/state-tagged per-pass GPU queries.
-For ordinary governor measurements, `timing.governorTail` records the queue
-at the end of the window. The harness waits for those submissions to retire
-and reports the remaining count in `governorDrain.pendingQueries`. Later
-frames keep drawing and can have their own outstanding queries. A disjoint
-sample, a timeout or a missing GPU timer leaves the GPU cost unverified.
-Report the browser's frame timestamps and callback intervals separately
-from GPU time. Neither measures physical display scanout.
-
-Exercise the timer-unavailable lane separately. Tier/weather/seasonal
-preparation needs both KHR-present and KHR-absent runs: the latter remains
-correct but synchronous driver compilation can block, so report observed
-transition maxima rather than claiming a non-blocking guarantee.
-Exercise cancellation and the 30 s preparation deadline separately: the
-deadline warns and retains an active partial batch so scenery is not lost,
-but a successful reveal is not proof all first-use shader work finished.
-
-Arrival acceptance is separate from a successful load timing: exercise slow,
-failed and valid zero-boat data, worker startup/planning failure, refreshes
-with changed IDs, delayed/failed imports, and denied→admitted→denied→readmitted.
-The pending-data hold is 2 s from the first composer-completed world frame;
-if it expires, distinguish that empty-world reveal from the later first
-complete fleet frame. A rendered model revision must carry a complete
-fleet-frame report before boats count as arrived. Inspect normal-motion
-filmstrips for the approved empty-world and deferred people/gulls/labels
-trials; neither an earlier empty frame nor a settled still proves arrival
-equivalence. Seasonal comparisons also cover offscreen shadows and live
-leaf↔bare changes, not just the initial summer view.
+It opens a blank document at the dev origin in the shared real-GPU browser and
+exits `0` (PASS), `1` (FAIL), or `78` (no real GPU).
 
 **CI has no GPU.** Only static byte budgets run there. GPU lanes are manual
 real-hardware checks and report **SKIP (exit 78), never PASS**, when unavailable

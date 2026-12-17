@@ -5,6 +5,7 @@ import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { simSeedKey } from "../../../src/harbour/sim/seeds";
+import { compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
 import { generateMeshes } from "./mesh-gen";
 import { bakeMaps, readCoast } from "./sdf-gen";
 import { checkAssets } from "./validate";
@@ -48,17 +49,10 @@ async function snapshot(dir: string, paths = targets) {
 }
 
 async function sourceHash() {
-  const dir = dirname(fileURLToPath(import.meta.url));
-  const inputs = (await readdir(dir)).filter(p => p.endsWith(".ts") && !p.endsWith(".test.ts")).sort();
   const h = createHash("sha256");
-  for (const file of [...inputs, "../blender/island/capacity.json", "../build-sim-seeds.mjs",
-    "../../../public/harbour/civic/manifest.json",
-    "../../../src/harbour/engine/bvh.ts", "../../../src/harbour/ocean/sea-sdf.ts",
-    "../../../src/harbour/sim/bridges.ts", "../../../src/harbour/sim/footprint.ts", "../../../src/harbour/sim/layout-graph.ts",
-    "../../../src/harbour/sim/obstacles.ts", "../../../src/harbour/sim/hull-air-drafts.json", "../../../src/harbour/sim/hull-footprints.json",
-    "../../../src/harbour/world/woodblock-palette.ts", "../../../src/harbour/ocean/waves.ts", "../../../src/harbour/fleet/wreck-forms.ts",
-    "../../../package-lock.json"])
-    h.update(file).update(await readFile(join(dir, file)));
+  h.update("toolchain\0").update(await compilerToolchainFingerprint(root)).update("\0");
+  for (const file of await compilerClosure(root, targets))
+    h.update(file).update("\0").update(await readFile(join(root, file))).update("\0");
   return h.digest("hex");
 }
 

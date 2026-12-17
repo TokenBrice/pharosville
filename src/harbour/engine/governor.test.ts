@@ -32,9 +32,10 @@ function runTimed(g: QualityGovernor, seconds: number, frameMs: number): void {
   for (let t = 0; t < seconds * 1000; t += frameMs) { g.begin(); g.end(frameMs / 1000); }
 }
 
+beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 2); });
+afterEach(() => vi.unstubAllGlobals());
+
 describe("quality governor (no GPU timer)", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 2); });
-  afterEach(() => vi.unstubAllGlobals());
 
   it("starts an Apple GPU at Medium 1.5 and reduces cost without inventing GPU headroom", () => {
     const applied: string[] = [];
@@ -67,8 +68,6 @@ describe("quality governor (no GPU timer)", () => {
 });
 
 describe("quality governor (GPU timer)", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 2); });
-  afterEach(() => vi.unstubAllGlobals());
   const RTX = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Laptop GPU)";
 
   it("holds the rung when frames are slow but the GPU is idle (CPU-bound)", () => {
@@ -113,8 +112,7 @@ function controlledGl() {
 }
 
 describe("bounded completed GPU queries", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "?quality=high" }); vi.stubGlobal("devicePixelRatio", 2); });
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => { vi.stubGlobal("location", { search: "?quality=high" }); });
 
   it("reuses at most four handles, skips a full ring and deletes handles only at teardown", () => {
     const { state, gl, governor: g } = controlledGl();
@@ -183,8 +181,7 @@ describe("bounded completed GPU queries", () => {
 });
 
 describe("prepared effect publication", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 1); });
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => { vi.stubGlobal("devicePixelRatio", 1); });
 
   it("keeps drawing the current tier until an adjacent state is ready", async () => {
     const applied = vi.fn();
@@ -231,8 +228,6 @@ describe("prepared effect publication", () => {
 });
 
 describe("target-budget pressure and recovery", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 2); });
-  afterEach(() => vi.unstubAllGlobals());
 
   it("reduces 17 ms GPU work at 33.3 ms presentation after two slow windows", () => {
     const g = new QualityGovernor(timedGl("NVIDIA RTX 4070", { ms: 17 }), vi.fn());
@@ -367,8 +362,7 @@ describe("target-budget pressure and recovery", () => {
 });
 
 describe("rescue resolution traces", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 1); });
-  afterEach(() => vi.unstubAllGlobals());
+  beforeEach(() => { vi.stubGlobal("devicePixelRatio", 1); });
 
   it("steps Low through 0.8/0.67/0.5, holds the floor and returns one rung per clean interval without preparation", () => {
     const gpu = { ms: 17 }, applied = vi.fn(), prepare = vi.fn(async () => {});
@@ -408,8 +402,6 @@ describe("rescue resolution traces", () => {
 });
 
 describe("display and lifecycle decision generations", () => {
-  beforeEach(() => { vi.stubGlobal("location", { search: "" }); vi.stubGlobal("devicePixelRatio", 2); });
-  afterEach(() => vi.unstubAllGlobals());
 
   it("rebuilds 2↔1 DPR ladders and keeps the nearest valid state on return", () => {
     const g = new QualityGovernor(fakeGl("NVIDIA RTX 4070"), vi.fn());

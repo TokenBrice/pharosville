@@ -4,7 +4,8 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const DEFAULT_URL = "https://pharosville.pharos.watch";
-export const DEFAULT_PATHS = ["/", "/?sel=ship.usdc-circle", "/?sel=lighthouse", "/api/stablecoins", "/api/chains"];
+// `/?sel=` keeps the functions/index.ts HTMLRewriter (recognised selection) path covered.
+export const DEFAULT_PATHS = ["/", "/?sel=ship.usdc-circle", "/api/stablecoins", "/api/chains"];
 
 export const REQUIRED_PERMISSIONS_POLICY_FEATURES = [
   "accelerometer",
@@ -151,42 +152,34 @@ export const SECURITY_HEADER_DEFINITIONS = {
   "strict-transport-security": {
     label: "HSTS",
     findings: (value) => (/max-age=\d+/.test(value) ? [] : ["missing or malformed max-age"]),
-    message: "missing or malformed max-age",
   },
   "content-security-policy": {
     label: "CSP",
     findings: validateCsp,
-    message: "missing required directives or contains wildcard sources",
   },
   "cross-origin-opener-policy": {
     label: "COOP",
     findings: (value) => (/same-origin/i.test(value) ? [] : ["must be same-origin"]),
-    message: "must be same-origin",
   },
   "cross-origin-resource-policy": {
     label: "CORP",
     findings: (value) => (/same-origin/i.test(value) ? [] : ["must be same-origin"]),
-    message: "must be same-origin",
   },
   "x-content-type-options": {
     label: "X-Content-Type-Options",
     findings: (value) => (/nosniff/i.test(value) ? [] : ["must be nosniff"]),
-    message: "must be nosniff",
   },
   "x-frame-options": {
     label: "X-Frame-Options",
     findings: (value) => (/deny/i.test(value) ? [] : ["must be DENY"]),
-    message: "must be DENY",
   },
   "referrer-policy": {
     label: "Referrer-Policy",
     findings: (value) => (/strict-origin-when-cross-origin/i.test(value) ? [] : ["must be strict-origin-when-cross-origin"]),
-    message: "must be strict-origin-when-cross-origin",
   },
   "permissions-policy": {
     label: "Permissions-Policy",
     findings: validatePermissionsPolicy,
-    message: "must be explicitly deny-by-default (fullscreen and screen-wake-lock self-only)",
   },
 };
 
@@ -254,7 +247,6 @@ function getPathChecks(path) {
         name: "x-pharosville-proxy",
         label: "x-pharosville-proxy",
         findings: (value) => (value === "1" ? [] : ["missing from API responses"]),
-        message: "missing from API responses",
       },
     ];
   }
@@ -363,10 +355,12 @@ async function main() {
   }
 
   console.log(`Checking security headers for ${base.toString().replace(/\/$/, "")}`);
-  for (const path of DEFAULT_PATHS) {
-    const response = await checkPath(base, path);
-    const contentType = response.headers.get("content-type") ?? "";
-    console.log(`- ${path}: ${response.status} (${contentType})`);
+  // Probe concurrently; allSettled keeps output and the reported error in DEFAULT_PATHS order.
+  const results = await Promise.allSettled(DEFAULT_PATHS.map((path) => checkPath(base, path)));
+  for (const [index, result] of results.entries()) {
+    if (result.status === "rejected") throw result.reason;
+    const contentType = result.value.headers.get("content-type") ?? "";
+    console.log(`- ${DEFAULT_PATHS[index]}: ${result.value.status} (${contentType})`);
   }
 
   console.log("\nSecurity header policy checks passed.");

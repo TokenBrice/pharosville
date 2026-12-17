@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
@@ -116,4 +118,36 @@ it("keeps scroll in a ref, flushes only on tab switch/close, and gives rows cont
   update.mockClear();
   ui.unmount();
   expect(update).toHaveBeenCalledWith("Chains", { scroll: 60 });
+});
+
+describe("narrow overlay subscriptions", () => {
+  beforeEach(() => { f.store.set({ ledgerOpen: false }); });
+
+  it("does not re-render an open panel on unrelated store changes", () => {
+    f.store.set({ selected: { kind: "landmark", id: "pharos" } });
+    let commits = 0;
+    render(
+      <Profiler id="panel" onRender={() => { commits++; }}>
+        <StoreContext.Provider value={f.store}><SidePanel onClose={() => {}} /></StoreContext.Provider>
+      </Profiler>,
+    );
+    const initial = commits;
+    act(() => f.store.set({ hover: { kind: "landmark", id: "shoals" } }));
+    expect(commits).toBe(initial);
+  });
+
+  it("re-renders the hover tag on tick but not on unrelated store changes", () => {
+    f.store.set({ hover: { kind: "landmark", id: "pharos" } });
+    let commits = 0;
+    render(
+      <Profiler id="tag" onRender={() => { commits++; }}>
+        <StoreContext.Provider value={f.store}><HoverTag /></StoreContext.Provider>
+      </Profiler>,
+    );
+    const initial = commits;
+    act(() => f.store.set({ ledgerOpen: true }));
+    expect(commits).toBe(initial);
+    act(() => f.store.set({ tick: (f.store.getSnapshot().tick ?? 0) + 1 }));
+    expect(commits).toBeGreaterThan(initial);
+  });
 });

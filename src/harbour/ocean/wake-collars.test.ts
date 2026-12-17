@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setWoodblockLivery } from "../fleet/livery";
@@ -13,6 +9,7 @@ import { createWorldUniforms } from "../engine/uniforms";
 import { TIERS, type QualitySettings } from "../engine/quality";
 import { WAKE_COLLAR_FRAG, WAKE_COLLAR_VERT, WB_COLLAR_STROKE, WakeCollars } from "./wake-collars";
 import { OceanSystem } from "./ocean-system";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 vi.mock("../engine/extras", () => ({ extraEnabled: () => false }));
 vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), release() {} }) }));
@@ -200,15 +197,9 @@ describe("P2-08 v3 calligraphic collars (WB_COLLAR_STROKE)", () => {
 });
 
 /** glslangValidator compile check of WAKE_COLLAR_FRAG (GLSL ES 3.00, three's GLSL1 → GLSL3 shims emulated). */
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("wake collar program compiles under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles WAKE_COLLAR_FRAG", () => {
-    const dir = mkdtempSync(join(tmpdir(), "hb-collar-glsl-"));
-    try {
-      const file = join(dir, "collar.frag");
-      writeFileSync(file, `#version 300 es
+    const log = compileGlsl("collar.frag", `#version 300 es
 precision highp float;
 precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
@@ -217,11 +208,6 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 ${WAKE_COLLAR_FRAG}`);
-      let log = "";
-      try { execFileSync("glslangValidator", [file], { stdio: "pipe" }); } catch (err) { log = String((err as { stdout?: Buffer }).stdout ?? err); }
-      expect(log).toBe("");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+    expect(log).toBe("");
   });
 });

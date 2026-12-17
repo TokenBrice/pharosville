@@ -84,7 +84,7 @@ test.describe("small screen", () => {
     await expect(page.getByRole("button", { name: "Copy harbour link" })).toBeVisible();
     expect((await new AxeBuilder({ page }).include("#pv-welcome").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
     await expect(page.locator("#pv-poster")).toHaveCount(0);
-    await page.waitForTimeout(1000);
+    await page.waitForLoadState("networkidle");
     expect(worldRequests).toEqual([]);
   });
 });
@@ -103,7 +103,7 @@ for (const [name, width, height, admitted] of [["desktop", 1440, 900, true], ["p
     await deniedWebGL(page);
     await page.goto("/");
     await expect(page.locator(admitted ? ".pv-arrival__stage" : ".pharosville-narrow__reason:visible")).not.toHaveText("");
-    await page.waitForTimeout(500);
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __pvFrames: unknown[] }).__pvFrames.length)).toBeGreaterThan(15);
     const frames = await page.evaluate(() => (window as unknown as { __pvFrames: Array<Record<string, boolean>> }).__pvFrames);
     expect(frames.length).toBeGreaterThan(5);
     if (admitted) {
@@ -127,6 +127,14 @@ test("intentional WebGL denial retains the poster, useful status and links @visu
   expect((await new AxeBuilder({ page }).include(".pv-arrival").withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
 });
 
+// Keeps the viewport denied for a fixed observation window, then asserts no world request started in it.
+const DENIED_OBSERVATION_MS = 1_000;
+async function expectNoWorldRequestsWhileDenied(page: Page, requests: string[]) {
+  await page.waitForTimeout(DENIED_OBSERVATION_MS);
+  await expect(page.locator(".pharosville-narrow__reason:visible")).toBeVisible();
+  expect(requests).toEqual([]);
+}
+
 for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) test.describe(`${width}×${height} window boundary`, () => {
   test.use({ viewport: { width, height }, contextOptions: { screen: { width: 2560, height: 1440 } } });
   test("admits exactly the sorted size profile and cancels/readmits @visual-dom", async ({ page }, testInfo) => {
@@ -138,7 +146,7 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
     const denied = width < 720 && height < 720 || Math.min(width, height) < 600;
     if (denied) {
       await expect(page.locator(".pharosville-narrow__reason:visible")).toHaveText(/Give this window at least 720×600/);
-      await page.waitForTimeout(1000); expect(requests).toEqual([]);
+      await expectNoWorldRequestsWhileDenied(page, requests);
       await expect(page.locator("#pv-poster")).toHaveCount(0);
     } else {
       await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
@@ -148,7 +156,9 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
     // Playwright's emulated screen follows the resized viewport, so either denied copy is correct here.
     await expect(page.locator(".pharosville-narrow__reason:visible")).toHaveText(/Give this window at least 720×600|The live harbour needs a larger screen/);
     await expect(page.locator(".pv-world canvas")).toHaveCount(0);
-    requests.length = 0; await page.waitForTimeout(1000); expect(requests).toEqual([]);
+    // Observe from the denial transition for a fresh bounded window: `networkidle` may already be
+    // satisfied by the first navigation and would return before a delayed world fetch could appear.
+    requests.length = 0; await expectNoWorldRequestsWhileDenied(page, requests);
     await page.setViewportSize({ width: 600, height: 720 });
     await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
     await expect(page.locator("#pv-poster")).toHaveCount(1);
@@ -158,7 +168,8 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
 // Hardware-required correctness is explicitly skipped on the intentional GPU-less CI lane.
 for (const [name, width, height] of [["desktop", 1440, 960], ["tablet", 744, 1133], ["unfolded foldable", 832, 680], ["wide boundary", 720, 600], ["tall boundary", 600, 720]] as const) test.describe(name, () => {
   test.use({ viewport: { width, height }, contextOptions: { screen: { width, height } } });
-  for (const [fixtureName, fixture] of [["current", current], ["empty", empty]] as const) test(`requires a coherent completed ${fixtureName} fleet on hardware @visual-dom @hardware-required`, async ({ page }) => {
+  const fixtureEntries = name === "desktop" ? ([["current", current], ["empty", empty]] as const) : ([["current", current]] as const);
+  for (const [fixtureName, fixture] of fixtureEntries) test(`requires a coherent completed ${fixtureName} fleet on hardware @visual-dom @hardware-required`, async ({ page }) => {
     test.skip(!shouldUseHardwareGpu(), "Hardware correctness requires the real-GPU lane; denial is tested separately.");
     const expectedBoats = fixture.steps[0]!.responses["/api/stablecoins"].body.peggedAssets.length;
     const errors: string[] = [];

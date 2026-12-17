@@ -203,7 +203,7 @@ describe("one bounded browser observation", () => {
     unsubscribe();
   });
 
-  it("benchmarks UTF-8 size and the validated serialization/save of a full 625-coin fleet with 350 covered peg rows", () => {
+  it("bounds UTF-8 size and validates serialization/save of a full 625-coin fleet with 350 covered peg rows", () => {
     const f = reportFixture((u) => {
       const base = (u.stablecoins.peggedAssets as Array<Record<string, unknown>>)[0];
       u.stablecoins.peggedAssets = Array.from({ length: 625 }, (_, i) => ({ ...base, id: `stablecoin-test-coin-${i}`, symbol: `C${i}`, circulating: { peggedUSD: i * 1e6 } })) as typeof u.stablecoins.peggedAssets;
@@ -212,18 +212,11 @@ describe("one bounded browser observation", () => {
     const record = browserObservation(f.model, f.payloads, now)!;
     expect(record).not.toBeNull();
     const serialized = serializeObservation(record), bytes = new TextEncoder().encode(serialized).byteLength;
-    const timings: number[] = [];
-    for (let i = 0; i < 20; i++) {
-      const disk = storage(), session = createReadingSession(() => disk, now), start = performance.now();
-      expect(session.save(browserObservation(f.model, f.payloads, now)!)).toBe(true);
-      timings.push(performance.now() - start);
-    }
-    const maxMs = Math.max(...timings);
-    console.info(`digest benchmark: ${bytes} UTF-8 bytes; capture/validate/serialize/save max ${maxMs.toFixed(3)} ms (20 in-memory Storage writes)`);
+    const disk = storage(), session = createReadingSession(() => disk, now);
+    expect(session.save(record)).toBe(true);
     expect(record.supply).toHaveLength(625);
     expect(record.pegs).toHaveLength(350);
     expect(parseObservation(serialized, now)).toEqual(record);
     expect(bytes).toBeLessThanOrEqual(READING_LIMIT - 8 * 1024);
-    expect(maxMs).toBeLessThan(50);
   });
 });

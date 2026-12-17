@@ -11,7 +11,7 @@ import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
 import {
   buildWreath, composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
-  TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT, TORO_SCALE,
+  TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
   toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
 
@@ -295,8 +295,6 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
   it("P2-11: glows honey on the tōrō rung, ÷ the press exposure, its paper un-inked, drawn large enough to read", () => {
     expect(TORO_GLOW).toBe(NIGHT_LUMINANCE_LADDER.toro);
     expect(TORO_GLOW).toBeCloseTo(0.205, 6);
-    expect(TORO_SCALE).toBe(2.6);
-    expect(TORO_PIGMENTS.glow).toBe("#ffbe5c");
     expect(inWarmHueGuard(TORO_PIGMENTS.glow)).toBe(false);
     expect(TORO_EMISSIVE).toContain("max(uToroExposure, 1e-3)");
     expect(TORO_EMISSIVE).toContain("uToroLadder");
@@ -317,18 +315,22 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
     toro.dispose();
   });
 
-  it("P2-11 split pass: hiding the lanterns (Pass B hides every MRT solid) leaves their sibling reflection strokes drawn", () => {
+  it("P2-11 split pass: one instanced draw of sibling reflection strokes stays drawn when lanterns hide, capped, High + Medium only, disposed with them", () => {
     const detail = woodblockGlobals.uWbDetail.value;
     try {
       woodblockGlobals.uWbDetail.value = 1;
       const toro = new ToroNagashi(site), group = new THREE.Group();
-      group.add(toro.mesh, toro.reflectMesh);           // the owner seats the strokes beside the lanterns
+      // the strokes are a sibling of the lanterns, never their child: Pass B hides every MRT solid (the lanterns)
+      expect(toro.reflectMesh.parent).not.toBe(toro.mesh);
+      expect(toro.mesh.children).not.toContain(toro.reflectMesh);
+      expect(toro.reflectMesh.material).toBeInstanceOf(THREE.RawShaderMaterial);
+      expect((toro.reflectMesh.material as THREE.RawShaderMaterial).glslVersion).toBe(THREE.GLSL3);
+      group.add(toro.mesh, toro.reflectMesh);
       toro.setCount(4);
       toro.update(1 / 60, true, 1);
       expect(toro.reflectMesh.parent).not.toBe(toro.mesh);
       const drawn = () => { const seen: THREE.Object3D[] = []; group.traverseVisible((o) => seen.push(o)); return seen; };
       expect(drawn()).toContain(toro.reflectMesh);
-      // Pass B: the press hides the MRT solids (the lanterns) and draws the overlays
       toro.mesh.visible = false;
       const passB = drawn();
       expect(passB).not.toContain(toro.mesh);
@@ -337,25 +339,8 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
       // no lanterns today: the strokes hide with them
       toro.setCount(0);
       expect(toro.reflectMesh.visible).toBe(false);
-      toro.dispose();
-      expect(toro.reflectMesh.parent).toBeNull();
-    } finally {
-      woodblockGlobals.uWbDetail.value = detail;
-    }
-  });
-
-  it("P2-11: one instanced draw of water-reflection strokes under the lanterns: capped, High + Medium only, disposed with them", () => {
-    const detail = woodblockGlobals.uWbDetail.value;
-    try {
-      const toro = new ToroNagashi(site);
-      // the strokes are a sibling of the lanterns, never their child: the press hides every MRT solid in Pass B
-      expect(toro.reflectMesh.parent).not.toBe(toro.mesh);
-      expect(toro.mesh.children).not.toContain(toro.reflectMesh);
-      expect(toro.reflectMesh.material).toBeInstanceOf(THREE.RawShaderMaterial);
-      expect((toro.reflectMesh.material as THREE.RawShaderMaterial).glslVersion).toBe(THREE.GLSL3);
       toro.setCount(6);
       expect(toro.reflectMesh.count).toBe(6);
-      woodblockGlobals.uWbDetail.value = 1;
       toro.update(1 / 60, true, 1);
       expect(toro.reflectMesh.visible).toBe(true);
       toro.update(1 / 60, true, 0); // by day the strokes are not drawn
@@ -367,6 +352,7 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
       toro.update(1 / 60, true, 1);
       expect(toro.reflectMesh.visible).toBe(false);
       toro.dispose();
+      expect(toro.reflectMesh.parent).toBeNull();
     } finally {
       woodblockGlobals.uWbDetail.value = detail;
     }

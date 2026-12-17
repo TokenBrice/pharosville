@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { sameSamples } from "../__fixtures__/pcm";
 import { FOAM_STEREO_OFFSET_SEC } from "../engine/noise-pool";
 import {
   CLIP_FIRST, CLIP_LAZY, CLIP_MONO, CLIP_PLAN, CLIP_RATE, CLIP_REFRESH, CLIP_SECONDS, CLIP_WARM, CONCH_A3, CONCH_D4,
   PURIFIED_SYNTHS, estimateClipBankBytes, renderClipNow, type PurifiedClipKind,
 } from "../synth/clips";
-import { LOOP_SEAM_SEC, NOISE_RMS, bakeNoiseLoop, feltMalletGain, limit, recursiveOsc, seal } from "../synth/kit";
+import { LOOP_SEAM_SEC, NOISE_RMS, bakeNoiseLoop, feltMalletGain, limit, recursiveOsc, seal, type Clip } from "../synth/kit";
 import {
   A2, A3, A4, BEAM_BREATH, BED_LUFS_TARGET, BED_SCENES, BRIGHT_VOICES, D2, D3, D4, D6, A6, DROPLET_RATE, DROPLET_SEC,
   FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, LOW_PAN, ROUGH_SEA_LUFS_TARGET, ROUGH_SEA_SCENE, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
@@ -15,11 +16,18 @@ const KINDS = Object.keys(PURIFIED_SYNTHS) as PurifiedClipKind[];
 const MiB = 1024 * 1024;
 
 function stats(x: Float32Array) {
-  let peak = 0, ss = 0;
-  for (const v of x) { peak = Math.max(peak, Math.abs(v)); ss += v * v; }
-  return { peak, rms: Math.sqrt(ss / x.length) };
+  let peak = 0, ss = 0, sum = 0;
+  for (const v of x) { peak = Math.max(peak, Math.abs(v)); ss += v * v; sum += v; }
+  return { peak, rms: Math.sqrt(ss / x.length), sum };
 }
-const render = (kind: PurifiedClipKind, seed: number) => renderClipNow(PURIFIED_SYNTHS[kind](seed, CLIP_RATE[kind]));
+const clipCache = new Map<string, Clip>();
+const renderFresh = (kind: PurifiedClipKind, seed: number) => renderClipNow(PURIFIED_SYNTHS[kind](seed, CLIP_RATE[kind]));
+function render(kind: PurifiedClipKind, seed: number): Clip {
+  const key = `${kind}:${seed}`;
+  let clip = clipCache.get(key);
+  if (!clip) { clip = renderFresh(kind, seed); clipCache.set(key, clip); }
+  return clip;
+}
 
 /** Welch power spectrum (1024-point Hann frames, 50 % overlap). */
 function spectrum(x: Float32Array): Float64Array {
@@ -90,24 +98,26 @@ describe("purified clip kit: the 23 grounded kinds", () => {
       expect(c.L.length).toBe(c.R.length);
       expect(c.L.length).toBeLessThanOrEqual(Math.ceil(CLIP_SECONDS[kind] * CLIP_RATE[kind]));
       if (CLIP_MONO.has(kind)) expect(c.L).toBe(c.R);
+      let monoSum = 0;
       for (const ch of [c.L, c.R]) {
         const s = stats(ch);
+        monoSum += s.sum;
         expect(Number.isFinite(s.rms)).toBe(true);
         expect(s.peak).toBeLessThan(1);
         expect(s.rms).toBeGreaterThan(1e-4);
         expect(Math.abs(ch[0])).toBeLessThan(1e-3);
         expect(Math.abs(ch[ch.length - 1])).toBeLessThan(1e-3);
       }
+      expect(Math.abs((monoSum * 0.5) / c.L.length)).toBeLessThan(2e-3);
     }
   });
 
   it.each(KINDS)("%s: deterministic per seed, distinct across seeds", (kind) => {
-    const a = render(kind, 1), b = render(kind, 1), c = render(kind, 99), d = render(kind, 4242);
-    expect(a.L).toEqual(b.L);
-    expect(a.R).toEqual(b.R);
-    const same = (x: Float32Array, y: Float32Array) => x.length === y.length && x.every((v, i) => v === y[i]);
-    expect(same(a.L, c.L)).toBe(false);
-    expect(same(c.L, d.L)).toBe(false);
+    const a = render(kind, 1), b = renderFresh(kind, 1), c = render(kind, 99), d = render(kind, 4242);
+    expect(sameSamples(a.L, b.L)).toBe(true);
+    expect(sameSamples(a.R, b.R)).toBe(true);
+    expect(sameSamples(a.L, c.L)).toBe(false);
+    expect(sameSamples(c.L, d.L)).toBe(false);
   });
 
   it("yields in slices (never one long synchronous render)", () => {
@@ -637,7 +647,7 @@ describe("sculpted beds: loudness (level model, ambience alone at unity)", () =>
   it("the droplet loop bakes deterministically at 5.3 s / 16 kHz, seamless and below full scale", () => {
     const a = bakeDroplets(9), b = bakeDroplets(9);
     expect(a.length).toBe(Math.round(DROPLET_SEC * DROPLET_RATE));
-    expect(a).toEqual(b);
+    expect(sameSamples(a, b)).toBe(true);
     const p = spectrum(a);
     expect(band(p, DROPLET_RATE, 500, 1800)).toBeGreaterThan(0.8 * band(p, DROPLET_RATE, 0, 8000));
     const s = stats(a);

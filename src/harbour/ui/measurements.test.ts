@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 import { createElement, useRef } from "react";
 import { act, cleanup, render } from "@testing-library/react";
-import type { Services } from "../engine/services";
-import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { EngineContext } from "../engine/types";
-import layout from "../data/layout.json";
 import { devicePx, ElementMeasurements, overlaps, setStyle, tagPlacement, useOverlayRects } from "./measurements";
-import { AnalyticPicking } from "./picking";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -44,33 +39,6 @@ describe("overlay measurements", () => {
     setStyle(el, "transform", "translate3d(12px, 8px, 0)");
     setStyle(el, "transform", "translate3d(12px, 8px, 0)");
     expect(write).toHaveBeenCalledTimes(1);
-  });
-
-  it("shares camera preparation per frame and keeps the canvas rect until resize", () => {
-    const canvas = document.createElement("canvas");
-    const rect = vi.spyOn(canvas, "getBoundingClientRect");
-    const camera = new THREE.PerspectiveCamera(45, 1.6, 1, 1000);
-    camera.position.set(0, 100, 100);
-    camera.lookAt(0, 0, 0);
-    const matrix = vi.spyOn(camera, "updateMatrixWorld");
-    const ctx = { renderer: { domElement: canvas }, camera, services: new Map([["layout", layout]]) as unknown as Services } as unknown as EngineContext;
-    const picker = new AnalyticPicking(ctx);
-    picker.beginFrame();
-    for (let i = 0; i < 20; i++) picker.screenPosition({ kind: "landmark", id: "pharos" });
-    picker.endFrame();
-    expect(rect).toHaveBeenCalledTimes(1);
-    expect(matrix).toHaveBeenCalledTimes(1);
-    picker.beginFrame();
-    picker.screenPosition({ kind: "landmark", id: "pharos" });
-    picker.endFrame();
-    expect(rect).toHaveBeenCalledTimes(1);
-    expect(matrix).toHaveBeenCalledTimes(2);
-    window.dispatchEvent(new Event("resize"));
-    picker.beginFrame();
-    picker.screenPosition({ kind: "landmark", id: "pharos" });
-    picker.endFrame();
-    expect(rect).toHaveBeenCalledTimes(2);
-    picker.dispose();
   });
 });
 

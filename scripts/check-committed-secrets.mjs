@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const excludedPathParts = new Set([
@@ -53,7 +54,7 @@ const sensitiveAssignmentPattern =
   /(?:^|[\s"'`{,])([A-Z0-9_.-]*(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|auth)[A-Z0-9_.-]*)\s*([:=])\s*(['"]?)([^'"\s#;,)}\]]{8,})(?:\3)/gim;
 
 const placeholderValuePattern =
-  /^(?:\$[A-Z0-9_]+|%[A-Z0-9_]+%|<[^>]+>|\{[^}]+\}|your[_-].*|.*(?:changeme|dummy|example|fake|fixture|mock|placeholder|redacted|sample|test|todo|xxx|not[_-]?a[_-]?secret).*)$/i;
+  /^(?:\$[A-Z0-9_]+|%[A-Z0-9_]+%|<[^>]+>|\{[^}]+\}|your[_-].*|(?:.*[_-])?(?:changeme|dummy|example|fake|fixture|mock|placeholder|redacted|sample|test|todo|xxx|not[_-]?a[_-]?secret)(?:[_-].*)?)$/i;
 
 export function shouldScanCommittedPath(filePath) {
   const normalized = filePath.replaceAll("\\", "/");
@@ -127,10 +128,11 @@ export function scanCommittedFiles(repoRoot = process.cwd()) {
   let scannedCount = 0;
 
   for (const filePath of files) {
-    if (!existsSync(filePath)) continue;
-    const stats = statSync(filePath);
+    const fullPath = resolve(repoRoot, filePath);
+    if (!existsSync(fullPath)) continue;
+    const stats = statSync(fullPath);
     if (!stats.isFile()) continue;
-    const buffer = readFileSync(filePath);
+    const buffer = readFileSync(fullPath);
     if (!isProbablyText(buffer)) continue;
     scannedCount += 1;
     findings.push(...findSecretFindingsInText(filePath, buffer.toString("utf8")));

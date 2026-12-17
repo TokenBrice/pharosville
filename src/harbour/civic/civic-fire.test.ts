@@ -1,7 +1,3 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import * as THREE from "three";
 import { afterEach, describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -17,6 +13,7 @@ import { MINT_GLOW_WB, MINT_SMOKE_GRAIN, MintWorks } from "./mint";
 import { PharosFire, WB_RIBBON_PHAROS } from "../beam/fire";
 import { INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_UNDER, INK_RIBBON_VERT } from "../beam/shaders/ink-ribbon";
 import { FLAME_STOPS_WOODBLOCK } from "../beam/shaders/flame";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 /**
  * Law 4 on the v3 civic fires (P1-12 ratio ladder): against the finished beacon B (WB_FINISHED_BEACON), the composited
@@ -128,7 +125,8 @@ describe("v3 civic fire (Law 4)", () => {
     expect([flames.blendSrc, flames.blendDst]).toEqual([THREE.OneFactor, THREE.OneMinusSrcAlphaFactor]);
     expect(embers.fragmentShader).toBe(EMBER_FRAG_WOODBLOCK);
     expect(embers.blendDst).toBe(THREE.OneMinusSrcAlphaFactor);   // bounded, never additive on v3
-    let peakNight = 0;
+    const burnAlphas = [[1], [0.9, 0.4], [0.3]];
+    let peakNight = 0, maxCap = -Infinity, maxCapAt = "", maxComposite = -Infinity, maxCompositeAt = "";
     for (const exposure of EXPOSURES) {
       woodblockGlobals.uWbExposure.value = exposure;
       for (const night of [0, 0.5, 1]) {
@@ -139,16 +137,19 @@ describe("v3 civic fire (Law 4)", () => {
             const coal = lumaOf(coalHex) * burn.glow.value * exposure;
             const flame = burn.flames.u.uCap.value, spark = burn.embers.u.uCap.value;
             const belly = lumaOf(burn.smoke.ribbon!.uRibbonUnder.value) * exposure;
-            for (const v of [coal, flame, spark, belly]) expect(v).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
-            for (const alphas of [[1], [0.9, 0.4], [0.3]]) {
+            const cap = Math.max(coal, flame, spark, belly);
+            if (!Number.isNaN(maxCap) && !(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            for (const alphas of burnAlphas) {
               const y = composite(coal, [flame, flame, spark, flame], alphas);
-              expect(y).toBeLessThanOrEqual(LIMIT);
-              if (night === 1 && !banked) peakNight = Math.max(peakNight, y);
+              if (!Number.isNaN(maxComposite) && !(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+              if (night === 1 && !banked && !Number.isNaN(peakNight) && !(y <= peakNight)) peakNight = y;
             }
           }
         }
       }
     }
+    expect(maxCap, maxCapAt).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
+    expect(maxComposite, maxCompositeAt).toBeLessThanOrEqual(LIMIT);
     // a working fire still out-burns the inhabited windows at night
     expect(peakNight).toBeGreaterThan(WB_LIVED_RUNG.window * WB_FINISHED_BEACON);
     burn.dispose();
@@ -165,6 +166,8 @@ describe("v3 civic fire (Law 4)", () => {
     const mintMat = (mint as unknown as { glowMat: THREE.MeshBasicMaterial }).glowMat;
     expect(mintMat.name).toBe("hb_civic_glow_wb");
     expect(isAlarmScarlet(`#${mintMat.color.getHexString()}`)).toBe(false);
+    const mintAlphas = [[1], [0.6]];
+    let maxCap = -Infinity, maxCapAt = "", maxMintGlow = -Infinity, maxGlowAt = "", maxComposite = -Infinity, maxCompositeAt = "";
     for (const exposure of EXPOSURES) {
       woodblockGlobals.uWbExposure.value = exposure;
       for (const night of [0, 1]) {
@@ -174,14 +177,21 @@ describe("v3 civic fire (Law 4)", () => {
             mint.update(1 / 30, level, banked, true, [1, 0], 0.4, u);
             const glow = lumaOf(furnace) * mint.glow.value * exposure, glint = mint.glints.u.uCap.value;
             const belly = lumaOf(mint.smoke.ribbon!.uRibbonUnder.value) * exposure;
-            for (const v of [glow, glint, belly]) expect(v).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
-            // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.428 B (Law 4)
-            expect(glow + 0.055).toBeLessThanOrEqual(LIMIT);
-            for (const alphas of [[1], [0.6]]) expect(composite(glow, [glint, glint], alphas)).toBeLessThanOrEqual(LIMIT);
+            const cap = Math.max(glow, glint, belly);
+            if (!Number.isNaN(maxCap) && !(cap <= maxCap)) { maxCap = cap; maxCapAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            if (!Number.isNaN(maxMintGlow) && !(glow <= maxMintGlow)) { maxMintGlow = glow; maxGlowAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i}`; }
+            for (const alphas of mintAlphas) {
+              const y = composite(glow, [glint, glint], alphas);
+              if (!Number.isNaN(maxComposite) && !(y <= maxComposite)) { maxComposite = y; maxCompositeAt = `exp=${exposure} night=${night} level=${level} banked=${banked} i=${i} a=${alphas.join(",")}`; }
+            }
           }
         }
       }
     }
+    expect(maxCap, maxCapAt).toBeLessThanOrEqual(CIVIC_FIRE_CAP + 1e-9);
+    // Unlit v3 glow + <=0.055 overlapping furnace light sprite stays cleanly <= 0.428 B (Law 4)
+    expect(maxMintGlow + 0.055, maxGlowAt).toBeLessThanOrEqual(LIMIT);
+    expect(maxComposite, maxCompositeAt).toBeLessThanOrEqual(LIMIT);
     mint.dispose();
   });
 
@@ -322,29 +332,15 @@ describe("P2-09 one ink-ribbon program for the Pharos, the Burn and the Mint (v3
   });
 });
 
-const GLSLANG = (() => {
-  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
-})();
 describe.skipIf(!GLSLANG)("the v3 civic fire programs compile under glslangValidator (GLSL ES 3.00, three's prefix)", () => {
   const VERT = "#version 300 es\n#define attribute in\n#define varying out\n#define texture2D texture\nprecision highp float;\nprecision highp int;\n"
     + "uniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nuniform mat3 normalMatrix;\nuniform vec3 cameraPosition;\nin vec3 position;\n";
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
-  const compile = (name: string, src: string) => {
-    const dir = mkdtempSync(join(tmpdir(), "wb-civic-glsl-"));
-    try {
-      const file = join(dir, name);
-      writeFileSync(file, src);
-      execFileSync("glslangValidator", [file], { stdio: "pipe" });
-      return "";
-    } catch (err) {
-      return String((err as { stdout?: Buffer }).stdout ?? err);
-    } finally { rmSync(dir, { recursive: true, force: true }); }
-  };
   it("the hono civic flame (vertex + fragment), embers and glints", () => {
-    expect(compile("flame.vert", VERT + CIVIC_FLAME_VERT)).toBe("");
+    expect(compileGlsl("flame.vert", VERT + CIVIC_FLAME_VERT)).toBe("");
     for (const [name, src] of [["flame", FLAME_FRAG_WOODBLOCK], ["ember", EMBER_FRAG_WOODBLOCK], ["glint", GLINT_FRAG_WOODBLOCK]] as const) {
-      expect(compile(`${name}.frag`, FRAG + src), name).toBe("");
+      expect(compileGlsl(`${name}.frag`, FRAG + src), name).toBe("");
     }
   });
 });

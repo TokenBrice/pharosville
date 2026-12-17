@@ -275,25 +275,46 @@ export function clearance(f: ObstacleField, x: number, z: number): number {
 export function hullHalfWidth(t: number): number {
   return 0.5 * (1 - (t > 0 ? 0.75 : 0.3) * (2 * t) ** 2);
 }
+const HULL_STATIONS = new Map<number, Float64Array>();
+function hullStations(nk: number): Float64Array {
+  let s = HULL_STATIONS.get(nk);
+  if (!s) {
+    s = new Float64Array((nk + 1) * 2);
+    for (let k = 0; k <= nk; k++) {
+      const t = k / nk - 0.5;
+      s[k * 2] = t;
+      s[k * 2 + 1] = hullHalfWidth(t);
+    }
+    HULL_STATIONS.set(nk, s);
+  }
+  return s;
+}
 /**
  * Least clearance (m) of a hull's outline (bow and stern tips, both sides at least every 1.5 m) at
  * (x, z), bow on heading h, to whatever `hard` measures (< 0: part of the hull is aground or over a
  * deck; a distance field, so nothing between two outline points reaches in deeper than 0.75 m past what
  * they read). `out`, when given, receives the outline point that is worst off.
+ * When `out` is omitted and `stopBelow` is given, returns immediately once a station reads below it.
  */
-export function hullClearance(hard: (x: number, z: number) => number, x: number, z: number, h: number, loa: number, beam: number, out?: Float64Array): number {
+export function hullClearance(hard: (x: number, z: number) => number, x: number, z: number, h: number, loa: number, beam: number, out?: Float64Array, stopBelow = -Infinity): number {
   const fx = Math.sin(h), fz = Math.cos(h);
+  const fxl = fx * loa, fzl = fz * loa;
   const nk = Math.max(8, Math.ceil(loa / 1.5));
+  const st = hullStations(nk);
+  const early = !out && stopBelow > -Infinity;
   let worst = Infinity, wx = x, wz = z;
   for (let k = 0; k <= nk; k++) {
-    const t = k / nk - 0.5, w = beam * hullHalfWidth(t);
-    const cx = x + fx * loa * t, cz = z + fz * loa * t;
-    const tip = k === 0 || k === nk;
-    for (let side = -1; side <= 1; side += tip ? 1 : 2) {
-      const px = cx - fz * w * side, pz = cz + fx * w * side;
-      const c = hard(px, pz);
-      if (c < worst) { worst = c; wx = px; wz = pz; }
+    const t = st[k * 2], w = beam * st[k * 2 + 1];
+    const cx = x + fxl * t, cz = z + fzl * t;
+    const fzw = fz * w, fxw = fx * w;
+    let px = cx + fzw, pz = cz - fxw, c = hard(px, pz);
+    if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = px; wz = pz; }
+    if (k === 0 || k === nk) {
+      c = hard(cx, cz);
+      if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = cx; wz = cz; }
     }
+    px = cx - fzw; pz = cz + fxw; c = hard(px, pz);
+    if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = px; wz = pz; }
   }
   if (out) { out[0] = wx; out[1] = wz; }
   return worst;

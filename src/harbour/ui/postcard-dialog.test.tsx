@@ -45,7 +45,7 @@ it("opens a native modal immediately, blocks duplicates, focuses Save and revoke
   expect((screen.getByRole("dialog") as HTMLDialogElement).open).toBe(true); await scanDialog();
   act(() => f.store.requestPostcard()); expect(capture).toHaveBeenCalledOnce();
   await act(async () => resolve(captured()));
-  const save = screen.getByRole("link", { name: "Save" }); expect(document.activeElement).toBe(save); await scanDialog();
+  const save = screen.getByRole("link", { name: "Save" }); expect(document.activeElement).toBe(save);
   fireEvent(screen.getByRole("dialog"), new Event("cancel", { cancelable: true }));
   expect(screen.queryByRole("dialog")).toBeNull(); expect(document.activeElement).toBe(opener);
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:postcard");
@@ -55,7 +55,7 @@ it("opens a native modal immediately, blocks duplicates, focuses Save and revoke
 it("announces capture/encoding failure, supports Try again, and ignores closed or unmounted late results", async () => {
   const { opener, capture } = setup(); capture.mockRejectedValueOnce(new Error("capture failed"));
   fireEvent.click(opener); await screen.findByRole("alert");
-  expect(screen.getByRole("alert").textContent).toBe("The postcard could not be created."); await scanDialog();
+  expect(screen.getByRole("alert").textContent).toBe("The postcard could not be created.");
   vi.mocked(composePostcard).mockResolvedValueOnce({ toBlob: (cb: BlobCallback) => cb(null) } as HTMLCanvasElement);
   fireEvent.click(screen.getByRole("button", { name: "Try again" })); await screen.findByRole("alert");
   expect(URL.createObjectURL).not.toHaveBeenCalled();

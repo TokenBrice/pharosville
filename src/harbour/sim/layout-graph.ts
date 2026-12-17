@@ -624,33 +624,62 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
   const DECK_CELL = 16;
   const deckGrid = new Map<number, number[]>();
   const dkey = (i: number, j: number) => (i + 4096) * 8192 + j + 4096;
+  // each deck's inclusive bucket range [i0, i1] x [j0, j1]
+  const deckRange = new Float64Array(decks.length * 4);
+  let dMinI = Infinity, dMinJ = Infinity, dMaxI = -Infinity, dMaxJ = -Infinity;
   decks.forEach((d, k) => {
     const r = d.hw + DECK_CELL;
-    for (let i = Math.floor((Math.min(d.a[0], d.b[0]) - r) / DECK_CELL); i <= Math.floor((Math.max(d.a[0], d.b[0]) + r) / DECK_CELL); i++)
-      for (let j = Math.floor((Math.min(d.a[1], d.b[1]) - r) / DECK_CELL); j <= Math.floor((Math.max(d.a[1], d.b[1]) + r) / DECK_CELL); j++) {
-        const key = dkey(i, j);
-        (deckGrid.get(key) ?? deckGrid.set(key, []).get(key)!).push(k);
-      }
+    const i0 = Math.floor((Math.min(d.a[0], d.b[0]) - r) / DECK_CELL), i1 = Math.floor((Math.max(d.a[0], d.b[0]) + r) / DECK_CELL);
+    const j0 = Math.floor((Math.min(d.a[1], d.b[1]) - r) / DECK_CELL), j1 = Math.floor((Math.max(d.a[1], d.b[1]) + r) / DECK_CELL);
+    deckRange.set([i0, i1, j0, j1], k * 4);
+    if (i0 < dMinI) dMinI = i0; if (i1 > dMaxI) dMaxI = i1;
+    if (j0 < dMinJ) dMinJ = j0; if (j1 > dMaxJ) dMaxJ = j1;
   });
+  const dNx = decks.length ? dMaxI - dMinI + 1 : 0, dNz = decks.length ? dMaxJ - dMinJ + 1 : 0;
+  // Dense buckets are indexed straight from (i, j) relative to (dMinI, dMinJ): no packed-key round trip,
+  // so decks at any translation work. A sparse spread beyond the cap keeps the Map (same keys on insert/lookup).
+  const deckBuckets: Array<Int32Array | null> | null = decks.length && dNx * dNz <= 1_048_576 ? new Array<Int32Array | null>(dNx * dNz).fill(null) : null;
+  const dense: Array<number[] | undefined> = deckBuckets ? new Array<number[] | undefined>(dNx * dNz) : [];
+  for (let k = 0; k < decks.length; k++) {
+    const i0 = deckRange[k * 4], i1 = deckRange[k * 4 + 1], j0 = deckRange[k * 4 + 2], j1 = deckRange[k * 4 + 3];
+    for (let i = i0; i <= i1; i++)
+      for (let j = j0; j <= j1; j++) {
+        if (deckBuckets) {
+          const idx = (j - dMinJ) * dNx + (i - dMinI);
+          (dense[idx] ??= []).push(k);
+        } else {
+          const key = dkey(i, j);
+          (deckGrid.get(key) ?? deckGrid.set(key, []).get(key)!).push(k);
+        }
+      }
+  }
+  if (deckBuckets) dense.forEach((list, idx) => { if (list) deckBuckets[idx] = Int32Array.from(list); });
   // per deck: a, b - a, |b - a|², half-width (segDist's terms, once)
   const deckSeg = new Float64Array(decks.length * 6);
   decks.forEach((d, k) => {
     const dx = d.b[0] - d.a[0], dz = d.b[1] - d.a[1];
     deckSeg.set([d.a[0], d.a[1], dx, dz, dx * dx + dz * dz, d.hw], k * 6);
   });
+  const cd = coastDistance, clFn = clearance, hyp = hypot;
   const hardBase = (x: number, z: number): number => {
-    let c = coast ? coastDistance(coast, x, z) : field ? clearance(field, x, z) : 1e3;
-    const near = deckGrid.get(dkey(Math.floor(x / DECK_CELL), Math.floor(z / DECK_CELL)));
-    if (near) for (const k of near) {
+    let c = coast ? cd(coast, x, z) : field ? clFn(field, x, z) : 1e3;
+    let near: ArrayLike<number> | null | undefined;
+    if (deckBuckets) {
+      const di = Math.floor(x / DECK_CELL) - dMinI, dj = Math.floor(z / DECK_CELL) - dMinJ;
+      if (di >= 0 && dj >= 0 && di < dNx && dj < dNz) near = deckBuckets[dj * dNx + di];
+    } else if (decks.length) {
+      near = deckGrid.get(dkey(Math.floor(x / DECK_CELL), Math.floor(z / DECK_CELL)));
+    }
+    if (near) for (let ni = 0; ni < near.length; ni++) {
       // segDist(x, z, a, b) - hw, inlined; a deck surely no nearer than c (squared, with a margin far
       // beyond rounding) is passed over without its square root: the same minimum
-      const o = k * 6, ax = deckSeg[o], az = deckSeg[o + 1], dx = deckSeg[o + 2], dz = deckSeg[o + 3], l2 = deckSeg[o + 4], hw = deckSeg[o + 5];
+      const o = near[ni] * 6, ax = deckSeg[o], az = deckSeg[o + 1], dx = deckSeg[o + 2], dz = deckSeg[o + 3], l2 = deckSeg[o + 4], hw = deckSeg[o + 5];
       const r = c + hw;
       if (!(r > 0)) continue;
       const t = l2 > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (z - az) * dz) / l2)) : 0;
       const ex = x - ax - dx * t, ez = z - az - dz * t, rr = r * (1 + 1e-9) + 1e-9;
       if (ex * ex + ez * ez > rr * rr) continue;
-      const v = hypot(ex, ez) - hw;
+      const v = hyp(ex, ez) - hw;
       if (v < c) c = v;
     }
     return c;
@@ -658,10 +687,12 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
   // v3: the exact shoreline / bridge-pier edges and the navigable domain bound the coarse answer
   const v3 = isArchipelagoV3(layout);
   const edgeIdx = v3 ? field?.edges ?? null : null, dom = v3 ? field?.domain ?? null : null;
+  const hed = hardEdgeDistance, dd = domainDistance;
+  const edgeFloor = edgeIdx ? -edgeIdx.range : -Infinity;
   const hard = !v3 ? hardBase : (x: number, z: number): number => {
     let c = hardBase(x, z);
-    if (edgeIdx) { const e = hardEdgeDistance(edgeIdx, x, z); if (e < c) c = e; }
-    if (dom) { const d = domainDistance(dom, x, z); if (d < c) c = d; }
+    if (edgeIdx && c > edgeFloor) { const e = hed(edgeIdx, x, z); if (e < c) c = e; }
+    if (dom) { const d = dd(dom, x, z); if (d < c) c = d; }
     return c;
   };
 

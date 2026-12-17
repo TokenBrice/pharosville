@@ -12,9 +12,6 @@ updates:
     rebase-strategy: "auto"
     allow:
       - dependency-name: "*"
-        update-types:
-          - "version-update:semver-minor"
-          - "version-update:semver-patch"
     groups:
       minor-and-patch:
         update-types:
@@ -36,9 +33,6 @@ updates:
     rebase-strategy: "auto"
     allow:
       - dependency-name: "*"
-        update-types:
-          - "version-update:semver-minor"
-          - "version-update:semver-patch"
     ignore:
       - dependency-name: "*"
         update-types:
