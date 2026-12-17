@@ -1,12 +1,15 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { isAlarmScarlet } from "../../world/woodblock-palette";
-import { WB_NIGHT_VALUE, woodblockValue } from "../../world/woodblock-materials";
+import { WB_SHOALS_INK_MAX_Y } from "../../fleet/shaders/woodblock-fleet";
+import { WOODBLOCK_SHOALS_INVERSION } from "../../fleet/livery";
+import { isAlarmScarlet, NIGHT_LUMINANCE_LADDER, WOODBLOCK_MOODS } from "../../world/woodblock-palette";
+import { WB_NIGHT_VALUE } from "../../world/woodblock-materials";
 import { aizuri } from "../../world/shaders/woodblock";
 import {
   OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, SHOALS_BULGE, SHOALS_CRESCENT, SHOALS_CURL_RANK, SHOALS_CURLS, SHOALS_DAY_COVER, SHOALS_DROP_OFF,
-  SHOALS_LIP_LINEAR, SHOALS_MOON_SILVER, SHOALS_NIGHT_COVER, SHOALS_NIGHT_PLATE, SHOALS_NIGHT_VALUE, SHOALS_PIGMENTS, SHOALS_SCALLOP, SHOALS_SPIT,
-  SHOALS_STORM_AQUA, SHOALS_STORM_VALUE, SHOALS_TIERS, WB_SEA_NIGHT, WB_SEA_STORM,
+  SHOALS_KEY_NIGHT_Y, SHOALS_LIP_LINEAR, SHOALS_MOON_BOKASHI, SHOALS_MOON_SILVER, SHOALS_MOON_SILVER_MIX, SHOALS_NIGHT_COVER, SHOALS_NIGHT_FLOOR,
+  SHOALS_NIGHT_PLATE, SHOALS_NIGHT_VALUE, SHOALS_PIGMENTS, SHOALS_SCALLOP, SHOALS_SPIT, SHOALS_STORM_AQUA, SHOALS_STORM_VALUE, SHOALS_TIERS,
+  WB_SEA_NIGHT, WB_SEA_STORM,
 } from "./surface";
 
 type Tier = keyof typeof SHOALS_TIERS;
@@ -51,6 +54,14 @@ const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a
 // The shipped Shoals: radius 44 m, outer slot ring at 43.7 m, medium hulls 13 m long.
 const SHOALS_R = 44, OUTER = 43.7 / SHOALS_R, INNER = 23.5 / SHOALS_R, BOW = (43.7 + 6.5) / SHOALS_R;
 const NW = Math.atan2(-1, -1), SE = Math.atan2(1, 1);
+/** The two Shoals inversion tones as the fleet prints them (display Y): capped at WB_SHOALS_INK_MAX_Y, at most 1x. */
+const inverted = [WOODBLOCK_SHOALS_INVERSION.canvas, WOODBLOCK_SHOALS_INVERSION.hull]
+  .map((h) => Math.min(luminance(new THREE.Color(h)), WB_SHOALS_INK_MAX_Y));
+/** Full-night plate (display Y) for a tier of value tierY: pulled toward the sandbar, the night value, the moon bokashi side b (-1 … 1). */
+const nightPlate = (tierY: number, b: number) => {
+  const sand = luminance(new THREE.Color(SHOALS_PIGMENTS.sandbar));
+  return (tierY + (sand - tierY) * SHOALS_NIGHT_PLATE) * SHOALS_NIGHT_VALUE * (1 + SHOALS_MOON_BOKASHI * b);
+};
 
 describe("woodblock Shoals reef", () => {
   it("leaves the v2 sea untouched and paints the reef only in woodblock mode", () => {
@@ -105,20 +116,50 @@ describe("woodblock Shoals reef", () => {
 
   it("keeps dark reefed hulls at >= 3:1 against every tier by day, and against the moonlit plate by night (Law 5)", () => {
     const [sand, glass, lip] = [SHOALS_PIGMENTS.sandbar, SHOALS_PIGMENTS.seaGlass, SHOALS_PIGMENTS.lip].map((h) => luminance(new THREE.Color(h)));
-    for (const hull of ["#14191d", "#2b3238"].map((h) => luminance(new THREE.Color(h)))) {
+    for (const hull of inverted) {
       for (const t of [sand!, glass!, lip!]) expect(contrast(t * 0.9, hull)).toBeGreaterThanOrEqual(3);
-      // by moonlight each tier's value is pulled toward the sandbar's, then dimmed to the night value
-      for (const t of [sand!, glass!]) {
-        const plate = t + (sand! - t) * SHOALS_NIGHT_PLATE;
-        expect(contrast(plate * 0.9 * SHOALS_NIGHT_VALUE, hull * SHOALS_NIGHT_VALUE)).toBeGreaterThanOrEqual(3);
-      }
+      // by moonlight each tier's value is pulled toward the sandbar's, dimmed to the night value, on the bokashi's dim side
+      for (const t of [sand!, glass!, lip!]) expect(contrast(nightPlate(t, -1), hull)).toBeGreaterThanOrEqual(3);
     }
-    // L* ~80 by day for the reef the hulls sit on; Law 4: the night shelf never brighter than a decorative lantern
+    // L* ~80 by day for the reef the hulls sit on; Law 4: the night shelf's bright side never outshines a decorative lantern
     const lStar = (v: number) => (v > 216 / 24389 ? 116 * Math.cbrt(v) - 16 : (24389 / 27) * v);
     expect(lStar(glass!)).toBeGreaterThan(75);
-    expect(sand! * SHOALS_NIGHT_VALUE).toBeLessThanOrEqual(0.25);
+    expect(nightPlate(sand!, 1)).toBeLessThanOrEqual(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(`mix(1.0, ${SHOALS_NIGHT_VALUE.toFixed(2)}, uNight)`);
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(`${SHOALS_NIGHT_PLATE.toFixed(2)}), uNight)`);
+  });
+
+  it("holds the moonlit plate's worst-case trough >= 0.145 Y and >= 3:1 behind every hull at the bow (r = 43.7 m + 6.5 m)", () => {
+    // the bows (BOW = 1.141 of the radius) sit on the jade lip whatever the scallop, spit and grain: the plate holds there
+    expect(BOW).toBeCloseTo(1.141, 3);
+    expect(range("lip")[0]).toBeGreaterThan(BOW);
+    // the lip is the plate's darkest tier (its inner bokashi only lifts it); the moon bokashi's dim side is the trough
+    const lip = SHOALS_LIP_LINEAR[0] * 0.2126 + SHOALS_LIP_LINEAR[1] * 0.7152 + SHOALS_LIP_LINEAR[2] * 0.0722;
+    const base = nightPlate(lip, 0), trough = nightPlate(lip, -1);
+    expect(base).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR / (1 - SHOALS_MOON_BOKASHI));   // >= 0.177 before the bokashi
+    expect(trough).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR);
+    expect(SHOALS_NIGHT_FLOOR).toBeGreaterThanOrEqual(0.145);
+    expect(SHOALS_MOON_BOKASHI).toBeCloseTo(0.18, 9);
+    // both inverted Shoals tones print at <= 0.015 Y (the fleet's cap), so all 20 slots keep >= 3.0:1 on the trough
+    expect(WB_SHOALS_INK_MAX_Y).toBeLessThanOrEqual(0.015);
+    for (const hull of inverted) {
+      expect(hull).toBeLessThanOrEqual(0.015);
+      expect(contrast(trough, hull)).toBeGreaterThanOrEqual(3);
+    }
+    expect(contrast(SHOALS_NIGHT_FLOOR, WB_SHOALS_INK_MAX_Y)).toBeGreaterThanOrEqual(3 - 1e-9);
+    // nothing inside the lip prints under the floor by night: full cover, pale keylines, the reef-stack curls
+    expect(SHOALS_NIGHT_COVER).toBe(1);
+    expect(SHOALS_KEY_NIGHT_Y).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR);
+    expect(luminance(new THREE.Color(WOODBLOCK_MOODS.night.contourCream)) * 0.35).toBeGreaterThanOrEqual(SHOALS_NIGHT_FLOOR);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`moonSilver * (${SHOALS_KEY_NIGHT_Y.toFixed(3)} / wbLuma(moonSilver)), uNight)`);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`shelf *= 1.0 + ${SHOALS_MOON_BOKASHI.toFixed(2)} * clamp(dot(sh, ray), -1.0, 1.0) * uNight;`);
+    // the silver settles 0.85 of the way; the old additive night rim is gone (it lifted only the lip's edge)
+    expect(SHOALS_MOON_SILVER_MIX).toBeCloseTo(0.85, 9);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`(plateY / wbLuma(moonSilver)), ${SHOALS_MOON_SILVER_MIX.toFixed(2)} * uNight)`);
+    expect(OCEAN_SURFACE_WOODBLOCK).not.toContain("0.07 * uNight");
+    // the drop-off and its halo feather strictly outside the lip
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float inDrop = (1.0 - inLip)");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float halo = (1.0 - inLip)");
   });
 
   it("keeps dark distressed hulls >= 3.2:1 on the composed reef, by night and in a full night storm (Law 5)", () => {
@@ -130,10 +171,10 @@ describe("woodblock Shoals reef", () => {
       const c = new THREE.Color(hex), a = aizuri([c.r, c.g, c.b], 0.55);
       expect(a[0] * 0.2126 + a[1] * 0.7152 + a[2] * 0.0722).toBeCloseTo(luminance(c), 6);
     }
-    /** CPU twin of the shader's shelf composite for a tier of value tierY (night share n, storm s) over sea seaY. */
-    const composed = (tierY: number, n: number, s: number, seaY: number) => {
+    /** CPU twin of the shader's shelf composite (display Y): tier value tierY, night n, storm s, bokashi side b, over sea seaY. */
+    const composed = (tierY: number, n: number, s: number, seaY: number, b = -1) => {
       const plateY = tierY + (sand! - tierY) * SHOALS_NIGHT_PLATE * n;
-      const shelfY = plateY * (1 + (SHOALS_NIGHT_VALUE - 1) * n) * (1 + (SHOALS_STORM_VALUE - 1) * s * (1 - n));
+      const shelfY = plateY * (1 + (SHOALS_NIGHT_VALUE - 1) * n) * (1 + (SHOALS_STORM_VALUE - 1) * s * (1 - n)) * (1 + SHOALS_MOON_BOKASHI * b * n);
       const cover = SHOALS_DAY_COVER + (SHOALS_NIGHT_COVER - SHOALS_DAY_COVER) * n;
       return seaY + (shelfY - seaY) * cover;
     };
@@ -143,16 +184,16 @@ describe("woodblock Shoals reef", () => {
     // keylines are hairlines: past 1.2 px from a tier edge they no longer touch the reef a hull sits on
     const keyline = (d: number, px: number) => 1 - Math.min(1, Math.max(0, (Math.abs(d) - 0.35 * px) / (0.85 * px)));
     expect(keyline(1.2, 1)).toBe(0);
-    for (const hullHex of ["#14191d", "#2b3238"]) {
+    // the fleet's inversion prints absolute tones (display Y, at most 1x the capped pigment) whatever the weather
+    for (const hull of inverted) {
       for (const [n, s, seaY] of [[1, 0, nightSea], [1, 1, nightSea], [0, 1, daySea], [0, 0, daySea]] as const) {
-        const hull = y(hullHex) * woodblockValue(n, s);
         for (const tier of [glass!, sand!]) expect(contrast(composed(tier, n, s, seaY), hull)).toBeGreaterThanOrEqual(3.2);
         // the bows reach onto the jade lip: >= 3:1 there too
         expect(contrast(composed(lip, n, s, seaY), hull)).toBeGreaterThanOrEqual(3);
       }
     }
-    // Law 4: the night shelf stays a moonlit plate, never a lamp
-    expect(sand! * SHOALS_NIGHT_VALUE).toBeLessThanOrEqual(0.17);
+    // Law 4: the night shelf stays a moonlit plate, never a lamp (its bright side included)
+    expect(sand! * SHOALS_NIGHT_VALUE * (1 + SHOALS_MOON_BOKASHI)).toBeLessThanOrEqual(0.25);
     expect(WB_NIGHT_VALUE).toBeGreaterThan(SHOALS_NIGHT_VALUE);
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("float shelfK = inLip;");   // no storm cut of the coverage
     expect(OCEAN_SURFACE_WOODBLOCK).toContain(`shelfK * mix(${SHOALS_DAY_COVER.toFixed(2)}, ${SHOALS_NIGHT_COVER.toFixed(2)}, uNight)`);

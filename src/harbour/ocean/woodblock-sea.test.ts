@@ -3,24 +3,31 @@
  * contours, the shared crest phase, the liquid-gold brush-ribbons, the mirrored Heptastadion, the engraved PSI arc and
  * the boosted sail mirror. The v2 sea is pinned byte for byte by engine/shader-identity.test.ts.
  */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
+import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { archMirrorParams, FAIRWAYS_FLIP_Y, fairwayTexel, psiArcOn } from "./ocean-system";
 import type { Bounds4 } from "./sea-sdf";
 import {
-  REFLECTION_LADDER_MAX, REFLECTION_LAMP, REFLECTION_LAMP_CAP, REFLECTION_NIGHT_CAP, REFLECTION_OVALS, REFLECTION_PRINT_MASTS, reflectionDusk,
-  SAIL_REFLECTION_FRAG, SAIL_REFLECTION_VERT, SailReflectionSystem, solarDusk,
+  REFLECTION_LADDER_MAX, REFLECTION_LAMP, REFLECTION_LAMP_CAP, REFLECTION_NIGHT_CAP, REFLECTION_OVALS, REFLECTION_PRINT_MASTS,
+  REFLECTION_SHOALS_MASK, reflectionDusk, SAIL_REFLECTION_FRAG, SAIL_REFLECTION_SEA_UNIFORMS, SAIL_REFLECTION_VERT, SailReflectionSystem, solarDusk,
 } from "./sail-reflections";
 import {
   ARCH_LAMP_AMBER, ARCH_LAMP_CAP, ARCH_LAMP_GLOW, ARCH_LAMP_LADDER_MAX, ARCH_LAMP_NIGHT, ARCH_LAMP_REACH_M, ARCH_LAMP_SHEAR, ARCH_LAMP_SPAN_M,
-  ARCH_PIER, crestPhase, FAIRWAY_RAKE_FADE, FAIRWAY_RANGE_M, OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG,
-  PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM,
-  WB_COVE_GLINT, WB_SHORE_REACH_M, WB_SHORE_WEIGHTS, WB_SWELL_STROKES_M,
+  ARCH_PIER, crestCoverage, crestDensity, crestPhase, FAIRWAY_RAKE_FADE, FAIRWAY_RANGE_M, OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK,
+  oneHorizonHaze, PSI_ARC_LAND_M, PSI_ARC_MAJOR_DEG, PSI_ARC_TICK_DEG, SEA_STREAM_CONTOURS_M, SEA_STREAM_WEIGHTS, SUHAMA_RINGS_M,
+  WB_COVE_GLINT, WB_CREST_CLAW_M, WB_CREST_CLAWS, WB_CREST_DAY_CAP, WB_CREST_DENSITY, WB_CREST_NIGHT, WB_CREST_NIGHT_CAP, WB_GLINT_REACH_M,
+  WB_MOON_PATH, WB_NIGHT_REFLECTION_CAP, WB_ONE_HORIZON, WB_SEA_BAND_EDGES, WB_SEA_BANDS, WB_SEA_NIGHT, WB_SEA_STORM, WB_SHORE_REACH_M,
+  WB_SHORE_WEIGHTS, WB_SWELL_CROSS_RAD, WB_SWELL_MA, WB_SWELL_STROKES_M,
 } from "./shaders/surface";
-import { swellPhase } from "./waves";
+import { SEA_STATES, swellPhase, WAVES } from "./waves";
 
 const slice = (src: string, from: string, to: string) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
 const luminance = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
@@ -92,18 +99,20 @@ describe("woodblock sea: one crest phase, liquid gold, the mirrored arch", () =>
     expect(archMirrorParams({ bridges: [], lights: [] }).rail).toBe(0);
   });
 
-  it("holds the arch lamps' water bars and the sail lamp accent inside Law 4, in amber", () => {
-    // Law 4: decorative water reflections finish <= 0.165 linear Y (a quarter of the ~0.685 finished beacon)
-    expect(ARCH_LAMP_CAP).toBeLessThanOrEqual(0.15);
+  it("holds the arch lamps' water bars and the sail lamp accent inside Law 4, in amber, on the one night-reflection cap", () => {
+    // P1-14: one cap, 0.18 x uWbLadderRef (display-linear Y): Law 4's <= 0.165 (a quarter of the 0.685 finished beacon)
+    // once P1-12 sets the ladder's reference, and under the ladder's decorative lantern meanwhile
+    expect(WB_NIGHT_REFLECTION_CAP).toBeLessThanOrEqual(0.18);
+    expect(WB_NIGHT_REFLECTION_CAP * WB_FINISHED_BEACON).toBeLessThanOrEqual(0.165);
+    for (const cap of [ARCH_LAMP_CAP, REFLECTION_LAMP_CAP, REFLECTION_NIGHT_CAP]) expect(cap).toBe(WB_NIGHT_REFLECTION_CAP);
     expect(ARCH_LAMP_CAP).toBeLessThan(ARCH_LAMP_LADDER_MAX);
     expect(ARCH_LAMP_LADDER_MAX).toBe(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
-    expect(REFLECTION_LAMP_CAP).toBeLessThanOrEqual(0.15);
-    expect(REFLECTION_NIGHT_CAP).toBeLessThanOrEqual(0.16);
     expect(REFLECTION_LADDER_MAX).toBe(NIGHT_LUMINANCE_LADDER.decorativeLanternMax);
     // finished: mix(water, amber at the cap, <= 0.7) never exceeds the cap over night water at or under it
-    for (const water of [0, 0.02, 0.08, ARCH_LAMP_CAP]) expect(water + (ARCH_LAMP_CAP - water) * 0.7).toBeLessThanOrEqual(0.15 + 1e-12);
+    for (const water of [0, 0.02, 0.08, ARCH_LAMP_CAP]) expect(water + (ARCH_LAMP_CAP - water) * 0.7).toBeLessThanOrEqual(ARCH_LAMP_CAP + 1e-12);
     for (const hex of [ARCH_LAMP_AMBER, REFLECTION_LAMP]) expect(isAlarmScarlet(hex)).toBe(false);
-    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`(${ARCH_LAMP_CAP.toFixed(3)} / wbLuma(archAmber))`);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`float wbReflCap = ${WB_NIGHT_REFLECTION_CAP.toFixed(3)} * uWbLadderRef;`);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("archAmber * (wbReflCap / wbLuma(archAmber)) / max(uWbExposure, 1e-3)");
     // clipped to the water and gone by the Atlas
     expect(OCEAN_SURFACE_WOODBLOCK).toMatch(/wbArchMirror\(xz, crestPh, ripple\) \* smoothstep\(0\.5, 3\.0, coast\)/);
     expect(OCEAN_SURFACE).not.toContain("wbArchMirror");
@@ -194,6 +203,18 @@ describe("woodblock sea: a coastal shelf, not a neon halo", () => {
     expect(OCEAN_SURFACE_WOODBLOCK).not.toMatch(/if \(uAtlasMix > 0\.01\)/);
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("float thinK = smoothstep(-3.0, 0.5, across) * step(0.0, c0) * local;");
   });
+
+  it("takes the seaward normal from a clean 2-sided (central) SDF difference, in uniform control flow", () => {
+    const probe = slice(OCEAN_SURFACE_WOODBLOCK, "vec2 su = 1.0", "float thinK");
+    for (const off of ["vec2(3.0, 0.0)", "vec2(0.0, 3.0)"]) {
+      expect(probe).toContain(`texture2D(uSdf, clamp(uv + ${off} * su, 0.0, 1.0)).r - texture2D(uSdf, clamp(uv - ${off} * su, 0.0, 1.0)).r`);
+    }
+    expect(probe).toContain(`* ${(128 / 6).toFixed(3)};`);
+    expect(probe).not.toContain("- 64.0 - c0");   // the one-sided difference is gone
+    // the probe runs at the top level of main(): no branch, return or discard before it
+    const head = OCEAN_SURFACE_WOODBLOCK.slice(OCEAN_SURFACE_WOODBLOCK.indexOf("void main()"), OCEAN_SURFACE_WOODBLOCK.indexOf("vec2 su = 1.0"));
+    for (const flow of ["if (", "return", "discard"]) expect(head).not.toContain(flow);
+  });
 });
 
 describe("woodblock sea: fairways decode as baked", () => {
@@ -270,7 +291,7 @@ describe("woodblock sea: engraved PSI arc and the sail mirror", () => {
     expect(sys.material.uniforms.uDuskK!.value).toBeCloseTo(golden, 9);
     sys.dispose();
     // Law 4 headroom: by night the finished bar is clamped to the cap
-    expect(SAIL_REFLECTION_FRAG).toContain(`mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)}, smoothstep(`);
+    expect(SAIL_REFLECTION_FRAG).toContain(`mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)} * uWbLadderRef, nightCap)`);
     expect(SAIL_REFLECTION_FRAG).toContain("col *= min(1.0, capY / max(dot(col, LUMA), 1e-4));");
   });
 
@@ -315,5 +336,209 @@ describe("woodblock sea: sheltered-cove glint (Wave 3B)", () => {
     expect(OCEAN_SURFACE_WOODBLOCK).toContain("col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));");
     expect(OCEAN_SURFACE_WOODBLOCK).not.toContain("col = mix(col, uHaze, smoothstep(0.94, 1.05, farK));");
     for (const m of OCEAN_SURFACE_WOODBLOCK.matchAll(/col = mix\(col, uHaze, ([^;]+)\);/g)) expect(m[1]).toMatch(/^storm \* /);
+  });
+});
+
+/** CPU twin of gpu-bake's pfbm (the shared noise texture's channels: G = pfbm(uv, 8, 21, 5)). */
+const fract = (x: number) => x - Math.floor(x);
+const mod = (a: number, b: number) => a - b * Math.floor(a / b);
+const hash13 = (x: number, y: number, z: number) => {
+  const p = [fract(x * 0.1031), fract(y * 0.1031), fract(z * 0.1031)] as [number, number, number];
+  const d = p[0] * (p[2] + 31.32) + p[1] * (p[1] + 31.32) + p[2] * (p[0] + 31.32);
+  return fract((p[0] + d + p[1] + d) * (p[2] + d));
+};
+const pnoise = (x: number, y: number, period: number, seed: number) => {
+  const ix = Math.floor(x), iy = Math.floor(y), fx = x - ix, fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+  const h = (a: number, b: number) => hash13(mod(a, period), mod(b, period), seed);
+  const a = h(ix, iy), b = h(ix + 1, iy), c = h(ix, iy + 1), d = h(ix + 1, iy + 1);
+  return (a + (b - a) * ux) * (1 - uy) + (c + (d - c) * ux) * uy;
+};
+const pfbm = (u: number, v: number, base: number, seed: number, oct: number) => {
+  let s = 0, amp = 0.5, f = base, n = 0;
+  for (let o = 0; o < oct; o++) { s += amp * pnoise(u * f, v * f, f, seed + o * 7); n += amp; amp *= 0.5; f *= 2; }
+  return s / n;
+};
+const sstep = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const SEASON = ["uSnow", "uSeason", "uWinter", "uFoliage"];
+
+describe("woodblock sea: broken swells (P1-15)", () => {
+  it("cross-angles each octave and domain-warps its rows, refracting round the shallows on High only", () => {
+    const strokes = slice(OCEAN_SURFACE_WOODBLOCK, "vec2 wbCarve", "float wbStrokeK");
+    expect(WB_SWELL_CROSS_RAD).toHaveLength(WB_SWELL_STROKES_M.length);
+    expect(WB_SWELL_CROSS_RAD[0]).not.toBe(WB_SWELL_CROSS_RAD[1]);
+    for (const a of WB_SWELL_CROSS_RAD) {
+      expect(Math.abs(a)).toBeGreaterThan(0.1);
+      expect(strokes).toContain(`float oAl = ${Math.cos(a).toFixed(3)} * wbAl + ${Math.sin(a).toFixed(3)} * wbAc`);
+    }
+    expect(strokes.match(/\(oAl \+ wbWarp \+ wbRefr\)/g)).toHaveLength(2);
+    expect(strokes).toContain("wbCarve *= wbOpen;");
+    // the warp and the refraction are taken before the octaves, the refraction weighted by the High-only detail
+    const head = slice(OCEAN_SURFACE_WOODBLOCK, "float wbWarp", "vec2 wbCarve");
+    expect(head).toContain("(coarse.r - 0.5)");
+    expect(head).toContain("wbRefr = step(0.75, uWbDetail) *");
+    // Medium (0.5) and Low (0) print no refraction and no extra octave
+    expect(strokes.match(/fwidth\(q\)/g)).toHaveLength(2);
+    expect(strokes).not.toContain("uWbDetail");
+    for (const token of SEASON) expect(head + strokes).not.toContain(token);
+  });
+
+  it("leaves >= 35% of the water as quiet ma at every sea state (the shared noise's G under the threshold)", () => {
+    expect(WB_SWELL_MA.rough).toBeLessThanOrEqual(WB_SWELL_MA.calm);
+    const g: number[] = [];
+    for (let i = 0; i < 128; i++) for (let j = 0; j < 128; j++) g.push(pfbm((i + 0.5) / 128, (j + 0.5) / 128, 8, 21, 5));
+    for (const t of [WB_SWELL_MA.calm, WB_SWELL_MA.rough]) {
+      const open = g.reduce((a, v) => a + sstep(t - WB_SWELL_MA.soft, t + WB_SWELL_MA.soft, v), 0) / g.length;
+      expect(1 - open).toBeGreaterThanOrEqual(0.35);
+      expect(1 - open).toBeLessThanOrEqual(0.5);
+    }
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`float wbMaT = mix(${WB_SWELL_MA.calm.toFixed(3)}, ${WB_SWELL_MA.rough.toFixed(3)}, smoothstep(0.1, 0.85, uSea.x));`);
+  });
+});
+
+describe("woodblock sea: calligraphic storm crests (P1-15)", () => {
+  const crests = slice(OCEAN_SURFACE_WOODBLOCK, "float crRow", "// ---- woodblock sea: suhama rings");
+
+  it("replaces the un-exposed legacy caps on v3 only", () => {
+    expect(OCEAN_SURFACE).toContain("float caps = uSea.z * smoothstep(0.39, 0.82, crest + 0.56 * (fleck.r - 0.54)) * smoothstep(9.0, 50.0, coast);");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float caps = 0.0;");
+    expect(OCEAN_SURFACE).not.toContain("crRow");
+    expect(crests).toContain("crC / max(uWbExposure, 1e-3)");
+    expect(crests).toContain("uWbInk / max(uWbExposure, 1e-3)");   // the dark Prussian lee trough
+  });
+
+  it("rises strictly with every DEWS sea-state band (and the storm), never with the season, and keeps >= 75% dark sea", () => {
+    for (const storm of [0, 1]) {
+      const d = SEA_STATES.map((s) => crestDensity(s.amp, storm));
+      for (let i = 1; i < d.length; i++) expect(d[i]!).toBeGreaterThan(d[i - 1]!);
+    }
+    expect(crestDensity(SEA_STATES[1].amp)).toBeGreaterThan(0);
+    expect(crestDensity(0.85, 1)).toBeLessThanOrEqual(WB_CREST_DENSITY.max);
+    // DANGER (sea state 3 under a full storm): the marks cover at most a quarter of the water
+    expect(crestCoverage(crestDensity(SEA_STATES[3].amp, 1), WAVES[0]!.length)).toBeLessThanOrEqual(0.25);
+    expect(crests).toContain(`max(uSea.x - ${WB_CREST_DENSITY.flat.toFixed(3)}, 0.0) * ${WB_CREST_DENSITY.perAmp.toFixed(3)} + ${WB_CREST_DENSITY.storm.toFixed(3)} * storm`);
+    for (const token of SEASON) expect(crests).not.toContain(token);
+    // world-anchored on the one crest clock: reduced motion freezes uTime, so the field holds still (no own clock)
+    expect(crests).toContain("float crRow = crestPh *");
+    expect(crests).not.toContain("uTime");
+  });
+
+  it("caps the spines by day and by night (<= 0.08 x the ladder) and takes its derivatives in uniform control flow", () => {
+    expect(WB_CREST_NIGHT_CAP).toBeLessThanOrEqual(0.08);
+    expect(WB_CREST_DAY_CAP).toBeLessThanOrEqual(0.75);
+    expect(isAlarmScarlet(WB_CREST_NIGHT)).toBe(false);
+    expect(crests).toContain(`mix(${WB_CREST_DAY_CAP.toFixed(3)}, ${WB_CREST_NIGHT_CAP.toFixed(3)} * uWbLadderRef, uNight) / max(wbLuma(crC), 1e-4)`);
+    const before = crests.slice(0, crests.indexOf("if (crDen > 0.001)"));
+    const after = crests.slice(crests.indexOf("if (crDen > 0.001)"));
+    expect(before).toContain("fwidth(crRow)");
+    expect(before).toContain("fwidth(crCell)");
+    expect(after).not.toMatch(/fwidth|dFdx|dFdy|wbStep/);
+  });
+
+  it("curls at most two subtle claws per crest, on High only and only zoomed in past the Heart", () => {
+    expect(WB_CREST_CLAWS).toBeLessThanOrEqual(2);
+    expect(crests).toContain(`for (int k = 0; k < ${WB_CREST_CLAWS}; k++)`);
+    expect(crests).toContain("if (uWbDetail > 0.75 && crNear > 0.0)");
+    expect(crests).toContain(`smoothstep(${(WB_CREST_CLAW_M * 0.8).toFixed(1)}, ${WB_CREST_CLAW_M.toFixed(1)}, uWbRigDist)`);
+    // the shipped Heart frames from 410 m: zero claws there
+    const heart = (layoutJson as unknown as { camera: { presets: { heart: { distance: number } } } }).camera.presets.heart;
+    expect(heart.distance).toBeGreaterThanOrEqual(WB_CREST_CLAW_M);
+    expect(WB_CREST_CLAW_M).toBe(260);
+  });
+});
+
+describe("woodblock sea: One Horizon (P1-07)", () => {
+  it("fades calm and storm sea alike into the dome's horizon pigment on a wide fade landing on 1 at uHorizonDist", () => {
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float farK = d / uHorizonDist;");
+    expect(oneHorizonHaze(1)).toBe(1);
+    expect(oneHorizonHaze(1.6)).toBe(1);                                  // Low's 7 km static grid ends in the air
+    expect(oneHorizonHaze(WB_ONE_HORIZON.start)).toBe(0);
+    expect(oneHorizonHaze(1) - oneHorizonHaze(0.995)).toBeLessThan(1e-3);  // zero slope at the horizon: no seam
+    // never a narrow strip (the reverted Phase 0 band ran 0.94 … 1.05): 10% … 90% spans over a third of the way
+    const at = (w: number) => { let k = 0; while (oneHorizonHaze(k) < w) k += 0.001; return k; };
+    expect(at(0.9) - at(0.1)).toBeGreaterThan(0.35);
+    expect(oneHorizonHaze(0.5)).toBeLessThan(0.25);                       // the near and middle sea keep their pigment
+    expect(oneHorizonHaze(1, WB_ONE_HORIZON.atlas[1])).toBe(0);           // never across the top-down Atlas chart
+    const line = "col = mix(col, uWbHorizonHaze / max(uWbExposure, 1e-3), hzK * hzK);";
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(line);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`float hzK = smoothstep(${WB_ONE_HORIZON.start.toFixed(3)}, 1.0, farK) * (1.0 - smoothstep(${WB_ONE_HORIZON.atlas[0].toFixed(3)}, ${WB_ONE_HORIZON.atlas[1].toFixed(3)}, uAtlasMix));`);
+    // after the storm mist, before the sea's aizuri-e (the dome grades its horizon haze the same way)
+    const i = OCEAN_SURFACE_WOODBLOCK.indexOf(line);
+    expect(i).toBeGreaterThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));"));
+    expect(i).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = wbAizuri(col, uAizuriSat);"));
+    expect(OCEAN_SURFACE).not.toContain("uWbHorizonHaze");
+  });
+});
+
+describe("woodblock sea: unified night reflections (P1-14)", () => {
+  it("lays the moon path as crisp silver brush-ribbons under the one cap, taking the soft column over", () => {
+    for (const hex of Object.values(WB_MOON_PATH)) expect(isAlarmScarlet(hex)).toBe(false);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("float pathK = max(goldK, moonK);");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("if (pathK > 0.001 && dot(view, ray) > 0.0)");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("goldC = mix(goldC, moonC * (wbReflCap / wbLuma(moonC)), moonMix);");
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("wbRibbons(goldQ, crestPh, goldAa)");   // the derivative is taken outside the branch
+    expect(OCEAN_SURFACE_WOODBLOCK.indexOf("float goldAa = fwidth(goldQ.y);")).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("if (pathK > 0.001"));
+    expect(slice(OCEAN_SURFACE_WOODBLOCK, "vec3 glint = uGlintCol", "float atlasGlare")).toContain("* (1.0 - smoothstep(0.35, 0.8, uNight))");
+  });
+
+  it("caps the lantern glints by their headroom under the one cap and lets a column reach up to 85 m", () => {
+    expect(WB_GLINT_REACH_M).toBe(85);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain(`float reach = min(min(pos.w, ${WB_GLINT_REACH_M.toFixed(1)}), 3.0 + min(pos.y, 10.0) * length(stepV) * 0.6);`);
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("wbGl *= min(1.0, max(wbReflCap / max(uWbExposure, 1e-3) - wbLuma(col), 0.0) / max(wbLuma(wbGl), 1e-5));");
+    // the Medium tier caps the count cleanly through the uniform (never a define)
+    expect(OCEAN_SURFACE_WOODBLOCK).toContain("if (float(i) >= uNightGlintCount) break;");
+  });
+
+  it("caps the sail mirror on the same ladder and fades it off the moonlit Shoals plate", () => {
+    expect(SAIL_REFLECTION_FRAG).toContain(`uLamp * (${REFLECTION_LAMP_CAP.toFixed(2)} * uWbLadderRef / max(dot(uLamp, LUMA), 1e-4))`);
+    expect(SAIL_REFLECTION_SEA_UNIFORMS).toContain("uWbShoals");
+    expect(REFLECTION_SHOALS_MASK[0]).toBeGreaterThan(1.187);   // past every bow and the lip's nearest reach
+    expect(SAIL_REFLECTION_FRAG).toContain(`(1.0 - smoothstep(${REFLECTION_SHOALS_MASK[0].toFixed(2)}, ${REFLECTION_SHOALS_MASK[1].toFixed(2)}, shoalsR))`);
+    const sys = new SailReflectionSystem(2);
+    expect(sys.material.uniforms.uWbLadderRef).toBeDefined();
+    expect((sys.material.uniforms.uWbShoals!.value as THREE.Vector4).z).toBe(0);   // off until the v3 sea is bound
+    sys.dispose();
+  });
+});
+
+/** glslangValidator compile check of the v3 sea (Full + Low) and the sail mirror (GLSL ES 3.00, three's prefix emulated). */
+const GLSLANG = (() => {
+  try { return execFileSync("glslangValidator", ["--version"], { stdio: "pipe" }).length > 0; } catch { return false; }
+})();
+describe.skipIf(!GLSLANG)("woodblock sea programs compile under glslangValidator (GLSL ES 3.00)", () => {
+  const PREFIX = `
+precision highp float;
+precision highp int;
+precision highp sampler2DShadow;
+uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+`;
+  // three's GLSL1 → GLSL3 shims for a ShaderMaterial without glslVersion (the ocean)
+  const LEGACY = `
+#define varying in
+layout(location = 0) out highp vec4 pc_fragColor;
+#define gl_FragColor pc_fragColor
+#define texture2D texture
+`;
+  const compile = (dir: string, name: string, src: string) => {
+    const file = join(dir, name);
+    writeFileSync(file, src);
+    try {
+      execFileSync("glslangValidator", [file], { stdio: "pipe" });
+      return "";
+    } catch (err) {
+      return String((err as { stdout?: Buffer }).stdout ?? err);
+    }
+  };
+  it("compiles OCEAN_SURFACE_WOODBLOCK on Full and Low, and SAIL_REFLECTION_FRAG on both", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hb-sea-glsl-"));
+    try {
+      for (const lite of [false, true]) {
+        const d = lite ? "#define HB_LITE\n" : "";
+        expect(compile(dir, `sea-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${LEGACY}${PREFIX}${OCEAN_SURFACE_WOODBLOCK}`)).toBe("");
+        expect(compile(dir, `sail-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${PREFIX}${SAIL_REFLECTION_FRAG}`)).toBe("");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

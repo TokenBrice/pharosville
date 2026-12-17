@@ -23,9 +23,9 @@ import { decorativeLiveryHexes, scarletSafe } from "./livery";
 import {
   ladderScale, lampDisplayPeak, RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP,
 } from "./riding-lights";
-import { WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
+import { WB_SHOALS_INK_MAX_Y, WB_WRECK_NIGHT, WOODBLOCK_CLOTH, WOODBLOCK_FLEET_FINISH } from "./shaders/woodblock-fleet";
 import { FAR_BRAND_CHROMA, FAR_BRAND_DIM, FLEET_FAR_FRAG } from "./fleet-far";
-import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM } from "./livery";
+import { flagPigment, HOVER_DYE_CHROMA, WB_NIGHT_CLOTH, WOODBLOCK_FLEET_RIM, WOODBLOCK_SHOALS_INVERSION } from "./livery";
 import { BRAND_CLOTH_GLSL } from "./shaders/print";
 import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, VERT_PARS } from "./shaders/pose";
 import { FLEET_LIGHTING } from "./shaders/lighting";
@@ -259,6 +259,23 @@ describe("v3 brand sails in the fleet program (Wave 1A)", () => {
     // the inversion still prints last, after the aizuri-e
     expect(v3.fragmentShader.indexOf("float wbIn = max(vFleetShoaled,")).toBeGreaterThan(v3.fragmentShader.lastIndexOf("outgoingLight = wbAizuri(outgoingLight, wbSail ?"));
     expect(v2.fragmentShader).not.toContain("vFleetShoaled");
+  });
+
+  it("P1-15 Moonlit Shoals: both inversion tones print at <= 0.015 Y, so all 20 slots keep >= 3:1 on the 0.145 plate", () => {
+    const y = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
+    expect(WB_SHOALS_INK_MAX_Y).toBeLessThanOrEqual(0.015);
+    // CPU twin of the finish: the tone is pulled under the cap at its own hue, then the 0.75 / 1.0 ramp
+    for (const hex of [WOODBLOCK_SHOALS_INVERSION.canvas, WOODBLOCK_SHOALS_INVERSION.hull]) {
+      const printed = y(hex) * Math.min(1, WB_SHOALS_INK_MAX_Y / Math.max(y(hex), 1e-4));
+      expect(printed).toBeLessThanOrEqual(0.015 + 1e-12);
+      expect((0.145 + 0.05) / (printed + 0.05)).toBeGreaterThanOrEqual(3 - 1e-9);
+      expect(isAlarmScarlet(hex)).toBe(false);
+    }
+    const v3 = compile(true).shader.fragmentShader;
+    expect(v3).toContain(`wbInvB *= min(1.0, ${WB_SHOALS_INK_MAX_Y.toFixed(3)} / max(wbLuma(wbInvB), 1e-4));`);
+    expect(v3).toContain("vec3 inv = wbInvB * (0.75 + 0.25 * step(0.5, wbLuma(outgoingLight) * wbExp));");
+    // the cap rides inside the inversion, after the locked wbIn disc
+    expect(v3.indexOf("wbInvB *= min(1.0,")).toBeGreaterThan(v3.indexOf("float wbIn = max(vFleetShoaled,"));
   });
 
   it("P0-14 / VIS-COVE-A3: holds an unselected wreck under the night cap in the woodblock finish, never in FLEET_LIGHTING", () => {

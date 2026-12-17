@@ -30,7 +30,7 @@ import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope 
 import { FLEET_DATA_TEXELS, FLEET_PAINT_TEXELS, fleetUniformsOf } from "../fleet/fleet-material";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { duskParchment } from "../world/woodblock-materials";
-import { WB_CREST_PHASE_GLSL } from "./shaders/surface";
+import { WB_CREST_PHASE_GLSL, WB_NIGHT_REFLECTION_CAP } from "./shaders/surface";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { SWELL_PHASE_GLSL } from "./waves";
 
@@ -46,8 +46,11 @@ export const REFLECTION_Y = 0.32;
 export const REFLECTION_SURFACE_BIAS = 0.06;
 /** Streak subdivisions (across, along): fine enough that the swell's chord sag stays under the surface bias. */
 export const REFLECTION_SEGMENTS: readonly [number, number] = [4, 24];
-/** The ocean uniforms the streak's vertex displacement reads (OceanService.shared + the Kelvin wake height). */
-export const SAIL_REFLECTION_SEA_UNIFORMS = ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uWakeLive", "uLiveBounds", "uRibbonsOn"] as const;
+/**
+ * The ocean uniforms the streak reads: its vertex displacement (OceanService.shared + the Kelvin wake height) and the
+ * v3 sea's Shoals disc (uWbShoals: centre xz, radius; radius 0 until bound), which the night mask reads.
+ */
+export const SAIL_REFLECTION_SEA_UNIFORMS = ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uWakeLive", "uLiveBounds", "uRibbonsOn", "uWbShoals"] as const;
 export type SailReflectionSeaUniforms = Partial<Record<(typeof SAIL_REFLECTION_SEA_UNIFORMS)[number], THREE.IUniform>>;
 /** The printed stack ends this many mast heights from the hull (the rest of the mirror is left to the sea). */
 export const REFLECTION_PRINT_MASTS = 1.72;
@@ -99,15 +102,21 @@ export const REFLECTION_ATLAS_FADE: readonly [number, number] = [0.2, 0.8];
 export const REFLECTION_NIGHT_ALPHA = 0.7;
 /** Night: a warm lamp accent on the first cloth bar under each hull (its stern lantern's mirror), under Law 4. */
 export const REFLECTION_LAMP = "#ffc27a";
-export const REFLECTION_LAMP_CAP = 0.15;
+export const REFLECTION_LAMP_CAP = WB_NIGHT_REFLECTION_CAP;
 /**
  * Law 4 headroom: by night (REFLECTION_NIGHT_CAP_RAMP of the night share) no mirrored bar prints brighter than this
- * finished linear luminance — a quarter of the finished beacon, under the ladder's decorative lantern.
+ * finished linear luminance × uWbLadderRef — P1-14's one night-reflection cap, shared with the sea's moon path, lamp
+ * glints and arch bars: a quarter of the finished beacon once P1-12 sets the ladder, under the decorative lantern.
  */
-export const REFLECTION_NIGHT_CAP = 0.16;
+export const REFLECTION_NIGHT_CAP = WB_NIGHT_REFLECTION_CAP;
 export const REFLECTION_NIGHT_CAP_RAMP: readonly [number, number] = [0.25, 0.7];
 /** The night ladder's decorative-lantern rung both caps sit under. */
 export const REFLECTION_LADDER_MAX = NIGHT_LUMINANCE_LADDER.decorativeLanternMax;
+/**
+ * Law 5: by moonlight no mirrored bar lies across the Shoals' moonlit plate (the dark hulls moored on it keep their
+ * 3:1): the stack fades out inside this share of the Shoals radius (full mask .. clear), over the night cap's ramp.
+ */
+export const REFLECTION_SHOALS_MASK: readonly [number, number] = [1.3, 1.5];
 /**
  * Phase 4 Waterline / Passage print: the stack's contrast against the sea at low altitude (×1.7: crisp Prussian ink
  * and warm sail-pigment bands), easing back to 1 over the same Atlas range the stack fades out on. The boost is split
@@ -258,7 +267,8 @@ in vec2 vXz;
 in vec3 vSail;
 in vec4 vSet;
 uniform vec3 uInk, uDusk, uNightInk, uLamp;
-uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK;
+uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK, uWbLadderRef;
+uniform vec4 uWbShoals;
 ${SWELL_PHASE_GLSL}
 ${WB_CREST_PHASE_GLSL}
 float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
@@ -297,13 +307,18 @@ void main() {
   sail = mix(sail, uNightInk * (0.7 * sl / max(dot(uNightInk, LUMA), 1e-4)), 0.55 * smoothstep(0.5, 1.0, uNight));
   // night: the first cloth bar carries a warm lamp accent (the stern lantern's mirror), at the ladder's cap
   float lampK = smoothstep(0.5, 1.0, uNight) * (1.0 - step(1.5, k)) * (1.0 - ink) * (1.0 - smoothstep(0.1, 0.45, abs(u - jitter) / taper));
-  sail = mix(sail, uLamp * (${REFLECTION_LAMP_CAP.toFixed(2)} / max(dot(uLamp, LUMA), 1e-4)), 0.45 * lampK);
+  sail = mix(sail, uLamp * (${REFLECTION_LAMP_CAP.toFixed(2)} * uWbLadderRef / max(dot(uLamp, LUMA), 1e-4)), 0.45 * lampK);
   vec3 col = mix(sail, uInk * mix(1.0, 0.6, uNight), ink);
-  // Law 4: by night no mirrored bar prints brighter than ${REFLECTION_NIGHT_CAP.toFixed(2)} (finished linear luminance)
-  float capY = mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)}, smoothstep(${REFLECTION_NIGHT_CAP_RAMP[0].toFixed(2)}, ${REFLECTION_NIGHT_CAP_RAMP[1].toFixed(2)}, uNight));
+  // Law 4 / P1-14: by night no mirrored bar prints brighter than the one night-reflection cap, ${REFLECTION_NIGHT_CAP.toFixed(2)} * uWbLadderRef
+  // (finished linear luminance), the very cap the sea's moon path, lamp glints and arch bars hold
+  float nightCap = smoothstep(${REFLECTION_NIGHT_CAP_RAMP[0].toFixed(2)}, ${REFLECTION_NIGHT_CAP_RAMP[1].toFixed(2)}, uNight);
+  float capY = mix(16.0, ${REFLECTION_NIGHT_CAP.toFixed(2)} * uWbLadderRef, nightCap);
   col *= min(1.0, capY / max(dot(col, LUMA), 1e-4));
   float fade = 1.0 - smoothstep(0.35, 1.0, t);
   float a = oval * keep * fade * vSet.x * mix(1.0, 0.82 + 0.18 * sin(crest), step(0.5, k)) * min(${REFLECTION_MAX_ALPHA.toFixed(2)}, uStrength * boost * mix(1.0, ${REFLECTION_NIGHT_ALPHA.toFixed(2)}, clamp(uNight, 0.0, 1.0))) * atlas;
+  // Law 5: by moonlight the stack fades out over the Shoals' plate (uWbShoals radius 0 until the v3 sea is bound)
+  float shoalsR = length(vXz - uWbShoals.xy) / max(uWbShoals.z, 1.0);
+  a *= 1.0 - step(0.5, uWbShoals.z) * nightCap * (1.0 - smoothstep(${REFLECTION_SHOALS_MASK[0].toFixed(2)}, ${REFLECTION_SHOALS_MASK[1].toFixed(2)}, shoalsR));
   if (a < 0.004 || v >= 1.0) discard;
   gColor = vec4(col / max(uWbExposure, 1e-3), a);
 #ifndef HB_LITE
@@ -338,6 +353,7 @@ export class SailReflectionSystem implements TierPreparationScope {
         uInk: { value: new THREE.Color(REFLECTION_INK) },
         uWbExposure: woodblockGlobals.uWbExposure,
         uAtlasMix: woodblockGlobals.uAtlasMix,
+        uWbLadderRef: woodblockGlobals.uWbLadderRef,
         uDusk: { value: new THREE.Color(REFLECTION_DUSK) },
         uNightInk: { value: new THREE.Color(REFLECTION_NIGHT) },
         uStrength: { value: REFLECTION_STRENGTH },
@@ -355,6 +371,7 @@ export class SailReflectionSystem implements TierPreparationScope {
         uWakeLive: { value: FALLBACK_WAKE },
         uLiveBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
         uRibbonsOn: { value: 0 },
+        uWbShoals: { value: new THREE.Vector4(0, 0, 0, 0) },
       },
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,
