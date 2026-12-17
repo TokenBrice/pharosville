@@ -8,14 +8,13 @@
  *   *shumoku* contact and a 60 Hz thump, offline 2-pole LP 1.4 kHz; 1.1 s @ 8 kHz (35,200 B). The fundamental is
  *   NOT baked: a live hum pair (f0, f0 + 0.75 Hz) starts AT the strike (no crossfade, no comb), 18 ms attack, T60
  *   min(tailSec ?? 22, 32) s, 150 ms fade to silence; all of it through a 1.4 kHz LP in one one-shot.
- * - One Third (Phase 3 recovery only): a live 1468.3 / 1469.0 Hz pair (0.7 Hz beat) and a −24 dB 2936.6 Hz overtone.
+ * - One Third (Phase 3 recovery only): engine/one-third.ts, re-exported here.
  */
 
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass } from "../engine/filters";
 import { streamRng } from "../engine/rng";
-import { ONE_THIRD_HZ } from "../music/music-clock";
 import { feltMalletGain, recursiveOsc } from "./kit";
-import { SILK_D3_HZ, armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { SILK_D3_HZ, armOneShot, placedPanner, velocityGain } from "./silk-pluck";
 import {
   type BakedVoiceBank, type Mode, type Pcm, addBurst, bakedBank, bufferSource, decayEnv, fadeGain, modalSynth, nearestRoot, sine,
 } from "./wood-marimba";
@@ -23,7 +22,6 @@ import {
 /** One-line loudness trims (linear, after the velocity law). */
 export const STRUCK_BRONZE_GAIN_SCALE = 0.26;
 export const BONSHO_GAIN_SCALE = 0.42;
-export const ONE_THIRD_GAIN_SCALE = 0.14;
 export const STRUCK_BRONZE_PCM_BUDGET = 145_000;
 
 export const RIN_MODES: readonly { readonly r: number; readonly g: number }[] = [{ r: 1, g: 1 }, { r: 2.83, g: 0.48 }, { r: 5.42, g: 0.22 }, { r: 8.77, g: 0.08 }];
@@ -45,10 +43,10 @@ export const BONSHO_HUM_BEAT_HZ = 0.75;
 export const BONSHO_MAX_TAIL_SEC = 32;
 const BONSHO_HUM = 0.5, STANDIN = 0.6;
 
-/** The One Third: the music clock's own constant (5 · D4 = 1468.3 Hz), never re-declared here. */
-export { ONE_THIRD_HZ };
-export const ONE_THIRD_BEAT_HZ = 0.7;
-export const ONE_THIRD_SEC = 6.5;
+/** The One Third lives in engine/one-third.ts (shared with the ambience's cue bus); re-exported here. */
+export {
+  ONE_THIRD_BEAT_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, ONE_THIRD_SEC, triggerOneThird, type OneThirdOptions,
+} from "../engine/one-third";
 
 const bonshoSamples = Math.round(BONSHO_SEC * BONSHO_RATE);
 export const struckBronzeBankBytes = (): number => 4 * (rinSamples(0) + rinSamples(1) + bonshoSamples);
@@ -125,20 +123,4 @@ export function createStruckBronzeBank(ac: BaseAudioContext, seed: number): Bake
     src.stop(stopAt);
     return armOneShot(ac, [src], [src, ...nodes], out, stopAt);
   });
-}
-
-export interface OneThirdOptions { readonly gain?: number }
-
-/** Phase 3's recovery One Third (F♯6, reserved): 0 B PCM, a delicate live beating pair and a −24 dB octave. */
-export function triggerOneThird(ac: BaseAudioContext, at: number, destination: AudioNode, opts: OneThirdOptions = {}): SynthVoice | null {
-  const level = ONE_THIRD_GAIN_SCALE * Math.max(0, Number.isFinite(opts.gain) ? (opts.gain as number) : 1);
-  if (!(level > 0) || !Number.isFinite(at)) return null;
-  const start = Math.max(at, ac.currentTime), end = start + ONE_THIRD_SEC, stopAt = end + 0.005;
-  const a = sine(ac, ONE_THIRD_HZ), b = sine(ac, ONE_THIRD_HZ + ONE_THIRD_BEAT_HZ), c = sine(ac, 2 * ONE_THIRD_HZ), over = ac.createGain();
-  over.gain.value = 10 ** (-24 / 20);
-  const env = decayEnv(ac, start, 0.018, ONE_THIRD_SEC, 0.5), out = fadeGain(ac, level, start, end, 0.15);
-  a.connect(env); b.connect(env); c.connect(over).connect(env);
-  env.connect(out).connect(destination);
-  for (const s of [a, b, c]) { s.start(start); s.stop(stopAt); }
-  return armOneShot(ac, [a, b, c], [a, b, c, over, env, out], out, stopAt);
 }

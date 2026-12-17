@@ -219,6 +219,10 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       if (sends.ambience !== undefined) glide(ambienceAirSend.gain, sends.ambience, t);
       if (sends.cue !== undefined) glide(cueAirSend.gain, sends.cue, t);
     },
+    /** Zoom → Air geography: the ambience's Air send alone glides (τ 0.6 s), clamped to [0, 0.5]. */
+    setAmbienceAirSend(send: number, t = ac.currentTime) {
+      glide(ambienceAirSend.gain, Math.max(0, Math.min(0.5, Number.isFinite(send) ? send : AIR_SENDS.ambience)), t, 0.6);
+    },
     /** Weather/mood: Air crossfade and the veil. `stale` (0..1) is the feed's staleness. */
     setMood(m: { night: number; fog: number; rain: number; stale?: number }, t = ac.currentTime) {
       air?.setMood(m.night, m.fog, m.rain, t);

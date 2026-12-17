@@ -21,7 +21,7 @@
 import { MusicDirector, type DirectorInput, type PollResult } from "./music/music-director";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { EXT_MOVEMENTS } from "./music/movements-ext";
-import { midiToLatticeHz, type MusicClock } from "./music/music-clock";
+import { midiToLatticeHz, type FinalRel, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
 import type { VoiceLane } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
@@ -132,8 +132,19 @@ export interface MusicOptions {
   layerC?: boolean;
 }
 
-/** Kentō's detune of the air's colour pipe (cents) when enabled. */
+/**
+ * Kentō (Decision #4): while readings are unavailable the air's colour pipe slips +5¢ (a ~1 Hz beat); after ten
+ * minutes it eases to +1.5¢ (~0.3 Hz) so a long outage never nags. On recovery after ≥ 3 s it locks back to 0¢
+ * with one soft baren stroke (the block pressed back into register). Reduced motion: held static at 0¢.
+ */
 export const KENTO_CENTS = 5;
+export const KENTO_EASE_CENTS = 1.5;
+export const KENTO_EASE_AFTER_SEC = 600;
+export const KENTO_RECOVERY_MIN_SEC = 3;
+/** The lock-back baren's velocity: a soft press, under the Awakening's. */
+export const KENTO_BAREN_VEL = 0.6;
+/** A civic ripple (a mint's or a burn's two-note answer) sits under every melody note in the music lane. */
+export const CIVIC_RIPPLE_PRIORITY = 0.6;
 
 const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const num = (x: number | undefined, fallback: number): number => (typeof x === "number" && Number.isFinite(x) ? x : fallback);
@@ -213,6 +224,9 @@ export class Music {
   private phraseActive: boolean | null = null;
   private airSig = "";
   private kento = 0;
+  /** Audio time the director's Kentō began (null: readings current), and whether it lasted long enough to lock back. */
+  private kentoSince: number | null = null;
+  private kentoLatched = false;
   private label = "";
 
   constructor(
@@ -293,6 +307,8 @@ export class Music {
   }
   get clock(): MusicClock { return this.director.clock; }
   get nowSounding(): string { return this.label; }
+  /** The clock's current final (0 D, 5 G, 7 A): the UI foley's panels open on it. */
+  get finalRel(): FinalRel { return this.director.clock.finalRel; }
 
   /** New inputs; fields left out keep their last value. */
   set(partial: MusicStateInput): void {
@@ -323,11 +339,11 @@ export class Music {
   }
 
   /** A lone baren stroke (a hanko's press) on the music bus. */
-  triggerBaren(at = this.ac.currentTime): SynthVoice | null {
+  triggerBaren(at = this.ac.currentTime, vel = 1): SynthVoice | null {
     if (this.disposed) return null;
     const t = Math.max(at, this.ac.currentTime);
     return this.admit(this.triggers.get("baren")?.(this.ac, t, 0, {
-      t, dur: 0.5, voice: "baren", midi: 0, vel: 1, isForeground: false, movement: "", cellId: "baren",
+      t, dur: 0.5, voice: "baren", midi: 0, vel, isForeground: false, movement: "", cellId: "baren",
     }, this.musicOut) ?? null, t, 0.5, 1, null);
   }
 
@@ -370,6 +386,30 @@ export class Music {
     } catch { return null; }
   }
 
+  /**
+   * A civic ripple (Phase 3): a mint answers with a soft rising silk D4 → A4, a burn with a falling marimba
+   * A4 → D4, snapped to the clock's scale, very soft (vel 0.14–0.24) and at priority 0.6, so it never steals melody.
+   */
+  triggerCivicRipple(kind: "mint" | "burn", pan: number, level: number, at = this.ac.currentTime): void {
+    if (this.disposed) return;
+    const voice = kind === "mint" ? "silkPluck" : "woodMarimba", fn = this.triggers.get(voice);
+    if (!fn) return;
+    const t0 = Math.max(at, this.ac.currentTime), vel = 0.14 + 0.1 * clamp01(level), p = Math.max(-1, Math.min(1, num(pan, 0)));
+    const midis = kind === "mint" ? [62, 69] : [69, 62];
+    midis.forEach((m, i) => {
+      const midi = this.clock.snap(m), t = t0 + 0.32 * i;
+      const n: ScheduledNote = { t, dur: 1.2, voice, midi, vel: vel * (i ? 0.85 : 1), pan: p, isForeground: false, movement: "", cellId: `civic-${kind}` };
+      let h: SynthVoice | null;
+      try { h = fn(this.ac, t, midiToLatticeHz(midi), n, this.musicOut); } catch { h = null; }
+      this.admit(h, t, n.dur, CIVIC_RIPPLE_PRIORITY, null);
+    });
+  }
+
+  /** A lamp's note (Phase 3): a felt-struck rin at `freqHz` in the ceremonial lane. */
+  triggerLampNote(freqHz: number, pan: number, vel: number, at = this.ac.currentTime): SynthVoice | null {
+    return this.triggerRin(at, freqHz, pan, vel, false);
+  }
+
   /** The scheduler: poll the director 1.5 s ahead of the audio clock and play what falls due. */
   step(): void {
     if (this.disposed || this.paused) return;
@@ -397,13 +437,11 @@ export class Music {
           darkness: res.air.darkness, transitionSec: res.air.transitionSec,
         }, at);
       }
-      // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
-      if (this.kentoEnabled) {
-        const kento = res.air.kento ? KENTO_CENTS : 0;
-        if (kento !== this.kento) this.setKentoCents(kento, at);
-      }
       this.reed.update(now, 4);
     }
+
+    // Kentō follows the director only when enabled (Phase 3); otherwise it holds whatever setKentoCents set (0)
+    if (this.kentoEnabled) this.followKento(res.air.kento, at);
 
     if (res.phraseActive !== this.phraseActive) {
       this.phraseActive = res.phraseActive;
@@ -495,6 +533,22 @@ export class Music {
       this.baked = this.bakeIndex >= this.bakeQueue.length;
     }
     this.step();
+  }
+
+  private followKento(unavailable: boolean, at: number): void {
+    if (unavailable && !this.state.reduced) {
+      this.kentoSince ??= at;
+      const e = at - this.kentoSince;
+      if (e >= KENTO_RECOVERY_MIN_SEC) this.kentoLatched = true;
+      const cents = e >= KENTO_EASE_AFTER_SEC ? KENTO_EASE_CENTS : KENTO_CENTS;
+      if (cents !== this.kento) this.setKentoCents(cents, at);
+      return;
+    }
+    if (this.kento !== 0) this.setKentoCents(0, at);
+    // fresh readings after a real outage: one soft baren locks the block back; reduced motion never surprises
+    if (!unavailable && this.kentoLatched && !this.state.reduced) this.triggerBaren(at, KENTO_BAREN_VEL);
+    this.kentoSince = null;
+    this.kentoLatched = false;
   }
 
   private play(n: ScheduledNote): void {

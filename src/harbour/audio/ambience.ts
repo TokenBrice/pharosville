@@ -33,8 +33,12 @@ import { createLowpass } from "./engine/filters";
 import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps } from "./engine/graph";
 import type { LimiterMode } from "./engine/limiter";
-import { dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane } from "./engine/mix";
+import {
+  AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type OutputMode, type VoiceLane,
+} from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
+import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
+import { createUiFoley, type PanelCue, type SelectFoley, type UiFoley } from "./engine/ui-foley";
 import { place } from "./engine/spatial";
 import type { VoicePool } from "./engine/voices";
 import { BELL_A4, CONCH_A3, TOLL_D2 } from "./synth/clips";
@@ -255,6 +259,35 @@ export const COVE_BELL_RATE = 1;
 const HORN_COOLDOWN = 25;
 
 /**
+ * Zoom → Air geography (Phase 3): the ambience's Air send holds AIR_SENDS.ambience (0.12) at the Waterline
+ * (zoom ≤ 0.25) and rises to 0.34 at the Atlas (zoom 1), so the far view sits in more air; the music's send
+ * never moves. Near-field laps and the falls' presence thin with it (by far², so the heart's mid zoom is kept).
+ */
+export const AIR_ZOOM_FROM = 0.25;
+export const AMBIENCE_AIR_FAR = 0.34;
+export const airFar = (zoom: number): number => clamp01((zoom - AIR_ZOOM_FROM) / (1 - AIR_ZOOM_FROM));
+export const ambienceAirSendFor = (zoom: number): number => AIR_SENDS.ambience + (AMBIENCE_AIR_FAR - AIR_SENDS.ambience) * airFar(zoom);
+/** How far the near field (laps, the falls) thins at the Atlas: × (1 − NEAR_THIN · far²). */
+export const NEAR_THIN = 0.35;
+/** Wreck Cove's hush: from cove 0.2 the cicadas and halyards fade (by 0.7 at cove 0.7); the gulls are already gone. */
+export const coveHush = (cove: number): number => 1 - 0.7 * clamp01((cove - 0.2) / 0.5);
+/** The anniversary's ma: its rin waits this long (s) after the cove goes quiet. */
+export const ANNIVERSARY_MA_SEC = 9;
+/** Live chimes' gains on the cue bus (0 B PCM fallbacks while the music is not loaded). */
+export const ANNIVERSARY_GAIN = 0.05, LAMP_GAIN = 0.03, CIVIC_GAIN = 0.025;
+/** The rin's partials [ratio, gain] (struck-bronze's modes, without its PCM). */
+const RIN_PARTIALS: ReadonlyArray<readonly [number, number]> = [[1, 1], [2.83, 0.3], [5.42, 0.1]];
+const D4 = 293.66;
+/** The nearest D, G or A (3-limit over D4) to `hz`, in its own octave. */
+export function dgaHz(hz: number): number {
+  if (!(hz > 0) || !Number.isFinite(hz)) return D4;
+  const oct = 2 ** Math.floor(Math.log2(hz / D4));
+  let best = D4 * oct;
+  for (const r of [1, 4 / 3, 1.5, 2]) { const c = D4 * oct * r; if (Math.abs(Math.log(c / hz)) < Math.abs(Math.log(best / hz))) best = c; }
+  return best;
+}
+
+/**
  * The idle settle: after 3–4 min unwatched the whole mix eases down 3 dB, and after 10–20 min a further 3 dB;
  * it always breathes a slow ±1.5 dB (two incommensurate swells, 2.5 and ~3.9 min) so the scene never sits
  * stationary. In dB.
@@ -343,6 +376,18 @@ interface KindSpec {
   /** softenSudden steps it down SOFTEN_DB */
   readonly sudden?: boolean;
 }
+/** Phase 3's rituals as the (separately loaded) music voices them; each falls back to a live chime when unset. */
+export interface RitualHooks {
+  /** A dead coin's anniversary: a rin and its flageolet, `delaySec` from now. */
+  onAnniversary?: ((level: number, pan: number, delaySec: number) => void) | null;
+  /** The sole distant D2 bonshō at `at` (the ambience ducks for it). */
+  onBonsho?: ((level: number, pan: number, at: number) => void) | null;
+  /** A lamp's note (the music's rin). */
+  onLampNote?: ((freqHz: number, pan: number, vel: number, at: number) => void) | null;
+  /** A mint's or a burn's two-note ripple. */
+  onCivicRipple?: ((kind: "mint" | "burn", pan: number, level: number, at: number) => void) | null;
+}
+
 /** Every kind's bus, voice lane, priority and level. Levels are Phase 1C's first calibration (1D meters them). */
 const KIND: Readonly<Record<ClipKind, KindSpec>> = {
   shore: { bus: "ambience", lane: "world", priority: 1.5, gain: 0.32 },
@@ -397,6 +442,13 @@ const clampPan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(
 
 export class Ambience {
   readonly engine: HarbourAudio;
+  /** Phase 3's ritual hooks (the controller sets them while the music is loaded). */
+  onAnniversary: NonNullable<RitualHooks["onAnniversary"]> | null = null;
+  onBonsho: NonNullable<RitualHooks["onBonsho"]> | null = null;
+  onLampNote: NonNullable<RitualHooks["onLampNote"]> | null = null;
+  onCivicRipple: NonNullable<RitualHooks["onCivicRipple"]> | null = null;
+  private foleyEngine: UiFoley | null = null;
+  private airSendAim: number = AIR_SENDS.ambience;
   private readonly inputs: AmbienceInputs = { ...DEFAULTS };
   private rnd: () => number;
   private readonly seed: number;
@@ -735,7 +787,7 @@ export class Ambience {
       reserve: I.reserve, cove: I.cove, covePan: I.covePan,
       windNow: I.wind, windPan: clampPan(I.treesPan * 0.3), gust: I.paw >= 0 ? clamp01(0.4 * I.gust + 0.6 * clamp01(I.paw)) : I.gust,
       rain: I.rain, snow: I.snow, precipGate: I.precipGate, land: I.land,
-      waterfall: I.waterfall, waterfallPan: I.waterfallPan,
+      waterfall: I.waterfall * (1 - NEAR_THIN * airFar(I.zoom) ** 2), waterfallPan: I.waterfallPan,
       burn: I.burn, burnPan: I.burnPan, burnRate: I.burnRate,
       fire: I.fire, firePan: I.firePan,
       fog: I.fog, night: I.night, storm: I.storm, zoom: I.zoom, reduced: I.reduced, lean: I.lean,
@@ -778,8 +830,10 @@ export class Ambience {
     this.aim(this.ambIn.gain, settle, settleTau);
     this.attnLevel = this.attnLevel < 0 ? settle : this.attnLevel + (settle - this.attnLevel) * (1 - Math.exp(-dt / settleTau));
     if (Math.abs(this.attnLevel - this.attnAim) > 0.004) { this.attnAim = this.attnLevel; graph.setAttention(this.attnLevel, now); }
-    // altitude: from the overview the quay's detail falls away
-    const alt = clamp01((zoom - 0.8) / 0.2), point = 1 - 0.5 * alt;
+    // altitude: from the overview the quay's detail falls away; the far view sits in more Air (Zoom → Air)
+    const alt = clamp01((zoom - 0.8) / 0.2), point = 1 - 0.5 * alt, far = airFar(zoom), nearField = 1 - NEAR_THIN * far * far;
+    const airSend = ambienceAirSendFor(zoom), hush = coveHush(I.cove);
+    if (Math.abs(airSend - this.airSendAim) > 0.002) { this.airSendAim = airSend; graph.setAmbienceAirSend(airSend, now); }
 
     // ---- the RENDERED weather (rain and snow only where the precipitation gate lets them fall)
     const gate = clamp01(I.precipGate);
@@ -830,7 +884,7 @@ export class Ambience {
         if (I.seaAvailable && r() < 0.6 + 0.3 * s) this.play("shore", at + 0.8 + r() * 2.4, 0.3 * size * (0.6 + 0.4 * r()), r() * 1.6 - 0.8, (0.9 + r() * 0.12) * deep, Math.min(1, dist + 0.15), I.shoreBack);
         // a cluster of laps as the swell runs through the moorings (darker by the Cove)
         const laps = 2 + Math.floor(r() * 3);
-        for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * point, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
+        for (let k = 0; k < laps; k++) this.play("lap", at + 0.9 + k * (0.22 + r() * 0.5), (0.5 + 0.5 * r()) * size * point * nearField, r() * 1.6 - 0.8, 0.85 + r() * 0.3, clamp01(1 - I.harbour + 0.3 * I.cove));
         // the bell buoy rolls with the same swell; the arrival rings it on the second swell
         if (at - this.born < ARRIVAL ? swell === 2 : r() < 0.3 * thin) {
           const t1 = at + 1 + r(), rate1 = 0.99 + r() * 0.02;
@@ -846,7 +900,7 @@ export class Ambience {
     // stray laps between the swells (the arrival's first sound: one waits for its clip rather than pass unheard)
     if (N.lap < ahead) {
       const at = Math.max(N.lap, now);
-      if (this.play("lap", at, (0.25 + 0.4 * r()) * point, r() * 1.8 - 0.9, 0.8 + r() * 0.4, clamp01(1 - I.harbour + 0.3 * I.cove))) {
+      if (this.play("lap", at, (0.25 + 0.4 * r()) * point * nearField, r() * 1.8 - 0.9, 0.8 + r() * 0.4, clamp01(1 - I.harbour + 0.3 * I.cove))) {
         N.lap = at + (0.7 + r() * (2.6 - s * 1.2)) / thin;
       }
     }
@@ -858,7 +912,7 @@ export class Ambience {
     // halyard taps against the masts, livelier in the wind
     if (N.tap < ahead) {
       const at = Math.max(N.tap, now);
-      this.play("halyard", at, (0.6 + 0.6 * r() * (0.5 + wind)) * point, r() * 1.4 - 0.7, 0.9 + r() * 0.2, 1 - I.harbour);
+      this.play("halyard", at, (0.6 + 0.6 * r() * (0.5 + wind)) * point * hush, r() * 1.4 - 0.7, 0.9 + r() * 0.2, 1 - I.harbour);
       N.tap = at + (1.2 + r() * (5 - wind * 3.5)) / thin;
     }
     // gulls over the piers by day (plovers on the winter strand): at most one call a minute, never by the Cove
@@ -882,7 +936,7 @@ export class Ambience {
     // twilight cicadas, now and then, from the trees
     if (cicadas > 0.01) {
       if (N.cicada < ahead) {
-        const at = Math.max(N.cicada, now), lvl = 0.8 * cicadas, pan = I.treesPan * 0.4 + r() * 0.6 - 0.3, rate = 0.97 + r() * 0.06;
+        const at = Math.max(N.cicada, now), lvl = 0.8 * cicadas * hush, pan = I.treesPan * 0.4 + r() * 0.6 - 0.3, rate = 0.97 + r() * 0.06;
         this.event("cicada", "scenery", at, (t) => { this.play("cicada", t, lvl, pan, rate, 1 - I.trees); }, { clip: "cicada", wait: 2 });
         N.cicada = at + (18 + r() * 30) / thin;
       }
@@ -1114,8 +1168,84 @@ export class Ambience {
     });
   }
 
-  /** A dead coin's anniversary (D11): one low bronze bell from the Cove. The controller rings it once per visit. */
-  anniversary(level: number, pan: number): void { this.coveBell(level, pan); }
+  /**
+   * A dead coin's anniversary (D11), once per visit: after `afterMaSec` of ma (default 9 s) a soft high rin and its
+   * flageolet octave from the Cove, never the bonshō's toll. The music voices it when loaded (onAnniversary).
+   */
+  anniversary(level: number, pan: number, afterMaSec = ANNIVERSARY_MA_SEC): void {
+    if (this.disposed || this.paused) return;
+    const lvl = clamp01(level), p = clampPan(pan, 0.8), delay = Math.max(0, Number.isFinite(afterMaSec) ? afterMaSec : ANNIVERSARY_MA_SEC);
+    if (this.onAnniversary) { this.onAnniversary(lvl, p, delay); return; }
+    this.event("anniversary", "ceremonial", this.ac.currentTime + delay, (t) => {
+      const g = ANNIVERSARY_GAIN * lvl, hz = 3 * 146.83;   // A4, the rin's own root
+      this.chime(t, hz, g, p, RIN_PARTIALS, 2.4, "ceremonial", 3);
+      this.chime(t + 0.6, 2 * hz, 0.35 * g, p, [[1, 1]], 1.2, "ceremonial", 3);
+    }, { level: lvl });
+  }
+
+  /** The sole distant D2 bonshō (music −4 dB, ambience −3 dB under it): the music's, else the Cove's tolling. */
+  bonsho(level: number, pan: number): void {
+    if (this.disposed || this.paused) return;
+    const at = this.ac.currentTime + 0.2, lvl = clamp01(level), p = clampPan(pan, 0.8);
+    this.engine.graph.duck("bonsho", at, 1.5);
+    if (this.onBonsho) this.onBonsho(lvl, p, at);
+    else this.coveBell(lvl, p);
+  }
+
+  /** The recovery One Third (F♯6) dry into the cue bus, ceremonial (priority 3): 0 B PCM. */
+  oneThird(at = this.ac.currentTime): void {
+    if (this.disposed || this.paused) return;
+    this.event("one-third", "ceremonial", Math.max(at, this.ac.currentTime), (t) => {
+      const v = triggerOneThird(this.ac, t, this.cueGate);
+      if (v) admitLive(this.voices, v, "ceremonial", 3, t);
+    }, { level: 1 });
+  }
+
+  /** A lamp's note: the music's rin when loaded, else a gentle D–G–A sine-pair chime on the cue bus. */
+  lampChime(freqHz: number, pan: number, vel: number, at = this.ac.currentTime): void {
+    if (this.disposed || this.paused) return;
+    const t = Math.max(at, this.ac.currentTime), p = clampPan(pan, 0.8), v = clamp01(vel);
+    if (this.onLampNote) { this.onLampNote(freqHz, p, v, t); return; }
+    this.chime(t, dgaHz(freqHz), LAMP_GAIN * v, p, [[1, 1]], 1.6, "world", 2);
+  }
+
+  /** A mint's (rising D → A) or a burn's (falling A → D) ripple: the music's when loaded, else two soft chimes. */
+  civicRipple(kind: "mint" | "burn", pan: number, level: number): void {
+    if (this.disposed || this.paused) return;
+    const p = clampPan(pan, 0.8), lvl = clamp01(level), at = this.ac.currentTime + 0.05;
+    this.event(kind, "world", at, (t) => {
+      if (this.onCivicRipple) { this.onCivicRipple(kind, p, lvl, t); return; }
+      const [a, b] = kind === "mint" ? [D4, 1.5 * D4] : [1.5 * D4, D4];
+      this.chime(t, a, CIVIC_GAIN * lvl, p, [[1, 1]], 0.9, "world", 2);
+      this.chime(t + 0.32, b, 0.85 * CIVIC_GAIN * lvl, p, [[1, 1]], 0.9, "world", 2);
+    }, { level: lvl });
+  }
+
+  /**
+   * A live struck chime (0 B PCM) into the cue bus: each partial [ratio, gain] an unari beating pair decaying over
+   * `t60` / ratio, placed at `pan`, admitted to the pool's `lane`. False when nothing sounded.
+   */
+  private chime(at: number, hz: number, level: number, pan: number, partials: ReadonlyArray<readonly [number, number]>, t60: number, lane: VoiceLane, priority: number): boolean {
+    if (this.disposed || !(level > 0) || !(hz > 0)) return false;
+    const ac = this.ac, t = Math.max(at, ac.currentTime), stopAt = t + t60 + 0.005;
+    const out = ac.createGain(), pn = ac.createStereoPanner(), srcs: OscillatorNode[] = [], nodes: AudioNode[] = [out, pn];
+    out.gain.setValueAtTime(level, t);
+    out.gain.setValueAtTime(level, t + t60 - 0.1);
+    out.gain.linearRampToValueAtTime(0, t + t60);
+    pn.pan.value = place({ pan, distanceNorm: 0, f0Hz: hz, panScale: this.engine.graph.panScale }).pan;
+    out.connect(pn).connect(this.cueGate);
+    for (const [r, g] of partials) for (const d of [-0.35, 0.35]) {
+      const o = ac.createOscillator(), e = ac.createGain();
+      o.frequency.value = hz * r + d * Math.sqrt(r);
+      e.gain.setValueAtTime(0, t);
+      e.gain.linearRampToValueAtTime(g / 2, t + 0.004);
+      e.gain.setTargetAtTime(0, t + 0.004, t60 / r / 6.908);
+      o.connect(e).connect(out);
+      o.start(t); o.stop(stopAt);
+      srcs.push(o); nodes.push(e);
+    }
+    return !!admitLive(this.voices, armLive(ac, srcs, [...srcs, ...nodes], out, stopAt), lane, priority, t);
+  }
 
   /** One low bronze bell from Wreck Cove (an anniversary, or a death staged as a moment), once its clip is ready. */
   coveBell(level: number, pan: number): void {
@@ -1208,6 +1338,20 @@ export class Ambience {
     graph.setPocket(0, at + span + 0.5);
     graph.duck("musicPhrase", Math.max(now, at - DUCK_TABLE.musicPhrase.attack), span + 0.5);
   }
+
+  /** Phase 3's tactile foley (dry on the ui bus, never ducked), built on first use. */
+  private foley(): UiFoley | null {
+    if (this.disposed || this.paused) return null;
+    return (this.foleyEngine ??= createUiFoley(this.ac, this.uiIn(), this.voices));
+  }
+  /** A pointer over a ship or a control: an unpitched washi brush (150 ms cooldown). */
+  hover(): void { this.foley()?.hover(); }
+  /** A ship selected: the hinoki tap and its supply-weighted pluck (sawari only for a current active depeg). */
+  selectShip(opts: SelectFoley): void { this.foley()?.select(opts); }
+  /** A panel opened, closed or paged, on the music's final (0 D, 5 G, 7 A). */
+  panelCue(kind: PanelCue, finalRel = 0): void { this.foley()?.panel(kind, finalRel); }
+  /** The camera glides at `speed` (0..1): a breath of air, never under reduced motion. */
+  cameraGlide(speed: number): void { this.foley()?.glide(speed, this.inputs.reduced); }
 
   /** A UI cue: one tiny paper-or-wood sound, centred and dry on the ui bus (never ducked, no Air). */
   cue(name: CueName): void {
