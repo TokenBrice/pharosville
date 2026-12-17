@@ -1,4 +1,11 @@
-import { describe, expect, it } from "vitest";
+import * as THREE from "three";
+import { describe, expect, it, vi } from "vitest";
+import { altitudeAt, CameraRig } from "../engine/camera-rig";
+import type { HarbourLayout } from "../layout/types";
+import {
+  footprintBounds, frameSubject, KEY_ORBIT_NUDGE, KEY_ORBIT_RAD_S, moveToView,
+  onCurvePose, orbitKey, releaseKeyOrbit, shortestYaw, stepKeyOrbit, usableSpace,
+} from "./camera-moves";
 import { FOLLOW_OMEGA, springStep } from "./store";
 
 describe("follow spring", () => {
@@ -36,11 +43,6 @@ it("keeps a sailing follow endpoint within 1 CSS pixel across refresh rates", ()
   const metresPerPixel = 2 * 300 * Math.tan(30 * Math.PI / 360) / 1000;
   for (const x of endpoints) expect(Math.abs(x - endpoints[0]) / metresPerPixel).toBeLessThan(1);
 });
-
-import * as THREE from "three";
-import { CameraRig } from "../engine/camera-rig";
-import type { HarbourLayout } from "../layout/types";
-import { moveToView, footprintBounds, frameSubject, usableSpace } from "./camera-moves";
 
 describe("measured selection framing", () => {
   it.each([[1600, 1000], [900, 720], [834, 1112], [1112, 834], [720, 600]])("fits the full Pharos with 24px padding at %s×%s", (width, height) => {
@@ -82,10 +84,6 @@ it("resolves both preset vocabularies and cuts directly to waterline", () => {
       view === "waterline" ? 7.5 : view === "overview" || view === "atlas" ? 58 : 15);
   }
 });
-
-import { vi } from "vitest";
-import { altitudeAt } from "../engine/camera-rig";
-import { KEY_ORBIT_NUDGE, KEY_ORBIT_RAD_S, onCurvePose, orbitKey, releaseKeyOrbit, shortestYaw, stepKeyOrbit } from "./camera-moves";
 
 describe("on-curve landings", () => {
   const knots = [{ distance: 95, pitchDeg: 6, fovDeg: 43 }, { distance: 170, pitchDeg: 10, fovDeg: 40 },

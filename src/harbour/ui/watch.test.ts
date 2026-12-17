@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { makePayloads, PIERED, T0_MS } from "../sim/test-fixtures";
-import { BREATH_K, IDLE_AFTER_S, idleBreath, modelWatch, rankWatch, WATCH_MOVER_MIN_USD, type WatchCoin } from "./watch";
-
-const coin = (id: string, o: Partial<WatchCoin> = {}): WatchCoin => ({ id, symbol: id.toUpperCase(), supply: 1e9, activeDepeg: false, pegDeviationBps: 2, prevDay: 1e9, maiden: false, ...o });
+import { BREATH_K, IDLE_AFTER_S, idleBreath, modelWatch, rankWatch, WATCH_MOVER_MIN_USD } from "./watch";
+import { watchCoin as coin } from "./__fixtures__/watch";
 
 describe("watch ranking", () => {
   it("visits the biggest mover, the worst depeg and the newest coin, in that order", () => {
@@ -54,9 +53,9 @@ describe("the watch visits landmarks when their readings are notable (D14/A15)",
       coin("d", { activeDepeg: true, pegDeviationBps: 310 }),
       coin("f", { supply: 9e7, prevDay: 9e7, maiden: true }),
     ], { fleet: true, peg: true }, all);
-    expect(stops.map((s) => [s.kind, s.id, s.reason])).toEqual([
-      ["landmark", "pharos", "pharos"], ["boat", "b", "mover"], ["landmark", "shoals", "shoals"],
-      ["boat", "d", "depeg"], ["landmark", "storm-mast", "station"], ["boat", "f", "launch"],
+    // the reason order is hakkei.test.ts's; the pick each stop frames is owned here
+    expect(stops.map((s) => [s.kind, s.id])).toEqual([
+      ["landmark", "pharos"], ["boat", "b"], ["landmark", "shoals"], ["boat", "d"], ["landmark", "storm-mast"], ["boat", "f"],
     ]);
     expect(stops.filter((s) => s.kind === "landmark").map((s) => [s.name, s.line])).toEqual([
       ["The Pharos", all.pharos], ["The Shoals", all.shoals], ["Storm-signal Station", all.station],

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import type { DewsBand, HarbourModel, HarbourPayloads } from "../model/types";
 import { buildHarbourDispatch } from "./dispatch";
+import { readDispatch } from "./DispatchSlip";
 
 const NOW = Date.UTC(2026, 11, 13, 12);
 const row = (id: string, symbol: string, supply: number, chains: Record<string, number> = { Ethereum: supply }) => ({
@@ -122,5 +123,21 @@ describe("the harbour dispatch", () => {
     expect(flow.headline).toBe("USDC −$300M net burned in 24 h");
     expect(flow.target).toEqual({ kind: "boat", id: "usdc-circle" });
     expect(flow.detail).toBe("Largest fully covered net flow · on ethereum, tron, arbitrum, base");
+  });
+});
+
+describe("readDispatch PSI register", () => {
+  const psiModel = (psi: { lit: boolean; stale: boolean; score: number | null; band: string | null }) => ({
+    boats: [],
+    truth: { stability: { state: "current" }, stress: { state: "unknown" }, pegSummary: { state: "unknown" } },
+    readings: { psi },
+  }) as unknown as HarbourModel;
+
+  it("keeps a current lit PSI reading", () => {
+    expect(readDispatch(psiModel({ lit: true, stale: false, score: 94.1, band: "BEDROCK" })).psi).toEqual({ score: 94.1, band: "BEDROCK" });
+  });
+
+  it("omits a stale PSI reading even when its score and band are present", () => {
+    expect(readDispatch(psiModel({ lit: true, stale: true, score: 94.1, band: "BEDROCK" })).psi).toBeNull();
   });
 });

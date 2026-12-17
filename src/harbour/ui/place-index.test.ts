@@ -5,7 +5,7 @@ import type { HarbourLayout } from "../layout/types";
 import { makeArchipelagoLayout } from "../sim/archipelago-fixture";
 import * as THREE from "three";
 import { CameraRig } from "../engine/camera-rig";
-import { acropolisSide, ARC_ORDER, boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, hasDeepLink, parseSubjectAliases, placeById, placeFor } from "./place-index";
+import { acropolisSide, ARC_ORDER, boundsCenter, buildPlaceIndex, COVE_FOCUS_RANGE, cycleEntry, HARBOUR_FOCUS_RANGE, hasDeepLink, parseSubjectAliases, placeById, placeFor } from "./place-index";
 
 const L = layoutJson as unknown as HarbourLayout;
 const index = buildPlaceIndex(L);
@@ -135,5 +135,23 @@ describe("deep-link aliases", () => {
     expect(hasDeepLink({ search: "", hash: "#sel=lighthouse" })).toBe(true);
     // the Red Passage has one identity: its layout id is an alias of the openable the-roads
     expect(parseSubjectAliases({ search: "?place=passage", hash: "" })).toMatchObject({ subject: { kind: "place", id: "the-roads" }, invalid: false });
+  });
+});
+
+describe("Wreck Cove's landing", () => {
+  it("frames the bay and strand from 260-340 m, facing west into the horseshoe from the east mouth", () => {
+    const cove = placeById(index, "wreck-cove")!;
+    expect(cove.focusDistance).toBeGreaterThanOrEqual(COVE_FOCUS_RANGE[0]);
+    expect(cove.focusDistance).toBeLessThanOrEqual(COVE_FOCUS_RANGE[1]);
+    // the camera stands east of the bay (yaw ≈ +90°: target + (sin yaw, ·, cos yaw)·d), looking west
+    expect(Math.sin(cove.harbourFacingYawRad)).toBeGreaterThan(0.8);
+    // the bay's wrecks sit inside the framed bounds
+    const slots = (L.zones as { wreckCove: { slots: Array<{ position: number[] }> } }).wreckCove.slots;
+    for (const s of slots) {
+      expect(s.position[0]).toBeGreaterThanOrEqual(cove.bounds.minX); expect(s.position[0]).toBeLessThanOrEqual(cove.bounds.maxX);
+      expect(s.position[2]).toBeGreaterThanOrEqual(cove.bounds.minZ); expect(s.position[2]).toBeLessThanOrEqual(cove.bounds.maxZ);
+    }
+    const c = boundsCenter(cove.bounds);
+    expect(c[0]).toBeLessThan(-400);
   });
 });

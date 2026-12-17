@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { decl, rule } from "./__fixtures__/css";
 import { DUSK_OFF, DUSK_ON, duskWeight, nextPalette, PALETTE_FADE, PALETTE_TOKENS, registerPaletteTokens, type Palette } from "./palette";
 
-const css = readFileSync(new URL("./harbour-ui.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-const block = (selector: string) => { const at = css.indexOf(`${selector} {`); return css.slice(at, css.indexOf("\n}", at) + 2); };
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("the night bridge switch (O8-I1)", () => {
@@ -84,19 +82,19 @@ describe("the night bridge switch (O8-I1)", () => {
   });
 
   it("re-inks the dusk paper only with registered tokens, so it crossfades with the rest (P3-07)", () => {
-    const dusk = [...block('.hb-ui[data-palette="dusk"]').matchAll(/--([\w-]+):\s*([^;]+);/g)].map(([, name]) => name);
+    const dusk = [...rule('.hb-ui[data-palette="dusk"]').keys()].filter((k) => k.startsWith("--")).map((k) => k.slice(2));
     expect(dusk.length).toBeGreaterThan(0);
     expect(dusk.filter((t) => !PALETTE_TOKENS.includes(t))).toEqual([]);
   });
 
   it("crossfades exactly the colours the night bridge redefines, over --t-palette, cut under reduced motion", () => {
-    const night = [...block('.hb-ui[data-palette="night"]').matchAll(/--([\w-]+):\s*([^;]+);/g)]
-      .filter(([, , value]) => !value.trim().startsWith("url(") && !/\dpx/.test(value)).map(([, name]) => name);
+    const night = [...rule('.hb-ui[data-palette="night"]')]
+      .filter(([k, value]) => k.startsWith("--") && !value.startsWith("url(") && !/\dpx/.test(value))
+      .map(([k]) => k.slice(2));
     expect([...PALETTE_TOKENS].sort()).toEqual(night.sort());
     expect(PALETTE_FADE.transitionProperty.split(",")).toEqual(PALETTE_TOKENS.map((t) => `--${t}`));
-    const root = block(".hb-ui");
-    expect(root).toContain("transition: var(--t-palette) ease-in-out;"); // the property list is inline (PALETTE_FADE)
-    expect(css).toContain(".hb-ui.hb-reduced { transition-duration: 0s; }");
+    expect(decl(".hb-ui", "transition")).toBe("var(--t-palette) ease-in-out"); // the property list is inline (PALETTE_FADE)
+    expect(decl(".hb-ui.hb-reduced", "transition-duration")).toBe("0s");
   });
 
   it("registers each token as an inherited <color> so it can interpolate, and tolerates a second registration", () => {
