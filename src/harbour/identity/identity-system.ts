@@ -358,6 +358,7 @@ export class IdentitySystem implements WorldSystem {
         this.fitScale = this.fitLayout ? atlasFitScale(this.fitLayout, aspect) : 1;
       }
       this.lettering.camDist.value = letteringDistance(ctx.rig.distance, this.fitScale);
+      this.lettering.fitScale.value = this.fitScale;
     }
     const u = ctx.uniforms;
     if (this.dresser && !this.scanning && !this.dresser.complete && (this.scanIn -= frame.delta) <= 0) {

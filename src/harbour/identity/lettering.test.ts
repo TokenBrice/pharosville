@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest";
 import font from "../../../public/harbour/chart-lettering.json";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { FRAG_SHIRO, SHIRO_NUKI } from "./lettering";
+import { ATLAS_FIT_GLSL, FRAG_SHIRO, SHIRO_NUKI, VERT_NIGHT_INK } from "./lettering";
+import layout from "../data/layout.json";
+import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import type { HarbourLayout } from "../layout/types";
+import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
+import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle } from "./labels";
+import type { ChartFont, SeaZone } from "./types";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
@@ -151,5 +157,75 @@ layout(location = 0) out highp vec4 pc_fragColor;
         expect(err, name).toBe("");
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 window (p3)", () => {
+  const L = layout as unknown as HarbourLayout, F = font as unknown as ChartFont;
+  const zones = (layout as unknown as { seaZones: SeaZone[] }).seaZones;
+  const noonSea = lin("#0a4466");
+  /** TS twin of VERT_NIGHT_INK's vA and FRAG_SHIRO's fade by day (edge and coast clear), the faintest grain. */
+  const composite = (aspect: number, id: string, useFit = true) => {
+    const fitted = fitPresetToAspect(L.camera.presets.overview, aspect, heroPoints(L), footPoints(L));
+    const scale = atlasFitScale(L, aspect), camDist = letteringDistance(fitted.distance, scale);
+    const fit = useFit ? mix(1, Math.max(scale, 1), smoothstep(460, 1000, camDist)) : 1;
+    const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
+    const views = fittedLabelViews(L, aspect);
+    const spec = placeLabels(labelSpecs(zones), zones, F, { obstacles, crowd: zoneCrowd(L.zones), views }).find((x) => x.id === id)!;
+    const box = labelFootprint(spec, F).at(-1)!, [ex, ey, ez] = views[0].eye;
+    const cx = box.reduce((a, c) => a + c[0], 0) / 4, cz = box.reduce((a, c) => a + c[1], 0) / 4;
+    const h = Math.hypot(ex - cx, ez - cz), sinEl = ey / Math.hypot(h, ey);
+    const hFar = Math.max(...box.map((c) => Math.hypot(ex - c[0], ez - c[1])));
+    const f = smoothstep(spec.fade[0], spec.fade[1], camDist) * (1 - smoothstep(spec.fade[2], spec.fade[3], camDist));
+    const vA = f * spec.ink * mix(0.6, 1, smoothstep(160, 460, camDist)) * smoothstep(0.24, 0.42, sinEl) * (1 - 0.5 * smoothstep(950, 1500, h / fit));
+    const fade = (1 - smoothstep(1500, 2300, hFar / fit)) * vA;
+    return { a: Math.min(1, SHIRO_NUKI.dayDens * 0.91 * fade), h, scale, camDist };
+  };
+
+  it("normalises both horizontal-distance fades by the Atlas fit, in both passes (v2 untouched)", () => {
+    expect(ATLAS_FIT_GLSL).toBe("mix(1.0, max(uFitScale, 1.0), smoothstep(460.0, 1000.0, uCamDist))");
+    expect(VERT_NIGHT_INK).toContain(`smoothstep(950.0, 1500.0, length(toCam.xz) / ${ATLAS_FIT_GLSL})`);
+    expect(VERT_NIGHT_INK).toContain("uniform float uNight, uFitScale;");
+    expect(FRAG_SHIRO).toContain(`smoothstep(1500.0, 2300.0, length(vWorld.xz - uCameraPos.xz) / ${ATLAS_FIT_GLSL})`);
+    expect(FRAG_SHIRO.indexOf("uFitScale")).toBeLessThan(FRAG_SHIRO.indexOf("void main"));
+    const src = readFileSync(resolve(__dirname, "lettering.ts"), "utf8");
+    expect(src).toContain("uCamDist: this.camDist, uFitScale: this.fitScale,");
+    expect(readFileSync(resolve(__dirname, "identity-system.ts"), "utf8")).toContain("this.lettering.fitScale.value = this.fitScale;");
+  });
+
+  it("composites THE FAR PORTS and RESERVE ANCHORAGE at >= 4.5:1 over deep water at 600×720", () => {
+    for (const id of ["far-ports", "reserve-anchorage"]) {
+      const { a, h, scale } = composite(600 / 720, id);
+      expect(scale).toBeGreaterThan(1.6);
+      expect(h).toBeGreaterThan(1300);   // the raw distance the far fade would read
+      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), a), noonSea), id).toBeGreaterThanOrEqual(4.5);
+      // the raw distance halved the print: the defect this replaces
+      expect(contrast(over(noonSea, lin(SHIRO_NUKI.paper), composite(600 / 720, id, false).a), noonSea), id).toBeLessThan(4.5);
+    }
+  });
+
+  it("keeps the close-view falloff: below the Atlas the fit is not applied, and a wide window reads raw", () => {
+    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, heroPoints(L), footPoints(L)).distance;
+    const d = letteringDistance(heart, atlasFitScale(L, 600 / 720));
+    expect(smoothstep(460, 1000, d)).toBe(0);
+    expect(atlasFitScale(L, 16 / 10)).toBeLessThan(1.01);
+  });
+});
+
+describe("v3 shiro-nuki keyline: a firmer sumi rim for THE SHOALS on the bright reef (p3)", () => {
+  it("widens the keyline ~0.6 px past the old 1.1 px and firms it, without lifting any night value", () => {
+    expect(SHIRO_NUKI.keyPx - 1.1).toBeGreaterThanOrEqual(0.5);
+    expect(SHIRO_NUKI.keyPx - 1.1).toBeLessThanOrEqual(0.75);
+    expect(SHIRO_NUKI.keyA).toBeGreaterThan(0.85);
+    expect(SHIRO_NUKI.keyA).toBeLessThanOrEqual(1);
+    expect(FRAG_SHIRO).toContain(`float kw = th - clamp(${SHIRO_NUKI.keyPx.toFixed(2)} * fd, 0.08, 0.36)`);
+    // the keyline only darkens (sumi indigo, under the 0.21 x uWbLadderRef night cap) and the moon parchment's cap holds
+    expect(Y(lin(SHIRO_NUKI.keyline))).toBeLessThanOrEqual(0.21 * WB_FINISHED_BEACON);
+    expect(SHIRO_NUKI.nightCap).toBeLessThanOrEqual(0.21);
+    // a firmer rim on the turquoise reef: the paper stands further off its own keyline than at the old 0.85
+    const reef = lin("#7fc9be"), thinnest = SHIRO_NUKI.dayDens * 0.91 * 1.08;
+    const keyed = (k: number) => { const rim = over(reef, lin(SHIRO_NUKI.keyline), k); return contrast(over(rim, lin(SHIRO_NUKI.paper), thinnest), rim); };
+    expect(keyed(SHIRO_NUKI.keyA)).toBeGreaterThan(keyed(0.85));
+    expect(keyed(SHIRO_NUKI.keyA)).toBeGreaterThanOrEqual(4.5);
   });
 });

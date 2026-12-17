@@ -237,7 +237,8 @@ export class RouteLine {
     if (!it || !it.legs.length) { this.cur = []; this.total = 0; return; }
     const pos: number[] = [], side: number[] = [], nrm: number[] = [], sArr: number[] = [], idx: number[] = [];
     let s = 0, maxS = 0, v = 0;
-    const quad = () => { idx.push(v - 4, v - 3, v - 2, v - 3, v - 1, v - 2); };
+    // corners (u, v) = (-1,-1) (1,-1) (-1,1) (1,1): wound 0 2 1 / 1 2 3 so the lozenge faces up (+Y), FrontSide from above
+    const quad = () => { idx.push(v - 4, v - 2, v - 3, v - 3, v - 2, v - 1); };
     it.legs.forEach((leg, li) => {
       if (this.backing) s = 0;
       const pts = resample(leg.pts, ROUTE_STEP_M);

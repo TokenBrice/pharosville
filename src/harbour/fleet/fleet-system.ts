@@ -2091,8 +2091,7 @@ export class FleetSystem implements WorldSystem {
     const m = ring.material as THREE.ShaderMaterial;
     m.uniforms.uK.value = this.ringK;
     // One Scarlet: brass unless the selected coin carries an active alarm (depeg, or DEWS Alert+); Law 4 by night
-    const src = b && !b.wrecked ? b.source as Boat | undefined : undefined;
-    const alarm = RING_SCARLET_OK && !!src && (src.activeDepeg || RING_ALARM_DEWS.has(src.dews ?? ""));
+    const alarm = ringAlarm(b && !b.wrecked ? b.source as Boat | undefined : undefined, this.model?.truth);
     nightCapped((m.uniforms.uColor.value as THREE.Color).set(alarm ? ALARM_SCARLET_BAND.canonicalHex : SELECTION_RING_BRASS), NIGHT_LUMINANCE_LADDER.selectionRing, ctx.uniforms.uNight.value);
   }
 
@@ -2321,6 +2320,9 @@ export function nightCapped(c: THREE.Color, ratio: number, night: number): THREE
 export const SELECTION_RING_BRASS = "#e6b85c";
 const RING_SCARLET_OK = isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex);
 const RING_ALARM_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
+/** The ring's scarlet needs current evidence: a depeg its peg sources (pegLampsLive), DEWS Alert+ fleet + stress; else brass. */
+export const ringAlarm = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: Partial<Record<"stablecoins" | "pegSummary" | "stress", { state: string }>> | null | undefined): boolean =>
+  RING_SCARLET_OK && !!src && ((src.activeDepeg && pegLampsLive(truth)) || (RING_ALARM_DEWS.has(src.dews ?? "") && truth?.stablecoins?.state === "current" && truth?.stress?.state === "current"));
 
 /**
  * The selection's woodblock *kentō* registration ring (VIS-UI-06): four corner *kagi* L brackets and a hairline compass

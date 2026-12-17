@@ -96,6 +96,19 @@ export const WB_SWELL_FAR_MA = { near: 320, far: 650, hush: 0.85, calmAmp: [0.24
  * sea, the gold path and sea states 2+ / storms keep every stroke; nothing reads the season.
  */
 export const WB_DUSK_MA = { near: 200, far: 480, hush: 0.4, glint: 0.35 } as const;
+/**
+ * p3 dusk *ma* (the fitted calm dusk Heart still under the 35 % quiet-tile aim): on a calm sea the low sun's gold path
+ * keeps its luminous core (|side| <= `core` × half-width, full strength) and draws its outer shoulders in by up to
+ * `shoulder` of the half-width. The moon path, sea states 2+ and storms keep the full path; swell and season untouched.
+ */
+export const WB_DUSK_GOLD = { core: 0.35, shoulder: 0.2 } as const;
+/** CPU twin of the gold path's lateral profile (0 … 1) at |side| for a half-width, sea amplitude, storm and moon share. */
+export function duskGoldPath(side: number, halfW: number, seaAmp: number, storm = 0, moon = 0): number {
+  const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const F = WB_SWELL_FAR_MA, cl = (v: number) => Math.min(1, Math.max(0, v));
+  const calm = (1 - ss(F.calmAmp[0], F.calmAmp[1], seaAmp)) * (1 - cl(storm)) * (1 - cl(moon));
+  return 1 - ss(halfW * WB_DUSK_GOLD.core, halfW * (1 - WB_DUSK_GOLD.shoulder * calm), Math.abs(side));
+}
 /** CPU twin of the dusk hush weight (0 … 1): low sun × day × calm sea × no storm × mid/far distance. */
 export function duskMaWeight(d: number, seaAmp: number, sunY: number, night: number, storm = 0): number {
   const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -804,7 +817,9 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   float goldAa = fwidth(goldQ.y);
   if (pathK > 0.001 && dot(view, ray) > 0.0) {
     float halfW = mix(0.44, 0.05, pow(clamp(farV, 0.0, 1.0), 0.7));
-    float path = 1.0 - smoothstep(halfW * 0.35, halfW, abs(goldSide + 0.05 * ripple + 0.012 * (fleck.r - 0.5)));
+    // p3 dusk ma: a calm sea draws the gold's outer shoulders in (the core, the moon path and rough seas keep theirs)
+    float goldCalm = (1.0 - smoothstep(${f3(WB_SWELL_FAR_MA.calmAmp[0])}, ${f3(WB_SWELL_FAR_MA.calmAmp[1])}, uSea.x)) * (1.0 - storm) * (1.0 - moonMix);
+    float path = 1.0 - smoothstep(halfW * ${f3(WB_DUSK_GOLD.core)}, halfW * (1.0 - ${f3(WB_DUSK_GOLD.shoulder)} * goldCalm), abs(goldSide + 0.05 * ripple + 0.012 * (fleck.r - 0.5)));
     vec3 rib = wbRibbons(goldQ, crestPh, goldAa);
     float brk = 0.6 + 0.4 * smoothstep(0.3, 0.7, dapple.g + 0.3 * (fleck.b - 0.5));
     float paleK = clamp(0.8 * rib.y + 0.2 * smoothstep(0.5, 0.95, farV), 0.0, 1.0);
