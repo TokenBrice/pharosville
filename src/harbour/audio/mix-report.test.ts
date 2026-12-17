@@ -12,6 +12,7 @@ import {
 } from "../../../scripts/audio/v3-snapshots.mjs";
 import layout from "../data/layout.json";
 import { LIMITER_LOOKAHEAD_SECONDS, LookaheadLimiter, PharosLookaheadLimiterProcessor } from "./worklets/audio-limiter.worklet";
+import { MUSIC_POLYPHONY } from "./music/sequencer";
 // @ts-expect-error -- plain Node .mjs helper without a declaration file
 import { PNG_MAGIC, SPECTRUM_SCALE, buildReportArtefacts, crc32, encodePng, normalizeReport, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
 
@@ -725,6 +726,9 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
     expect(report.simulatedHours).toBe(8);
     expect(report.notes).toBeGreaterThan(5000);
     expect(report.layerCNotes).toBeGreaterThan(0);
+    expect(report.seedReports[0]?.startHour).toBe(14);
+    expect(report.seedReports[1]?.startHour).toBe(7);
+    expect(report.seedReports[1]?.moods.dawn).toBeGreaterThan(0);
     const ids = [
       "on-scale", "zero-f-fsharp", "no-low-m2", "fg-silence-ma", "air-duty", "silk-tine-share", "flute-share",
       "no-repeat-60m", "voice-cap", "deterministic", "awakening-first", "weather-never-mutes",
@@ -744,10 +748,39 @@ describe("music score simulator: strict laws (fast 2 × 4 h)", () => {
       expect(seed.outOfScale).toBe(0);
       expect(seed.fPitchClass).toBe(0);
       expect(seed.lowM2).toBe(0);
-      expect(seed.peakVoices).toBeLessThanOrEqual(20);
+      expect(seed.peakVoices).toBeLessThanOrEqual(8);
+      expect(seed.peakVoices).toBeLessThanOrEqual(MUSIC_POLYPHONY);
       expect(seed.layerCPerMin).toBeGreaterThanOrEqual(1.5);
       expect(seed.layerCPerMin).toBeLessThanOrEqual(18);
+      expect(seed.layerCGestureStarts).toBeGreaterThan(0);
+      expect(seed.layerCGesturePerMin).toBeGreaterThan(0);
+      expect(seed.layerCGesturePerMin).toBeLessThanOrEqual(seed.layerCPerMin);
+      expect(seed.layerCWaterNotes).toBeGreaterThan(0);
+      expect(seed.layerCHarmNotes).toBeGreaterThan(0);
+      expect(seed.hourlyForegroundNotes).toHaveLength(4);
+      for (let h = 0; h < seed.hourlyForegroundNotes.length; h++) {
+        if ((seed.hourlyForegroundNotes[h] ?? 0) < 60) continue;
+        expect(seed.hourlySilkTineShare[h], `${seed.date} hour ${h} silk+tine`).toBeGreaterThanOrEqual(0.7);
+        expect(seed.hourlyFluteShare[h], `${seed.date} hour ${h} flute min`).toBeGreaterThanOrEqual(0.05);
+        expect(seed.hourlyFluteShare[h], `${seed.date} hour ${h} flute max`).toBeLessThanOrEqual(0.15);
+      }
     }
+  });
+
+  it("keeps seed 2026-02-06 (winter) within MUSIC_POLYPHONY (8) simultaneous pitched voices", () => {
+    const report = runScoreSim({
+      fast: true,
+      hours: 8,
+      seeds: [new Date(2026, 1, 6, 12, 0, 0)],
+      seasons: [[0, 0, 0, 1]],
+      startHours: [14],
+    });
+    const seed = report.seedReports[0];
+    expect(seed?.date).toBe("2026-02-06");
+    expect(seed?.peakVoices).toBeLessThanOrEqual(8);
+    expect(seed?.peakVoices).toBeLessThanOrEqual(MUSIC_POLYPHONY);
+    expect(report.invariants.find((inv) => inv.id === "voice-cap")).toMatchObject({ pass: true });
+    expect(report.pass).toBe(true);
   });
 });
 
