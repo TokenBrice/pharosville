@@ -50,6 +50,10 @@ const smooth = (a: number, b: number, x: number) => {
   return t * t * (3 - 2 * t);
 };
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const round4 = (v: number) => {
+  const s = v * 1e4, f = Math.floor(s);
+  return Math.abs(s - f - 0.5) < 1e-6 ? +v.toFixed(4) : Math.round(s) / 1e4;
+};
 function hash(seed: number, i: number) {
   const x = Math.sin(seed * 127.1 + i * 311.7) * 43758.5453;
   return 2 * (x - Math.floor(x)) - 1;
@@ -489,16 +493,46 @@ export function slotEnvelope(s: Pick<CoveSlotSpec, "rank" | "kit" | "scale" | "s
 }
 
 type Poly = Vec2[];
-/** Separating-axis overlap of two convex polygons. */
-function overlaps(a: Poly, b: Poly) {
-  for (const poly of [a, b]) for (let i = 0; i < poly.length; i++) {
-    const p = poly[i], q = poly[(i + 1) % poly.length], nx = q[1] - p[1], nz = p[0] - q[0];
-    let a0 = Infinity, a1 = -Infinity, b0 = Infinity, b1 = -Infinity;
-    for (const v of a) { const t = v[0] * nx + v[1] * nz; a0 = Math.min(a0, t); a1 = Math.max(a1, t); }
-    for (const v of b) { const t = v[0] * nx + v[1] * nz; b0 = Math.min(b0, t); b1 = Math.max(b1, t); }
+interface TakenPoly {
+  cx: number; cz: number; r: number;
+  px: number[]; pz: number[];
+  /** Precomputed [nx, nz, a0, a1] for each edge of `poly`. */
+  axes: number[];
+}
+function quadSep(
+  px: number[], pz: number[], nx: number, nz: number,
+  p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number, p3x: number, p3z: number,
+) {
+  const t0 = p0x * nx + p0z * nz, t1 = p1x * nx + p1z * nz, t2 = p2x * nx + p2z * nz, t3 = p3x * nx + p3z * nz;
+  let b0 = t0 < t1 ? t0 : t1, b1 = t0 > t1 ? t0 : t1;
+  if (t2 < b0) b0 = t2; else if (t2 > b1) b1 = t2;
+  if (t3 < b0) b0 = t3; else if (t3 > b1) b1 = t3;
+  let a0 = Infinity, a1 = -Infinity;
+  for (let k = 0; k < px.length; k++) {
+    const v = px[k] * nx + pz[k] * nz;
+    if (v < a0) a0 = v;
+    if (v > a1) a1 = v;
+  }
+  return a1 < b0 || b1 < a0;
+}
+/** Allocation-free separating-axis overlap of a precomputed convex polygon and a candidate quad. */
+function overlapsQuad(
+  t: TakenPoly,
+  p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number, p3x: number, p3z: number,
+) {
+  const { axes, px, pz } = t;
+  for (let i = 0; i < axes.length; i += 4) {
+    const nx = axes[i], nz = axes[i + 1], a0 = axes[i + 2], a1 = axes[i + 3];
+    const t0 = p0x * nx + p0z * nz, t1 = p1x * nx + p1z * nz, t2 = p2x * nx + p2z * nz, t3 = p3x * nx + p3z * nz;
+    let b0 = t0 < t1 ? t0 : t1, b1 = t0 > t1 ? t0 : t1;
+    if (t2 < b0) b0 = t2; else if (t2 > b1) b1 = t2;
+    if (t3 < b0) b0 = t3; else if (t3 > b1) b1 = t3;
     if (a1 < b0 || b1 < a0) return false;
   }
-  return true;
+  return !quadSep(px, pz, p1z - p0z, p0x - p1x, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)
+    && !quadSep(px, pz, p2z - p1z, p1x - p2x, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)
+    && !quadSep(px, pz, p3z - p2z, p2x - p3x, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)
+    && !quadSep(px, pz, p0z - p3z, p3x - p0x, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z);
 }
 const reach = (p: Poly) => {
   const cx = p.reduce((s, q) => s + q[0], 0) / p.length, cz = p.reduce((s, q) => s + q[1], 0) / p.length;
@@ -599,11 +633,47 @@ interface Region { psi: [number, number]; d: [number, number]; sits: "sand" | "w
 
 export function composeCove(ground = new CoveGround()) {
   const g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
-  const taken: Array<{ poly: Poly; c: Vec2; r: number }> = [];
-  const take = (poly: Poly) => { const { c, r } = reach(poly); taken.push({ poly, c, r }); };
-  const free = (poly: Poly) => {
+  const taken: TakenPoly[] = [];
+  const take = (poly: Poly) => {
     const { c, r } = reach(poly);
-    return taken.every(t => Math.hypot(t.c[0] - c[0], t.c[1] - c[1]) > t.r + r || !overlaps(t.poly, poly));
+    const n = poly.length, px = new Array<number>(n), pz = new Array<number>(n), axes: number[] = [];
+    for (let i = 0; i < n; i++) { px[i] = poly[i][0]; pz[i] = poly[i][1]; }
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n, nx = pz[j] - pz[i], nz = px[i] - px[j];
+      let a0 = Infinity, a1 = -Infinity;
+      for (let k = 0; k < n; k++) {
+        const t = px[k] * nx + pz[k] * nz;
+        if (t < a0) a0 = t;
+        if (t > a1) a1 = t;
+      }
+      axes.push(nx, nz, a0, a1);
+    }
+    taken.push({ cx: c[0], cz: c[1], r, px, pz, axes });
+  };
+  let lastBlocker = 0;
+  const hitsTaken = (
+    t: TakenPoly, cx: number, cz: number, r: number,
+    p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number, p3x: number, p3z: number,
+  ) => {
+    const dx = t.cx - cx, dz = t.cz - cz, rr = t.r + r, d2 = dx * dx + dz * dz, hi = rr + 1e-9;
+    if (d2 > hi * hi) return false;
+    const lo = rr - 1e-9;
+    if (lo > 0 && d2 >= lo * lo && Math.hypot(dx, dz) > rr) return false;
+    return overlapsQuad(t, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z);
+  };
+  const freeQuad = (
+    cx: number, cz: number, r: number,
+    p0x: number, p0z: number, p1x: number, p1z: number, p2x: number, p2z: number, p3x: number, p3z: number,
+  ) => {
+    const n = taken.length;
+    if (n === 0) return true;
+    const lb = lastBlocker < n ? lastBlocker : 0;
+    if (hitsTaken(taken[lb], cx, cz, r, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)) return false;
+    for (let i = 0; i < n; i++) {
+      if (i === lb) continue;
+      if (hitsTaken(taken[i], cx, cz, r, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)) { lastBlocker = i; return false; }
+    }
+    return true;
   };
   const toBay = (psi: number): Vec2 => { const [ux, uz] = dirAt(psi); return [-ux, -uz]; };
   const face = (psi: number) => {
@@ -698,50 +768,127 @@ export function composeCove(ground = new CoveGround()) {
     // its own epitaph post (every form, every spread) stands with its board and lantern above the ground
     return slotPostMargin(g, s) >= 0;
   };
+  interface GridCell { idx: number; x: number; z: number; i: number; t: number; baseDist: number }
+  interface Cand { x: number; z: number; h: number; score: number; order: number }
+  const gridCache = new Map<string, GridCell[]>();
+  const getGrid = (key: string, reg: Region, step: number) => {
+    const ck = `${key}:${step}:${reg.seed[0]},${reg.seed[1]}`;
+    let grid = gridCache.get(ck);
+    if (grid) return grid;
+    grid = [];
+    let idx = 0;
+    const r0 = shoreAt(0);
+    for (let d = reg.d[0]; d <= reg.d[1]; d += step) {
+      const dpsi = step / Math.max(20, r0 + d);
+      for (let psi = reg.psi[0]; psi <= reg.psi[1]; psi += dpsi) {
+        if (reg.sits === "sand" && d > 0.45 * widthAt(psi) - 1) continue;
+        const [x, z] = coveAt(psi, d), i = Math.round(psi * 1000) * 7 + Math.round(d * 10);
+        // the drowned ring keeps its own water
+        if (Math.hypot(x - RING_C[0], z - RING_C[1]) < RING_R + 10) continue;
+        grid.push({ idx: idx++, x, z, i, t: alongShore(psi), baseDist: Math.hypot(x - reg.seed[0], z - reg.seed[1]) });
+      }
+    }
+    // Sort by baseDist ascending so progressive score-band extraction exits early;
+    // `idx` keeps exact original (d, psi) iteration order for tie-breaking.
+    grid.sort((a, b) => a.baseDist - b.baseDist || a.idx - b.idx);
+    gridCache.set(ck, grid);
+    return grid;
+  };
+  const rcx = RING_C[0], rcz = RING_C[1], ringClear = RING_R + 8, ringLim2 = (ringClear + 1e-9) ** 2;
+  const nearRing = (px: number, pz: number) => {
+    const dx = px - rcx, dz = pz - rcz;
+    return dx * dx + dz * dz <= ringLim2 && Math.hypot(dx, dz) < ringClear;
+  };
   for (let rank = 1; rank <= COVE_SLOTS; rank++) {
     let placed: CoveSlotSpec | null = null;
     for (const key of order(rank)) {
       const [kit, scale]: [string, number] = key === "ring" ? ["wreck_rib_cage", 0.42] : kitPlan(rank);
-      const reg = rank === 3 || rank === 4 ? { ...regions.heroWater, seed: coveAt(rank === 3 ? 0.72 : -0.72, -20) } : regions[key], env = slotEnvelope({ rank, kit, scale, sits: reg.sits }), cands: Array<{ x: number; z: number; h: number; score: number }> = [];
-      const step = rank <= 4 ? 1.5 : 1.1;
+      const reg = rank === 3 || rank === 4 ? { ...regions.heroWater, seed: coveAt(rank === 3 ? 0.72 : -0.72, -20) } : regions[key];
+      const env = slotEnvelope({ rank, kit, scale, sits: reg.sits });
+      const pad = COVE_GAP / 2, u0 = env.plan[0] - pad, u1 = env.plan[1] + pad, v0 = env.plan[2] - pad, v1 = env.plan[3] + pad;
+      const isRing = !!reg.ring;
+      const tryCand = (c: Cand): CoveSlotSpec | null => {
+        const { x, z } = c;
+        const headingRad = round4(Math.atan2(Math.sin(c.h), Math.cos(c.h)));
+        const ax = Math.sin(headingRad), az = Math.cos(headingRad), bx = -Math.cos(headingRad), bz = Math.sin(headingRad);
+        const p0x = x + u0 * ax + v0 * bx, p0z = z + u0 * az + v0 * bz;
+        const p1x = x + u1 * ax + v0 * bx, p1z = z + u1 * az + v0 * bz;
+        const p2x = x + u1 * ax + v1 * bx, p2z = z + u1 * az + v1 * bz;
+        const p3x = x + u0 * ax + v1 * bx, p3z = z + u0 * az + v1 * bz;
+        if (!isRing && (nearRing(p0x, p0z) || nearRing(p1x, p1z) || nearRing(p2x, p2z) || nearRing(p3x, p3z))) return null;
+        const cx = (p0x + p1x + p2x + p3x) / 4, cz = (p0z + p1z + p2z + p3z) / 4;
+        const d0 = (p0x - cx) ** 2 + (p0z - cz) ** 2, d1 = (p1x - cx) ** 2 + (p1z - cz) ** 2;
+        const d2 = (p2x - cx) ** 2 + (p2z - cz) ** 2, d3 = (p3x - cx) ** 2 + (p3z - cz) ** 2;
+        const r = Math.sqrt(Math.max(d0, d1, d2, d3));
+        if (!freeQuad(cx, cz, r, p0x, p0z, p1x, p1z, p2x, p2z, p3x, p3z)) return null;
+        const poly: Poly = [[p0x, p0z], [p1x, p1z], [p2x, p2z], [p3x, p3z]];
+        const s: CoveSlotSpec = {
+          id: "wreck-" + rank, class: KIT_CLASS[kit], position: [+x.toFixed(2), 0, +z.toFixed(2)],
+          headingRad, rank, kit, scale, sits: reg.sits,
+        };
+        if (!fits(s, poly, env.lengths)) return null;
+        if (s.sits === "sand") s.position[1] = +Math.min(...env.lengths.map(L => restY(g, x, z, headingRad, L))).toFixed(2);
+        else s.position[1] = kit === "wreck_merchant_sunk" ? 0 : +(-0.8 * scale).toFixed(2);
+        take(poly);
+        return s;
+      };
       if (reg.ring) {
         // the drowned ring: RING_N stations round its circle (each nudged a little), keels along the circle
         const ringK = Math.floor((rank - TAIL_RANK - 1) / 3);
+        const cands: Cand[] = [];
         for (let q = 0; q < 24; q++) {
           const th = 0.4 + 2 * Math.PI * (ringK + (q % 3 - 1) * 0.06) / RING_N + 0.02 * Math.floor(q / 3), rr = RING_R + 0.6 * (Math.floor(q / 3) % 4);
           const x = reg.ring.c[0] + rr * Math.cos(th), z = reg.ring.c[1] + rr * Math.sin(th);
-          cands.push({ x, z, h: Math.atan2(-Math.sin(th), Math.cos(th)) + 0.15 * hash(rank, q), score: q });
+          cands.push({ x, z, h: Math.atan2(-Math.sin(th), Math.cos(th)) + 0.15 * hash(rank, q), score: q, order: q });
         }
-      } else for (let d = reg.d[0]; d <= reg.d[1]; d += step) {
-        const rr = shoreAt(0) + d, dpsi = step / Math.max(20, rr);
-        for (let psi = reg.psi[0]; psi <= reg.psi[1]; psi += dpsi) {
-          if (reg.sits === "sand" && d > 0.45 * widthAt(psi) - 1) continue;
-          const [x, z] = coveAt(psi, d), i = Math.round(psi * 1000) * 7 + Math.round(d * 10);
-          // the drowned ring keeps its own water
-          if (Math.hypot(x - RING_C[0], z - RING_C[1]) < RING_R + 10) continue;
-          const score = Math.hypot(x - reg.seed[0], z - reg.seed[1]) + 4 * hash(rank + 71, i);
-          const t = alongShore(psi), j = hash(rank + 83, i);
-          const hs = rank <= 4 ? [t + 0.22 * j + (rank % 2 ? 0 : Math.PI), t + 0.4 + 0.2 * j, t - 0.4 + 0.2 * j]
-            : reg.sits === "water" ? [0, 1, 2, 3].map(q => Math.PI * (hash(rank + 89 + q, i) + 1))
-              // (the last: her own post (+z) turned square to the bay, off a rising strand)
-              : [t + 0.45 * j + (j > 0 ? Math.PI : 0), t + 0.7 + 0.3 * j, t - 0.7 + 0.3 * j, alongShore(psi) + Math.PI / 2 + 0.5 * j, t + 0.15 * j];
-          for (const [m, h] of hs.entries()) cands.push({ x, z, h, score: score + 0.6 * m });
+        cands.sort((a, b) => a.score - b.score || a.order - b.order);
+        for (const c of cands) { placed = tryCand(c); if (placed) break; }
+      } else {
+        const step = rank <= 4 ? 1.5 : 1.1, grid = getGrid(key, reg, step);
+        if (grid.length) {
+          const hero = rank <= 4, water = reg.sits === "water", heroFlip = rank % 2 ? 0 : Math.PI;
+          const maxOff = hero ? 1.2 : water ? 1.8 : 2.4;
+          const maxScore = grid[grid.length - 1].baseDist + 4 + maxOff + 1;
+          let lo = -Infinity, width = 20, start = 0;
+          const band: Cand[] = [];
+          while (!placed) {
+            const hi = lo === -Infinity ? grid[0].baseDist + width : lo + width;
+            while (start < grid.length && grid[start].baseDist + 4.01 + maxOff < lo) start++;
+            band.length = 0;
+            const push = (cell: GridCell, m: number, h: number, s: number) => {
+              if (s >= lo && s < hi) band.push({ x: cell.x, z: cell.z, h, score: s, order: cell.idx * 8 + m });
+            };
+            for (let gi = start; gi < grid.length; gi++) {
+              const cell = grid[gi];
+              if (cell.baseDist - 4.01 >= hi) break;
+              const score = cell.baseDist + 4 * hash(rank + 71, cell.i);
+              if (score >= hi || score + maxOff < lo) continue;
+              if (hero) {
+                const j = hash(rank + 83, cell.i), t = cell.t;
+                push(cell, 0, t + 0.22 * j + heroFlip, score);
+                push(cell, 1, t + 0.4 + 0.2 * j, score + 0.6);
+                push(cell, 2, t - 0.4 + 0.2 * j, score + 1.2);
+              } else if (water) {
+                for (let q = 0; q < 4; q++) push(cell, q, Math.PI * (hash(rank + 89 + q, cell.i) + 1), score + 0.6 * q);
+              } else {
+                // (the last: her own post (+z) turned square to the bay, off a rising strand)
+                const j = hash(rank + 83, cell.i), t = cell.t;
+                push(cell, 0, t + 0.45 * j + (j > 0 ? Math.PI : 0), score);
+                push(cell, 1, t + 0.7 + 0.3 * j, score + 0.6);
+                push(cell, 2, t - 0.7 + 0.3 * j, score + 1.2);
+                push(cell, 3, t + Math.PI / 2 + 0.5 * j, score + 1.8);
+                push(cell, 4, t + 0.15 * j, score + 2.4);
+              }
+            }
+            if (band.length) {
+              band.sort((a, b) => a.score - b.score || a.order - b.order);
+              for (const c of band) { placed = tryCand(c); if (placed) break; }
+            }
+            if (hi > maxScore) break;
+            lo = hi;
+            width *= 2;
+          }
         }
-      }
-      cands.sort((a, b) => a.score - b.score);
-      for (const c of cands) {
-        const { x, z } = c;
-        const s: CoveSlotSpec = {
-          id: "wreck-" + rank, class: KIT_CLASS[kit], position: [+x.toFixed(2), 0, +z.toFixed(2)],
-          headingRad: +Math.atan2(Math.sin(c.h), Math.cos(c.h)).toFixed(4), rank, kit, scale, sits: reg.sits,
-        };
-        const poly = planCorners(x, z, s.headingRad, env.plan, COVE_GAP / 2);
-        if (!reg.ring && poly.some(([px, pz]) => Math.hypot(px - RING_C[0], pz - RING_C[1]) < RING_R + 8)) continue;
-        if (!free(poly) || !fits(s, poly, env.lengths)) continue;
-        if (s.sits === "sand") s.position[1] = +Math.min(...env.lengths.map(L => restY(g, x, z, s.headingRad, L))).toFixed(2); else s.position[1] = kit === "wreck_merchant_sunk" ? 0 : +(-0.8 * scale).toFixed(2);
-        placed = s;
-        take(poly);
-        break;
       }
       if (placed) break;
     }
