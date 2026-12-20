@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { truthCopy, type ReadingName } from "./truth-copy";
+import { seaGapLine, SEA_RULE } from "./facts";
+import type { HarbourModel, SeaStateReading } from "../model/types";
 
 const stamp = Date.UTC(2026, 10, 8, 12, 34, 56);
 describe("shared truth sentences", () => {
@@ -33,4 +35,20 @@ describe("shared truth sentences", () => {
     expect(truthCopy({ kind: "psi-qualification", dewsUnavailable, depegEventsUnavailable })).toBe(`Computed without ${missing}. A horn shutter narrows the beam until those inputs return.`);
   });
   it("does not qualify a complete PSI", () => expect(truthCopy({ kind: "psi-qualification", dewsUnavailable: false, depegEventsUnavailable: false })).toBe(""));
+});
+
+describe("the sea state's coverage gap", () => {
+  const withSea = (seaState: SeaStateReading) => ({ readings: { seaState } }) as unknown as HarbourModel;
+  it("reports confirmed distress and the unobserved share when the step is withheld", () => {
+    expect(seaGapLine(withSea({ offPegShare: 0.05, step: null, stale: false, coverage: 0.9, unobservedShare: 0.1, minOffPegShare: 0.05, maxOffPegShare: 0.15, uncertain: true })))
+      .toBe("Sea state withheld: 5% of tracked supply is confirmed off peg, and 10% has no peg reading.");
+    expect(seaGapLine(withSea({ offPegShare: 0, step: null, stale: false, coverage: 0, unobservedShare: 1, minOffPegShare: 0, maxOffPegShare: 1, uncertain: true })))
+      .toBe("Sea state withheld: No tracked supply is confirmed off peg, and 100% has no peg reading.");
+  });
+  it("says nothing when the step stands or the reading is unknown", () => {
+    expect(seaGapLine(withSea({ offPegShare: 0.03, step: 2, stale: false, coverage: 0.99, unobservedShare: 0.01, minOffPegShare: 0.03, maxOffPegShare: 0.04, uncertain: false }))).toBeNull();
+    expect(seaGapLine(withSea({ offPegShare: null, step: null, stale: false }))).toBeNull();
+    expect(seaGapLine(null)).toBeNull();
+  });
+  it("declares in the key that a withheld sea is never drawn calm", () => expect(SEA_RULE).toMatch(/withheld, never drawn calm/));
 });
