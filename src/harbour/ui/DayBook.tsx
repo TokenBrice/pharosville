@@ -5,6 +5,18 @@ import { CEREMONY_RULE } from "./facts";
 import { utcObservation } from "./charts";
 import { READING_NAMES } from "./source-state";
 import { useStore } from "./hooks";
+import { AudioRite } from "./harbour-report/AudioRite";
+import { soundingDelta } from "./harbour-report/digest";
+import { useReturnReading } from "./harbour-report/HarbourReports";
+
+/** The Sounding Stone: twelve seconds of the verified change since this browser's last reading (audio loads on click). */
+function SoundingStone() {
+  const { previous, current } = useReturnReading();
+  return <AudioRite label="Hear since last reading" start={async (ctx, caption) => {
+    const stone = await import("../audio/sounding-stone");
+    return stone.performScore(ctx, stone.soundingScore(soundingDelta(previous, current)), caption);
+  }} />;
+}
 
 const clock = (ms: number) => `${utcObservation(ms / 1000)} UTC`;
 
@@ -34,6 +46,7 @@ export function DayBook({ open = true }: { open?: boolean }) {
   return (
     <section className="hb-sec"><h3 className="hb-sec-h hb-sc"><span>Day book · since you arrived at <span className="hb-num">{clock(ev.arrivedAtMs)}</span></span></h3>
       <div className="hb-sr" aria-live="polite"><span key={notice.version}>{notice.text}</span></div>
+      {open && <SoundingStone />}
       {book.length ? (
         <ol className="hb-list hb-daybook">
           {shown.map((e) => {
