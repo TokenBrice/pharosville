@@ -13,6 +13,8 @@ import type { QualitySettings } from "../engine/quality";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { getBeamUniforms, type BeamUniforms } from "./uniforms";
 import { woodblockGlobals } from "../world/shaders/woodblock";
+import { bakeShadowSpokes, resetShadowSpokes, shadowSpokeUniforms, spokeTexture, type SpokeRing } from "./spokes";
+import { SPOKE_FAN } from "./shaders/shaft";
 
 /**
  * BEAM: the Pharos's mirror-thrown firelight (D16). A depth-aware post effect (scene-linear, before bloom /
@@ -192,6 +194,11 @@ export class BeamSystem implements WorldSystem {
   private helio: THREE.Mesh | null = null;
   private helioMat: THREE.ShaderMaterial | null = null;
   private woodblock = false;
+  /** v3 Alexandrian Shadow Spokes: the fire's centre for the spill and the fan's gain (0 until the map is baked). */
+  private readonly spokeU = { uLantern: new THREE.Uniform(new THREE.Vector3()), uFanK: new THREE.Uniform(0) };
+  private spokeTex: THREE.DataTexture | null = null;
+  private readonly spokeAt = new THREE.Vector3(Number.NaN, 0, 0);
+  private spokeRings: SpokeRing[] = [];
 
   async init(ctx: EngineContext): Promise<void> {
     this.fx = await acquireFxTextures(ctx);
@@ -210,6 +217,14 @@ export class BeamSystem implements WorldSystem {
     const shaftUniforms = new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>;
     if (woodblock) {
       for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) shaftUniforms.set(k, woodblockGlobals[k] as THREE.Uniform);
+      // the Alexandrian Shadow Spokes: the baked tholos map (module uniforms: the sea reads the same) and the fan
+      shaftUniforms.set("uSpokes", shadowSpokeUniforms.uSpokes as THREE.Uniform);
+      shaftUniforms.set("uSpokesOn", shadowSpokeUniforms.uSpokesOn as THREE.Uniform);
+      shaftUniforms.set("uLantern", this.spokeU.uLantern);
+      shaftUniforms.set("uFanK", this.spokeU.uFanK);
+      // the major islands' land (the Pharos crag excluded) casts the spill's lee on the water
+      this.spokeRings = (layout?.islands ?? []).filter((i) => i.id !== "pharos-crag").flatMap((i) => i.land.map((p) => p.outer as SpokeRing));
+      this.bakeSpokes();
     }
     this.effect = new BeamEffect(shaftUniforms, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
@@ -273,6 +288,21 @@ export class BeamSystem implements WorldSystem {
     this.reachS = this.reach; this.colorS.copy(this.color);
   }
 
+  /**
+   * Bake (or re-bake once the lighthouse's own lantern anchor lands, > 0.5 m away) the Alexandrian Shadow Spokes map
+   * for the current lantern: deterministic, ~4 KB, no runtime shadow pass.
+   */
+  private bakeSpokes(): void {
+    if (!this.woodblock || (this.spokeTex && this.spokeAt.distanceTo(this.lantern) <= 0.5)) return;
+    this.spokeAt.copy(this.lantern);
+    const tex = spokeTexture(bakeShadowSpokes(this.lantern, this.spokeRings));
+    this.spokeTex?.dispose();
+    this.spokeTex = tex;
+    shadowSpokeUniforms.uSpokes.value = tex;
+    shadowSpokeUniforms.uSpokesOn.value = 1;
+    this.spokeU.uFanK.value = SPOKE_FAN.gain;
+  }
+
   update(frame: FrameState, ctx: EngineContext): void {
     const dt = frame.delta;
     const motion = ensureMotionService(ctx);
@@ -282,6 +312,7 @@ export class BeamSystem implements WorldSystem {
     const lp = this.lighthouse?.lanternPosition;
     if (Array.isArray(lp)) this.lantern.set(lp[0], lp[1], lp[2]);
     else if (lp) this.lantern.copy(lp);
+    if (this.woodblock) { this.bakeSpokes(); this.spokeU.uLantern.value.copy(this.lantern); }
     // internal convention: the beam points along (cos a, 0, sin a)
     const angle = this.lighthouse?.sweepAngle ? Math.PI / 2 - this.lighthouse.sweepAngle() : (time * 2 * Math.PI) / 12;
     const litLevel = THREE.MathUtils.clamp(
@@ -407,6 +438,11 @@ export class BeamSystem implements WorldSystem {
       this.helio.geometry.dispose();
       this.helioMat?.dispose();
       this.helio = this.helioMat = null;
+    }
+    if (this.spokeTex) {
+      resetShadowSpokes();
+      this.spokeTex.dispose();
+      this.spokeTex = null;
     }
     this.fx.release();
     ctx.services.delete("beam");

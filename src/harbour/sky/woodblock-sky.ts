@@ -40,7 +40,7 @@
  */
 import * as THREE from "three";
 import { BACKDROP_VERT } from "./backdrop-glsl";
-import { HORIZON_PAPER, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
+import { DAWN_HORIZON_ROSE, HORIZON_PAPER, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope } from "../engine/types";
 
@@ -445,10 +445,35 @@ export const YUKIZORA = { snow: [0.02, 0.35], keep: 0.4, mix: 0.45, tint: [0.97,
 /** CPU mirror of the dome's snow share (0..1) from the snow intensity. */
 export function snowSkyK(snow: number): number { return glslSmooth(YUKIZORA.snow[0], YUKIZORA.snow[1], snow); }
 
+/**
+ * W01 / W09 world-locked weather on the dome: a ray's point under the cloud base (`baseM` above the sea, at most
+ * `reachM` away) carries the front's side and the squall's cell. The front's line runs along the wind from
+ * -`lineK` × reachM (the upwind horizon, progress 0) to +`lineK` × reachM (downwind, progress 1), feathered over
+ * `featherM` (+ 4 % of the range); both fade back to the global storm below `horizonEl` rad, so the horizon pigment
+ * (One Horizon, horizonHaze) never reads them. The squall's sky cell is `squallM` across.
+ */
+export const SKY_FRONT = { baseM: 1500, reachM: 20000, lineK: 1.15, featherM: 400, horizonEl: 0.012, squallM: 420 } as const;
+/**
+ * E22 the anti-solar twilight arch (M+ and the twilight extra; Low publishes none): the Earth's shadow, a Prussian
+ * bokashi under its top (twilightWindow's band deg × `scale`, rising as the sun sinks), at `shadowValue` of the sky's
+ * own value, and the Belt of Venus above it to `belt` × that top, in dawn's rose-pearl at the sky's own value. Both
+ * value-relative (never brighter), weighted by the anti-solar bearing, 0 at the horizon (pinned under `pinEl` rad):
+ * never meteors, never constellation lines.
+ */
+export const TWILIGHT_ARCH = { scale: 2.5, pinEl: 0.006, belt: 3.0, shadowValue: 0.82, shadowMix: 0.55, beltMix: 0.4, earthShadow: "#3b4a78", rose: DAWN_HORIZON_ROSE } as const;
+/**
+ * The PSI beam on the storm deck (Alert+ nights only: the storm share `storm`): where the turning beam meets the deck's
+ * underside (`baseM` above the sea, within `reachM`) it lifts the cloud in two flat carved tones (the lamp's value,
+ * never its hue: an ivory-silver), held under the decorative-lantern rung × the finished beacon (Law 4). It turns with
+ * the beam and holds with it under reduced motion.
+ */
+export const BEAM_DECK = { storm: [0.45, 0.65] as const, baseM: 700, reachM: 6000, gain: 0.06, tint: "#e6e2d4", rung: NIGHT_LUMINANCE_LADDER.decorativeLanternMax } as const;
+
 /** Every decorative sky pigment (for the One Scarlet firewall tests). */
 export const SKY_DECORATIVE_HEXES: readonly string[] = [
   ...Object.values(SUN_DISC_RAMP), MOON_AUREOLE, MOON_TINT, EARTHSHINE.tint, ...Object.values(CLOUD_TONES), ...STAR_LAYERS.map((l) => l.tint),
   SUBARU.tint, CANOPUS.tint, MILKY_SILVER.tint, ...Object.values(NIGHT_SKY), ...WASHES.map((w) => w.tint),
+  TWILIGHT_ARCH.earthShadow, TWILIGHT_ARCH.rose, BEAM_DECK.tint,
 ];
 
 /**
@@ -656,6 +681,14 @@ uniform float uWbLadderRef; // the finished beacon B (Law 4 rungs are shares of 
 uniform vec3 uWbHorizonHaze; // P1-07 One Horizon: the air the sea's far fade, the surfaces and the fog all read
 uniform vec3 uZenith, uHorizon, uHaze, uInkShadow, uCoolShadow, uPaper, uSunTint, uSea;
 uniform vec3 uSunHi, uSunCore, uSunEdge, uSunRim, uMoonCol, uStormZen, uStormHor;
+uniform vec4 uFront;       // W01: the front's travel (downwind x, z), its line (m along it) and weight
+uniform vec2 uFrontStorm;  // the storm share ahead of the line (the old sky) and behind it (the weather it brings)
+uniform vec4 uSquall;      // W09: the squall cell's ground point (x, z), 1 / radius (m), strength
+uniform vec4 uTwilight;    // E22: strength, the Earth shadow's top (rad), the anti-solar world azimuth (rad), -
+uniform vec3 uBeamPos;     // the PSI beam (BeamSystem's shared uniforms: bindBeam)
+uniform float uBeamAngle;
+uniform vec3 uBeamCol;
+uniform vec4 uBeamShape;
 ${WB_INK_GLSL}
 ${WB_TONE_GLSL}
 ${WB_STORM_SKY_GLSL}
@@ -678,6 +711,9 @@ const vec3 WB_CANOPUS = ${vec3Of(canopusDir())};
 const vec3 WB_CANOPUS_TINT = ${L(CANOPUS.tint)};
 const vec3 WB_MILKY_SILVER = ${L(MILKY_SILVER.tint)};
 #endif
+const vec3 WB_EARTH_SHADOW = ${L(TWILIGHT_ARCH.earthShadow)};
+const vec3 WB_BELT_ROSE = ${L(TWILIGHT_ARCH.rose)};
+const vec3 WB_BEAM_DECK = ${L(BEAM_DECK.tint)};
 float hash13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 vec3 hash33(vec3 p) {
   p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -808,6 +844,21 @@ void main() {
   float camPitch = asin(clamp(-camFwd.y, -1.0, 1.0));
   float horizonK = 1.0 - smoothstep(radians(${HORIZON_FADE_DEG[0].toFixed(1)}), radians(${HORIZON_FADE_DEG[1].toFixed(1)}), camPitch);
   float storm = uWeather.x, night = uNight, day = 1.0 - uNight, clearK = 1.0 - storm;
+  // ---- W01 the front's storm shelf crosses the dome, world-locked: this bearing's point under the cloud base, along the
+  //      wind (behind the line the weather it brings, ahead the old sky); W09 the squall's cell walks along it. Both
+  //      fade back to the global storm by el ${f(SKY_FRONT.horizonEl)}, so the horizon pigment never reads them (One Horizon)
+  float skyElK = smoothstep(0.0, ${f(SKY_FRONT.horizonEl)}, el);
+  vec2 skyDirH = dir.xz / max(length(dir.xz), 1e-4);
+  float skyTan = max(tan(max(el, 1e-3)), 1e-3);
+  vec2 skyP = uCam.xz + skyDirH * min(max(${f(SKY_FRONT.baseM)} - uCam.y, 50.0) / skyTan, ${f(SKY_FRONT.reachM)});
+  float frontW = ${f(SKY_FRONT.featherM)} + 0.04 * length(skyP - uCam.xz);
+  float frontS = mix(uFrontStorm.y, uFrontStorm.x, smoothstep(-frontW, frontW, dot(skyP, uFront.xy) - uFront.z));
+  storm = mix(storm, frontS, uFront.w * skyElK);
+  vec2 squallQ = (skyP - uSquall.xy) * uSquall.z;
+  storm = mix(storm, max(storm, 1.0), uSquall.w * exp(-dot(squallQ, squallQ)) * skyElK);
+  clearK = 1.0 - storm;
+  // a uniform bound on this frame's storm (the storm sky's branch, which takes derivatives, stays uniform control flow)
+  float stormMax = max(uWeather.x, max(max(uFrontStorm.x, uFrontStorm.y) * step(0.001, uFront.w), uSquall.w));
   // P1-09: falling snow takes the rain's share, so a snowfall never prints rain curtains or wet-rain shading
   float snowK = smoothstep(${f(YUKIZORA.snow[0])}, ${f(YUKIZORA.snow[1])}, uSnow);
   float rain = uWeather.y * (1.0 - snowK);
@@ -834,6 +885,20 @@ void main() {
   col = mix(col, mix(hor, uSunTint, 0.6), lowSun * side * side * (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.warm[0])}, ${f(SKY_GRADE.warm[1])}, passK), el)) * 0.5 * clearK);
   col = mix(col, mix(hor, WB_SKY_MIST, 0.55), night * exp(-wbSq(el / mix(0.075, 0.03, passK))) * 0.45 * clearK);
   col = mix(col, mix(hor, uHaze, 0.5), (1.0 - smoothstep(0.0, mix(${f(SKY_GRADE.haze[0])}, ${f(SKY_GRADE.haze[1])}, passK), el)) * 0.55 * horizonK);
+  // ---- E22 the anti-solar twilight arch: the Earth's shadow (a Prussian bokashi under its rising top) and the Belt of
+  //      Venus (dawn's rose-pearl) above it, at the sky's own value (never brighter), pinned to the horizon pigment at
+  //      el 0 (One Horizon). A still bokashi: nothing streaks, nothing joins the stars
+  if (uTwilight.x > 0.001) {
+    float aw = 0.5 + 0.5 * cos(az - uTwilight.z);
+    float arch = aw * aw * uTwilight.x * smoothstep(0.0, ${f(TWILIGHT_ARCH.pinEl)}, el) * clearK * horizonK;
+    float top = uTwilight.y, soft = max(aaEl * 2.0, top * 0.18);
+    float earth = 1.0 - smoothstep(top - soft, top + soft, el);
+    float belt = smoothstep(top - soft, top + soft, el) * (1.0 - smoothstep(top * ${f(TWILIGHT_ARCH.belt)}, top * ${f(TWILIGHT_ARCH.belt)} + 3.0 * soft, el));
+    float twY = wbLuma(col);
+    col = mix(col, WB_EARTH_SHADOW * (twY * ${f(TWILIGHT_ARCH.shadowValue)} / wbLuma(WB_EARTH_SHADOW)), earth * arch * ${f(TWILIGHT_ARCH.shadowMix)});
+    twY = wbLuma(col);
+    col = mix(col, WB_BELT_ROSE * (twY / wbLuma(WB_BELT_ROSE)), belt * arch * ${f(TWILIGHT_ARCH.beltMix)});
+  }
   // the bokashi star band (Ama-no-Gawa): a wide soft Prussian-indigo arch on clear dark nights (world-locked, up and
   // east); on High a faint silver core lane rides it
   vec2 band = vec2(0.0);
@@ -954,13 +1019,27 @@ void main() {
   col = mix(col, cTone, cl.x * cloudA);
   // DEWS aizuri-e storm sky: tiered Prussian-indigo / slate bokashi decks, mist horizon, soft rain curtains (rain only)
   // Painted BEFORE the distant mountain washes so silhouettes loom gently through the storm mist instead of disappearing behind a flat stripe
-  if (storm > 0.001 || rain > 0.001) {
+  if (stormMax > 0.001 || rain > 0.001) {
     vec3 sInk = mix(uInkShadow, uStormZen, 0.5), sMist = mix(uStormHor, uHaze, 0.55);
     vec4 st = wbStormSky(az, el, storm, rain, uTime, sInk, sSlate, sMist);
     col = mix(col, st.rgb, max(st.a, smoothstep(0.15, 0.5, rain) * 0.35));
   }
   // P1-09 falling snow: a quiet cool pearl yukizora (greyed and softened, never wet-rain shading)
   if (snowK > 0.001) col = mix(col, mix(vec3(wbLuma(col)), col, ${f(YUKIZORA.keep)}) * WB_YUKI_TINT, snowK * ${f(YUKIZORA.mix)});
+  // ---- the PSI beam on the storm deck (Alert+ nights): where the turning beam meets the deck's underside it lifts the
+  //      cloud in two flat carved tones, the lamp's value never its hue, under the decorative-lantern rung (Law 4)
+  float deckK = smoothstep(${f(BEAM_DECK.storm[0])}, ${f(BEAM_DECK.storm[1])}, storm) * smoothstep(0.35, 0.8, night) * step(-100.0, uBeamPos.y) * skyElK * horizonK;
+  if (deckK > 0.001 && uCam.y < ${f(BEAM_DECK.baseM)}) {
+    vec2 dq = uCam.xz + skyDirH * min((${f(BEAM_DECK.baseM)} - uCam.y) / skyTan, ${f(BEAM_DECK.reachM)}) - uBeamPos.xz;
+    vec2 bdir = vec2(cos(uBeamAngle), sin(uBeamAngle));
+    float bAlong = dot(dq, bdir), bLat = dot(dq, vec2(-bdir.y, bdir.x));
+    float wedge = 1.0 - smoothstep(0.6, 1.0, abs(bLat) / (40.0 + max(bAlong, 0.0) * tan(uBeamShape.y) * 2.5));
+    float field = wedge * exp(-max(bAlong, 0.0) / max(uBeamShape.x * 1.6, 1.0)) * smoothstep(0.0, 120.0, bAlong);
+    float tone = 0.5 * smoothstep(0.18, 0.24, field) + 0.5 * smoothstep(0.5, 0.56, field);
+    vec3 lift = WB_BEAM_DECK * (tone * deckK * min(wbLuma(uBeamCol), 1.0) * ${f(BEAM_DECK.gain)});
+    lift *= min(1.0, max(${f(BEAM_DECK.rung)} * uWbLadderRef - wbLuma(col), 0.0) / max(wbLuma(lift), 1e-5));
+    col += lift;
+  }
   // P1-07 four receding craggy shakkei ranges round the whole horizon (far parchment carrying the twin sanctuary
   // peak → pale celadon → misty violet-slate → deep Prussian-indigo coastal ridges): crisp crests, a sunlit ridgeline
   // at low sun, winter snow on the far summits, and a valley mist that dissolves each foot into the ONE horizon haze
@@ -1061,6 +1140,20 @@ export interface WoodblockSkyState {
   paper?: THREE.Color | undefined;
   sunTint?: THREE.Color | undefined;
   sea?: THREE.Color | undefined;
+  /** W01 the front crossing the dome (SkySystem): downwind travel (x, z), progress 0..1, the storm shares ahead / behind, weight; none when omitted */
+  front?: Readonly<{ dirX: number; dirZ: number; progress: number; stormFrom: number; stormTo: number; k: number }> | null | undefined;
+  /** W09 the squall cell's ground point (x, z) and strength; none when omitted */
+  squall?: Readonly<{ x: number; z: number; k: number }> | null | undefined;
+  /** E22 twilight: strength, the Earth shadow's top (band deg: twilightWindow) and the anti-solar world azimuth (rad); none when omitted */
+  twilight?: Readonly<{ k: number; shadowTopDeg: number; antiAz: number }> | null | undefined;
+}
+
+/** The beam uniforms the dome reads (BeamSystem's shared IUniform objects, bound by reference). */
+export interface SkyBeamUniforms {
+  uBeamPos: THREE.IUniform<THREE.Vector3>;
+  uBeamAngle: THREE.IUniform<number>;
+  uBeamCol: THREE.IUniform<THREE.Color>;
+  uBeamShape: THREE.IUniform<THREE.Vector4>;
 }
 
 const NEUTRAL_SEASON = [1, 1, 0, 0] as const;
@@ -1103,6 +1196,11 @@ export class WoodblockSkyDome implements TierPreparationScope {
         uSunRim: { value: new THREE.Color(SUN_DISC_RAMP.rim) },
         uMoonCol: { value: new THREE.Color(MOON_TINT) },
         uStormZen: { value: new THREE.Color("#0f1f30") }, uStormHor: { value: new THREE.Color("#475f6e") },
+        uFront: { value: new THREE.Vector4(1, 0, 0, 0) }, uFrontStorm: { value: new THREE.Vector2(0, 0) },
+        uSquall: { value: new THREE.Vector4(0, 0, 1 / SKY_FRONT.squallM, 0) }, uTwilight: { value: new THREE.Vector4(0, 0, 0, 0) },
+        // the beam (bindBeam): unlit stand-ins until then
+        uBeamPos: { value: new THREE.Vector3(0, -1000, 0) }, uBeamAngle: { value: 0 },
+        uBeamCol: { value: new THREE.Color(0, 0, 0) }, uBeamShape: { value: new THREE.Vector4(520, 0.07, 0.03, 0) },
       },
       depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
       fog: false, toneMapped: false,
@@ -1150,8 +1248,25 @@ export class WoodblockSkyDome implements TierPreparationScope {
     return () => { this.preparationLite = previous; };
   }
 
+  /** Share the beam's own uniforms (by reference) so the storm deck reads the live sweep. */
+  bindBeam(beam: SkyBeamUniforms): void {
+    const u = this.material.uniforms;
+    u.uBeamPos = beam.uBeamPos; u.uBeamAngle = beam.uBeamAngle; u.uBeamCol = beam.uBeamCol; u.uBeamShape = beam.uBeamShape;
+    this.material.uniformsNeedUpdate = true;
+  }
+
   update(s: WoodblockSkyState): void {
     const u = this.material.uniforms;
+    const fr = s.front, fv = u.uFront.value as THREE.Vector4;
+    if (fr && fr.k > 0) {
+      const n = Math.hypot(fr.dirX, fr.dirZ) || 1, reach = SKY_FRONT.lineK * SKY_FRONT.reachM;
+      fv.set(fr.dirX / n, fr.dirZ / n, -reach + 2 * reach * Math.min(1, Math.max(0, fr.progress)), Math.min(1, fr.k));
+      (u.uFrontStorm.value as THREE.Vector2).set(fr.stormFrom, fr.stormTo);
+    } else fv.w = 0;
+    const sq = s.squall, sv = u.uSquall.value as THREE.Vector4;
+    sv.set(sq?.x ?? 0, sq?.z ?? 0, 1 / SKY_FRONT.squallM, sq ? Math.min(1, Math.max(0, sq.k)) : 0);
+    const tw = s.twilight;
+    (u.uTwilight.value as THREE.Vector4).set(tw ? Math.min(1, Math.max(0, tw.k)) : 0, tw ? THREE.MathUtils.degToRad(tw.shadowTopDeg * TWILIGHT_ARCH.scale) : 0, tw?.antiAz ?? 0, 0);
     (u.uSunDir.value as THREE.Vector3).copy(s.sunDir);
     (u.uMoonDir.value as THREE.Vector3).copy(s.moonDir);
     u.uSunY.value = s.sunY ?? s.sunDir.y;

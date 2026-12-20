@@ -503,16 +503,18 @@ describe("woodblock sea: calligraphic storm crests (P1-15)", () => {
     expect(crests).toContain("uWbInk / max(uWbExposure, 1e-3)");   // the dark Prussian lee trough
   });
 
-  it("rises strictly with every DEWS sea-state band (and the storm), never with the season, and keeps >= 75% dark sea", () => {
-    for (const storm of [0, 1]) {
-      const d = SEA_STATES.map((s) => crestDensity(s.amp, storm));
-      for (let i = 1; i < d.length; i++) expect(d[i]!).toBeGreaterThan(d[i - 1]!);
-    }
+  it("rises strictly with every sea-state step (the realized-depeg reading alone), never with the storm or the season, and keeps >= 75% dark sea", () => {
+    const d = SEA_STATES.map((s) => crestDensity(s.amp));
+    for (let i = 1; i < d.length; i++) expect(d[i]!).toBeGreaterThan(d[i - 1]!);
     expect(crestDensity(SEA_STATES[1].amp)).toBeGreaterThan(0);
-    expect(crestDensity(0.85, 1)).toBeLessThanOrEqual(WB_CREST_DENSITY.max);
-    // DANGER (sea state 3 under a full storm): the marks cover at most a quarter of the water
-    expect(crestCoverage(crestDensity(SEA_STATES[3].amp, 1), WAVES[0]!.length)).toBeLessThanOrEqual(0.25);
-    expect(crests).toContain(`max(uSea.x - ${WB_CREST_DENSITY.flat.toFixed(3)}, 0.0) * ${WB_CREST_DENSITY.perAmp.toFixed(3)} + ${WB_CREST_DENSITY.storm.toFixed(3)} * storm`);
+    expect(crestDensity(0.85)).toBeLessThanOrEqual(WB_CREST_DENSITY.max);
+    // sea state 3: the marks cover at most a quarter of the water
+    expect(crestCoverage(crestDensity(SEA_STATES[3].amp), WAVES[0]!.length)).toBeLessThanOrEqual(0.25);
+    expect(crests).toContain(`max(uSea.x - ${WB_CREST_DENSITY.flat.toFixed(3)}, 0.0) * ${WB_CREST_DENSITY.perAmp.toFixed(3)}) * step(0.5, uWbSeaKnown)`);
+    // the storm prints its own chop: the cream breakers never read it
+    expect(crests.slice(0, crests.indexOf("if (crDen > 0.001)"))).not.toMatch(/crDen[^;]*storm/);
+    // unknown / withheld sea state: no analytical swell accent at all
+    for (const s of SEA_STATES) expect(crestDensity(s.amp, 0)).toBe(0);
     for (const token of SEASON) expect(crests).not.toContain(token);
     // world-anchored on the one crest clock: reduced motion freezes uTime, so the field holds still (no own clock)
     expect(crests).toContain("float crRow = crestPh *");
@@ -568,7 +570,7 @@ describe("woodblock sea: One Horizon (P1-07)", () => {
     // after the storm mist, before the sea's aizuri-e (the dome grades its horizon haze the same way)
     const i = OCEAN_SURFACE_WOODBLOCK.indexOf(line);
     expect(i).toBeGreaterThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = mix(col, uHaze, storm * 0.9 * smoothstep(0.5, 1.0, farV));"));
-    expect(i).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = wbAizuri(col, uAizuriSat);"));
+    expect(i).toBeLessThan(OCEAN_SURFACE_WOODBLOCK.indexOf("col = wbAizuri(col, mix(wbSat, 1.0, 0.75 * wbBreak));"));
     expect(OCEAN_SURFACE).not.toContain("uWbHorizonHaze");
   });
 });

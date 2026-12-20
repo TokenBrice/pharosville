@@ -175,6 +175,10 @@ export const FRONT_SEC = 70;
 /** Where the front is overhead (progress) — the local weather turns over this span. */
 export const FRONT_HERE: readonly [number, number] = [0.32, 0.72];
 
+/** The DEWS band level a reading reports (its band, else its rounded level). */
+const readingBandLevel = (input: DirectorInput): number =>
+  input.band ? DEWS_LEVELS[input.band] : input.level == null ? 0 : Math.min(4, Math.max(0, Math.round(input.level)));
+
 export const bandOfLevel = (level: number): WeatherBand =>
   (["CALM", "WATCH", "ALERT", "WARNING", "DANGER"] as const)[Math.min(4, Math.max(0, Math.round(level)))];
 
@@ -248,6 +252,12 @@ export class WeatherDirector {
   private shown: number | null = null;
   private lastBandLevel: number | null = null;
   private peakBandLevel = 0;
+  /**
+   * Honest recovery: the highest DEWS band an actual, current reading has REPORTED since the last calm one (never the
+   * weather reconstructed from residual cloud after an outage). A recovery needs an observed Alert+ peak, and names
+   * no band above it; an outage resets it to nothing.
+   */
+  private observedPeak = 0;
   private hadReading = false;
   private rejoin: RejoinState | null = null;
   private rainbowLeft = 0;
@@ -278,6 +288,7 @@ export class WeatherDirector {
     s.wetness = clamp01(p * (1 - input.snowShare) * 1.6);
     this.lastBandLevel = input.band ? DEWS_LEVELS[input.band] : Math.round(input.level);
     this.peakBandLevel = DEWS_LEVELS[band] >= 2 ? DEWS_LEVELS[band] : 0;
+    this.observedPeak = input.stale ? 0 : readingBandLevel(input);
     this.split(input);
   }
 
@@ -298,6 +309,7 @@ export class WeatherDirector {
       // weather truth unavailable/stale: forget the reading history at once, but ease every channel back to
       // the non-analytical boot pose over the usual time constants (never a one-frame Object.assign snap)
       this.shown = null; this.front = null; this.lastBandLevel = null; this.peakBandLevel = 0; this.rejoin = null; this.rainbowLeft = 0;
+      this.observedPeak = 0;
       s.level = null; s.band = null; s.front = null; s.recovery = null;
       s.cloud = ease(s.cloud, 0.38, dt, TAU.cloud);
       s.wind = ease(s.wind, 0.3, dt, TAU.wind);
@@ -312,6 +324,9 @@ export class WeatherDirector {
       s.squall.pos = ease(s.squall.pos, 0, dt, TAU.cloud);
       s.squall.k = ease(s.squall.k, 0, dt, TAU.cloud);
     } else {
+      // only a current reading's own band counts as observed (stale ones, and the post-outage reconstruction, never)
+      const observed = input.stale ? -1 : readingBandLevel(input);
+      if (observed >= 0) this.observedPeak = Math.max(this.observedPeak, observed);
       let current = this.shown;
       if (current == null) {
         if (!this.hadReading) { this.snap(input); return s; }
@@ -350,16 +365,20 @@ export class WeatherDirector {
       const bandLevel = DEWS_LEVELS[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
         const lastBand = this.lastBandLevel;
-        // P3-03 a crossing seen on stale readings is consumed, never celebrated
-        if (!input.stale) {
+        // P3-03 a crossing seen on stale readings is consumed, never celebrated; so is one whose Alert+ peak no current
+        // reading ever reported (weather reconstructed from residual cloud after an outage is not an observed storm)
+        if (!input.stale && this.observedPeak >= 2) {
           this.rainbowLeft = RAINBOW_SEC;
-          s.recovery = { fromBand: bandOfLevel(Math.max(this.peakBandLevel, lastBand)), atSec: input.time };
+          s.recovery = { fromBand: bandOfLevel(Math.min(Math.max(this.peakBandLevel, lastBand), this.observedPeak)), atSec: input.time };
         }
         this.peakBandLevel = 0;
+        this.observedPeak = Math.max(0, observed);
       } else if (bandLevel >= 2) {
         this.peakBandLevel = Math.max(this.peakBandLevel, bandLevel);
       } else if (bandLevel <= 1) {
         this.peakBandLevel = 0;
+        // calm shown: a later recovery needs a fresh observed storm (the current reading's own band still counts)
+        this.observedPeak = Math.max(0, observed);
       }
       this.lastBandLevel = bandLevel;
     }
