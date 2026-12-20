@@ -310,3 +310,85 @@ describe("D1=B Pharos lens core and the v3 steady flame", () => {
     mats.dispose();
   });
 });
+
+describe("P3-B the Tide-Stone on the woodblock Pharos", () => {
+  const frame = { delta: 1 / 60, elapsed: 0, nowMs: 0 };
+  function tideMesh(): THREE.Mesh {
+    const g = new THREE.PlaneGeometry(8.4, 3.2, 10, 1);
+    const n = g.getAttribute("position").count;
+    // the kit's COLOR_0: limestone rgb, pattern id / 16 in alpha (legacyColors recovers it)
+    g.setAttribute("color", new THREE.Float32BufferAttribute(Array.from({ length: n * 4 }, (_, i) => (i % 4 === 3 ? 2 / 16 : 0.8)), 4));
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ name: "hb_opaque", vertexColors: true }));
+    m.name = "tide_stone";
+    return m;
+  }
+
+  it("carves the live PSI record on its own hb_wb_tidestone program, dries on a stale truth, and disposes its texture + program", async () => {
+    const root = new THREE.Group();
+    const tide = tideMesh();
+    root.add(tide);
+    const { system, ctx, services, mats } = await bootLighthouse({ root });
+    const mat = tide.material as THREE.ShaderMaterial;
+    expect(mat).toBeInstanceOf(THREE.ShaderMaterial);
+    expect(mat.name).toBe("hb_wb_tidestone");
+    expect(mat.fragmentShader).toContain("albedo = hbTideStone(albedo, vWbUv, tideGroove);");
+    expect(mat.defines).toHaveProperty("WB_PATTERN_ATTR");
+    expect(tide.castShadow).toBe(false);
+    const tex = mat.uniforms.uTideTex!.value as THREE.DataTexture;
+    const data = tex.image.data as Uint8Array;
+    const service = services.get("lighthouse") as LighthouseService;
+
+    // boot: no model, no feed: the dry blank stone, and the twin says why
+    system.update(frame, ctx);
+    expect(mat.uniforms.uTideOn!.value).toBe(0);
+    expect(service.tideStoneText?.()).toMatch(/stale or unavailable, so no tide is drawn/);
+
+    const T = Date.UTC(2026, 11, 20) / 1000;
+    const history = [{ date: T - 86_400, score: 70, methodologyVersion: "psi-1" }, { date: T, score: 72, methodologyVersion: "psi-1" }];
+    const model = { truth: { stability: { state: "current" } }, readings: { psi: { score: 74, computedAt: T + 3600 } } };
+    services.set("model", model);
+    services.set("feed", { payloads: { stability: { data: { history, current: { score: 74, band: "STEADY", methodologyVersion: "psi-1" } } } } });
+    system.update(frame, ctx);
+    expect(data[29 * 4]).toBe(Math.round(0.74 * 255));      // the live score overrides today's record, rightmost
+    expect(data[29 * 4 + 3]).toBe(255);
+    expect(data[28 * 4]).toBe(Math.round(0.7 * 255));
+    expect(mat.uniforms.uTideOn!.value).toBeGreaterThan(0);
+    expect(service.tideStoneText?.()).toBe("Tide-Stone: PSI 70.0 to 74.0 on 2 of 30 days, 2026-11-21 to 2026-12-20 UTC. Live reading 74.0 is the rightmost column.");
+
+    // the stability truth goes stale: nothing carved (reduced motion: at once)
+    model.truth.stability.state = "stale";
+    services.set("motion", { reduced: true });
+    system.update(frame, ctx);
+    expect(mat.uniforms.uTideOn!.value).toBe(0);
+    expect(data.every((b) => b === 0)).toBe(true);
+    expect(service.tideStoneText?.()).toMatch(/stale or unavailable/);
+
+    const texDispose = vi.fn(), matDispose = vi.fn();
+    tex.addEventListener("dispose", texDispose);
+    mat.addEventListener("dispose", matDispose);
+    system.dispose(ctx);
+    expect(texDispose).toHaveBeenCalledOnce();
+    expect(matDispose).toHaveBeenCalledOnce();
+    mats.dispose();
+  });
+
+  it("leaves the plain dressed tablet outside the woodblock press (v1 / v2)", async () => {
+    const root = new THREE.Group();
+    const tide = tideMesh();
+    root.add(tide);
+    handoff.current = null;
+    const uniforms = createWorldUniforms();
+    vi.spyOn(textures, "acquireFxTextures").mockResolvedValue({ noise: new THREE.Texture(), release: vi.fn() });
+    const services = new Map<string, unknown>([["layout", { version: 2, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
+    const ctx = {
+      scene: new THREE.Scene(), uniforms, services, camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+      assets: { gltf: vi.fn(async () => ({ scene: root })) },
+    } as unknown as EngineContext;
+    const system = new LighthouseSystem();
+    await system.init(ctx);
+    expect((tide.material as THREE.Material).name).not.toBe("hb_wb_tidestone");
+    expect((services.get("lighthouse") as LighthouseService).tideStoneText?.()).toMatch(/plain dressed tablet/);
+    system.update(frame, ctx);
+    system.dispose(ctx);
+  });
+});

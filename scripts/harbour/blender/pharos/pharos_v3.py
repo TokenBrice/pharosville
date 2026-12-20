@@ -98,6 +98,16 @@ SMOKE_Z = 96.35                                    # vent ring (contract)
 DOME_Z0 = 97.2
 STATUE_Z = 101.0
 STATUE_TOP = 108.225                               # contract
+# P3-B the Tide-Stone (Kaigan-ishi): a dressed limestone tablet on the seaward front bastion face (face 0, u = x), right
+# of the gate, between the gate pylon (|x| <= 8.9) and the NE turret's base course (|x| >= 18.55). Its field (node
+# tide_stone, hb_opaque, TEXCOORD_0: u 0..1 left -> right seen from the sea = the 30 PSI days, v 0..1 bottom -> top =
+# PSI 0..100) is carved at runtime (world/tide-stone.ts); the bevelled frame belongs to the tower. The field stands
+# TIDE_PROUD[1] proud of the battered wall: 0.03 m proud of the string course (0.12 m) it covers, so nothing z-fights.
+TIDE_U = (9.6, 18.0)                               # field span along the front face (x)
+TIDE_Z = (2.2, 5.4)                                # field foot / head (above the 1.9 m base course)
+TIDE_FRAME, TIDE_BEVEL = 0.26, 0.08                # frame width round the field; bevel width (frame face -> field)
+TIDE_PROUD = (0.22, 0.15)                          # frame face / field face, metres proud of the battered wall
+TIDE_SEGS = 10                                     # the field's quad strip (3 days a quad)
 
 
 def h1(z):
@@ -546,6 +556,8 @@ def build_plinth(S, W, CE, rng):
         d, t = face_frame(k)
         pt = lambda u, z, e, d=d, t=t: d * (bas_h(z) + e) + t * u + Vector((0, 0, z))
         for u in (-15.0, -10.0, 10.0, 15.0):
+            if k == 0 and TIDE_U[0] - TIDE_FRAME - 0.3 <= u <= TIDE_U[1] + TIDE_FRAME + 0.3:
+                continue                                # the Tide-Stone's tablet stands where these two would be
             a0, b0, a1, b1 = pt(u - 0.28, 4.3, 0.01), pt(u + 0.28, 4.3, 0.01), pt(u - 0.28, 6.1, 0.01), pt(u + 0.28, 6.1, 0.01)
             quad(S, a0, b0, b1, a1, C['slate_dark'], PT['plain'])
     # corner turrets with stone tripod braziers
@@ -584,6 +596,41 @@ def build_plinth(S, W, CE, rng):
             CE.face((ring[k], ring[(k + 1) % 8], top), C['coal'], 0)
         braziers.append((cx, cy, zb + 0.75))
     return braziers
+
+
+def build_tide_stone(S, T):
+    """P3-B the Tide-Stone (Kaigan-ishi) on the seaward front bastion face: a bevelled limestone frame (tower mesh S: four
+    returns to the wall, the dressed frame face, a 45-ish degree bevel sinking to the field) round a dressed field (T ->
+    node tide_stone): a TIDE_SEGS quad strip, unjittered lime_lit, pattern plain, UV u = (x - u0) / (u1 - u0) (left ->
+    right seen from the sea), glTF v = (z - z0) / (z1 - z0) (authored here as Blender V = 1 - v: the glTF exporter flips
+    V, so the shipped TEXCOORD_0 reads v 0 at the foot = PSI 0). Every corner follows the bastion's batter (bas_h)."""
+    d, t = face_frame(0)
+    pt = lambda u, z, e: d * (bas_h(z) + e) + t * u + Vector((0, 0, z))
+    (u0, u1), (z0, z1) = TIDE_U, TIDE_Z
+    ef, es = TIDE_PROUD
+    U0, U1, Z0, Z1 = u0 - TIDE_FRAME, u1 + TIDE_FRAME, z0 - TIDE_FRAME, z1 + TIDE_FRAME     # the tablet's outline
+    B0, B1, Q0, Q1 = u0 - TIDE_BEVEL, u1 + TIDE_BEVEL, z0 - TIDE_BEVEL, z1 + TIDE_BEVEL     # the bevel's top edge
+    out = d
+    # the four returns from the wall to the frame face (a lit drip on top, a shaded underside)
+    oface(S, [pt(U0, Z1, 0), pt(U1, Z1, 0), pt(U1, Z1, ef), pt(U0, Z1, ef)], C['lime_lit'], PT['plain'], nrm=(0, 0, 1))
+    oface(S, [pt(U0, Z0, 0), pt(U1, Z0, 0), pt(U1, Z0, ef), pt(U0, Z0, ef)], C['lime_shade'], PT['plain'], nrm=(0, 0, -1))
+    oface(S, [pt(U0, Z0, 0), pt(U0, Z1, 0), pt(U0, Z1, ef), pt(U0, Z0, ef)], C['lime'], PT['plain'], nrm=-t)
+    oface(S, [pt(U1, Z0, 0), pt(U1, Z1, 0), pt(U1, Z1, ef), pt(U1, Z0, ef)], C['lime'], PT['plain'], nrm=t)
+    # the dressed frame face (four mitred strips) and the bevel down to the field (four mitred strips)
+    rim = lambda a0, a1, b0, b1, e: [pt(a0, b0, e), pt(a1, b0, e), pt(a1, b1, e), pt(a0, b1, e)]
+    ring_out, ring_bev = rim(U0, U1, Z0, Z1, ef), rim(B0, B1, Q0, Q1, ef)
+    ring_fld = rim(u0, u1, z0, z1, es)
+    for i in range(4):
+        j = (i + 1) % 4
+        oface(S, [ring_out[i], ring_out[j], ring_bev[j], ring_bev[i]], C['lime_lit'], PT['plain'], nrm=out)
+        oface(S, [ring_bev[i], ring_bev[j], ring_fld[j], ring_fld[i]], C['lime'] if i != 2 else C['lime_shade'],
+              PT['plain'], nrm=out)
+    # the field: the carved record's dressed face (unjittered, so no quad prints a step of its own)
+    for i in range(TIDE_SEGS):
+        a, b = i / TIDE_SEGS, (i + 1) / TIDE_SEGS
+        ua, ub = u0 + (u1 - u0) * a, u0 + (u1 - u0) * b
+        ids = [T.vert(tuple(p)) for p in (pt(ua, z0, es), pt(ub, z0, es), pt(ub, z1, es), pt(ua, z1, es))]
+        T.face(ids, C['lime_lit'], PT['plain'], uv=[(a, 1.0), (b, 1.0), (b, 0.0), (a, 0.0)], jitter=0.0)
 
 
 def blind_arch(S, pt, half, z0, z1, uc, hw, za, zs, depth, segs=6):
@@ -993,12 +1040,15 @@ def build(coll=None):
         counts[name] = S.tris() - sum(counts.values())
     braziers = build_plinth(S, W, CE, rng); mark('plinth')
     build_stair_gate(S); mark('stair_gate')
+    T = MB(seed=114)
+    build_tide_stone(S, T); mark('tide_stone_frame')
     tier1(S, W, rng); mark('tier1')
     tier2(S, W, rng); mark('tier2')
     tier3(S, W, rng); mark('tier3')
     to_object(S, 'tower', 'hb_opaque', parent=root, coll=coll)
     to_object(W, 'tower_windows', 'hb_window', parent=root, coll=coll)
     to_object(CE, 'courtyard_embers', 'hb_emissive', parent=root, coll=coll)
+    to_object(T, 'tide_stone', 'hb_opaque', parent=root, coll=coll)
     M = MB(seed=131)
     figure_navigator(M, STATUE_Z)
     to_object(M, 'statue', 'hb_opaque', parent=root, coll=coll)
