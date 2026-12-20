@@ -649,3 +649,46 @@ describe("music + ambience on the engine's one VoicePool", () => {
     expect(nodes.every((n) => n.disconnected)).toBe(true);
   });
 });
+
+describe("music director: musical freshness (P1-C)", () => {
+  it("recalls an earlier chapter's phrase once in a valley, transformed, soft and in key; never on unavailable data", () => {
+    const recalled = [0x5eed_0001, 0x5eed_0002, 0x5eed_0003].map((seed) => {
+      const r = simulate(seed, 3 * 3600, (t) => calm({ hour: (8 + t / 3600) % 24 }));
+      expect(r.outOfScale).toBe(0);
+      return r.notes.filter((n) => n.cellId === "valley-recall");
+    });
+    expect(recalled.some((notes) => notes.length >= 3)).toBe(true);
+    for (const notes of recalled) {
+      for (const n of notes) {
+        expect(n.voice).toBe("feltTine");
+        expect(n.vel).toBeLessThanOrEqual(0.2 + 1e-9);
+        expect(n.midi).toBeGreaterThanOrEqual(57);
+        expect(n.midi).toBeLessThanOrEqual(86);
+      }
+    }
+    const blind = simulate(0x5eed_0001, 2 * 3600, () => calm({ dewsKnown: false, psiLit: false, stale: true }));
+    expect(blind.notes.some((n) => n.cellId === "valley-recall")).toBe(false);
+  });
+
+  it("is deterministic per seed with the motif memory in its own stream", () => {
+    const a = simulate(0x5eed_0004, 3600, () => calm());
+    const b = simulate(0x5eed_0004, 3600, () => calm());
+    expect(a.notes.map((n) => `${n.t.toFixed(3)}:${n.midi}`)).toEqual(b.notes.map((n) => `${n.t.toFixed(3)}:${n.midi}`));
+  });
+
+  it("shapes the accompaniment's rolls by the frame: rising (jo) and falling (kyu) contours both occur", () => {
+    const r = simulate(0x5eed_0005, 2 * 3600, () => calm());
+    const rolls = new Map<number, number[]>();
+    let key = -1, last = -Infinity;
+    for (const n of r.notes.filter((x) => x.cellId === "b1-accomp").sort((x, y) => x.t - y.t)) {
+      if (n.t - last > 0.3) key = n.t;
+      last = n.t;
+      rolls.set(key, [...(rolls.get(key) ?? []), n.midi]);
+    }
+    const shaped = [...rolls.values()].filter((m) => m.length >= 3);
+    const up = shaped.filter((m) => m.every((x, k) => !k || x > m[k - 1]!)).length;
+    const down = shaped.filter((m) => m.every((x, k) => !k || x < m[k - 1]!)).length;
+    expect(up).toBeGreaterThan(0);
+    expect(down).toBeGreaterThan(0);
+  });
+});

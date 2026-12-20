@@ -37,6 +37,8 @@ export function pickNearestSample(
 }
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
+/** Velocity-sensitive attack: × 1.3 at vel 0 … × 1 near vel 0.5 … × 0.7 at vel 1 (0 B PCM, the same samples). */
+export const attackShape = (vel: number): number => 1.3 - 0.6 * clamp01(Number.isFinite(vel) ? vel : 0.5);
 const ratio = (cents: number) => 2 ** (cents / 1200);
 
 function pitch(
@@ -59,7 +61,8 @@ function output(
 ) {
   const env = ac.createGain();
   env.gain.setValueAtTime(0, start);
-  env.gain.linearRampToValueAtTime(1, Math.min(start + attack, relStart));
+  // the transient follows the touch: a soft note blooms a little slower, a firm one speaks a little quicker
+  env.gain.linearRampToValueAtTime(1, Math.min(start + attack * attackShape(vel), relStart));
   env.gain.setValueAtTime(1, relStart);
   env.gain.linearRampToValueAtTime(0, end);
   const cutoff = clamp((opts.lpHz ?? 2600) + (opts.lpVelHz ?? 1400) * clamp01(vel), 400, 7500);

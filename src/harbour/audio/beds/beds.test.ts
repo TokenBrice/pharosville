@@ -11,6 +11,7 @@ import {
   FOGHORN_LU_OVER_FLOOR, HORN_LEVEL, LOW_PAN, ROUGH_SEA_LUFS_TARGET, ROUGH_SEA_SCENE, STALE_SCENE, bakeDroplets, bedLevels, bedPowers, createAudioBeds, estimateBedLufs,
   hornPower, voicePower, type BedInputs, type BedNoiseSet, type HeartScene,
 } from "./audio-beds";
+import { STONE_HZ, TIMBER_HZ, deckCreakHz, stoneHz } from "./audio-beds";
 
 const KINDS = Object.keys(PURIFIED_SYNTHS) as PurifiedClipKind[];
 const MiB = 1024 * 1024;
@@ -653,5 +654,61 @@ describe("sculpted beds: loudness (level model, ambience alone at unity)", () =>
     const s = stats(a);
     expect(s.peak).toBeLessThan(1);
     expect(Math.abs(s.rms / NOISE_RMS - 1)).toBeLessThan(0.05);
+  });
+});
+
+describe("sculpted beds: the awakened presences (P1-C)", () => {
+  const voices = ["shroud", "creak", "stone", "deckWash", "deckCreak", "psiFifth"] as const;
+
+  it("keeps the calm floor: every new presence is silent in the calibration scenes", () => {
+    for (const scene of Object.values(BED_SCENES)) {
+      const l = bedLevels(scene);
+      for (const v of voices) expect(l[v], v).toBe(0);
+    }
+    expect(estimateBedLufs(BED_SCENES.calm)).toBeCloseTo(BED_LUFS_TARGET.calm, 0);
+  });
+
+  it("voices the Reserve's shrouds and moorings, the monuments' stone or timber, the deck and the still Pharos, each only with its input", () => {
+    const l = bedLevels(scene({ reserve: 1, monument: 1, monumentTint: 1, deck: 1, deckHz: D3, deckSpeed: 1, psiFifth: 1 }));
+    for (const v of voices) expect(l[v], v).toBeGreaterThan(0);
+    expect(l.stoneHz).toBeCloseTo(TIMBER_HZ, 9);
+    expect(stoneHz(0)).toBeCloseTo(STONE_HZ, 9);
+    expect(l.deckHz).toBeCloseTo(deckCreakHz(D3), 9);
+    expect(deckCreakHz(D3)).toBeGreaterThan(250);
+    // hushed: no presence outweighs the calm sea body
+    const p = bedPowers(scene({ reserve: 1, monument: 1, deck: 1, deckSpeed: 1, psiFifth: 1 }));
+    for (const v of voices) expect(p[v], v).toBeLessThan(p.seaCore * 0.25);
+    // the deck's wash is static under reduced motion (no way-driven swell)
+    expect(bedLevels(scene({ deck: 1, deckSpeed: 1, reduced: true })).deckWash).toBe(bedLevels(scene({ deck: 1, deckSpeed: 0, reduced: true })).deckWash);
+  });
+
+  it("places each Taki read on its own fall and shares their power by nearness", () => {
+    const { ac, b } = beds();
+    b.update(scene({ waterfall: 0.8, waterfallPan: -0.6, waterfallPan2: 0.7, waterfallBalance: 0.75 }), 1);
+    const sheet = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === 1000)!;
+    const reads = ac.of("panner").filter((p) => p.out.includes(sheet));
+    expect(reads.map((p) => p.pan.last("target")![1])).toEqual([-0.6, 0.7]);
+    const inputs = ac.of("gain").filter((g) => g.out.some((n) => reads.includes(n)));
+    const [g0, g1] = inputs.map((g) => g.gain.last("target")![1] as number);
+    expect(g0 ** 2 + g1! ** 2).toBeCloseTo(2, 9);
+    expect(g0).toBeGreaterThan(g1!);
+    // one fall placed: both reads spread about it as before
+    b.update(scene({ waterfall: 0.8, waterfallPan: 0.1 }), 2);
+    expect(reads.map((p) => p.pan.last("target")![1])).toEqual([expect.closeTo(-0.45, 9), expect.closeTo(0.65, 9)]);
+    b.dispose();
+  });
+
+  it("sways the moorings' creak with the swell, and holds it at its mean under reduced motion", () => {
+    const { ac, b } = beds();
+    const creak = ac.of("biquad").find((f) => f.type === "bandpass" && f.frequency.value === D4 && f.Q.value === 14)!;
+    const g = creak.out[0]!;
+    const seen = new Set<number>();
+    for (let t = 1; t < 8; t += 0.5) { b.update(scene({ reserve: 1 }), t); seen.add(Math.round((g.gain.last("target")![1] as number) * 1e6)); }
+    expect(seen.size).toBeGreaterThan(3);
+    seen.clear();
+    for (let t = 1; t < 8; t += 0.5) { b.update(scene({ reserve: 1, reduced: true }), t); seen.add(Math.round((g.gain.last("target")![1] as number) * 1e6)); }
+    expect(seen.size).toBe(1);
+    b.dispose();
+    expect(b.nodeCount).toBe(0);
   });
 });

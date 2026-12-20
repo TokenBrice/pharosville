@@ -22,7 +22,7 @@
 
 import { createHighpass, createHighShelf, createLowpass, createLowShelf, createPeaking } from "./filters";
 import { DuckScheduler, type EnvelopePoint } from "./duck";
-import { HarbourAir, type AirMode } from "./harbour-air";
+import { AIR_ROOM_STILL_TAU_SEC, AIR_ROOM_TAU_SEC, HarbourAir, type AirMode } from "./harbour-air";
 import { Limiter, type LimiterMode } from "./limiter";
 import {
   AIR_SENDS, BALANCE, dbToGain, DUCK_TABLE, FATIGUE_DB, FATIGUE_HZ, FATIGUE_Q, POCKET_HZ, POCKET_IDLE_DB,
@@ -287,8 +287,9 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       glide(ambienceAirSend.gain, Math.max(0, Math.min(0.5, Number.isFinite(send) ? send : AIR_SENDS.ambience)), t, 0.6);
     },
     /** Weather/mood: Air crossfade and the veil. `stale` (0..1) is the feed's staleness. */
-    setMood(m: { night: number; fog: number; rain: number; stale?: number }, t = ac.currentTime) {
+    setMood(m: { night: number; fog: number; rain: number; stale?: number; place?: number; enclosure?: number; still?: boolean }, t = ac.currentTime) {
       air?.setMood(m.night, m.fog, m.rain, t);
+      if (m.place !== undefined || m.enclosure !== undefined) air?.setRoom(m.place ?? 0, m.enclosure ?? 0.5, t, m.still ? AIR_ROOM_STILL_TAU_SEC : AIR_ROOM_TAU_SEC);
       const hz = veilHz(m.fog, m.stale ?? 0, ac.sampleRate);
       glide(ambVeil.frequency, hz, t, VEIL_TAU_SEC);
       glide(musicVeil.frequency, hz, t, VEIL_TAU_SEC);

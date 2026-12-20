@@ -475,7 +475,7 @@ export class Music {
     if (this.disposed || this.paused) return null;
     const t = Math.max(at, this.ac.currentTime);
     try {
-      const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut);
+      const h = triggerOneThirdVoice(this.ac, t, destination ?? this.musicOut, { centred: !!this.state.reduced });
       return this.admit(h, t, ONE_THIRD_SEC, MUSIC_CUE_PRIORITY, null, "ceremonial");
     } catch { return null; }
   }
