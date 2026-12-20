@@ -24,7 +24,7 @@ import { SWAY_VERTEX_APPLY, SWAY_VERTEX_DECL, swayUniforms } from "./sway";
 import { METAL_GLSL } from "./metal";
 import { CROWN_CALL_GLSL, CROWN_GLSL } from "./shaders/crowns";
 import { extraEnabled } from "../engine/extras";
-import { PRUSSIAN_HUE, WB_INK_GLSL, woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
+import { PRUSSIAN_HUE, WB_BERO_AI, WB_INK_GLSL, woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
 
 /**
  * THE HARBOUR MATERIAL PORT — style C "Northern Light" (p1/style-c/nl_common.py build_kit_material,
@@ -76,18 +76,22 @@ layout(location = 1) out highp vec4 gInk;
 ${WB_INK_GLSL}
 #endif
 uniform vec2 uHbWbInk;
-uniform float uHbWbSat;
-// DEWS aizuri-e at half the cloth's strength (the hulls' share): chroma toward Prussian indigo at constant luminance
-vec3 hbWbAizuri(vec3 c, float sat) {
+uniform float uHbWbSat, uHbWbExposure;
+// DEWS aizuri-e at half the cloth's strength (the hulls' share), on the press's own bero-ai curve (Pass-A unity with the
+// woodblock wbBeroAi): chroma toward Prussian indigo at constant luminance, the dark solids pulled harder
+// (${WB_BERO_AI.dark}) and the pale less (${WB_BERO_AI.pale}), judged on the FINISHED luminance (outgoingLight is
+// scene-linear; the composite multiplies by uWbExposure), so a kit wall and a woodblock wall of one value grade alike.
+vec3 wbBeroAi(vec3 c, float sat) {
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
-  return mix(mix(vec3(y), y * vec3(${prussian}), 0.6), c, clamp(sat, 0.0, 1.0));
+  float pull = mix(${WB_BERO_AI.dark.toFixed(2)}, ${WB_BERO_AI.pale.toFixed(2)}, smoothstep(${WB_BERO_AI.y[0].toFixed(2)}, ${WB_BERO_AI.y[1].toFixed(2)}, y * uHbWbExposure));
+  return mix(mix(vec3(y), y * vec3(${prussian}), pull), c, clamp(sat, 0.0, 1.0));
 }
 #endif
 `;
 /** Before the opaque write: the solids print on the press's storm grade like the hulls beside them. */
 export const WB_SOLID_MRT_TONE = /* glsl */ `
 #if defined(HB_WB_MRT) && !defined(HB_FLEET)
-  outgoingLight = hbWbAizuri(outgoingLight, mix(1.0, uHbWbSat, 0.5));
+  outgoingLight = wbBeroAi(outgoingLight, mix(1.0, uHbWbSat, 0.5));
 #endif
 `;
 /** After the opaque write: the ink texel (view normal, stable object id, ink weight; never thin, never gold). */
@@ -105,7 +109,7 @@ interface MrtShader { uniforms: Record<string, THREE.IUniform>; fragmentShader: 
  */
 export function patchWoodblockMrt(shader: MrtShader, ink: boolean, objectId: number, weight = WB_SOLID_INK, tag = "solid"): void {
   shader.defines = { ...shader.defines, HB_WB_MRT: "", ...(ink ? { HB_WB_INK_OUT: "" } : {}) };
-  Object.assign(shader.uniforms, { uHbWbInk: { value: new THREE.Vector2(objectId, weight) }, uHbWbSat: woodblockGlobals.uAizuriSat });
+  Object.assign(shader.uniforms, { uHbWbInk: { value: new THREE.Vector2(objectId, weight) }, uHbWbSat: woodblockGlobals.uAizuriSat, uHbWbExposure: woodblockGlobals.uWbExposure });
   shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${WB_SOLID_MRT_PARS}`, { id: `${tag}.wb-mrt.common` });
   shader.fragmentShader = patch(shader.fragmentShader, "#include <opaque_fragment>", `${WB_SOLID_MRT_TONE}\n  #include <opaque_fragment>\n${WB_SOLID_MRT_INK}`, { id: `${tag}.wb-mrt.opaque_fragment` });
 }
