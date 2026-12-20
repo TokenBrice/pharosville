@@ -426,7 +426,10 @@ describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
       const at = (t: string) => frag.indexOf(t);
       expect(frag.split("float wkY").length).toBe(2);
       expect(at("hbAerial(outgoingLight, vHbWorld, 0.0);")).toBeLessThan(at("float wkY"));
-      if (mrt) expect(at("outgoingLight = hbWbAizuri(")).toBeLessThan(at("float wkY"));
+      if (mrt) {
+        expect(at("wbBeroAi(")).toBeGreaterThan(-1);
+        expect(at("wbBeroAi(")).toBeLessThan(at("float wkY"));
+      }
       expect(at("float wkY")).toBeLessThan(at("#include <opaque_fragment>"));
       expect(frag).toContain("uniform float uWkLamp, uWkExposure, uWkLadder;");
     }

@@ -807,7 +807,7 @@ function beamWorld(period: number, o: { lit?: boolean; readings?: boolean; held?
   const motion = { reduced: false };
   services.set("motion", motion);
   const beamPass = vi.fn();
-  const amb = realAmb ?? { ac: { get currentTime() { return clock.t; } }, set: vi.fn(), beamPass, cancelBeam: vi.fn() } as unknown as Ambience;
+  const amb = realAmb ?? { ac: { get currentTime() { return clock.t; } }, set: vi.fn(), beamPass, cancelBeam: vi.fn(), cameraGlide: vi.fn() } as unknown as Ambience;
   return { feeder: new Feeder(ctx as unknown as EngineContext, amb), clock, beamPass, ctx, services, motion };
 }
 /**

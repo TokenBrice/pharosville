@@ -23,9 +23,10 @@ import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { beamLightUniforms } from "../beam/beam-light-glsl";
 import { DEWS_AIZURI_SAT, hexToOklab, oklabToLinear, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
-  createWoodblockSurface, scarletGuard, WB_KIRA, WB_SCARLET_GUARD, WB_WINDOW_TINT, woodblockGlobals, woodblockMood, woodblockObjectId,
-  type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
+  scarletGuard, WB_KIRA, WB_SCARLET_GUARD, WB_WINDOW_TINT, woodblockGlobals, woodblockMood, woodblockObjectId,
+  type EmissiveRole, type WoodblockKind,
 } from "./shaders/woodblock";
+import { createWoodblockSurface, type WoodblockUniforms } from "./shaders/woodblock-programs";
 
 export type MoodKey = keyof typeof WOODBLOCK_MOODS;
 export type MoodWeights = Record<MoodKey, number>;

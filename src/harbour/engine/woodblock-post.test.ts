@@ -260,7 +260,7 @@ describe("P1-02 RT1 layout v2: b7 valid · b6 gold · b5 thin · b4 inShadow · 
       expect(w.args, `${w.file}: ${w.args.join(", ")}`).toHaveLength(6);
       for (const v of numericLiterals(w.args[2]!)) expect(inLut(v), `${w.file} ink ${v}`).toBe(true);
       // only the press's own surfaces know the cast key shadow; every other writer prints "lit"
-      if (w.file === join("world", "shaders", "woodblock.ts")) expect(w.args[5]).toBe("inShadow");
+      if (w.file === join("world", "shaders", "woodblock-programs.ts")) expect(w.args[5]).toBe("inShadow");
       else expect(w.args[5], w.file).toBe("0.0");
     }
     // the fleet's sail / hull weights (a ternary of literals ahead of its far fade)

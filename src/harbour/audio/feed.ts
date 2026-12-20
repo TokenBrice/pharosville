@@ -695,7 +695,7 @@ export class Feeder {
       this.prevRecovery = rec;
     }
     if (!inputs.reduced && camSpeed > 28) {
-      amb.cameraGlide(Math.min(1, (camSpeed - 20) / 140));
+      amb.cameraGlide?.(Math.min(1, (camSpeed - 20) / 140));
     }
     this.beam(amb, inputs);
     // the foreseen beam crossing (the music's kyū and its Awakening may land on it)

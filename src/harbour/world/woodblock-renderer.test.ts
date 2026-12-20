@@ -8,10 +8,11 @@ import { describe, expect, it, vi } from "vitest";
 import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
-  atlasMixFor, aizuri, createWoodblockSurface, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
-  WB_DUSK_TOP_BOUNCE, WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_FRAG, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
+  atlasMixFor, aizuri, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
+  WB_DUSK_TOP_BOUNCE, WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
   woodblockBand, woodblockGlobals, woodblockObjectId,
 } from "./shaders/woodblock";
+import { createWoodblockSurface, woodblockDefines, WOODBLOCK_FRAG, WOODBLOCK_VERT } from "./shaders/woodblock-programs";
 import {
   aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, DUSK_KEY_HOURS, duskKeyShare, emissiveRoleOf, moodWeights,
   WoodblockMaterials,
@@ -50,13 +51,12 @@ import {
 } from "../engine/woodblock-post";
 import {
   KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CAUSTIC, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
-  woodblockDefines,
 } from "./shaders/woodblock";
 import { DUSK_PARCHMENT_TOP, LOW_SUN_TOP, recoverPatternIds, WB_PATTERN_ATTR, woodblockShadowTaps } from "./woodblock-materials";
 import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
 import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_POOL_AMBER,
-  WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane, windowPaneHash, WOODBLOCK_VERT,
+  WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane, windowPaneHash,
 } from "./shaders/woodblock";
 import { KEYLINE_CREASE, WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
 import {
