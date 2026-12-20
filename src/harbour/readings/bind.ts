@@ -15,8 +15,9 @@
  *   freshness  → sea fog, ONLY when /api/stablecoins is dated stale
  */
 import { bySupply } from "../model/supply";
+import { seaStep } from "../model/readings";
 import type {
-  ConditionBand, DewsBand, EndpointKey, EndpointTruth, FlowsReading, HarbourModel, StormFlag, StormSignalShape,
+  ConditionBand, DewsBand, EndpointKey, EndpointTruth, FlowsReading, HarbourModel, SeaStateReading, StormFlag, StormSignalShape,
 } from "../model/types";
 import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 
@@ -83,13 +84,27 @@ export interface TideReading {
   level: number;
 }
 
+export interface SeaCoverage { coverage: number; unobservedShare: number; range: readonly [number, number]; uncertain: boolean }
+
+/** The sea's coverage from its reading; null when the reading carries no bounds (unknown). */
+export function seaCoverage(r: SeaStateReading): SeaCoverage | null {
+  if (r.coverage == null || r.unobservedShare == null || r.minOffPegShare == null || r.maxOffPegShare == null) return null;
+  return { coverage: r.coverage, unobservedShare: r.unobservedShare, range: [r.minOffPegShare, r.maxOffPegShare], uncertain: r.uncertain === true };
+}
+
 export interface AlertCoin { id: string; symbol: string; band: DewsBand; score: number | null; supply: number | null }
 
 export interface WorldTargets {
   /** `qualified` (DA-09): lit but computed without early-warning inputs → the horn shutter narrows the beam. */
   psi: { lit: boolean; sweepSec: number; reach: number; lamp: LampStep; band: ConditionBand | null; score: number | null; qualified?: boolean };
-  /** null = unknown: reset to the non-analytical boot sea. */
+  /** null = unknown, or withheld because unobserved supply spans a step: reset to the non-analytical boot sea. */
   sea: SeaStep | null;
+  /**
+   * The peg coverage behind `sea` (current fleet and peg readings only, else null): `uncertain` = supply without a peg
+   * reading could change the step, so `sea` is withheld rather than drawn calm; `range` = [confirmed, confirmed +
+   * unobserved] off-peg share, for the DOM and hover to report the gap honestly.
+   */
+  seaCoverage?: SeaCoverage | null;
   /** The DEWS weather the director (src/harbour/weather) eases toward; `level` is the continuous supply-weighted 0..4. */
   weather: { cloud: number; wind: number; band: DewsBand | null; level: number } | null;
   /** Hoisted cones = the supply-weighted DEWS level 0..4; null = no stress reading. */
@@ -122,7 +137,7 @@ export function lampStepForBand(band: ConditionBand): LampStep {
 }
 
 export function seaStepForShare(share: number): SeaStep {
-  return share < 0.005 ? 0 : share < 0.02 ? 1 : share < 0.1 ? 2 : 3;
+  return seaStep(share);
 }
 
 const DEWS_LEVEL: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
@@ -196,6 +211,7 @@ export function deriveTargets({ model, chainsChange7d, chainRows, prevOffices }:
   const stressCurrent = model.truth.stress.state === "current";
   const weatherKnown = stressCurrent && r.weather.cloudCover != null && r.weather.wind != null;
   const mast = mastForBand(weatherKnown ? r.weather.band : null);
+  const seaCurrent = fleetCurrent && model.truth.pegSummary.state === "current";
   return {
     psi: {
       lit,
@@ -206,7 +222,8 @@ export function deriveTargets({ model, chainsChange7d, chainRows, prevOffices }:
       score: lit ? p.score : null,
       qualified: lit && p.qualified === true,
     },
-    sea: fleetCurrent && model.truth.pegSummary.state === "current" ? r.seaState.step : null,
+    sea: seaCurrent ? r.seaState.step : null,
+    seaCoverage: seaCurrent ? seaCoverage(r.seaState) : null,
     weather: weatherKnown && r.weather.cloudCover != null && r.weather.wind != null
       ? { cloud: r.weather.cloudCover, wind: r.weather.wind, band: r.weather.band, level: r.weather.level ?? (r.weather.band ? DEWS_LEVEL[r.weather.band] : 0) }
       : null,
@@ -278,7 +295,7 @@ export function applyDevOverrides(t: WorldTargets, q: URLSearchParams): WorldTar
   if (q.has("psiScore") && Number.isFinite(score) && out.psi.lit) { out.psi.score = score; out.psi.reach = reachForScore(score); }
   if (q.has("psiQualified")) out.psi.qualified = out.psi.lit && q.get("psiQualified") !== "0";
   const off = Number(q.get("offpeg"));
-  if (q.has("offpeg") && Number.isFinite(off)) out.sea = seaStepForShare(off);
+  if (q.has("offpeg") && Number.isFinite(off)) { out.sea = seaStepForShare(off); out.seaCoverage = { coverage: 1, unobservedShare: 0, range: [off, off], uncertain: false }; }
   const dews = (q.get("dews") ?? q.get("weather") ?? "").toUpperCase();
   if (dews in DEWS_LEVEL) {
     const lvl = DEWS_LEVEL[dews as DewsBand];

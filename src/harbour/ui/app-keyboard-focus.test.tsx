@@ -11,6 +11,7 @@ import * as moves from "./camera-moves";
 import { KEY_ORBIT_NUDGE, stepKeyOrbit } from "./camera-moves";
 import { preloadDetails } from "./details";
 import { HelpSheet } from "./HelpSheet";
+import { VISUAL_CUE_CLAUSES } from "../readings/visual-legend";
 import { StoreContext } from "./hooks";
 import { ACTIONS, performAction } from "./KeyList";
 import { ensureMotionService } from "./services";
@@ -347,6 +348,21 @@ describe("ship chooser and help motion control", () => {
     expect(screen.getByText("Motion is still. Readings continue to update.")).toBeTruthy();
     fireEvent.click(checkbox); expect(motion.still).toBe(true);
     fireEvent.click(checkbox); expect(motion.still).toBe(false); expect(motion.reduced).toBe(true);
+    motion.dispose();
+  });
+
+  it("folds the By eye key into Help and controls: one keyboard-reachable disclosure listing every visual cue", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const ctx = { services: new Map() } as unknown as EngineContext, motion = ensureMotionService(ctx);
+    const store = { ctx, motion, getSnapshot: () => ({ selected: null, ledgerOpen: false }), subscribe: () => () => {} } as unknown as HarbourUIStore;
+    const { container } = render(<StoreContext.Provider value={store}><HelpSheet onClose={() => {}} shortcuts={true} setShortcuts={() => {}} /></StoreContext.Provider>);
+    const summary = screen.getByText("By eye");
+    expect(summary.tagName).toBe("SUMMARY");
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelectorAll("li")).toHaveLength(VISUAL_CUE_CLAUSES.length);
+    for (const c of VISUAL_CUE_CLAUSES) expect(within(details).getByText(c.signal, { exact: false })).toBeTruthy();
+    expect(container.querySelectorAll("details > summary").length).toBeGreaterThan(1);
     motion.dispose();
   });
 });

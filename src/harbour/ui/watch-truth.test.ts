@@ -3,7 +3,7 @@ import { buildHarbourModel } from "../model/build";
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
 import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
 import type { HarbourPayloads } from "../model/types";
-import { modelWatch, watchLandmarks, watchSources } from "./watch";
+import { eightViews, GARDEN_NO_PEG, modelWatch, watchLandmarks, watchSources } from "./watch";
 import { landmarkFact, stationFact } from "./facts";
 import { truthCopy } from "./truth-copy";
 
@@ -89,5 +89,51 @@ describe("landmark stops speak their tags' words, only while their readings are 
     const aged = notable();
     const later = NOW + PHAROSVILLE_ENDPOINT_REGISTRY.stability.metaMaxAgeSec * FRESHNESS_RATIOS.DEGRADED * 1000 + 1;
     expect(watchLandmarks(aged, later).pharos).toBeUndefined();
+  });
+});
+
+describe("Stroll Garden's still water claims no depeg without current, complete peg readings", () => {
+  const TODAY = new Date(2026, 10, 7, 12); // no anniversaries
+  const pegRow = (id: string) => ({ id, activeDepeg: false, currentDeviationBps: 2 });
+  const build = (ids: string[], pegIds: string[]) =>
+    buildHarbourModel({ stablecoins: snap({ peggedAssets: ids.map((id) => coin(id, 1e8)) }), pegSummary: snap({ coins: pegIds.map(pegRow) }) } as HarbourPayloads, NOW, { dead: [] });
+  const garden = (model: ReturnType<typeof build>, now = NOW) => eightViews(model, now, TODAY, 9).find((v) => v.id === "stroll-garden")?.line;
+  const shoalsVantage = (model: ReturnType<typeof build>, now = NOW) => eightViews(model, now, TODAY, 9).find((v) => v.id === "shoals" && v.reason === "vantage");
+
+  it("claims still water only from current readings covering every coin", () => {
+    expect(garden(build(["a", "b"], ["a", "b"]))).toBe("still water: no coin off peg in the current readings");
+  });
+
+  it("never claims calm when peg readings are stale, aged past their budget, or match no coin", () => {
+    const stale = build(["a", "b"], ["a", "b"]);
+    stale.truth.pegSummary.state = "stale";
+    expect(garden(stale)).toBe(GARDEN_NO_PEG);
+    expect(shoalsVantage(stale)).toBeUndefined();
+    // the model still says "current", but the readings have aged past their budget while the fleet has not
+    const aged = build(["a", "b"], ["a", "b"]);
+    aged.truth.pegSummary.sourceUpdatedAtMs = NOW - PHAROSVILLE_ENDPOINT_REGISTRY.pegSummary.metaMaxAgeSec * FRESHNESS_RATIOS.DEGRADED * 1000 - 1;
+    expect(watchSources(aged, NOW)).toEqual({ fleet: true, peg: false });
+    expect(garden(aged)).toBe(GARDEN_NO_PEG);
+    expect(shoalsVantage(aged)).toBeUndefined();
+    const none = build(["a", "b"], []);
+    expect(none.readings.seaState).toMatchObject({ step: null, uncertain: true });
+    expect(garden(none)).toBe(GARDEN_NO_PEG);
+  });
+
+  it("reports the coverage gap instead of calm when unobserved supply could change the sea state", () => {
+    const half = build(["a", "b"], ["a"]);
+    expect(half.readings.seaState).toMatchObject({ step: null, uncertain: true, unobservedShare: 0.5 });
+    const line = garden(half)!;
+    expect(line).toBe("the garden's still water · Sea state withheld: No tracked supply is confirmed off peg, and 50% has no peg reading.");
+    expect(line).not.toMatch(/no coin off peg in the current readings/);
+    // the Shoals' own tag carries the same gap
+    expect(landmarkFact("shoals", half, null).fact).toBe(`${truthCopy({ kind: "observed-empty", reading: "shoals" })} Sea state withheld: No tracked supply is confirmed off peg, and 50% has no peg reading.`);
+  });
+
+  it("qualifies still water by coverage when the gap cannot change the sea state", () => {
+    const rows = [...Array.from({ length: 299 }, (_, i) => `c${i}`)];
+    const nearly = build([...rows, "gap"], rows); // 1 of 300 coins unobserved: [0 %, 0.33 %] stays calm
+    expect(nearly.readings.seaState).toMatchObject({ step: 0, uncertain: false });
+    expect(garden(nearly)).toBe("still water: no coin observed off peg among the 99.67% of tracked supply with peg readings");
   });
 });

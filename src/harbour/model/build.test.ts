@@ -153,7 +153,15 @@ describe("buildHarbourModel", () => {
     expect(m.readings.flows.hourly[5].netUsd).toBeNull();
     expect(m.readings.flows.net24hUsd).toBeNull(); // a partial hour makes the 24 h net unknown, not 0
     expect(m.readings.flows.scope).toEqual(["ethereum", "base", "arbitrum"]);
-    expect(m.readings.seaState.step).toBe(0);
+    // ~45 % of the fixture's supply has no peg reading: it could cross every threshold, so the sea is withheld, not calm
+    expect(m.readings.seaState).toMatchObject({ offPegShare: 0, minOffPegShare: 0, step: null, uncertain: true });
+    expect(m.readings.seaState.unobservedShare).toBeGreaterThan(0.4);
+  });
+
+  it("a peg payload that matches no live coin is total uncertainty, never a calm sea", () => {
+    const p = makePayloads();
+    const m = buildHarbourModel({ ...p, pegSummary: { ...p.pegSummary!, data: { coins: [] } } } as HarbourPayloads, T0_MS, opts);
+    expect(m.readings.seaState).toMatchObject({ offPegShare: 0, step: null, uncertain: true, coverage: 0, unobservedShare: 1, minOffPegShare: 0, maxOffPegShare: 1 });
   });
 
   it("harbours reconcile with the boats' chain supply", () => {

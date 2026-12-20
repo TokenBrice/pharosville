@@ -29,7 +29,8 @@ import type { CameraPreset } from "../engine/camera-rig";
 import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
 import { isCoreBoat, type DewsBand, type EndpointKey, type HarbourModel } from "../model/types";
 import { anniversaryToday, worldToday } from "../model/anniversary";
-import { harbourFact, landmarkFact, stationFact } from "./facts";
+import { harbourFact, landmarkFact, seaGapLine, stationFact } from "./facts";
+import { coverageLabel, hasObservations, readingCoverage } from "./source-state";
 import { money } from "./format";
 import { PLACE_NAME } from "./places";
 
@@ -281,8 +282,27 @@ export function hakkeiFrame(base: CameraPreset, anchor: readonly [number, number
   };
 }
 
-/** A vantage's live line: its place's own tag reading (the archipelago's: its fleet and harbours). */
-function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line" | "hakkeiTitle">): string {
+/** The garden's line when it can make no claim about depegs (peg readings stale, aged, unavailable or empty). */
+export const GARDEN_NO_PEG = "the garden's still water · no current peg readings, so no claim about depegs";
+
+/** Stroll Garden's line: still water claims no depeg only from current, complete peg readings. */
+function gardenLine(model: HarbourModel, peg: boolean): string {
+  if (!peg || model.truth.pegSummary.state !== "current" || !hasObservations(model, "pegSummary")) return GARDEN_NO_PEG;
+  const n = model.readings.shoals.length;
+  if (n > 0) return `${n} ${n === 1 ? "coin" : "coins"} off peg beyond the garden's still water`;
+  const gap = seaGapLine(model);
+  if (gap) return `the garden's still water · ${gap}`;
+  const cov = readingCoverage(model, "pegSummary");
+  if (cov == null) return "still water: no coin observed off peg among covered coins; supply coverage unavailable";
+  return cov < 1 ? `still water: no coin observed off peg among the ${coverageLabel(cov)} of tracked supply with peg readings`
+    : "still water: no coin off peg in the current readings";
+}
+
+/**
+ * A vantage's live line: its place's own tag reading (the archipelago's: its fleet and harbours). `peg` = the peg
+ * readings are current and unaged (watchSources): without them the garden claims nothing and the Shoals say nothing.
+ */
+function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line" | "hakkeiTitle">, peg: boolean): string {
   if (stop.kind === "harbour") return harbourFact(stop.id, model);
   if (stop.kind === "view") {
     const n = model.boats.filter((b) => b.state !== "wrecked").length, piered = model.harbours.filter((h) => h.piered).length;
@@ -292,10 +312,8 @@ function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line
     const sailing = model.boats.filter((b) => b.state === "circuit").length;
     return `${sailing} ${sailing === 1 ? "vessel" : "vessels"} on the circuit between the harbours`;
   }
-  if (stop.id === "stroll-garden") {
-    const n = model.readings.shoals.length;
-    return n === 0 ? "still water: no coin off peg in the current readings" : `${n} ${n === 1 ? "coin" : "coins"} off peg beyond the garden's still water`;
-  }
+  if (stop.id === "stroll-garden") return gardenLine(model, peg);
+  if (stop.id === "shoals" && !peg) return "";
   return landmarkFact(stop.id, model, null).fact;
 }
 
@@ -306,12 +324,13 @@ function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line
  */
 export function eightViews(model: HarbourModel | null, nowMs: number, today: Date = worldToday(), count = HAKKEI_COUNT): WatchStop[] {
   const out = modelWatch(model, nowMs, today).slice(0, count);
-  if (!model || !watchSources(model, nowMs).fleet) return out;
+  const sources = watchSources(model, nowMs);
+  if (!model || !sources.fleet) return out;
   const reasons = new Set(out.map((s) => s.reason)), ids = new Set(out.map((s) => `${s.kind}:${s.id}`));
   for (const v of VANTAGES) {
     if (out.length >= count) break;
     if ((v.skip && reasons.has(v.skip)) || ids.has(`${v.stop.kind}:${v.stop.id}`)) continue;
-    const line = vantageLine(model, v.stop);
+    const line = vantageLine(model, v.stop, sources.peg);
     if (!line) continue;
     out.push({ ...v.stop, reason: "vantage", line, hakkeiTitle: v.title });
   }
