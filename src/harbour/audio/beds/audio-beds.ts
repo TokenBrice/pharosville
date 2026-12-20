@@ -42,6 +42,16 @@ export interface BedInputs {
   fog: number; night: number; storm: number; zoom: number;
   reduced: boolean; lean: boolean;
   formantHz?: number; // scale-locked Matsukaze formant (default D6 1174.66 Hz fair / A6 1760 Hz storm)
+  /** Reserve Anchorage pan (the shroud rustle and slack mooring creak sit there). */
+  reservePan?: number;
+  /** nearness 0..1 of the nearest outer port monument, its pan, and its tint 0 ashlar stone … 1 timber */
+  monument?: number; monumentPan?: number; monumentTint?: number;
+  /** the second fall's pan (each Taki read follows its own fall) and the first fall's share 0..1 of their nearness */
+  waterfallPan2?: number; waterfallBalance?: number;
+  /** on deck 0..1 (follow mode), the followed hull's class pitch (Hz) and her way 0..1 */
+  deck?: number; deckHz?: number; deckSpeed?: number;
+  /** reduced motion's motionless Pharos: a steady pure fifth (D4 + A4) 0..1 near a lit lamp, else 0 */
+  psiFifth?: number; psiPan?: number;
 }
 
 export interface BedDestinations { ambience: AudioNode; cue: AudioNode }
@@ -84,6 +94,9 @@ const F = {
   takiSheet: ["bandpass", 1000, 1],
   takiPlunge: ["lowpass", 220, BUTTER_DB],
   cove: ["bandpass", D3, 4],
+  shroud: ["bandpass", 2600, 1.2],
+  creak: ["bandpass", D4, 14],
+  deckWash: ["bandpass", 650, 0.8],
   burn: ["bandpass", 125, 1.4],
   horn: ["lowpass", 480, BUTTER_DB],
 } as const satisfies Record<string, Filt>;
@@ -105,7 +118,15 @@ const A = {
   sea: 0.72, hush: 0.3, foam: 0.05, shoals: 0.55,
   sub: 0.4, needle: 0.046,
   rainC: 0.088, taki: 0.08, cove: 0.5, burn: 0.45,
+  shroud: 0.028, creak: 0.12, stone: 0.022, wash: 0.03, hull: 0.1, fifth: 0.004,
 };
+/** A slack mooring's creak sways with a slow swell: its mean square (the level model's), its period (s). */
+const CREAK_MS = 0.5, CREAK_SWAY_SEC = 7.3;
+/** The monument's stone ring (A5) and timber body (D5): its tint glides between them. */
+export const STONE_HZ = D4 * 3, TIMBER_HZ = D4 * 2;
+export const stoneHz = (tint = 0) => STONE_HZ * (TIMBER_HZ / STONE_HZ) ** c01(tint);
+/** The followed hull's creak sits an octave over her class pitch (always above 250 Hz). */
+export const deckCreakHz = (hz = D3 * 1.5) => 2 * (Number.isFinite(hz) && hz > 0 ? hz : D3 * 1.5);
 /** Nominal mean-square gains around which the core and foam drift. */
 const SWELL_MS = 0.7, FOAM_MS = 0.42, HUSH_SWELL = 0.8;
 /** The Bed C fine hiss never exceeds −18 dB of the bed's reference. */
@@ -118,7 +139,8 @@ export interface BedLevels {
   subGust: number; needle: number; formant: number;
   rainHiss: number; droplets: number; landPatter: number;
   taki: number; takiPlunge: number; coveBreath: number; burnBreath: number;
-  formantHz: number; foamLpHz: number; takiLpHz: number;
+  shroud: number; creak: number; stone: number; deckWash: number; deckCreak: number; psiFifth: number;
+  formantHz: number; foamLpHz: number; takiLpHz: number; stoneHz: number; deckHz: number;
 }
 
 /** The scale-locked formant for these inputs: D6 in fair weather, A6 in storms (or the caller's lock). */
@@ -154,9 +176,19 @@ export function bedLevels(i: BedInputs): BedLevels {
     takiPlunge: taki * db(-9 + 3 * storm),
     coveBreath: A.cove * c01(i.cove),
     burnBreath: i.burnRate === 0 ? 0 : A.burn * c01(i.burn) * c01(i.burnRate),
+    // decorative presences (0 B PCM): the Reserve's linen shrouds and slack moorings, the outer monuments' stone or
+    // timber in the wind, and the followed hull's wash and creak; all hushed, none data-coupled
+    shroud: i.lean ? 0 : high * A.shroud * c01(i.reserve ?? 0) * (0.35 + 0.65 * Math.sqrt(wind)),
+    creak: low * A.creak * c01(i.reserve ?? 0) * (1 - 0.6 * storm),
+    stone: i.lean ? 0 : high * A.stone * c01(i.monument ?? 0) * (0.3 + 0.7 * wind),
+    deckWash: A.wash * c01(i.deck ?? 0) * (i.reduced ? 0.35 : 0.35 + 0.65 * c01(i.deckSpeed ?? 0)),
+    deckCreak: low * A.hull * c01(i.deck ?? 0),
+    psiFifth: A.fifth * c01(i.psiFifth ?? 0),
     formantHz: formantTarget(i),
     foamLpHz: F.foamLp[1] * (1 - 0.35 * c01(i.fog)),
     takiLpHz: 850 + 700 * fall,
+    stoneHz: stoneHz(i.monumentTint ?? 0),
+    deckHz: deckCreakHz(i.deckHz),
   };
 }
 
@@ -205,7 +237,7 @@ export function voicePower(c: Color, filters: readonly Filt[]): number {
 export const DROPLET_SEC = 5.3, DROPLET_RATE = 16000;
 const DROPLET_K = 10 ** (1.15 / 10);
 
-export type BedVoice = keyof Omit<BedLevels, "formantHz" | "foamLpHz" | "takiLpHz">;
+export type BedVoice = keyof Omit<BedLevels, "formantHz" | "foamLpHz" | "takiLpHz" | "stoneHz" | "deckHz">;
 /** The textured layers whose upper tails can turn a storm into static. */
 export const BRIGHT_VOICES: readonly BedVoice[] = ["foam", "needle", "formant", "rainHiss", "droplets"];
 
@@ -230,6 +262,12 @@ export function bedPowers(i: BedInputs): Record<BedVoice, number> {
     takiPlunge: l.takiPlunge ** 2 * 2 * voicePower("pink", [F.takiPlunge]),
     coveBreath: l.coveBreath ** 2 * voicePower("brown", [F.cove]),
     burnBreath: l.burnBreath ** 2 * voicePower("brown", [F.burn]),
+    shroud: l.shroud ** 2 * voicePower("pink", [F.shroud]),
+    creak: l.creak ** 2 * CREAK_MS * voicePower("pink", [F.creak]),
+    stone: l.stone ** 2 * voicePower("pink", [["bandpass", l.stoneHz, 5]]),
+    deckWash: l.deckWash ** 2 * voicePower("pink", [F.deckWash]),
+    deckCreak: l.deckCreak ** 2 * CREAK_MS * voicePower("pink", [["bandpass", l.deckHz, 16]]),
+    psiFifth: (l.psiFifth ** 2 / 2) * (kWeight(D4) + (0.7 ** 2) * kWeight(A4)),
   };
 }
 
@@ -345,14 +383,16 @@ export const LOW_PAN = 0.15;
 export class AudioBeds {
   private readonly nodes: AudioNode[] = [];
   private readonly sources: AudioBufferSourceNode[] = [];
+  private readonly oscs: OscillatorNode[] = [];
   private readonly g: Record<BedVoice, GainNode>;
   private readonly seaSwell: GainNode; private readonly foamSwell: GainNode;
   private readonly foamLp: BiquadFilterNode; private readonly needle: BiquadFilterNode; private readonly formant: BiquadFilterNode;
   private readonly foamPan: [StereoPannerNode, StereoPannerNode];
-  private readonly pans: Record<"shoals" | "needle" | "cove" | "burn", StereoPannerNode>;
+  private readonly pans: Record<"shoals" | "needle" | "cove" | "burn" | "reserve" | "stone" | "psi", StereoPannerNode>;
+  private readonly stone: BiquadFilterNode; private readonly hull: BiquadFilterNode;
   private readonly takiLp: BiquadFilterNode;
   private readonly takiReads: ReadonlyArray<{
-    buf: AudioBuffer; rate: number; off: number; input: GainNode; pan: AudioParam; spread: number;
+    buf: AudioBuffer; rate: number; off: number; input: GainNode; pan: AudioParam; spread: number; trim: number;
   }>;
   private formantFrom = D6;
   private formantStart = 0;
@@ -377,8 +417,9 @@ export class AudioBeds {
     this.g = {
       seaCore: gain(), foam: gain(), shoals: gain(), subGust: gain(), needle: gain(), formant: gain(),
       rainHiss: gain(), droplets: gain(), landPatter: gain(), taki: gain(), takiPlunge: gain(), coveBreath: gain(), burnBreath: gain(),
+      shroud: gain(), creak: gain(), stone: gain(), deckWash: gain(), deckCreak: gain(), psiFifth: gain(),
     };
-    this.pans = { shoals: pan(), needle: pan(), cove: pan(), burn: pan() };
+    this.pans = { shoals: pan(), needle: pan(), cove: pan(), burn: pan(), reserve: pan(), stone: pan(), psi: pan() };
 
     // ---- Bed A: the mono sea body on its swell
     this.seaSwell = gain(Math.sqrt(SWELL_MS));
@@ -406,6 +447,23 @@ export class AudioBeds {
     const pink = this.loop(noise.windPink, 1, 0, at, true);
     pink.connect(this.needle).connect(this.g.needle).connect(this.pans.needle);
     pink.connect(this.formant).connect(this.g.formant).connect(this.pans.needle);
+    // decorative presences on the same pink wind: the Reserve, the monuments, the followed hull (on deck, centred)
+    pink.connect(filt(F.shroud)).connect(this.g.shroud).connect(this.pans.reserve);
+    pink.connect(filt(F.creak)).connect(this.g.creak).connect(this.pans.reserve);
+    this.stone = filt(["bandpass", STONE_HZ, 5]);
+    pink.connect(this.stone).connect(this.g.stone).connect(this.pans.stone);
+    pink.connect(filt(F.deckWash)).connect(this.g.deckWash).connect(centre);
+    this.hull = filt(["bandpass", deckCreakHz(), 16]);
+    pink.connect(this.hull).connect(this.g.deckCreak).connect(centre);
+    // the motionless Pharos (reduced motion): a steady pure fifth D4 + A4, no swell, no sweep
+    for (const [f, a] of [[D4, 1], [A4, 0.7]] as const) {
+      const o = this.keep(ac.createOscillator()), og = gain(a);
+      o.frequency.value = f;
+      o.connect(og).connect(this.g.psiFifth);
+      o.start(at);
+      this.oscs.push(o);
+    }
+    this.g.psiFifth.connect(this.pans.psi);
 
     // ---- Wreck Cove and the Burn: breaths of the low wind loop
     low.connect(mono(filt(F.cove))).connect(this.g.coveBreath).connect(this.pans.cove);
@@ -429,11 +487,12 @@ export class AudioBeds {
     this.takiLp = filt(["lowpass", 850, BUTTER_DB]);
     const sheet = filt(F.takiSheet), plunge = mono(filt(F.takiPlunge));
     const fallRead = (buf: AudioBuffer, rate: number, off: number, spread: number) => {
-      const input = mono(gain(buf.numberOfChannels > 1 ? Math.SQRT2 : 1));
+      const trim = buf.numberOfChannels > 1 ? Math.SQRT2 : 1;
+      const input = mono(gain(trim));
       const panner = this.keep(ac.createStereoPanner());
       input.connect(panner).connect(sheet);
       input.connect(plunge); // only the low plunge sums to mono
-      return { buf, rate, off, input, pan: panner.pan, spread };
+      return { buf, rate, off, input, pan: panner.pan, spread, trim };
     };
     this.takiReads = [fallRead(noise.rainPink, 0.93, 0, -0.55), fallRead(noise.foamPink, 1.07, 2.7, 0.55)];
     sheet.connect(this.takiLp).connect(this.g.taki).connect(dest.ambience);
@@ -463,15 +522,29 @@ export class AudioBeds {
     if (this.state.disposed) return;
     const l = bedLevels(i);
     this.state.levels = l;
-    for (const k of Object.keys(this.g) as Array<keyof typeof this.g>) this.g[k].gain.setTargetAtTime(l[k], at, SMOOTH);
+    // the moorings and the followed hull creak with a slow sway (held at its mean under reduced motion)
+    const sway = Math.sqrt(i.reduced ? CREAK_MS : 0.1 + 0.8 * Math.sin(Math.PI * ((at / CREAK_SWAY_SEC + this.swellPhase) % 1)) ** 2);
+    for (const k of Object.keys(this.g) as Array<keyof typeof this.g>) {
+      this.g[k].gain.setTargetAtTime(k === "creak" || k === "deckCreak" ? l[k] * sway : l[k], at, SMOOTH);
+    }
 
     // placement (the sub-250 Hz bodies — the Shoals, the Cove, the Burn — stay near the centre)
     this.pans.shoals.pan.setTargetAtTime(cpan(i.reefPan, LOW_PAN), at, SMOOTH);
     this.pans.needle.pan.setTargetAtTime(cpan(i.windPan, 0.5), at, SMOOTH);
     this.pans.cove.pan.setTargetAtTime(cpan(i.covePan, LOW_PAN), at, SMOOTH);
     this.pans.burn.pan.setTargetAtTime(cpan(i.burnPan, LOW_PAN), at, SMOOTH);
-    const fallPan = cpan(i.waterfallPan);
-    for (const { pan, spread } of this.takiReads) pan.setTargetAtTime(cpan(fallPan + spread, 0.9), at, SMOOTH);
+    // each Taki read follows its own fall when two are placed (else both spread about the nearest), sharing power
+    const fallPan = cpan(i.waterfallPan), two = i.waterfallPan2 !== undefined && Number.isFinite(i.waterfallPan2);
+    const share = two ? c01(i.waterfallBalance ?? 0.5) : 0.5;
+    for (const [k, { pan, spread, input, trim }] of this.takiReads.entries()) {
+      pan.setTargetAtTime(two ? cpan(k ? i.waterfallPan2! : fallPan, 0.9) : cpan(fallPan + spread, 0.9), at, SMOOTH);
+      input.gain.setTargetAtTime(trim * Math.sqrt(2 * (k ? 1 - share : share)), at, SMOOTH);
+    }
+    this.pans.reserve.pan.setTargetAtTime(cpan(i.reservePan ?? 0, 0.7), at, SMOOTH);
+    this.pans.stone.pan.setTargetAtTime(cpan(i.monumentPan ?? 0, 0.8), at, SMOOTH);
+    this.pans.psi.pan.setTargetAtTime(cpan(i.psiPan ?? 0, 0.4), at, SMOOTH);
+    this.stone.frequency.setTargetAtTime(l.stoneHz, at, SMOOTH);
+    this.hull.frequency.setTargetAtTime(l.deckHz, at, SMOOTH);
     const sp = cpan(i.shorePan, 0.6);
     this.foamPan[0].pan.setTargetAtTime(cpan(sp - 0.35), at, SMOOTH);
     this.foamPan[1].pan.setTargetAtTime(cpan(sp + 0.35), at, SMOOTH);
@@ -538,7 +611,7 @@ export class AudioBeds {
    * The stale-data foghorn: a warm D2 + A2 soft-reed pair (exact 3:2) through LP 480 Hz, a 2.6 s tone with a
    * 0.35 s attack and a 1.4 s release, its held tone FOGHORN_LU_OVER_FLOOR over the stale bed floor.
    */
-  triggerFoghorn(at: number, pan: number, level = 1): void {
+  triggerFoghorn(at: number, pan: number, level = 1, dest: AudioNode = this.dest.cue): void {
     if (this.state.disposed) return;
     const ac = this.ac, start = Math.max(at, ac.currentTime), peak = HORN_LEVEL * Math.max(0, Math.min(1, level));
     const end = start + HORN_SEC + HORN_RELEASE;
@@ -550,7 +623,7 @@ export class AudioBeds {
     env.gain.setTargetAtTime(0, start + HORN_SEC, HORN_RELEASE / 5);
     env.gain.linearRampToValueAtTime(0, end);
     const p = ac.createStereoPanner(); p.pan.value = cpan(pan, LOW_PAN); // D2 + A2: under 250 Hz, near the centre
-    lp.connect(env).connect(p).connect(this.dest.cue);
+    lp.connect(env).connect(p).connect(dest);
     const wave = ac.createPeriodicWave(new Float32Array(REED.length + 1), Float32Array.from([0, ...REED]), { disableNormalization: true });
     const parts: AudioNode[] = [lp, env, p];
     let open = HORN_VOICES.length;
@@ -569,7 +642,7 @@ export class AudioBeds {
    * One breath of the Pharos as the beam passes: D3 A3 D4 A4 in pure 3:2 fifths, a raised-cosine swell within
    * 0.8 of the sweep period (at most BEAM_BREATH_SEC), one at a time. Into the cue destination, dry.
    */
-  triggerBeamBreath(peak: number, pan: number, periodSec: number, at: number): void {
+  triggerBeamBreath(peak: number, pan: number, periodSec: number, at: number, dest: AudioNode = this.dest.cue): void {
     if (this.state.disposed || !(peak > 1e-4)) return;
     const ac = this.ac, start = Math.max(at, ac.currentTime);
     if (start < this.state.breathEnd) return;
@@ -579,7 +652,7 @@ export class AudioBeds {
     this.state.breathEnd = end;
     const top = Math.min(BEAM_BREATH_PEAK, peak), centre = cpan(pan, 0.6);
     const gate = ac.createGain();
-    gate.connect(this.dest.cue);
+    gate.connect(dest);
     const parts: AudioNode[] = [gate], sources: AudioScheduledSourceNode[] = [];
     const breathe = (input: AudioNode, level: number, rise: number, bearing: number) => {
       const curve = new Float32Array(64);
@@ -649,6 +722,8 @@ export class AudioBeds {
     this.state.disposed = true;
     this.air = null;
     this.cancelBeam();
+    for (const o of this.oscs) { try { o.stop(); } catch { /* already stopped */ } }
+    this.oscs.length = 0;
     for (const s of [...this.sources, ...this.taki]) {
       try { s.stop(); } catch { /* already stopped */ }
       s.disconnect();

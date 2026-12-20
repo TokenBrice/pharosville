@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
+import { DATA_CUE_CLAUSES } from "./legend";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
@@ -7,6 +8,7 @@ import {
   HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
+import { AUDITION_CLIP, FAR_AIR_FROM, farAirSend, geniusLoci } from "./ambience";
 import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
@@ -670,10 +672,10 @@ describe("harbour sound: the dead couplings, wired (1C)", () => {
     const { ac, amb, graph } = ambience({ night: 0.7, fog: 0.3, rain: 0.5, precipGate: 0.5 });
     const mood = vi.spyOn(graph, "setMood");
     run(ac, amb, 0.12, 0.2);
-    expect(mood).toHaveBeenLastCalledWith({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0.6 }, expect.any(Number));
+    expect(mood).toHaveBeenLastCalledWith(expect.objectContaining({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0.6 }), expect.any(Number));
     amb.set({ dewsKnown: true, seaAvailable: true, psiLit: true });
     run(ac, amb, 0.24, 0.3);
-    expect(mood).toHaveBeenLastCalledWith({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0 }, expect.any(Number));
+    expect(mood).toHaveBeenLastCalledWith(expect.objectContaining({ night: 0.7, fog: 0.3, rain: 0.25, stale: 0 }), expect.any(Number));
     const calls = mood.mock.calls.length;
     run(ac, amb, 0.36, 2);
     expect(mood.mock.calls.length).toBe(calls);
@@ -1295,5 +1297,76 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
     const calmMood = vi.spyOn(calm.graph, "setMood");
     run(calm.ac, calm.amb, 0.12, 1);
     expect(calmMood.mock.calls[0]![0]).toMatchObject({ stale: 0 });
+  });
+});
+
+describe("harbour sound: genius loci, far Air and By ear auditions (P1-C)", () => {
+  it("maps where the listener stands to a room: the cove's kodama, the Reserve's warmth, the gorge, the arch, open sea", () => {
+    const base = { zoom: 0, shore: 0.7, harbour: 0.5, land: 0.3 };
+    expect(geniusLoci(base)).toEqual({ place: 0, enclosure: 0.5 });
+    const cove = geniusLoci({ ...base, cove: 1 });
+    expect(cove.place).toBeGreaterThan(0.8);
+    expect(cove.enclosure).toBeLessThan(0.5);
+    expect(geniusLoci({ ...base, reserve: 1 }).place).toBeLessThan(-0.6);
+    expect(geniusLoci({ ...base, waterfall: 1 }).enclosure).toBeGreaterThan(0.9);
+    expect(geniusLoci({ ...base, arch: 1 }).enclosure).toBeGreaterThan(0.9);
+    expect(geniusLoci({ zoom: 0, shore: 0, harbour: 0, land: 0 }).enclosure).toBeCloseTo(0.2, 9);
+    // the Atlas returns to the neutral room
+    expect(geniusLoci({ ...base, zoom: 1, cove: 1, waterfall: 1 })).toEqual({ place: 0, enclosure: 0.5 });
+  });
+
+  it("steers the Air's room with the mood (a slower glide under reduced motion)", () => {
+    const { ac, amb, graph } = ambience({ cove: 1, zoom: 0, shore: 0.5 });
+    const mood = vi.spyOn(graph, "setMood");
+    run(ac, amb, 0.12, 0.2);
+    expect(mood).toHaveBeenLastCalledWith(expect.objectContaining({ place: expect.closeTo(0.9, 6), still: false }), expect.any(Number));
+    amb.set({ reduced: true });
+    run(ac, amb, 0.24, 0.3);
+    expect(mood).toHaveBeenLastCalledWith(expect.objectContaining({ still: true }), expect.any(Number));
+  });
+
+  it("sends a far ambience one-shot into Harbour Air by its place() send, never a near one, behind the ambience gate", () => {
+    expect(farAirSend(0.5, FAR_AIR_FROM)).toBe(0);
+    expect(farAirSend(0.6, 1)).toBeGreaterThan(0.2);
+    const ac = new AirCtx();
+    const { amb, g } = ambience({}, {}, ac);
+    clips(ac);
+    const internals = g as unknown as { ambAirIn: Node; ambAirGate: Node };
+    expect(internals.ambAirIn).toBeTruthy();
+    const sends = () => ac.nodes.filter((n) => n.to.includes(internals.ambAirIn));
+    g.play("gull", 0.1, 1, 0, 1, 0.2);
+    expect(sends()).toHaveLength(0);
+    g.play("gull", 0.1, 1, 0, 1, 0.9);
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]!.gain.value).toBeCloseTo(farAirSend(0.2 + 0.4 * 0.9, 0.9), 9);
+    amb.setModeGates({ ambience: false });
+    expect(internals.ambAirGate.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, expect.any(Number), 0.08);
+  });
+
+  it("auditions every By ear cue dry on the ui bus, one at a time, never spending a live cue's cooldown", () => {
+    const { ac, amb, g, graph } = ambience({});
+    clips(ac);
+    run(ac, amb, 0.12, 0.3);
+    const play = vi.spyOn(g, "play");
+    expect(amb.audition("not-a-cue")).toBe(false);
+    expect(amb.audition("surf")).toBe(true);
+    expect(amb.audition("shoals")).toBe(true);
+    run(ac, amb, 0.36, 0.6);
+    // the governor's own "audition" kind: the second, within AUDITION_SEC, never overlaps the first
+    expect(play.mock.calls.filter(([k]) => k === "shore" || k === "reef").map(([k]) => k)).toEqual(["shore"]);
+    const before = ac.nodes.length;
+    run(ac, amb, 2.9, 3.0);
+    expect(amb.audition("cove-death")).toBe(true);
+    run(ac, amb, 3.12, 3.3);
+    expect(play.mock.calls.at(-1)![0]).toBe("tolling");
+    // dry on the ui bus: the clip's panner feeds the ui input (no cue gate, no Air)
+    const made = ac.nodes.slice(before);
+    expect(made.some((n) => n.to.includes(graph.input.ui))).toBe(true);
+    // a live cove bell (its own governor kind) still sounds right after
+    amb.coveBell(0.8, 0);
+    run(ac, amb, 3.42, 3.8);
+    expect(play.mock.calls.filter(([k]) => k === "tolling")).toHaveLength(2);
+    // every data cue id has an audition (and nothing else)
+    expect(Object.keys(AUDITION_CLIP).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
   });
 });

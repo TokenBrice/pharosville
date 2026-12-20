@@ -730,3 +730,89 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
     });
   });
 });
+
+describe("harbour sound: P1-C controller hooks (formant, By ear, Music-only cue gate)", () => {
+  type Hooked = {
+    amb: Record<string, unknown> | null; music: unknown; ac: unknown; mode: SoundMode; feeder: unknown; snapshot: SoundSnapshot;
+    prefs: { musicCues: boolean }; feed(): void; emit(): void; wireRitualHooks(): void;
+  };
+  const made: SoundController[] = [];
+  afterEach(() => { for (const c of made.splice(0)) c.dispose(); });
+  function hooked(mode: SoundMode = "harbour-music") {
+    const ctl = getSoundController({ services: new Map() } as unknown as EngineContext);
+    made.push(ctl);
+    const c = ctl as unknown as Hooked;
+    const amb = {
+      ac: { currentTime: 5 }, cueIn: () => ({}), setMusicFormantHz: vi.fn(), audition: vi.fn(() => true),
+      onAnniversary: null as unknown, onBonsho: null as unknown, onLampNote: null as unknown, onCivicRipple: null as unknown,
+      dispose: vi.fn(async () => {}), pause: vi.fn(), trim: vi.fn(), fadeOut: vi.fn(),
+    };
+    const director = { tonicAt: vi.fn(() => 2) };
+    const music = {
+      director, set: vi.fn(), dispose: vi.fn(async () => {}), pause: vi.fn(), triggerRin: vi.fn(), triggerBonsho: vi.fn(),
+      triggerLampNote: vi.fn(), triggerCivicRipple: vi.fn(),
+    };
+    const feeder = { feed: vi.fn(() => ({})), dispose: vi.fn(), cues: { surf: { status: "sounding", ageSec: 30 } } as Record<string, { status: string; ageSec: number | null }> };
+    c.amb = amb; c.music = music; c.feeder = feeder; c.mode = mode;
+    c.ac = { state: "running", currentTime: 5, suspend: vi.fn(async () => {}), resume: vi.fn(async () => {}), close: vi.fn(async () => {}), removeEventListener: vi.fn() };
+    return { ctl, c, amb, director, music, feeder };
+  }
+
+  it("sings the Matsukaze formant in the music's live tonic, folded into 900–1800 Hz, and clears it without music", () => {
+    const { c, amb, director } = hooked();
+    c.feed();
+    expect(amb.setMusicFormantHz).toHaveBeenLastCalledWith(expect.closeTo(1174.66, 6));
+    c.feed();
+    expect(amb.setMusicFormantHz).toHaveBeenCalledTimes(1);
+    director.tonicAt.mockReturnValue(9);
+    c.feed();
+    expect(amb.setMusicFormantHz).toHaveBeenLastCalledWith(expect.closeTo(1760, 0));
+    director.tonicAt.mockReturnValue(1);
+    c.feed();
+    const hz = amb.setMusicFormantHz.mock.calls.at(-1)![0] as number;
+    expect(hz).toBeGreaterThanOrEqual(900);
+    expect(hz).toBeLessThan(1800);
+    expect(hz).toBeCloseTo(1174.66 * 2 ** (11 / 12) / 2, 3);
+    c.mode = "ambience";
+    c.feed();
+    expect(amb.setMusicFormantHz).toHaveBeenLastCalledWith(Number.NaN);
+  });
+
+  it("publishes the live field guide while playing, and auditions only then", () => {
+    const { ctl, c, amb, feeder } = hooked();
+    c.emit();
+    expect(ctl.snapshot.status).toBe("playing");
+    c.feed();
+    expect(ctl.snapshot.activeCues?.surf).toEqual({ status: "sounding", ageSec: 30 });
+    const before = ctl.snapshot;
+    c.feed();
+    expect(ctl.snapshot).toBe(before);
+    feeder.cues = { surf: { status: "silent-stale", ageSec: 900 } };
+    c.feed();
+    expect(ctl.snapshot.activeCues?.surf?.status).toBe("silent-stale");
+    ctl.previewCue?.("surf");
+    expect(amb.audition).toHaveBeenCalledWith("surf");
+    c.mode = "off";
+    c.emit();
+    expect(ctl.snapshot.activeCues).toBeUndefined();
+    ctl.previewCue?.("surf");
+    expect(amb.audition).toHaveBeenCalledOnce();
+  });
+
+  it("Music only sounds the lamp and civic notes only with harbour cues chosen", () => {
+    const { c, amb, music } = hooked("music");
+    c.wireRitualHooks();
+    c.prefs.musicCues = false;
+    (amb.onLampNote as (f: number, p: number, v: number, t: number) => void)(440, 0, 0.5, 6);
+    (amb.onCivicRipple as (k: string, p: number, l: number, t: number) => void)("mint", 0, 0.5, 6);
+    expect(music.triggerLampNote).not.toHaveBeenCalled();
+    expect(music.triggerCivicRipple).not.toHaveBeenCalled();
+    c.prefs.musicCues = true;
+    (amb.onLampNote as (f: number, p: number, v: number, t: number) => void)(440, 0, 0.5, 6);
+    expect(music.triggerLampNote).toHaveBeenCalledOnce();
+    c.prefs.musicCues = false;
+    c.mode = "harbour-music";
+    (amb.onCivicRipple as (k: string, p: number, l: number, t: number) => void)("mint", 0, 0.5, 6);
+    expect(music.triggerCivicRipple).toHaveBeenCalledOnce();
+  });
+});

@@ -308,6 +308,8 @@ export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float
 const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
 export const AIR_MOOD_TAU_SEC = 6;
+/** The genius loci's glide between rooms (s); reduced motion lengthens it (AIR_ROOM_STILL_TAU_SEC). */
+export const AIR_ROOM_TAU_SEC = 2.5, AIR_ROOM_STILL_TAU_SEC = 8;
 export const AIR_DORMANT_WEIGHT = 0.02;
 export const AIR_DORMANT_AFTER_SEC = 12;
 
@@ -373,6 +375,8 @@ export class HarbourAir {
   private moodFrom = 0;
   private moodTarget = 0;
   private moodTime = 0;
+  /** Genius loci targets (the worklet's place / enclosure); the native convolver lanes keep their own room. */
+  private room: [place: number, enclosure: number, tau: number] = [0, 0.5, AIR_ROOM_TAU_SEC];
   private fadeNative = false;
   private readonly queue: LaneName[] = [];
   private job: { which: LaneName; gen: Generator<void, [Float32Array, Float32Array], void> } | null = null;
@@ -438,6 +442,7 @@ export class HarbourAir {
         this.hpf.connect(node);
         node.connect(this.output);
         this.automateMood(ac.currentTime);
+        this.automateRoom(ac.currentTime);
         return "worklet";
       } catch { /* unsupported node or processor: use the compact native lanes */ }
     }
@@ -586,6 +591,29 @@ export class HarbourAir {
     param.cancelScheduledValues(t);
     param.setValueAtTime(this.moodAt(t), t);
     param.setTargetAtTime(this.moodTarget, Math.max(t, this.moodTime), AIR_MOOD_TAU_SEC);
+  }
+
+  private automateRoom(t: number): void {
+    const [place, enclosure, tau] = this.room;
+    for (const [name, v] of [["place", place], ["enclosure", enclosure]] as const) {
+      const param = this.worklet?.parameters?.get(name);
+      if (!param) continue;
+      param.cancelScheduledValues(t);
+      param.setTargetAtTime(v, t, tau);
+    }
+  }
+
+  /**
+   * Genius loci: the place the listener stands in (place −1 damped warmth … +1 a cliff's kodama; enclosure 0 open
+   * sea … 1 gorge or arch), glided over `tau` s (the caller lengthens it under reduced motion). Worklet only: the
+   * native fallback keeps its fixed day/night rooms.
+   */
+  setRoom(place: number, enclosure: number, t: number, tau = AIR_ROOM_TAU_SEC): void {
+    if (this.disposed) return;
+    const p = Math.max(-1, Math.min(1, place || 0)), e = Number.isFinite(enclosure) ? clamp01(enclosure) : 0.5;
+    if (Math.abs(p - this.room[0]) < 1e-4 && Math.abs(e - this.room[1]) < 1e-4) return;
+    this.room = [p, e, tau];
+    this.automateRoom(t);
   }
 
   setMood(night: number, fog: number, rain: number, t: number): void {

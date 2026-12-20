@@ -32,6 +32,8 @@ describe("modulated stereo FDN", () => {
     expect(PharosFdnReverbProcessor.parameterDescriptors).toEqual([
       { name: "mood", minValue: 0, maxValue: 1, defaultValue: 0, automationRate: "k-rate" },
       { name: "wet", minValue: 0, maxValue: 1, defaultValue: 1, automationRate: "k-rate" },
+      { name: "place", minValue: -1, maxValue: 1, defaultValue: 0, automationRate: "k-rate" },
+      { name: "enclosure", minValue: 0, maxValue: 1, defaultValue: 0.5, automationRate: "k-rate" },
     ]);
     for (const rate of [1, 8000, 44100, sr, 96000, 192000, 384000, NaN]) {
       const bytes = new ModulatedFdnReverb(rate).bytes;
@@ -138,6 +140,48 @@ describe("modulated stereo FDN", () => {
     for (const ch of [l, r]) {
       expect(energy(ch)).toBeGreaterThan(0);
       expect(ch.every((a) => Number.isFinite(a) && Math.abs(a) <= 4)).toBe(true);
+    }
+  });
+});
+
+describe("genius loci rooms", () => {
+  const room = (place: number, enclosure: number, seconds = 1) => {
+    const dsp = new ModulatedFdnReverb(sr);
+    const l = new Float32Array(seconds * sr), r = new Float32Array(l.length);
+    dsp.process([Float32Array.of(1), Float32Array.of(1)], [l, r], 0, 1, place, enclosure);
+    return { l, r };
+  };
+  const neutral = room(0, 0.5);
+  const slice = (ch: Float32Array, a: number, b: number) => energy(ch.subarray(Math.round(a * sr), Math.round(b * sr)));
+
+  it("leaves the neutral room bit-identical to the default call", () => {
+    const { l } = impulse(sr, 0, 1);
+    expect(neutral.l).toEqual(l);
+  });
+
+  it("thins the early reflections over open sea and closes them in for a gorge or an arch", () => {
+    const er = (x: { l: Float32Array }) => slice(x.l, 0.02, 0.08);
+    expect(er(room(0, 0))).toBeLessThan(er(neutral));
+    expect(er(room(0, 1))).toBeGreaterThan(1.5 * er(neutral));
+  });
+
+  it("answers Wreck Cove's cliffs with a later onset, a drier hush and a kodama ~0.1 s on", () => {
+    const cove = room(1, 0.25);
+    expect(cove.l.findIndex((a) => a !== 0)).toBeGreaterThan(neutral.l.findIndex((a) => a !== 0));
+    expect(energy(cove.l) + energy(cove.r)).toBeLessThan(energy(neutral.l) + energy(neutral.r));
+    const echo = (x: { l: Float32Array; r: Float32Array }) => slice(x.l, 0.1, 0.14) + slice(x.r, 0.1, 0.14);
+    const before = (x: { l: Float32Array; r: Float32Array }) => slice(x.l, 0.05, 0.09) + slice(x.r, 0.05, 0.09);
+    expect(echo(cove) / before(cove)).toBeGreaterThan(echo(neutral) / before(neutral));
+  });
+
+  it("damps the Reserve Anchorage warm (less high band) and stays finite at every corner", () => {
+    const warm = room(-1, 0.5);
+    const hi = (ch: Float32Array) => bands(ch, sr / 20, sr / 2).high;
+    expect(hi(warm.l)).toBeLessThan(0.5 * hi(neutral.l));
+    for (const [p, e] of [[-1, 0], [-1, 1], [1, 0], [1, 1], [Number.NaN, Number.NaN]] as const) {
+      const { l, r } = room(p, e, 2);
+      expect(Number.isFinite(energy(l) + energy(r))).toBe(true);
+      expect(energy(l)).toBeLessThan(2);
     }
   });
 });

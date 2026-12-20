@@ -22,3 +22,7 @@
 .hb-sound-note-copy{margin:2px 4px 0;font-style:italic}
 .hb-sound-help{border-top:0.5px solid var(--neat)}
 .hb-sound-reading{margin:0 4px 4px}
+.hb-sound-reading :is(p,ul){margin:0 0 3px;padding:0}
+.hb-sound-cue{display:flex;gap:4px;align-items:center;list-style:none;font-size:var(--fs-cap)}
+.hb-sound-cue span{flex:1}
+.hb-sound-cue button{padding:1px 6px}

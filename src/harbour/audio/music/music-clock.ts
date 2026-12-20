@@ -114,6 +114,9 @@ function chord(root: keyof typeof ROOT_PC, quality: ChordQuality): ChordSpec {
   return { symbol, rootPc, quality, pcs: INTERVALS[quality].map((i) => mod12(rootPc + i)) };
 }
 
+/** A chord that keeps its own length (s): a long-held tonic or a brief passing colour (the director bounds it). */
+const held = (c: ChordSpec, durationSec: number): ChordSpec => ({ ...c, durationSec });
+
 const YO = [0, 2, 5, 7, 9] as const;
 const MAJOR_PENT = [0, 2, 4, 7, 9] as const;
 
@@ -123,6 +126,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("D", "add9"), chord("B", "m7"), chord("G", "maj9"), chord("A", "sus4"), chord("A", "maj")],
       [chord("D", "maj9"), chord("G", "maj7"), chord("E", "m7"), chord("A", "sus4")],
+      [held(chord("D", "add9"), 9.5), held(chord("G", "maj9"), 4.6), chord("B", "m7"), held(chord("A", "sus4"), 8)],
     ],
   },
   "eight-ports": {
@@ -130,6 +134,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("G", "maj9"), chord("E", "m7"), chord("C", "add9"), chord("D", "sus4")],
       [chord("G", "6"), chord("B", "m7"), chord("E", "m7"), chord("C", "maj9")],
+      [held(chord("G", "maj9"), 8.5), held(chord("C", "add9"), 4.6), chord("E", "m7"), held(chord("D", "sus4"), 7.5)],
     ],
   },
   "bokashi-hour": {
@@ -137,6 +142,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("F", "maj7"), chord("G", "6"), chord("E", "m7"), chord("A", "m9")],
       [chord("F", "maj9"), chord("D", "m9"), chord("Bb", "maj7"), chord("C", "sus4")],
+      [held(chord("F", "maj7"), 9), chord("D", "m9"), held(chord("Bb", "maj7"), 4.8), held(chord("C", "sus4"), 8)],
     ],
   },
   "night-ferry": {
@@ -144,6 +150,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("A", "m9"), chord("F", "maj7"), chord("C", "add9"), chord("G", "6")],
       [chord("C", "maj9"), chord("A", "m7"), chord("F", "maj9"), chord("G", "sus4")],
+      [held(chord("A", "m9"), 9.5), held(chord("G", "6"), 4.8), chord("F", "maj7"), held(chord("C", "add9"), 8.5)],
     ],
   },
   "rain-stone-garden": {
@@ -151,6 +158,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("D", "m9"), chord("Bb", "maj7"), chord("F", "maj7"), chord("C", "add9")],
       [chord("D", "m11"), chord("C", "6"), chord("Bb", "maj7"), chord("G", "sus2")],
+      [held(chord("D", "m9"), 10), held(chord("C", "add9"), 5), held(chord("Bb", "maj7"), 8), chord("F", "maj7")],
     ],
   },
   "snow-stillness": {
@@ -158,6 +166,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("Eb", "maj9"), chord("C", "m9"), chord("Ab", "maj7"), chord("Bb", "sus4")],
       [chord("C", "m9"), chord("Ab", "maj9"), chord("Eb", "maj7"), chord("F", "m9")],
+      [held(chord("Eb", "maj9"), 11), held(chord("Ab", "maj7"), 7), held(chord("Bb", "sus4"), 9), chord("C", "m9")],
     ],
   },
   "pine-wind-mole": {
@@ -165,6 +174,7 @@ export const MOVEMENT_KEYS: Readonly<Record<string, ChapterKey>> = {
     progressions: [
       [chord("A", "add9"), chord("F#", "m7"), chord("D", "maj9"), chord("E", "sus4")],
       [chord("D", "maj9"), chord("E", "sus4"), chord("F#", "m9"), chord("A", "add9")],
+      [held(chord("A", "add9"), 9), held(chord("D", "maj9"), 4.6), chord("F#", "m7"), held(chord("E", "sus4"), 7.5)],
     ],
   },
 };

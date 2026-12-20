@@ -37,7 +37,7 @@ export interface GovernedCue {
   readonly payload: unknown;
 }
 
-interface Group { kind: string; tier: CueTier; at: number; lastAt: number; count: number; closesAt: number; payload: unknown }
+interface Group { kind: string; tier: CueTier; at: number; lastAt: number; count: number; closesAt: number; payload: unknown; motion?: boolean }
 
 export interface CueGovernorOptions {
   readonly reduced?: boolean;
@@ -82,7 +82,7 @@ export class CueGovernor {
       return true;
     }
     const window = cue.tier === "ui" ? 0 : CUE_COALESCE_SEC; // UI cues are immediate (their TTL is 150 ms)
-    this.groups.set(cue.kind, { kind: cue.kind, tier: cue.tier, at: cue.at, lastAt: cue.at, count: 1, closesAt: cue.at + window, payload: cue.payload });
+    this.groups.set(cue.kind, { kind: cue.kind, tier: cue.tier, at: cue.at, lastAt: cue.at, count: 1, closesAt: cue.at + window, payload: cue.payload, ...(cue.motionDerived ? { motion: true } : {}) });
     return true;
   }
 
@@ -114,7 +114,9 @@ export class CueGovernor {
     return n;
   }
 
+  /** Reduced motion from now on also discards every motion-derived cue still pending (a sweep queued before the toggle). */
   setReduced(reduced: boolean): void {
     this.reduced = reduced;
+    if (reduced) for (const [k, g] of this.groups) if (g.motion) this.groups.delete(k);
   }
 }

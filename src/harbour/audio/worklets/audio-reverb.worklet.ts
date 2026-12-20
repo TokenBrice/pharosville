@@ -87,6 +87,8 @@ export class ModulatedFdnReverb {
   private pos = 0;
   private lastMood = -1;
   private delay = 0;
+  private warmL = 0;
+  private warmR = 0;
   private silentSamples = 0;
   private idle = true;
 
@@ -125,7 +127,7 @@ export class ModulatedFdnReverb {
 
   private drain(): void {
     this.idle = true;
-    this.lowL = this.lowR = 0;
+    this.lowL = this.lowR = this.warmL = this.warmR = 0;
     this.preL.fill(0);
     this.preR.fill(0);
     for (let i = 0; i < 8; i++) {
@@ -135,8 +137,11 @@ export class ModulatedFdnReverb {
   }
 
   /** The k-rate mood parameter already has a six-second glide. Interpolate
-   * the moving pre-delay head between adjacent quanta to avoid zipper noise. */
-  process(inputs: readonly Float32Array[], outputs: readonly Float32Array[], mood = 0, wet = 1): void {
+   * the moving pre-delay head between adjacent quanta to avoid zipper noise.
+   * Genius loci (k-rate, glided by the bridge): `place` > 0 is a cliff's kodama (a later pre-delay, two lines'
+   * first arrivals lifted into a ~120-130 ms echo, a drier hush), < 0 a damped warm anchorage (a one-pole
+   * lowpass on the return); `enclosure` scales the early reflections (0 open sea … 0.5 neutral … 1 gorge/arch). */
+  process(inputs: readonly Float32Array[], outputs: readonly Float32Array[], mood = 0, wet = 1, place = 0, enclosure = 0.5): void {
     const left = inputs[0], right = inputs[1] ?? left;
     const outL = outputs[0], outR = outputs[1];
     if (!outL?.length) return;
@@ -146,10 +151,13 @@ export class ModulatedFdnReverb {
       return;
     }
     mood = unit(mood);
+    const p = Math.max(-1, Math.min(1, place || 0)), echo = p > 0 ? p : 0, enc = Number.isFinite(enclosure) ? unit(enclosure) : 0.5;
     // Unit stereo impulse calibration. The longer night tail carries more energy.
-    const level = unit(wet) * (0.561 - 0.03 * mood);
+    const level = unit(wet) * (0.561 - 0.03 * mood) * (1 - 0.3 * echo);
+    const er = 0.24 * (0.35 + 1.3 * enc) * (1 - 0.5 * echo), kodama = 0.5 * echo;
+    const warm = 1 + Math.min(0, p) * Math.exp(-TAU * 1760 / this.sr);
     const sr = this.sr, lines = this.lines, x = this.x;
-    const delay = (24 + 11 * mood) * sr / 1000;
+    const delay = Math.min(43, 24 + 11 * mood + 19 * echo) * sr / 1000;
     if (this.idle) this.delay = delay;
     const step = (delay - this.delay) / outL.length;
     this.tune(mood);
@@ -187,8 +195,9 @@ export class ModulatedFdnReverb {
         l.cos = l.cos * l.dc - l.sin * l.ds;
         l.sin = sin;
       }
-      const l = (x[0] + x[1] - x[2] - x[3] + x[4] + x[5] - x[6] - x[7]) * READ_GAIN + 0.24 * erL;
-      const r = (x[0] - x[1] + x[2] - x[3] - x[4] + x[5] - x[6] + x[7]) * READ_GAIN + 0.24 * erR;
+      let l = (x[0] + x[1] - x[2] - x[3] + x[4] + x[5] - x[6] - x[7]) * READ_GAIN + er * erL + kodama * x[7];
+      let r = (x[0] - x[1] + x[2] - x[3] - x[4] + x[5] - x[6] + x[7]) * READ_GAIN + er * erR + kodama * x[6];
+      if (warm < 1) { l = this.warmL = flush(this.warmL + warm * (l - this.warmL)); r = this.warmR = flush(this.warmR + warm * (r - this.warmR)); }
       outL[n] = soft(l * level);
       if (outR) outR[n] = soft(r * level);
 
@@ -210,7 +219,7 @@ export class ModulatedFdnReverb {
   }
 }
 
-type Params = { mood?: Float32Array; wet?: Float32Array };
+type Params = { mood?: Float32Array; wet?: Float32Array; place?: Float32Array; enclosure?: Float32Array };
 type ProcessorBaseConstructor = new () => {
   process(inputs: Float32Array[][], outputs: Float32Array[][], parameters?: Params): boolean;
 };
@@ -238,13 +247,16 @@ export class PharosFdnReverbProcessor extends ProcessorBase {
     return [
       { name: "mood", minValue: 0, maxValue: 1, defaultValue: 0, automationRate: "k-rate" },
       { name: "wet", minValue: 0, maxValue: 1, defaultValue: 1, automationRate: "k-rate" },
+      { name: "place", minValue: -1, maxValue: 1, defaultValue: 0, automationRate: "k-rate" },
+      { name: "enclosure", minValue: 0, maxValue: 1, defaultValue: 0.5, automationRate: "k-rate" },
     ];
   }
 
   private readonly reverb = new ModulatedFdnReverb(workletScope.sampleRate);
 
   process(inputs: Float32Array[][], outputs: Float32Array[][], parameters?: Params): boolean {
-    this.reverb.process(inputs[0] ?? silence, outputs[0] ?? silence, parameters?.mood?.[0], parameters?.wet?.[0]);
+    this.reverb.process(inputs[0] ?? silence, outputs[0] ?? silence, parameters?.mood?.[0], parameters?.wet?.[0],
+      parameters?.place?.[0], parameters?.enclosure?.[0]);
     return true;
   }
 }
