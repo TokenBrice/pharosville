@@ -2,19 +2,54 @@
  * Vertex motion for the fleet draw (lane MOTION): breathing canvas (06-F2, 07-M1 luff) and rowing oars (06-F3).
  * Shared by the colour pass (hbFleetPose) and the shadow depth pass (hbFleetPoseP), so shadows breathe too.
  * Needs: attributes aMeta, aPivot, aPaint, aSailUV, aFurl; uniform uTime (the fleet clock: still under reduced
- * motion); hbRotAxis(). Reads uFleetData texel 2 `mo` = (fill, shake, lantern lit (unused here), oars out).
+ * motion); hbRotAxis(). Reads uFleetData texel 2 `mo` = (fill, shake, lantern lit (unused here), oars out) and texel 3
+ * `ex` = (yard brace rad, reef 0..1, gust 0..1, Reserve linen stencil) (fleet-system writeExtra).
  *
  * Node space (before the tack mirror and the boom swing): fore-and-aft sails lie in x-y and belly to leeward,
  * -z on the modelled starboard tack (the mirror flips it on port tack); square sails (node 1) hang athwartships
  * from their yard and belly forward (+x). The size of the cloth (m) rides in aPaint.x as a negative number
  * (hull-kit sailExtent); 0 = no breathing (LOD sails).
+ *
+ * P2-A (v3 Elevation, 1:1 signals):
+ *  - REEFED CANVAS = DEWS Alert / Warning / Danger on a current stress reading, and nothing else: `ex.y` takes in
+ *    REEF_FURL of the set cloth along the kit's own furl morph (a course brailed toward its yard, a boom sail lowered
+ *    toward its boom, a jib rolled part-way on its stay), so the sail shortens cleanly without new geometry. The CPU
+ *    eases it, and sets it at once under reduced motion: a static reefed posture, never a flapping one.
+ *  - WIND-BRACED SQUARE YARDS (decorative, the apparent wind): a square rig's yards and their cloth (node 1, hinged on
+ *    aPivot) turn about the mast by `ex.x` (≤ YARD_BRACE_MAX), the leeward yardarm aft, faded out as she furls.
+ *  - FORE-TO-AFT GUST CASCADE (decorative): the breath and the cat's-paw `ex.z` reach the bow first and sweep aft along
+ *    the hull (the vertex's x in the hull frame), stacked sails staggered by their sail-plan role (aMeta.z), so a gust
+ *    never fills every sail in unison. `ex.z` is 0 under reduced motion and uTime holds: still canvas.
  */
+/** Share of her set canvas a full reef (DANGER) takes in along the furl morph. */
+export const REEF_FURL = 0.42;
+/** The most a square rig's yards are braced round (rad, 24°). */
+export const YARD_BRACE_MAX = (24 * Math.PI) / 180;
+/** Phase lag (rad per metre of hull, rad per sail-plan role) of the breath sweeping fore to aft. */
+export const GUST_LAG_PER_M = 0.22, GUST_LAG_PER_ROLE = 0.65;
 export const FLEET_MOTION_GLSL = /* glsl */ `
 // oars: the furl morph rakes them (1 = at rest); out (0) while she rows
 float hbOarFurl(float node, float furl, vec4 mo) {
   return node > 4.5 ? 1.0 - mo.w : furl;
 }
-vec3 hbSailBreath(vec3 p, inout vec3 n, vec4 mo, float furl, float node, float seed) {
+// reefed canvas (DEWS Alert+): the set cloth (sails only, never a cover, spar or oar) takes in REEF_FURL × reef of its
+// furl morph; a furled sail stays furled
+float hbSailFurl(float node, float furl, vec4 mo, vec4 ex) {
+  float f = hbOarFurl(node, furl, mo);
+  if (aMeta.x > 0.5 && aMeta.x < 1.5 && node < 4.5) f = furl + (1.0 - furl) * clamp(ex.y, 0.0, 1.0) * ${REEF_FURL.toFixed(3)};
+  return f;
+}
+// wind-braced square yards: a square rig's hinged yards and cloth (node 1, aPivot on the mast) turn about the mast,
+// the leeward yardarm aft (+ex.x in the modelled starboard-tack frame; the tack mirror flips it), fading as she furls
+void hbYardBrace(inout vec3 p, inout vec3 n, float node, float furl, vec4 ex) {
+  if (abs(node - 1.0) > 0.5 || aPivot.y < 0.25) return;
+  float ang = clamp(ex.x, 0.0, ${YARD_BRACE_MAX.toFixed(4)}) * (1.0 - smoothstep(0.3, 0.7, furl));
+  if (ang < 1e-4) return;
+  mat3 R = hbRotAxis(vec3(0.0, 1.0, 0.0), ang);
+  p = aPivot + R * (p - aPivot);
+  n = R * n;
+}
+vec3 hbSailBreath(vec3 p, inout vec3 n, vec4 mo, vec4 ex, float furl, float node, float seed) {
   float size = -aPaint.x;
   if (!(aMeta.x > 0.5 && aMeta.x < 1.5) || size < 0.01) return p;
   float set = 1.0 - furl;
@@ -33,15 +68,18 @@ vec3 hbSailBreath(vec3 p, inout vec3 n, vec4 mo, float furl, float node, float s
     su = sin(HB_PI * ua);
     dsu = HB_PI * cos(HB_PI * ua) * min(0.8 * ua / max(u, 1e-4), 3.0);
   }
-  // deeper analytical belly (0.105): smooth 3D canvas modelling
-  float bellyK = 0.105 * mo.x;
+  // fore-to-aft cascade: the breath and the gust reach the bow first (hull-frame x), stacked sails by their role
+  float lag = ${GUST_LAG_PER_M.toFixed(3)} * p.x + ${GUST_LAG_PER_ROLE.toFixed(3)} * aMeta.z;
+  float puff = clamp(ex.z, 0.0, 1.0) * (0.5 + 0.5 * sin(uTime * 0.9 + lag + seed * 0.7));
+  // deeper analytical belly (0.105): smooth 3D canvas modelling; a passing puff fills it a little more
+  float bellyK = 0.105 * mo.x * (1.0 + 0.3 * puff);
   float dBelly = su * sv * size * bellyK;
   float sBellyU = dsu * sv * bellyK;
   float sBellyV = su * dsv * bellyK;
   // slow travelling wind-breath wave across the billow
   float sinV = sin(HB_PI * v), cosV = cos(HB_PI * v), sinU = sin(HB_PI * u);
   float bEnv = (0.35 + 0.65 * sinU) * sinV;
-  float bPh = uTime * 1.45 - u * 2.2 - v * 1.1 + seed * 1.9;
+  float bPh = uTime * 1.45 - u * 2.2 - v * 1.1 + seed * 1.9 + lag;
   float bK = 0.016 * mo.x * bEnv;
   float dBreath = sin(bPh) * size * bK;
   float sBreathU = -2.2 * cos(bPh) * bK;
@@ -57,9 +95,9 @@ vec3 hbSailBreath(vec3 p, inout vec3 n, vec4 mo, float furl, float node, float s
   }
   // leech-weighted flutter / luff shiver running aft
   float w = 7.0 + 9.0 * mo.y;
-  float flPh = u * 13.0 + v * 2.5 - uTime * w + seed * 1.3;
+  float flPh = u * 13.0 + v * 2.5 - uTime * w + seed * 1.3 - lag;
   float leechW = squareSail ? (0.30 + 0.70 * sinU) : (0.25 + 0.75 * smoothstep(0.15, 0.95, u));
-  float flK = (0.022 * mo.y + 0.004 * mo.x) * leechW * (0.25 + 0.75 * sinV);
+  float flK = (0.022 * mo.y + 0.004 * mo.x + 0.006 * puff) * leechW * (0.25 + 0.75 * sinV);
   float dFlut = sin(flPh) * size * flK;
   float sFlutU = 13.0 * cos(flPh) * flK;
   float sFlutV = 2.5 * cos(flPh) * flK;

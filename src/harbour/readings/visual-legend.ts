@@ -15,7 +15,10 @@ export type VisualChannel =
   | "beam-reach-sweep" | "beam-shutter" | "reef-placement" | "sea-swell" | "sky-weather" | "lightning-strike"
   | "mast-shapes" | "masthead-signal" | "selection-ring" | "stern-lamp" | "sumi-fog" | "keyblock-register"
   | "hull-silhouette" | "berth-circuit" | "linen-cover" | "wreck-form" | "civic-fire" | "office-dress"
-  | "mover-hoist" | "grade-board" | "maiden-bunting";
+  | "mover-hoist" | "grade-board" | "maiden-bunting"
+  // P2-A fleet shipcraft, the silent cortège, custody threads, the cove's dignity and the opt-in chart lenses
+  | "sail-reef" | "waterline-draft" | "courtesy-pennant" | "custody-thread" | "linen-stencil" | "wreck-patina"
+  | "epitaph-carving" | "flag-dip" | "lens-grade-cloth" | "lens-tide-cloth" | "lens-flow-cloth" | "lens-chain-cloth";
 
 export interface VisualCueClause {
   id: string;
@@ -41,7 +44,7 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "psi-shutter", signal: "A horn shutter narrows the beam when the PSI was computed without stress signals or depeg events.", endpoint: "stability", channel: "beam-shutter",
     domTwin: "Pharos panel: the PSI qualification sentence.", reducedMotion: "The narrowed beam is static; the shutter does not animate.",
     missingBehavior: "No shutter on a dark lantern; the qualification is printed only for a lit, current PSI.", scarletAllowed: false },
-  { id: "shoals", signal: "Coins observed off peg anchor on the pale reef, listing, with distressed canvas and the scarlet checkered flag.", endpoint: "pegSummary", channel: "reef-placement",
+  { id: "shoals", signal: "Coins observed off peg raise the scarlet checkered distress flag at once, under way or at rest, and anchor on the pale reef, listing, with distressed canvas.", endpoint: "pegSummary", channel: "reef-placement",
     domTwin: "Shoals panel and hover: the boats aground, their deviation and the peg coverage.", reducedMotion: "Ships hold their list and flags without heeling motion.",
     missingBehavior: "Without peg readings no ship is sent to the reef; retained stale readings keep last-observed reef positions labelled Last observed.", scarletAllowed: true },
   { id: "sea-swell", signal: "The swell steps with the supply-weighted share off peg: breaks at 0.5%, 2% and 10%.", endpoint: "pegSummary", channel: "sea-swell",
@@ -59,9 +62,9 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "masthead-signals", signal: "Up to five Alert-or-worse coins fly a masthead cone, drum or both: early warning, not a depeg.", endpoint: "stress", channel: "masthead-signal",
     domTwin: "Ship panel and hover: the signal sentence; station panel: the Alert-or-worse list.", reducedMotion: "Signals fly without motion.",
     missingBehavior: "Stale or unavailable stress strikes every signal (the neutral pose), never a calm one claimed.", scarletAllowed: false },
-  { id: "selection-ring", signal: "A selected vessel's kentō water ring prints scarlet when an active depeg or DEWS Alert-or-worse reading is current, and brass otherwise.", endpoint: "pegSummary", channel: "selection-ring",
+  { id: "selection-ring", signal: "A selected vessel's kentō water ring prints scarlet only while an active depeg is observed, ochre at a current DEWS Alert or worse without one, and brass otherwise.", endpoint: "pegSummary", channel: "selection-ring",
     domTwin: "Ship panel: current peg deviation and DEWS band.", reducedMotion: "The ring holds still without pulse.",
-    missingBehavior: "When peg and stress readings are stale or unavailable the ring stays neutral brass, never scarlet.", scarletAllowed: true },
+    missingBehavior: "Stale or unavailable peg readings never print the ring scarlet, and stale stress readings never print it ochre: it stays neutral brass.", scarletAllowed: true },
   { id: "stern-lamps", signal: "At night, analytical stern lamps light only on vessels whose current peg reading is on peg.", endpoint: "pegSummary", channel: "stern-lamp",
     domTwin: "Ship panel: peg deviation and freshness.", reducedMotion: "Lamps stay lit or unlit without flicker.",
     missingBehavior: "A missing or stale peg reading leaves the stern lamp unlit.", scarletAllowed: false },
@@ -95,6 +98,42 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "registry-grades", signal: "The Registry's grade board prints the fleet's safety grades.", endpoint: "safetyGrades", channel: "grade-board",
     domTwin: "Registry panel and Ledger: each coin's grade.", reducedMotion: "Unchanged: the board is static.",
     missingBehavior: "Unavailable grades read unavailable; an ungraded coin reads Not rated.", scarletAllowed: false },
+  { id: "reefed-sails", signal: "Vessels at DEWS Alert, Warning or Danger shorten sail: their canvas is reefed, deeper with each band.", endpoint: "stress", channel: "sail-reef",
+    domTwin: "Ship panel and hover: the DEWS band; Storm-signal Station panel: the Alert-or-worse list.", reducedMotion: "The reef is set at once and holds, without easing.",
+    missingBehavior: "Without current fleet and stress readings no canvas is reefed and no band is claimed; the panel reads unavailable.", scarletAllowed: false },
+  { id: "plimsoll-draft", signal: "A hull sits up to 0.18 m deeper when her supply grew over the past week and rides up to 0.18 m lighter when it shrank, in full at 10%.", endpoint: "stablecoins", channel: "waterline-draft",
+    domTwin: "Ship panel: the supply and its 7-day change.", reducedMotion: "The hull settles to her draft at once, without easing.",
+    missingBehavior: "Without a current fleet reading or a week-ago supply she floats at her plain waterline and the panel prints no 7-day change.", scarletAllowed: false },
+  { id: "courtesy-pennant", signal: "A ship under way on her chain circuit flies the crest of the chain pier she is bound for.", endpoint: "stablecoins", channel: "courtesy-pennant",
+    domTwin: "Ship panel: her circuit stops and reported chain amounts.", reducedMotion: "The pennant flies without flutter.",
+    missingBehavior: "Stale fleet readings strike every courtesy pennant; no destination is claimed.", scarletAllowed: false },
+  { id: "custody-thread", signal: "Selecting a Reserve fund, or a core coin it backs, draws stitched custody threads between them, both ways.", endpoint: "stablecoins", channel: "custody-thread",
+    domTwin: "Ship panel and Reserve Anchorage panel: the backed coins and the backing funds.", reducedMotion: "Threads are drawn at once, without the draw-on.",
+    missingBehavior: "A fund without backing metadata draws no thread; no custody is implied.", scarletAllowed: false },
+  { id: "reserve-stencil", signal: "Reserve linen carries a stencil: three rising bars for an accruing NAV share, a level double bar for a fixed $1 share.", endpoint: "stablecoins", channel: "linen-stencil",
+    domTwin: "Reserve Anchorage panel: each fund's NAV basis.", reducedMotion: "Unchanged: the stencil is static.",
+    missingBehavior: "A fund whose NAV basis is not stated keeps plain linen, never a guessed stencil.", scarletAllowed: false },
+  { id: "wreck-patina", signal: "A wreck's timber greys toward sepia and then verdigris with the years since her recorded death.", endpoint: "register", channel: "wreck-patina",
+    domTwin: "Wreck Cove panel and Ledger: each death date.", reducedMotion: "Unchanged: the patina is static.",
+    missingBehavior: "A death without a recorded date stays fresh timber; no age is claimed.", scarletAllowed: false },
+  { id: "epitaph-sigils", signal: "Each epitaph board carves its cause-family sigil and the recorded peak market cap.", endpoint: "register", channel: "epitaph-carving",
+    domTwin: "Wreck Cove panel and Ledger: the cause family and peak market cap.", reducedMotion: "Unchanged: the boards are static.",
+    missingBehavior: "An unrecorded peak is carved peak unrecorded, never $0; an unknown cause carves no sigil.", scarletAllowed: false },
+  { id: "cortege", signal: "Ships at rest dip their colours as a hull's fate passes them: to half-mast for a dead coin towed to Wreck Cove, partway to salute a coin recovered from the Shoals.", endpoint: "register", channel: "flag-dip",
+    domTwin: "Wreck Cove panel and the Keeper's Log: the death; ship panel: the recovery.", reducedMotion: "Colours dip and rise at once, without a passing wave or any flashing.",
+    missingBehavior: "No tow or homecoming is staged without an observed change in the register or the peg readings; colours stay at the masthead.", scarletAllowed: false },
+  { id: "lens-grade", signal: "With the grade chart lens on, sails are re-inked by safety grade, A to F each in its own value and sail motif.", endpoint: "safetyGrades", channel: "lens-grade-cloth",
+    domTwin: "The lens legend and the Registry panel: each coin's grade.", reducedMotion: "Unchanged: the lens is static cloth.",
+    missingBehavior: "An ungraded coin, or stale grades, print plain washi grey, never a grade.", scarletAllowed: false },
+  { id: "lens-tide", signal: "With the tide chart lens on, sails are re-inked by 7-day supply change: expanding, steady within 1%, or contracting.", endpoint: "stablecoins", channel: "lens-tide-cloth",
+    domTwin: "The lens legend and the ship panel: the supply and its 7-day change.", reducedMotion: "Unchanged: the lens is static cloth.",
+    missingBehavior: "A coin without a current supply or week-ago amount prints plain washi grey, never steady.", scarletAllowed: false },
+  { id: "lens-flow", signal: "With the flow chart lens on, sails are re-inked by 24-hour net mint and burn against supply: inflow, balanced within 0.1%, or outflow.", endpoint: "mintBurn", channel: "lens-flow-cloth",
+    domTwin: "The lens legend and the Customs House panel: each coin's net flow and its window.", reducedMotion: "Unchanged: the lens is static cloth.",
+    missingBehavior: "An incomplete, partial or stale flow window prints plain washi grey, never balanced.", scarletAllowed: false },
+  { id: "lens-chain", signal: "With the chain chart lens on, sails are re-inked by how concentrated a coin's supply is across chains.", endpoint: "stablecoins", channel: "lens-chain-cloth",
+    domTwin: "The lens legend and the ship panel: reported chain amounts.", reducedMotion: "Unchanged: the lens is static cloth.",
+    missingBehavior: "A coin without reported chain amounts, or a stale fleet reading, prints plain washi grey.", scarletAllowed: false },
   { id: "maiden-voyage", signal: "A coin new to the register this week is dressed overall in maiden bunting.", endpoint: "stablecoins", channel: "maiden-bunting",
     domTwin: "Ship panel and hover: the maiden line.", reducedMotion: "The hull is simply dressed, without the run-up of flags.",
     missingBehavior: "No coin is called new when the fleet is not current or week-ago supply is widely missing.", scarletAllowed: false },

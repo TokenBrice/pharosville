@@ -79,6 +79,7 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
     const first = buildHarbourModel(makePayloads({ n: 300 }), T0_MS, opts);
     const victim = first.boats.find((b) => b.state === "circuit" && b.hullClass === "small")!.id;
     const sim = new HarbourSim(first, layout, T0_MS, null, buildPlan);
+    const events: SimEvent[] = []; sim.onEvent((e) => events.push(e));
     const t1 = T0_MS + 120_000;
     sim.poseAt(t1);
     sim.setModel(buildHarbourModel(makePayloads({ n: 300, depegIds: [victim], nowMs: t1 }), t1, opts), t1);
@@ -96,6 +97,9 @@ describe("lane MOTION sim hooks", { timeout: 120_000 }, () => {
     sim.setModel(buildHarbourModel(makePayloads({ n: 300, nowMs: t2 }), t2, opts), t2);
     let p = sim.poseAt(t2 + 2000);
     expect(p.event[vi]).toBe(EV_REJOIN);
+    // P2-A: the rejoin names where she comes home from (her berth neighbours salute a recovery from the Shoals)
+    expect(events.filter((e) => e.kind === "rejoin")).toEqual([expect.objectContaining({ id: victim, from: "shoals" })]);
+    expect(events.filter((e) => e.kind !== "rejoin").every((e) => e.from === undefined)).toBe(true);
     const early = p.sailState[vi];
     p = sim.poseAt(t2 + 60_000);
     if (p.event[vi] === EV_REJOIN) expect(p.sailState[vi]).toBeGreaterThan(early);

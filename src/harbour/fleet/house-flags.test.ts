@@ -7,7 +7,7 @@ import { scarletGuard, WB_INK_LUT, woodblockObjectId } from "../world/shaders/wo
 import type { EmblemAtlas } from "./emblems";
 import { ALARM_SCARLET_BAND, hexToHsl, isAlarmScarlet } from "../world/woodblock-palette";
 import {
-  FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
+  FLAG_BURGEE, FLAG_COURTESY, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags, houseFlagFragment, RESERVE_BARS_GLSL, WB_FLAG_INK, WB_FLAG_OBJECT,
   WB_RESERVE_ENSIGN,
 } from "./house-flags";
 import { inScarletGuard, linear, mineralPigment } from "./livery";
@@ -218,5 +218,33 @@ layout(location = 0) out highp vec4 pc_fragColor;
     for (const [name, defs, frag] of cases) {
       expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${frag}`), name).toBe("");
     }
+  });
+});
+
+describe("P2-A the courtesy pennant (FLAG_COURTESY)", () => {
+  it("is its own style: a tapering crest pennant with a cream fly, no border band, no device", () => {
+    expect(new Set([FLAG_BURGEE, FLAG_HOUSE, FLAG_DISTRESS, FLAG_RESERVE, FLAG_COURTESY, FLAG_STREAMER]).size).toBe(6);
+    expect(FLAG_COURTESY).toBe(4);
+    const frag = houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex });
+    expect(frag).toContain("bool isCourtesy = style > 3.5 && style < 4.5;");
+    expect(frag).toContain("float hh = 0.36 * (1.0 - 0.86 * x);");
+    expect(frag).toContain("smoothstep(0.7 - ax, 0.7 + ax, x)");
+    // the house flag's border band is not the courtesy pennant's
+    expect(frag).toContain("} else if (style > 0.5) {");
+    // v3: guarded against the alarm band like every flag but the distress chequer
+    expect(frag).toContain("isDistress ? c : hbFlagGuard(c)");
+  });
+
+  it("flies with the crest pigment it is given and no emblem slot", () => {
+    const flags = new HouseFlags(createWorldUniforms(), atlas, 4);
+    const crest = new THREE.Color(0.1, 0.3, 0.5);
+    flags.begin();
+    flags.add(0, 5, 0, 1.2, 0, 1, -1, 0.4, crest, FLAG_COURTESY);
+    flags.end(new THREE.Color(1, 1, 1), 0.5);
+    const brand = flags.mesh.geometry.getAttribute("aBrand") as THREE.InstancedBufferAttribute;
+    const slot = flags.mesh.geometry.getAttribute("aSlot") as THREE.InstancedBufferAttribute;
+    expect([brand.getX(0), brand.getY(0), brand.getZ(0), brand.getW(0)].map((v) => Math.round(v * 1000) / 1000)).toEqual([0.1, 0.3, 0.5, FLAG_COURTESY]);
+    expect(slot.getX(0)).toBe(-1);
+    flags.dispose();
   });
 });

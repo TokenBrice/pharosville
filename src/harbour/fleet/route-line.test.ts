@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, SELECTION_RING_BRASS, SELECTION_RING_FRAG } from "./fleet-system";
-import { portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
+import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./fleet-system";
+import { CUSTODY_ARC_STEPS, custodyItinerary, portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
 import { compileGlsl, GLSLANG } from "../test-support/glslang";
 
 const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
@@ -78,6 +78,7 @@ describe("selected routes and backing lines", () => {
       expect(u.uDash.value / metresPerPixel).toBeCloseTo(13);
       expect(u.uPixel.value.y * height).toBeCloseTo(2);
       expect(u.uBoatS.value).toBe(40);
+      expect(u.uStitch.value).toBe(0); // a circuit keeps its brass dashes and chevrons
       expect(u.uDraw.value).toBeGreaterThanOrEqual(120);
     }
     line.dispose();
@@ -140,8 +141,9 @@ describe("selected routes and backing lines", () => {
       }
     }
 
-    // No behind-boat fade: uBoatS is pinned to -1e6
+    // No behind-boat fade: uBoatS is pinned to -1e6; P2-A: the thread is stitched
     expect(internal.mat.uniforms.uBoatS.value).toBe(-1e6);
+    expect(internal.mat.uniforms.uStitch.value).toBe(1);
     // Warm parchment-brass tint by day; at night the same hue, dimmed and held on the nav-lamp rung (Law 4)
     const col = internal.mat.uniforms.uColor.value as THREE.Color;
     expect([col.r, col.g, col.b]).toEqual([0.8, 0.64, 0.34]);
@@ -170,6 +172,36 @@ describe("selected routes and backing lines", () => {
     line.update(2.0, true, false, null);
     expect(internal.mesh).toBeNull();
     line.dispose();
+  });
+});
+
+describe("P2-A reverse custody threads (core coin → the Reserve funds backing her)", () => {
+  const pose = { ids: ["usdx", "fund-a", "fund-b", "gone"], position: Float32Array.of(0, 0, 0, 100, 0, 0, 0, 0, 80, 3, 0, 3) };
+  it("draws one bowed arc per live backing fund, from the coin, as stitched backing legs", () => {
+    const it = custodyItinerary("usdx", ["fund-a", "fund-b", "absent"], pose)!;
+    expect(it.backing).toBe(true);
+    expect(it.legs).toHaveLength(2);
+    expect(it.ports).toEqual([[100, 0], [0, 80]]);
+    for (const [k, leg] of it.legs.entries()) {
+      expect(leg.pts.length).toBe((CUSTODY_ARC_STEPS + 1) * 2);
+      expect([leg.pts[0], leg.pts[1]]).toEqual([0, 0]);
+      expect([leg.pts[leg.pts.length - 2], leg.pts[leg.pts.length - 1]]).toEqual(it.ports[k]);
+    }
+    // bowed off the straight line, alternately either side
+    const mid = (k: number) => [it.legs[k].pts[CUSTODY_ARC_STEPS], it.legs[k].pts[CUSTODY_ARC_STEPS + 1]];
+    expect(Math.abs(mid(0)[1])).toBeGreaterThan(1);
+    expect(Math.abs(mid(1)[0])).toBeGreaterThan(1);
+  });
+  it("draws nothing without a backing fund on the water, or with the coin off it", () => {
+    expect(custodyItinerary("usdx", [], pose)).toBeNull();
+    expect(custodyItinerary("usdx", ["absent"], pose)).toBeNull();
+    expect(custodyItinerary("absent", ["fund-a"], pose)).toBeNull();
+    expect(custodyItinerary("usdx", ["usdx"], pose)).toBeNull(); // no zero-length thread
+  });
+  it("prints backing legs as running stitches without chevrons (uStitch), circuits unchanged", () => {
+    expect(ROUTE_FRAG).toContain("uniform float uStitch;");
+    expect(ROUTE_FRAG).toContain("* (1.0 - uStitch);");
+    expect(ROUTE_FRAG).toContain("float period = uDash * (later ? 0.62 : 1.0) * (1.0 - 0.55 * uStitch);");
   });
 });
 
@@ -251,15 +283,22 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
   };
   const hexOf = (c: THREE.Color) => `#${c.getHexString()}`;
 
-  it("prints antique brass (H >= 36°) unless the selected coin carries an active alarm, then the canonical One Scarlet", () => {
+  it("prints antique brass (H >= 36°), One Scarlet only for an observed active depeg, and the calm ochre for DEWS Alert+ (P2-A)", () => {
     expect(isAlarmScarlet(SELECTION_RING_BRASS)).toBe(false);
     expect(inWarmHueGuard(SELECTION_RING_BRASS)).toBe(false);
+    expect(isAlarmScarlet(SELECTION_RING_WARNING)).toBe(false);
+    expect(inWarmHueGuard(SELECTION_RING_WARNING)).toBe(false);
     expect(isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex)).toBe(true);
     for (const calm of [{ activeDepeg: false, dews: null }, { activeDepeg: false, dews: "WATCH" }, { activeDepeg: false, dews: "CALM" }, undefined]) {
       expect(hexOf(ringFor(calm)), JSON.stringify(calm)).toBe(SELECTION_RING_BRASS);
     }
-    for (const alarm of [{ activeDepeg: true, dews: null }, { activeDepeg: false, dews: "ALERT" }, { activeDepeg: false, dews: "WARNING" }, { activeDepeg: false, dews: "DANGER" }]) {
+    // distress: an observed depeg, whatever her DEWS band
+    for (const alarm of [{ activeDepeg: true, dews: null }, { activeDepeg: true, dews: "ALERT" }, { activeDepeg: true, dews: "DANGER" }]) {
       expect(hexOf(ringFor(alarm)), JSON.stringify(alarm)).toBe(ALARM_SCARLET_BAND.canonicalHex);
+    }
+    // warning: DEWS Alert / Warning / Danger without an observed depeg is never scarlet
+    for (const warning of [{ activeDepeg: false, dews: "ALERT" }, { activeDepeg: false, dews: "WARNING" }, { activeDepeg: false, dews: "DANGER" }]) {
+      expect(hexOf(ringFor(warning)), JSON.stringify(warning)).toBe(SELECTION_RING_WARNING.toLowerCase());
     }
     // a dead coin's wreck is never an active alarm
     expect(hexOf(ringFor({ activeDepeg: true, dews: "DANGER" }, 0, true))).toBe(SELECTION_RING_BRASS);
@@ -269,17 +308,24 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
     const stale = (k: string) => ({ ...CURRENT, [k]: { state: "stale" } });
     expect(hexOf(ringFor({ activeDepeg: true, dews: null }, 0, false, null))).toBe(SELECTION_RING_BRASS);
     for (const k of ["stablecoins", "pegSummary"]) expect(ringAlarm({ activeDepeg: true, dews: null }, stale(k)), k).toBe(false);
-    for (const k of ["stablecoins", "stress"]) expect(ringAlarm({ activeDepeg: false, dews: "DANGER" }, stale(k)), k).toBe(false);
-    // each alarm answers to its own sources: a stale stress feed does not silence a current depeg
+    // DEWS alone is never the alarm, current or not
+    for (const truth of [CURRENT, stale("stress"), stale("pegSummary")]) expect(ringAlarm({ activeDepeg: false, dews: "DANGER" }, truth)).toBe(false);
+    for (const k of ["stablecoins", "stress"]) expect(ringWarning({ activeDepeg: false, dews: "DANGER" }, stale(k)), k).toBe(false);
+    // each cue answers to its own sources: a stale stress feed does not silence a current depeg, nor stale peg a warning
     expect(ringAlarm({ activeDepeg: true, dews: null }, stale("stress"))).toBe(true);
-    expect(ringAlarm({ activeDepeg: false, dews: "ALERT" }, stale("pegSummary"))).toBe(true);
-    expect(ringAlarm({ activeDepeg: false, dews: "ALERT" }, { stablecoins: { state: "current" } })).toBe(false);
+    expect(ringWarning({ activeDepeg: false, dews: "ALERT" }, stale("pegSummary"))).toBe(true);
+    expect(ringWarning({ activeDepeg: false, dews: "ALERT" }, { stablecoins: { state: "current" } })).toBe(false);
+    // the alarm outranks the warning; the ring is one or the other
+    expect(ringWarning({ activeDepeg: true, dews: "WARNING" }, CURRENT)).toBe(false);
+    expect(ringWarning({ activeDepeg: true, dews: "WARNING" }, stale("pegSummary"))).toBe(true);
     expect(ringAlarm(undefined, CURRENT)).toBe(false);
+    expect(ringWarning(undefined, CURRENT)).toBe(false);
+    expect(hexOf(ringFor({ activeDepeg: false, dews: "WARNING" }, 0, false, stale("stress")))).toBe(SELECTION_RING_BRASS);
   });
 
   it("stays at or under 0.50 x uWbLadderRef by night, strictly below the selected ship's rung", () => {
     expect(NIGHT_LUMINANCE_LADDER.selectionRing).toBeLessThan(NIGHT_LUMINANCE_LADDER.selectedShip);
-    for (const source of [{ activeDepeg: false, dews: null }, { activeDepeg: true, dews: "DANGER" }]) {
+    for (const source of [{ activeDepeg: false, dews: null }, { activeDepeg: true, dews: "DANGER" }, { activeDepeg: false, dews: "WARNING" }]) {
       expect(luma(ringFor(source, 1))).toBeLessThanOrEqual(0.5 * WB_FINISHED_BEACON + 1e-9);
     }
     // the brass binds the cap (its day luminance is above it); scarlet already sits under it

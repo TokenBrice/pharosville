@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
 import { DATA_CUE_CLAUSES } from "../audio/legend";
+import { CHART_LENSES } from "../fleet/chart-lens";
 import { SCARLET_CUES, VISUAL_CUE_CLAUSES } from "./visual-legend";
 
 describe("the By eye registry (VISUAL_CUE_CLAUSES)", () => {
@@ -39,6 +40,32 @@ describe("the By eye registry (VISUAL_CUE_CLAUSES)", () => {
     }
     // a cue that may not print scarlet never claims it, and early warnings are never a depeg's scarlet
     for (const c of VISUAL_CUE_CLAUSES.filter((x) => !x.scarletAllowed)) expect(c.signal, c.id).not.toMatch(/scarlet/i);
+  });
+
+  it("P2-A: warning is not distress, and each new cue reads its own source on its own channel", () => {
+    const of = (id: string) => VISUAL_CUE_CLAUSES.find((c) => c.id === id)!;
+    // the ring: scarlet only for an observed depeg; DEWS Alert+ is the ochre warning, with the reefed canvas
+    expect(of("selection-ring").signal).toMatch(/scarlet only while an active depeg is observed/);
+    expect(of("selection-ring").signal).toMatch(/ochre at a current DEWS Alert/);
+    expect(of("reefed-sails")).toMatchObject({ endpoint: "stress", channel: "sail-reef", scarletAllowed: false });
+    expect(of("plimsoll-draft")).toMatchObject({ endpoint: "stablecoins", channel: "waterline-draft", scarletAllowed: false });
+    expect(of("plimsoll-draft").signal).toMatch(/0\.18 m deeper.*0\.18 m lighter/);
+    // the distress ensign goes up at once for an observed depeg, under way too
+    expect(of("shoals").signal).toMatch(/at once, under way or at rest/);
+    for (const id of ["courtesy-pennant", "custody-thread", "reserve-stencil"]) expect(of(id).endpoint, id).toBe("stablecoins");
+    for (const id of ["wreck-patina", "epitaph-sigils", "cortege"]) expect(of(id).endpoint, id).toBe("register");
+    expect(of("epitaph-sigils").missingBehavior).toMatch(/never \$0/);
+    expect(of("cortege").reducedMotion).toMatch(/without .*flashing/);
+    // one clause, one channel, per opt-in chart lens; each names its washi-grey missing reading
+    for (const lens of CHART_LENSES) {
+      const c = of(`lens-${lens}`);
+      expect(c.channel, lens).toBe(`lens-${lens}-cloth`);
+      expect(c.signal, lens).toMatch(/chart lens on/);
+      expect(c.missingBehavior, lens).toMatch(/washi grey/);
+      expect(c.scarletAllowed, lens).toBe(false);
+    }
+    expect(of("lens-grade").endpoint).toBe("safetyGrades");
+    expect(of("lens-flow").endpoint).toBe("mintBurn");
   });
 
   it("maps every audio DATA_CUE_CLAUSES entry to its visual cue twin", () => {

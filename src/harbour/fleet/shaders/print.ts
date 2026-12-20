@@ -248,6 +248,14 @@ void hbFleetColor(inout vec3 c) {
   float clampR = smoothstep(inPx, inPx + 1.0, edgePx);
   // hulks (v1): salt-bleached, tar-stained timber, never a clean grey (v2 wrecks carry their weathering baked)
   if (vFleetBrand.a < -1.5 && vFleetBrand.a > -2.5) c *= vec3(0.66, 0.58, 0.49);
+  // P2-A age patina (wreck-cove wreckPatina, from daysSinceDeath): a wreck kit v2 piece's texel-1 rgb is
+  // WRECK_TINT (0.6) × its age wash, 1 = fresh; older timber greys toward sepia then an oxidised verdigris grey. A
+  // multiplier ≤ 1 (Law 4: only darker); fresh pieces and the cove's furniture keep the plain 0.6 of before
+  if (vFleetBrand.a < -8.5 && kind < 2.5) {
+    vec3 wash = clamp(vFleetBrand.rgb / 0.6, 0.0, 1.0);
+    float worn = clamp((1.0 - min(wash.r, min(wash.g, wash.b))) * 1.8, 0.0, 0.5);
+    c = mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), worn) * wash;
+  }
   if (kind > 3.5) { c = vec3(0.042, 0.04, 0.034); return; }   // lantern glass (its glow is added after lighting)
   if (kind > 2.5) {
     // the epitaph nameboard: the dead coin's name in dark ink, carved into the weathered board
@@ -293,6 +301,24 @@ void hbFleetColor(inout vec3 c) {
         t = textureGrad(uHeroEmblems, vec2((tile + q.x) * 0.5, 1.0 - q.y), vec2(ex.x * sx * 0.5, -ex.y), vec2(ey.x * sx * 0.5, -ey.y));
       } else t = textureGrad(uEmblems, uv, gx, gy);  // premultiplied
       c = hbPrint(c, fam, t, t.a * show, hbPrintK(era), slot >= uEmblemLetters);
+    }
+    // P2-A navToken stencil on Reserve linen (vSailDye.w = -code, pose.ts STENCIL_*): near the cover's after end, a
+    // soft sumi stencil: accruing NAV three rising bars, fixed $1 a level double bar; not stated: plain linen
+    float sten = -vSailDye.w;
+    if (sten > 0.5) {
+      vec2 sq = vec2((su.x - 0.06) / 0.16, (su.y - 0.26) / 0.46);
+      vec2 sa = sw / vec2(0.16, 0.46);
+      float box = step(0.0, sq.x) * step(sq.x, 1.0) * step(0.0, sq.y) * step(sq.y, 1.0);
+      float mark;
+      if (sten < 1.5) {
+        float bx = fract(sq.x * 3.0), top = 0.36 + 0.3 * floor(sq.x * 3.0);
+        mark = smoothstep(0.16 - sa.x * 3.0, 0.16 + sa.x * 3.0, bx) * (1.0 - smoothstep(0.8 - sa.x * 3.0, 0.8 + sa.x * 3.0, bx))
+          * (1.0 - smoothstep(top - sa.y, top + sa.y, sq.y));
+      } else {
+        float bars = (1.0 - smoothstep(0.07 - sa.y, 0.07 + sa.y, abs(sq.y - 0.36))) + (1.0 - smoothstep(0.07 - sa.y, 0.07 + sa.y, abs(sq.y - 0.64)));
+        mark = min(1.0, bars) * smoothstep(0.1 - sa.x, 0.1 + sa.x, sq.x) * (1.0 - smoothstep(0.9 - sa.x, 0.9 + sa.x, sq.x));
+      }
+      c = mix(c, c * 0.46, 0.75 * mark * box * (0.4 + 0.6 * fine));
     }
     c *= 1.0 - ties * 0.22 * smoothstep(0.54, 0.62 + era, er);
     #ifndef HB_LITE
