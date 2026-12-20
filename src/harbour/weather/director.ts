@@ -223,6 +223,8 @@ export interface DirectorInput {
   night?: number;
   /** P3-03: the readings are stale (fog ≥ 0.5, or stress not current): no recovery latches, a live one is cleared. */
   stale?: boolean;
+  /** Observed DEWS coin membership key; a change rebaselines peak/recovery so dropped stress coverage never fakes recovery. */
+  coverageKey?: string | null;
   /** ?rainbow=1 */
   forceRainbow?: boolean;
   /** Reduced motion: no sweeping front, the weather eases in place. */
@@ -258,6 +260,7 @@ export class WeatherDirector {
    * no band above it; an outage resets it to nothing.
    */
   private observedPeak = 0;
+  private lastCoverageKey: string | null = null;
   private hadReading = false;
   private rejoin: RejoinState | null = null;
   private rainbowLeft = 0;
@@ -289,6 +292,7 @@ export class WeatherDirector {
     this.lastBandLevel = input.band ? DEWS_LEVELS[input.band] : Math.round(input.level);
     this.peakBandLevel = DEWS_LEVELS[band] >= 2 ? DEWS_LEVELS[band] : 0;
     this.observedPeak = input.stale ? 0 : readingBandLevel(input);
+    this.lastCoverageKey = input.coverageKey ?? null;
     this.split(input);
   }
 
@@ -309,7 +313,7 @@ export class WeatherDirector {
       // weather truth unavailable/stale: forget the reading history at once, but ease every channel back to
       // the non-analytical boot pose over the usual time constants (never a one-frame Object.assign snap)
       this.shown = null; this.front = null; this.lastBandLevel = null; this.peakBandLevel = 0; this.rejoin = null; this.rainbowLeft = 0;
-      this.observedPeak = 0;
+      this.observedPeak = 0; this.lastCoverageKey = null;
       s.level = null; s.band = null; s.front = null; s.recovery = null;
       s.cloud = ease(s.cloud, 0.38, dt, TAU.cloud);
       s.wind = ease(s.wind, 0.3, dt, TAU.wind);
@@ -326,6 +330,17 @@ export class WeatherDirector {
     } else {
       // only a current reading's own band counts as observed (stale ones, and the post-outage reconstruction, never)
       const observed = input.stale ? -1 : readingBandLevel(input);
+      if (input.coverageKey != null) {
+        if (this.lastCoverageKey != null && input.coverageKey !== this.lastCoverageKey) {
+          // DEWS observed membership changed: rebaseline peak so losing a stressed coin never celebrates recovery
+          this.observedPeak = observed >= 0 ? observed : 0;
+          this.peakBandLevel = observed >= 2 ? observed : 0;
+          this.lastBandLevel = observed >= 0 ? observed : null;
+          this.rainbowLeft = 0;
+          s.recovery = null;
+        }
+        this.lastCoverageKey = input.coverageKey;
+      }
       if (observed >= 0) this.observedPeak = Math.max(this.observedPeak, observed);
       let current = this.shown;
       if (current == null) {

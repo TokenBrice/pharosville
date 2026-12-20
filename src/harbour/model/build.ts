@@ -138,7 +138,7 @@ function flowSignalOf(row: NonNullable<MintBurnPayload["coins"]>[number] | undef
   if (!row) return null;
   const cov = row.coverage;
   const val = row.valuation?.window24h;
-  const complete24h = cov?.status === "full" && cov.isPartial !== true && cov.has24hWindow === true
+  const complete24h = cov?.status === "full" && cov.isPartial === false && cov.has24hWindow === true
     && val?.completeness === "complete"
     && typeof row.netFlow24hUsd === "number" && Number.isFinite(row.netFlow24hUsd);
   if (!complete24h) return null;

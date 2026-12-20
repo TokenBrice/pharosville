@@ -387,7 +387,7 @@ describe("P1-03 kōzo washi after FXAA (FSR: in RCAS), one print, no recompile",
 
   it("prints the same washi in RCAS after the sharpening and before the linear decode, only while FSR owns the screen", () => {
     const main = FSR_RCAS_FRAG.slice(FSR_RCAS_FRAG.indexOf("void main()"));
-    const paperAt = main.indexOf("if (uPaperOn > 0.5) color = wbWashi(color, gl_FragCoord.xy);");
+    const paperAt = main.indexOf("if (uPaperOn > 0.5) color = wbWashi(color, gl_FragCoord.xy * uPrintTile.z + uPrintTile.xy);");
     expect(paperAt).toBeGreaterThan(main.indexOf("color = clamp((e + w * (b + d + f + h)) * rcpL, 0.0, 1.0);"));
     expect(paperAt).toBeLessThan(main.indexOf("if (uOutputLinear > 0.5) color = fsrSrgbToLinear(color);"));
     expect(main).not.toContain("return;");

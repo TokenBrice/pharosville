@@ -140,9 +140,11 @@ export function parseCompareSearch(search: string): CompareLink {
   return out;
 }
 
-/** The canonical `cmp` value: `ship.usdc-circle,chain.ethereum` (null when nothing is held). */
+/** The canonical `cmp` value: `ship.usdc-circle,chain.ethereum` (preserving bare IDs until resolved; null when empty). */
 export function formatCompare(subjects: readonly CompareSubject[]): string | null {
-  const parts = subjects.slice(0, COMPARE_LIMIT).map((s) => parseCompareEntry(s.id) && COMPARE_ID.test(s.id) ? `${s.kind}.${s.id}` : null).filter(Boolean);
+  const parts = subjects.slice(0, COMPARE_LIMIT)
+    .map((s) => parseCompareEntry(s.id) && COMPARE_ID.test(s.id) ? (s.bare ? s.id : `${s.kind}.${s.id}`) : null)
+    .filter(Boolean);
   return parts.length ? parts.join(",") : null;
 }
 

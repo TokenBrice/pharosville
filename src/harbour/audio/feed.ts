@@ -421,7 +421,7 @@ export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefi
     "stale-veil": [1, fog, "cpsb"], foghorn: [1, fog, "cpsb"], kento: [1, fog && o.music && !still, "cpsb"],
     "pharos-breath": [psi, !still, "b"], "pharos-fire": [psi, (i.fire ?? 0) > 0.03, "b"], "pharos-cadence": [psi, i.calmPsi && o.music, "b"],
     mint: [i.mintAvailable, (i.mintRate ?? 0) > 0.08, "m"], burn: [burnOk, burn > 0.08, "m"],
-    "ship-depeg-sawari": [i.pegCurrent, 0, "pc"], "cove-death": [kept, 0, "c"], "cove-anniversary": [kept, 0, "c"],
+    "ship-depeg-sawari": [i.pegCurrent && i.pegObserved !== false, !!i.selectedDepeg, "pc"], "cove-death": [kept, 0, "c"], "cove-anniversary": [kept, 0, "c"],
   };
   const out: Record<string, ActiveCue> = {};
   for (const [id, [ok, on, src]] of Object.entries(table)) {
@@ -537,6 +537,10 @@ export class Feeder {
     const psiLit = (lh?.lit ?? true) && psi?.lit === true;
     // a peg reading is current only while it AND the fleet it is joined to are (dispatch.ts liveFeed)
     const pegCurrent = model?.truth?.pegSummary?.state === "current" && model?.truth?.stablecoins?.state === "current";
+    const pegObserved = (model?.boats ?? []).some((b) => b.state !== "wrecked" && (!b.nullPeg || b.activeDepeg));
+    const selId = ctx.services.get("post")?.keylineTargets?.selected ?? null;
+    const selBoat = selId ? (model?.boats ?? []).find((b) => b.id === selId) : null;
+    const selectedDepeg = pegCurrent && !!selBoat?.activeDepeg;
     const sea = ctx.services.get("ocean")?.shared?.uSea?.value;
     const seaAvailable = pegCurrent && model?.readings?.seaState?.step != null && !model.readings.seaState.stale
       && !!sea && [sea.x, sea.y, sea.z, sea.w].every(Number.isFinite);
@@ -551,7 +555,7 @@ export class Feeder {
     const inputs: Partial<AmbienceInputs> = {
       zoom: Math.sqrt(zoom), fog, night: ctx.uniforms.uNight.value, hour: ctx.timeOfDay.hour, clock: ctx.timeOfDay.clockHour,
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
-      pegCurrent, psiLit, stale, calmPsi,
+      pegCurrent, pegObserved, selectedDepeg, psiLit, stale, calmPsi,
       mintRate: clamp01(mintRaw ?? 0), mintAvailable: false,
       burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic), burnAvailable: false,
       fire: 0, firePan: 0,

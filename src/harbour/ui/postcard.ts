@@ -22,10 +22,14 @@ export interface PostcardReceipt {
   readonly psi: Readonly<Pick<PsiReading, "score" | "band" | "qualified" | "inputDegradation">> | null;
   readonly presentation: Readonly<PresentationStatus>;
   readonly sourceUrl: string;
-  /** Coins at DEWS Alert or worse; null unless the stress readings AND the register are current. */
+  /** Coins at DEWS Alert or worse; null unless the stress readings AND the register are current and observe live coins. */
   readonly activeAlerts: number | null;
-  /** Coins on the Shoals (active depeg); null unless the peg readings AND the register are current. */
+  /** True when activeAlerts covers only a subset of live core coins (qualified as "observed"). */
+  readonly alertsPartial?: boolean;
+  /** Coins on the Shoals (active depeg); null unless the peg readings AND the register are current and observe live coins. */
   readonly offPegCount: number | null;
+  /** True when offPegCount covers only a subset of live core coins (qualified as "observed"). */
+  readonly offPegPartial?: boolean;
   /** Live core stablecoin supply (USD); null unless the register is current and complete. */
   readonly trackedSupplyUsd: number | null;
   readonly lightMood: LightMood;
@@ -43,14 +47,21 @@ export function lightMood(clockHour: number): LightMood {
 const isCurrent = (model: HarbourModel, key: EndpointKey) => model.truth[key]?.state === "current";
 
 /** The headline figures, each only while every feed it is joined from is current: never a stale or invented number. */
-export function headlineFigures(model: HarbourModel | null): Pick<PostcardReceipt, "activeAlerts" | "offPegCount" | "trackedSupplyUsd"> {
+export function headlineFigures(model: HarbourModel | null): Pick<PostcardReceipt, "activeAlerts" | "alertsPartial" | "offPegCount" | "offPegPartial" | "trackedSupplyUsd"> {
   if (!model || !isCurrent(model, "stablecoins")) return { activeAlerts: null, offPegCount: null, trackedSupplyUsd: null };
   const live = model.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked");
   const ids = new Set(live.map((b) => b.id));
   const supply = model.supplyTotal;
+  const stressObserved = live.filter((b) => b.dews != null).length;
+  const pegObserved = live.filter((b) => !b.nullPeg || b.activeDepeg).length;
+  const confirmedOffPeg = model.readings.shoals.filter((s) => ids.has(s.id)).length;
+  const alertsOk = isCurrent(model, "stress") && (live.length === 0 || stressObserved > 0);
+  const pegOk = isCurrent(model, "pegSummary") && (live.length === 0 || pegObserved > 0 || confirmedOffPeg > 0);
   return {
-    activeAlerts: isCurrent(model, "stress") ? alertCoins(live).length : null,
-    offPegCount: isCurrent(model, "pegSummary") ? model.readings.shoals.filter((s) => ids.has(s.id)).length : null,
+    activeAlerts: alertsOk ? alertCoins(live).length : null,
+    ...(alertsOk && stressObserved < live.length ? { alertsPartial: true } : {}),
+    offPegCount: pegOk ? confirmedOffPeg : null,
+    ...(pegOk && pegObserved < live.length ? { offPegPartial: true } : {}),
     trackedSupplyUsd: typeof supply === "number" && Number.isFinite(supply) ? supply : null,
   };
 }
@@ -82,8 +93,8 @@ export function marketLine(receipt: PostcardReceipt): string {
   const gap = (...keys: EndpointKey[]) => keys.some((key) => receipt.sources[key]?.state === "stale") ? "stale" : "unavailable";
   const alerts = receipt.activeAlerts, offPeg = receipt.offPegCount, supply = receipt.trackedSupplyUsd;
   const parts = [
-    alerts != null ? `${count(alerts, "active DEWS alert")}` : `DEWS alerts ${gap("stress", "stablecoins")}`,
-    offPeg != null ? `${count(offPeg, "coin")} off peg` : `off-peg count ${gap("pegSummary", "stablecoins")}`,
+    alerts != null ? `${count(alerts, "active DEWS alert")}${receipt.alertsPartial ? " observed" : ""}` : `DEWS alerts ${gap("stress", "stablecoins")}`,
+    offPeg != null ? `${count(offPeg, "coin")} off peg${receipt.offPegPartial ? " observed" : ""}` : `off-peg count ${gap("pegSummary", "stablecoins")}`,
     supply != null ? `${money(supply)} tracked supply` : `tracked supply ${gap("stablecoins")}`,
   ];
   return `Harbour readings: ${parts.join(" · ")}.`;

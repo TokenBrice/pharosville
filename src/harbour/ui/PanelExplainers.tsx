@@ -43,19 +43,26 @@ function Bars({ rows, max, label }: { rows: Array<{ key: string; label: ReactNod
 
 /** The score is 100 less what each component costs (the trend can add points back), on one shared scale. */
 export function PsiComponents({ c, score }: { c: PsiComponentsReading; score: number }) {
-  const rows = ([
+  const all = ([
     ["severity", "Severity", "how far off peg stressed coins trade", c.severity == null ? null : -c.severity],
     ["breadth", "Breadth", "how much supply is off peg", c.breadth == null ? null : -c.breadth],
     ["stressBreadth", "Stress breadth", "supply under early warning", c.stressBreadth == null ? null : -c.stressBreadth],
     ["trend", "Trend", "the drift of recent days", c.trend],
-  ] as const).flatMap(([key, label, hint, pts]) => (pts == null ? [] : [{
+  ] as const).map(([key, label, hint, pts]) => ({
     key,
     label: <><i aria-hidden="true" style={{ display: "inline-block", width: 7, height: 7, borderRadius: "50%", background: PRISM_SWATCH[key], marginRight: 5, verticalAlign: "middle" }} />{label}<em>{hint}</em></>,
-    v: pts, text: Math.abs(pts) < 0.005 ? "0.00" : signed(pts), pts,
-  }]));
+    v: pts, text: pts == null ? "Not recorded" : Math.abs(pts) < 0.005 ? "0.00" : signed(pts), pts,
+  }));
+  const present = all.filter((r): r is typeof r & { pts: number } => r.pts != null);
+  const sum = present.reduce((acc, r) => acc + r.pts, 0);
+  const fullSum = 100 + sum;
+  const reconciles = present.length === all.length && Math.abs(fullSum - score) < 0.25;
+  const equation = reconciles
+    ? `100 ${present.map((r) => `${r.pts < 0 ? MINUS : "+"} ${Math.abs(r.pts).toFixed(2)}`).join(" ")} = ${score.toFixed(1)}.`
+    : `Reported PSI ${score.toFixed(1)}${present.length === all.length ? ` (components sum to ${fullSum.toFixed(2)})` : " (incomplete component breakdown)"}.`;
   return <Sec title="Points off 100">
-    <Bars rows={rows} max={Math.max(5, ...rows.map((r) => Math.abs(r.pts)))} label="The PSI's components, points moved" />
-    <p className="hb-caption">100 {rows.map((r) => `${r.pts < 0 ? MINUS : "+"} ${Math.abs(r.pts).toFixed(2)}`).join(" ")} = {score.toFixed(1)}. Pigment dots match the Prism rays; red bars cost points, green adds them back.</p>
+    <Bars rows={all} max={Math.max(5, ...present.map((r) => Math.abs(r.pts)))} label="The PSI's components, points moved" />
+    <p className="hb-caption">{equation} Pigment dots match the Prism rays; red bars cost points, green adds them back.</p>
   </Sec>;
 }
 

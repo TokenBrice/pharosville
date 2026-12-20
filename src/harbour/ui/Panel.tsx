@@ -684,7 +684,8 @@ function StormPanel({ model, titleRef }: P) {
         <Freshness model={model} source="stress" />
         <Freshness model={model} source="stablecoins" />
 
-        {w?.band && <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}{w.coverage != null && `, covering ${coverageLabel(w.coverage)} of tracked supply`}.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>}
+        {w?.band ? <p className="hb-caption">{model?.truth.stress.state === "current" && model.truth.stablecoins.state === "current" ? "Weather" : "Last received weather"}: {titleCase(w.band)}{w.coverage != null && `, covering ${coverageLabel(w.coverage)} of tracked supply`}.{trend ? ` ${trend.text.charAt(0).toUpperCase()}${trend.text.slice(1)}.` : ""}{recovered ? ` ${recovered}.` : ""}</p>
+          : w?.coverage != null && w.coverage > 0 && w.coverage < 1 && <p className="hb-caption">Weather withheld: stress readings covering {coverageLabel(w.coverage)} of tracked supply cannot establish Calm.</p>}
         <p className="hb-caption">{alertCountLine(model)}</p>
         <Sec title="Alerts">
           {alerts.length ? <BoatList rows={alerts.map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{supplyFigure(b)}</em></>, value: <span className="hb-band" style={{ "--band": DEWS_INK[b.dews!] } as React.CSSProperties}>{titleCase(b.dews!)} {Math.round(b.dewsScore ?? 0)}</span> }))} />

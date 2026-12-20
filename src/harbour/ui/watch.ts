@@ -402,7 +402,10 @@ export function arrivalAnchors(model: HarbourModel | null, nowMs: number): Arriv
     if (!flag || b.supply > (flag.supply ?? 0)) flag = b;
   }
   if (flag) out.push({ hit: { kind: "boat", id: flag.id }, name: flag.symbol, line: "the largest ship afloat" });
-  const clear = sources.peg && model.truth.pegSummary.state === "current" && model.readings.shoals.length === 0 && hasObservations(model, "pegSummary");
+  const liveCore = model.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked");
+  const allPegObserved = liveCore.length > 0 && liveCore.every((b) => !b.nullPeg && b.pegDeviationBps != null);
+  const clear = sources.peg && model.truth.pegSummary.state === "current" && model.readings.shoals.length === 0
+    && allPegObserved && model.readings.seaState.uncertain !== true;
   out.push(clear
     ? { hit: { kind: "landmark", id: "stroll-garden" }, name: PLACE_NAME["stroll-garden"] ?? "Stroll Garden", line: "no coin off peg in the current readings" }
     : { hit: { kind: "landmark", id: "shoals" }, name: PLACE_NAME.shoals ?? "The Shoals", line: "where coins off peg gather" });

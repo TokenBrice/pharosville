@@ -220,7 +220,7 @@ export class PrismRays {
     const dirs = u.uDir.value as THREE.Vector3[];
     const night = THREE.MathUtils.clamp(f.nightK, 0, 1);
     const maxBlend = night > 0.5;
-    const gainMix = THREE.MathUtils.smoothstep(night, 0.3, 0.65);
+    const gainMix = THREE.MathUtils.smoothstep(night, 0.2, 0.5);
     PRISM_KEYS.forEach((k, i) => {
       const s = this.specs.find((x) => x.key === k);
       const a = base + (s?.yaw ?? 0), p = s?.pitch ?? 0;

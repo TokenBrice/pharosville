@@ -231,7 +231,7 @@ export function patchWoodblockArch(mat: THREE.ShaderMaterial, p: { name: string;
   mat.fragmentShader = src
     .replace(a.decl, `${a.decl}\n${p.decl}`)
     .replace(a.albedo, `${a.albedo}\n${p.albedo}`)
-    .replace(a.ink, `${a.ink}\n  oid = mix(oid, oid > 127.5 ? oid - 1.0 : oid + 1.0, step(0.5, ${p.groove}));`);
+    .replace(a.ink, `${a.ink}\n  oid = mix(oid, oid > 127.5 && oid < 253.5 ? oid - 1.0 : oid + 1.0, step(0.5, ${p.groove}));`);
   mat.name = p.name;
   mat.userData.wbCarved = p.name;
   mat.needsUpdate = true;

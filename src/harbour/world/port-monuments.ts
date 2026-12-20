@@ -506,16 +506,23 @@ export class PortMonuments {
       const k = port.kinetic[i], w = k.node.getWorldPosition(new THREE.Vector3());
       port.kinetic[i] = { ...k, wx: w.x, wz: w.z };
     }
+    const releasePort = () => {
+      if (!port?.material) return;
+      if (this.materials?.release) this.materials.release(port.material);
+      else port.material.dispose();
+      port.material = null;
+    };
     const preparation = ctx.services?.get("preparation");
     if (preparation) {
       try {
         await preparation.prepareGroup(root);
       } catch (e) {
+        releasePort();
         if (!isAbort(e) && !this.aborted(ctx)) console.warn(`[harbour] port monument ${anchor.slug} preparation failed`, e);
         return;
       }
     }
-    if (this.aborted(ctx)) return;
+    if (this.aborted(ctx)) { releasePort(); return; }
     if (port) {
       // Re-sync against the latest chains/truth observed while prepareGroup was pending so stale transitions never leave a fresh gauge wet.
       port.reading = nilometerReading(chainRowFor(this.rowsSeen, port.slug, PORT_MONUMENT_SPECS[port.slug].chain), this.currentSeen);

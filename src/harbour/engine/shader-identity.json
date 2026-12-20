@@ -1921,7 +1921,7 @@
   },
   "post/fsr-rcas": {
     "vertex": "1eb0f93c92f9fdecbd1d7793b3efdb9db37b49d3d52c6ef3e0d9792625f26e5e",
-    "fragment": "10aa43f80b79ca1330c686cb13aed225ae5351909b2dd902be711b6fb6aacfe9",
+    "fragment": "04267e5e5849e89e1ca8eac5d001868c0db792b076495fc5b1379446fd6a3119",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },

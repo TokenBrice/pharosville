@@ -113,6 +113,10 @@ export interface AmbienceInputs {
   dewsKnown: boolean;
   psiLit: boolean;
   pegCurrent: boolean;
+  /** True when at least one live core coin has an observed peg reading (or confirmed depeg). */
+  pegObserved?: boolean;
+  /** True when the currently selected vessel has a confirmed active depeg under current peg readings. */
+  selectedDepeg?: boolean;
   /** precipitation intensity 0..1, rain and snow (the TYPE follows the season, the INTENSITY the DEWS band) */
   rain: number;
   snow: number;

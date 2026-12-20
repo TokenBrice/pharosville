@@ -20,7 +20,7 @@ describe("comparison folio truth table", () => {
     expect(coin.cells.grade).toMatchObject({ text: "A", source: "safetyGrades" });
     expect(coin.cells.spread.text).toBe("1 chains · HHI 1.000");
     expect(chain.cells.peg).toMatchObject({ text: "Does not apply to a chain.", source: null, state: "n/a" });
-    expect(chain.cells.change7d.state).toBe("n/a");
+    expect(chain.cells.change7d).toMatchObject({ text: "+0.40%", source: "chains", state: "current" });
     expect(chain.cells.grade).toMatchObject({ text: "Not graded · chain health 80", source: "chains" });
     expect(chain.cells.spread.text).toBe("1 coins · HHI 1.000");
     for (const [k] of COMPARE_METRICS) expect(ghost.cells[k]).toMatchObject({ text: "Not found in the current register.", source: null, state: "n/a" });

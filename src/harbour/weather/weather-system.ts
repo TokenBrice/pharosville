@@ -267,6 +267,7 @@ export class WeatherSystem implements WorldSystem {
     input.snowShare = share; input.sunUp = sunUp; input.moonUp = moonUp; input.time = this.elapsed;
     // P3-03 a recovery is never celebrated on stale readings (the sea fog rolls in from 0.5)
     input.night = U.uNight.value; input.stale = (readings?.fog ?? 0) >= 0.5;
+    input.coverageKey = fLevel != null ? null : (w?.coverageKey ?? null);
     input.forceRainbow = this.q.get("rainbow") === "1";
     input.still = this.clock.live < 0.5;
     input.frontPin = fLevel != null && fAt != null && Number.isFinite(Number(fAt)) ? Number(fAt) : undefined;

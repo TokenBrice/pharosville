@@ -7,7 +7,7 @@
 import { bySupply } from "../model/supply";
 import * as THREE from "three";
 import { CHAIN_META, resolveChainId } from "@shared/lib/chains";
-import { canonicalPlaceId, formatSubject, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
+import { canonicalPlaceId, formatSubject, parseRestrikeSearch, pickToSubject, subjectToPick, type SubjectLink } from "@shared/lib/selection-link";
 import { isAwaitingReveal, primaryPointer, TOUCH_COMMIT_PX } from "../engine/input";
 import { altitudeAt, glideSeconds, glideTravel, screenGroundOffset, type CameraPreset, type ChaseSample } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
@@ -1027,7 +1027,8 @@ export class HarbourUIStore {
             : PANEL_LANDMARKS.has(target.id) || INSPECTABLE_PLACES.has(target.id);
     if (saved) this.set({ ledgerOpen: saved.ledgerOpen, ledgerOrigin: valid && saved.origin });
     const resolved = target?.kind === "harbour" && valid ? { ...target, id: model.harbours.find((h) => resolveChainId(h.chain) === target.id)!.chain } : target;
-    if (valid) this.select(resolved, { fly: saved?.fly ?? true, history: (target !== hit || intent?.alias) && this.normalizeSubject ? "replace" : "none" });
+    const restrikeOwnsCamera = typeof location !== "undefined" && !!parseRestrikeSearch(location.search);
+    if (valid) this.select(resolved, { fly: restrikeOwnsCamera ? false : (saved?.fly ?? true), history: (target !== hit || intent?.alias) && this.normalizeSubject ? "replace" : "none" });
     else if (hit || intent?.obsolete || intent?.invalid) {
       this.select(null, { history: "none" });
       if (this.normalizeSubject) history.replaceState(null, "", "/");
@@ -1683,15 +1684,23 @@ export class HarbourUIStore {
     const typing = (t: EventTarget | null) => t instanceof Element && !!t.closest("input,textarea,select,[contenteditable]");
     const down = (e: KeyboardEvent) => {
       if (e.key !== "Alt" || e.repeat || typing(e.target) || !this.pointer.inside || this.lastPointerType === "touch") return;
+      if (typeof document !== "undefined" && document.querySelector("dialog[open]")) return;
       e.preventDefault();
       this.loupeHeld = true;
     };
     const up = (e: KeyboardEvent) => { if (e.key !== "Alt" || !this.loupeHeld) return; e.preventDefault(); this.loupeHeld = false; };
     const release = () => { this.loupeHeld = false; };
+    const onVis = () => { if (typeof document !== "undefined" && document.hidden) this.loupeHeld = false; };
     addEventListener("keydown", down, true);
     addEventListener("keyup", up, true);
     addEventListener("blur", release);
-    this.cleanups.push(() => { removeEventListener("keydown", down, true); removeEventListener("keyup", up, true); removeEventListener("blur", release); });
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
+    this.cleanups.push(() => {
+      removeEventListener("keydown", down, true);
+      removeEventListener("keyup", up, true);
+      removeEventListener("blur", release);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
+    });
   }
 
   /** The loupe's centre (client px) and radius: the pointer over the canvas, else the canvas' centre; null when off. */

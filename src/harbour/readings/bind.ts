@@ -106,7 +106,7 @@ export interface WorldTargets {
    */
   seaCoverage?: SeaCoverage | null;
   /** The DEWS weather the director (src/harbour/weather) eases toward; `level` is the continuous supply-weighted 0..4. */
-  weather: { cloud: number; wind: number; band: DewsBand | null; level: number } | null;
+  weather: { cloud: number; wind: number; band: DewsBand | null; level: number; coverageKey?: string | null } | null;
   /** Hoisted cones = the supply-weighted DEWS level 0..4; null = no stress reading. */
   cones: number | null;
   /** The red pennant at the masthead: weather band DANGER. */
@@ -225,7 +225,7 @@ export function deriveTargets({ model, chainsChange7d, chainRows, prevOffices }:
     sea: seaCurrent ? r.seaState.step : null,
     seaCoverage: seaCurrent ? seaCoverage(r.seaState) : null,
     weather: weatherKnown && r.weather.cloudCover != null && r.weather.wind != null
-      ? { cloud: r.weather.cloudCover, wind: r.weather.wind, band: r.weather.band, level: r.weather.level ?? (r.weather.band ? DEWS_LEVEL[r.weather.band] : 0) }
+      ? { cloud: r.weather.cloudCover, wind: r.weather.wind, band: r.weather.band, level: r.weather.level ?? (r.weather.band ? DEWS_LEVEL[r.weather.band] : 0), coverageKey: r.weather.observedKey ?? null }
       : null,
     cones: mast.cones,
     pennant: mast.pennant,

@@ -304,7 +304,11 @@ export class PostChain {
       setLoupe: (x, y, radiusPx, strength) => composite.setLoupe(x, y, radiusPx, strength),
       setSuriProgress: (t) => composite.setSuriProgress(t),
       setProofLens: (lens) => composite.setProofLens(lens),
-      setPrintTile: (ox, oy, scale) => { composite.setPrintTile(ox, oy, scale); paperFx.setPrintTile(ox, oy, scale); },
+      setPrintTile: (ox, oy, scale) => {
+        composite.setPrintTile(ox, oy, scale);
+        paperFx.setPrintTile(ox, oy, scale);
+        this.fsrPass?.setPrintTile(ox, oy, scale);
+      },
     };
     this.wbCtx = ctx;
     ctx.tierScopes?.add(composite);

@@ -69,7 +69,8 @@ function boatColumn(model: HarbourModel, b: Boat): CompareColumn {
     supply: b.supply == null ? missing(model, "stablecoins", b.partialSupply ? "Partial reporting; total unavailable." : "Unavailable.") : read(model, "stablecoins", money(b.supply)),
     change7d: fund ? na("Not compared for tokenized funds.") : change == null || !Number.isFinite(change) ? missing(model, "stablecoins", "Comparison unavailable.") : read(model, "stablecoins", pctChange(change)),
     peg: fund ? na("Does not apply to a tokenized fund.") : wrecked ? na("Not read for a dead coin.") : b.nullPeg || b.pegDeviationBps == null
-      ? missing(model, "pegSummary", "No peg reading.") : read(model, "pegSummary", `${bps(b.pegDeviationBps)}${b.activeDepeg ? " · off peg" : ""}`),
+      ? (b.activeDepeg ? read(model, "pegSummary", "Off peg · deviation unreported") : missing(model, "pegSummary", "No peg reading."))
+      : read(model, "pegSummary", `${bps(b.pegDeviationBps)}${b.activeDepeg ? " · off peg" : ""}`),
     dews: fund || wrecked ? na("Not read for this vessel.") : b.dews ? read(model, "stress", `${titleCase(b.dews)}${b.dewsScore != null ? ` ${Math.round(b.dewsScore)}` : ""}`) : missing(model, "stress", "No stress reading."),
     grade: fund ? na("Tokenized funds are not graded.") : graded ? read(model, "safetyGrades", b.grade ?? "Not rated") : b.grade ? read(model, "safetyGrades", `Last received grade: ${b.grade}`) : missing(model, "safetyGrades", "No grade reading."),
     spread: index == null ? missing(model, "stablecoins", "No chain breakdown reported.") : read(model, "stablecoins", `${b.chainShares.filter((c) => c.usd > 0).length} chains · HHI ${index.toFixed(3)}`),
@@ -82,16 +83,19 @@ function chainColumn(model: HarbourModel, s: CompareSubject, h: Harbour): Compar
   const coins = model.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked")
     .map((b) => b.chainShares.find((c) => c.chain === h.chain)?.usd ?? 0).filter((v) => v > 0);
   const index = hhi(coins);
+  const cid = resolveChainId(h.chain);
+  const chainRow = (model.readings.chainRows ?? []).find((r) => (r.id && cid && resolveChainId(r.id) === cid) || r.name === h.chain);
+  const ch7d = chainRow?.change7dPct;
   const cells: Record<CompareMetric, CompareCell> = {
     supply: Number.isFinite(h.supplyUsd) ? read(model, "stablecoins", `${money(h.supplyUsd)} tracked`) : missing(model, "stablecoins", "Unavailable."),
-    change7d: na("Not reported for chains."),
+    change7d: ch7d != null && Number.isFinite(ch7d) ? read(model, "chains", pctChange(ch7d)) : missing(model, "chains", "Comparison unavailable."),
     peg: na("Does not apply to a chain."),
     dews: na("Does not apply to a chain."),
     grade: h.healthScore != null && Number.isFinite(h.healthScore) ? read(model, "chains", `Not graded · chain health ${Math.round(h.healthScore)}`) : missing(model, "chains", "Not graded; no chain health reading."),
     spread: index == null ? missing(model, "stablecoins", "No coin holdings reported.") : read(model, "stablecoins", `${coins.length} coins · HHI ${index.toFixed(3)}`),
     fresh: freshnessCell(model, ["stablecoins", "chains"]),
   };
-  return { subject: { kind: "chain", id: resolveChainId(h.chain) ?? s.id }, kind: "chain", label: h.chain, cells };
+  return { subject: { kind: "chain", id: cid ?? s.id }, kind: "chain", label: h.chain, cells };
 }
 
 export function compareTable(model: HarbourModel | null, subjects: readonly CompareSubject[], nowMs: number): CompareTable {

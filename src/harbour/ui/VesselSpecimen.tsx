@@ -32,8 +32,8 @@ export function specimen(b: Boat, model: HarbourModel | null): Specimen {
     { id: "plimsoll", title: "Plimsoll tide", reading: ok ? `7 d supply ${pctChange(change)}: ${change! > 0 ? "laden, riding deeper" : change! < 0 ? "lightened, riding higher" : "on her mark"}` : "No 7 d comparison: the waterline sits on the mark, drawn hollow.",
       rule: "The waterline against the Plimsoll mark is 7 d supply momentum, and nothing else.", source: "stablecoins", observed: ok },
     { id: "crest", title: "Crest pigment", reading: `Brand colour ${crest}${crest !== b.brandColor.toLowerCase() ? " (softened off the alarm scarlet)" : ""}`, rule: "The crest carries the coin’s colours; scarlet is reserved strictly for an observed active depeg.", source: "brand", observed: true },
-    { id: "peg", title: "Peg", reading: !peg ? "Peg reading not current." : b.nullPeg ? "No peg reading: the stern lantern is unlit." : b.activeDepeg ? "Observed off peg: listing on the Shoals." : "On peg: the stern lantern is lit.",
-      rule: REEF_FLARE_LINE, source: "pegSummary", observed: peg && !b.nullPeg },
+    { id: "peg", title: "Peg", reading: !peg ? "Peg reading not current." : b.activeDepeg ? (b.nullPeg ? "Observed off peg (deviation unreported): listing on the Shoals." : "Observed off peg: listing on the Shoals.") : b.nullPeg ? "No peg reading: the stern lantern is unlit." : "On peg: the stern lantern is lit.",
+      rule: REEF_FLARE_LINE, source: "pegSummary", observed: peg && (!b.nullPeg || b.activeDepeg) },
   ];
   return { hullLen: HULL_LEN[b.hullClass] ?? 150, masts: MASTS[b.hullClass] ?? 1, rig: b.rig, reefed, storm: stress && b.dews === "DANGER",
     draft: ok ? Math.max(-1, Math.min(1, change! / PLIMSOLL_FULL)) * PLIMSOLL_PX : null, change: ok ? change : null, crest, listing: peg && b.activeDepeg, signs };
@@ -80,7 +80,7 @@ export default function VesselSpecimen({ b, model }: { b: Boat; model: HarbourMo
           <path d={`M${px - 9} ${py}H${px + 9}`} stroke={INK} />
         </g>
         <path data-sign="crest" d={`M${x0 + s.hullLen / 2} ${deck - (deck - 30) - 4}l18 5-18 5z`} fill={s.crest} stroke={INK} strokeWidth={on("crest") * 0.6} />
-        <circle data-sign="peg" cx={x0 + 6} cy={deck - 4} r={3.2} fill={!b.nullPeg && model?.truth.pegSummary?.state === "current" ? "#b08a3e" : "none"} stroke={INK} strokeWidth={on("peg")} />
+        <circle data-sign="peg" cx={x0 + 6} cy={deck - 4} r={3.2} fill={!b.nullPeg && !b.activeDepeg && model?.truth.stablecoins?.state === "current" && model?.truth.pegSummary?.state === "current" ? "#b08a3e" : "none"} stroke={INK} strokeWidth={on("peg")} />
         {s.storm && <path d={`M${x0 + s.hullLen / 2 - 5} 18l5-9 5 9zM${x0 + s.hullLen / 2 - 4} 20h8v7h-8z`} fill={INK} />}
       </g>
       <path data-sign="plimsoll" d={`M8 ${sea}Q40 ${sea - 3} 80 ${sea}T160 ${sea}T240 ${sea}T312 ${sea}`} fill="none" stroke={INK} strokeWidth={hot === "plimsoll" ? 1.6 : 0.9} />

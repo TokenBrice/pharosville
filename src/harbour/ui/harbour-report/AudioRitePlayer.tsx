@@ -58,7 +58,7 @@ export default function AudioRitePlayer({ label, start, first, onClaim }: { labe
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one first performance per launch
   }, [store]);
   const busy = phase === "loading" || phase === "playing";
-  return <div onKeyDown={(e) => { if (e.key === "Escape" && busy) { e.stopPropagation(); halt(); setPhase("idle"); } }}>
+  return <div onKeyDown={(e) => { if (e.key === "Escape" && busy) { e.stopPropagation(); e.nativeEvent.stopPropagation(); halt(); setPhase("idle"); } }}>
     <button type="button" className="hb-textbtn" onClick={() => void play()}>{busy ? `${label} again` : label}</button>
     {busy && <button type="button" className="hb-textbtn" style={{ marginLeft: 12 }} onClick={() => { halt(); setPhase("idle"); }}>Stop</button>}
     <p className="hb-caption" aria-live="polite">{phase === "loading" ? "Tuning…" : lines.at(-1) ?? ""}</p>

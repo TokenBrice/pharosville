@@ -97,7 +97,7 @@ export interface EventSnapshot {
   endpoints: Record<EndpointKey, EndpointObs>;
   coins: Map<string, CoinObs>;
   psi: { band: string; score: number | null } | null;
-  dews: { band: string; level: number | null } | null;
+  dews: { band: string; level: number | null; observedKey?: string | null } | null;
   /** The latest closed hour in the mint/burn window, with each side's window mean. */
   flowHour: { hourTs: number; mintUsd: number; burnUsd: number; complete: boolean; meanMintUsd: number; meanBurnUsd: number } | null;
 }
@@ -159,7 +159,7 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
     endpoints,
     coins,
     psi: r.psi.band ? { band: r.psi.band, score: r.psi.score } : null,
-    dews: r.weather.band ? { band: r.weather.band, level: r.weather.level } : null,
+    dews: r.weather.band ? { band: r.weather.band, level: r.weather.level, observedKey: r.weather.observedKey ?? null } : null,
     flowHour,
   };
 }
@@ -196,7 +196,7 @@ function varsOf(s: EventSnapshot, endpoint: EndpointKey): Map<string, Obs> {
   } else if (endpoint === "stability") {
     if (s.psi) out.set("psi", { value: s.psi.band, aux: s.psi.score, method: null });
   } else if (endpoint === "stress") {
-    if (s.dews) out.set("dews", { value: s.dews.band, aux: s.dews.level, method: null });
+    if (s.dews) out.set("dews", { value: s.dews.band, aux: s.dews.level, method: s.dews.observedKey ?? null });
   }
   return out;
 }

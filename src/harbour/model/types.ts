@@ -307,13 +307,15 @@ export interface SeaStateReading {
 }
 
 export interface WeatherReading {
-  /** Supply-weighted DEWS level 0 (CALM) … 4 (DANGER) over covered supply; null when unknown. */
+  /** Supply-weighted DEWS level 0 (CALM) … 4 (DANGER) over covered supply; null when unknown or withheld. */
   level: number | null;
   band: DewsBand | null;
   cloudCover: number | null;
   wind: number | null;
   /** Share of supply with a DEWS reading. */
   coverage: number | null;
+  /** Deterministic fingerprint of observed DEWS coin IDs; a membership change rebaselines events and recovery. */
+  observedKey?: string | null;
   stale: boolean;
 }
 

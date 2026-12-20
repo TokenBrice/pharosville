@@ -110,12 +110,13 @@ export function seaStateReading(boats: Boat[], pegAvailable: boolean, truth: End
   return { offPegShare: min, step: uncertain ? null : minStep, stale, ...bounds, uncertain };
 }
 
-/** Weather: supply-weighted DEWS band over the supply that has a reading. */
+/** Weather: supply-weighted DEWS band over the supply that has a reading; withholds CALM when missing supply could lift the band. */
 export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: EndpointTruth): WeatherReading {
   const stale = truth.state === "stale";
-  const unknown = { level: null, band: null, cloudCover: null, wind: null, coverage: null, stale };
+  const unknown: WeatherReading = { level: null, band: null, cloudCover: null, wind: null, coverage: null, observedKey: null, stale };
   if (!stressAvailable) return unknown;
   let tot = 0, seen = 0, acc = 0;
+  const ids: string[] = [];
   for (const b of boats) {
     if (b.state === "wrecked" || isTokenizedFund(b)) continue;
     if (b.supply == null) return unknown;
@@ -123,16 +124,33 @@ export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: E
     if (b.dews == null) continue;
     seen += b.supply;
     acc += b.supply * DEWS_LEVEL[b.dews];
+    ids.push(b.id);
   }
   if (!Number.isFinite(tot) || !Number.isFinite(acc)) return unknown;
   if (seen <= 0) return { ...unknown, coverage: tot > 0 ? 0 : null };
+  ids.sort();
+  let h = 2166136261;
+  for (let i = 0; i < ids.length; i++) {
+    const s = ids[i];
+    for (let j = 0; j < s.length; j++) h = Math.imul(h ^ s.charCodeAt(j), 16777619);
+    h = Math.imul(h ^ 124, 16777619);
+  }
+  const observedKey = `${ids.length}:${(h >>> 0).toString(16)}`;
   const level = acc / seen;
+  const band = DEWS_BY_LEVEL[Math.min(4, Math.round(level))];
+  const coverage = tot > 0 ? seen / tot : null;
+  // Never claim CALM when unobserved supply could raise the supply-weighted band above CALM (weighted level >= 0.5).
+  if (band === "CALM" && tot > 0 && seen < tot) {
+    const maxLevel = (acc + (tot - seen) * 4) / tot;
+    if (Math.round(maxLevel) > 0) return { ...unknown, coverage, observedKey };
+  }
   return {
     level,
-    band: DEWS_BY_LEVEL[Math.min(4, Math.round(level))],
+    band,
     cloudCover: Math.min(1, 0.15 + level * 0.22),
     wind: Math.min(1, 0.2 + level * 0.2),
-    coverage: tot > 0 ? seen / tot : null,
+    coverage,
+    observedKey,
     stale,
   };
 }
