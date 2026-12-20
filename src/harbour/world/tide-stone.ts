@@ -67,7 +67,10 @@ export type TideStoneHistory = readonly { date: number; score?: unknown; methodo
 /** The model slice the stone reads (HarbourModel satisfies it). */
 export interface TideStoneModel {
   truth?: { stability?: { state?: string } } | undefined;
-  readings?: { psi?: { score?: number | null; computedAt?: number | null | undefined } | undefined } | undefined;
+  readings?: {
+    psi?: { score?: number | null; computedAt?: number | null | undefined; methodologyVersion?: string | null | undefined } | undefined;
+    psiArchive?: TideStoneHistory;
+  } | undefined;
 }
 /** The stability payload slice the stone reads (StabilityPayload satisfies it). */
 export interface TideStonePayload {
@@ -287,6 +290,7 @@ export class TideStone {
   /** The inputs of the last encoding (compared field by field: no per-frame allocation). */
   private key: unknown[] = [];
   private material: THREE.ShaderMaterial | null = null;
+  private owner: { release?(mat: THREE.ShaderMaterial | null | undefined): void } | null = null;
   /** The live inputs update() last read (the DOM twin reads the same). */
   private readonly cur: TideStoneCurrent = { fresh: false, atSec: null, methodologyVersion: null };
   private history: TideStoneHistory = null;
@@ -299,12 +303,13 @@ export class TideStone {
    * proud of the battered wall, casts no shadow of its own; the days this browser watched BEFORE `visitStartMs` (its own
    * mark, saved later in the visit, never gilds today) are read once. Null when the mesh is not on an hb_wb_arch program.
    */
-  static attach(mats: { surface(kind: "arch", opts: WoodblockSurfaceOptions): THREE.ShaderMaterial }, o: THREE.Object3D,
+  static attach(mats: { surface(kind: "arch", opts: WoodblockSurfaceOptions): THREE.ShaderMaterial; release?(mat: THREE.ShaderMaterial | null | undefined): void }, o: THREE.Object3D,
     visitStartMs: number = typeof performance !== "undefined" && performance.timeOrigin > 0 ? performance.timeOrigin : Date.now()): TideStone | null {
     const mesh = o as THREE.Mesh;
     const cur = mesh.isMesh && !Array.isArray(mesh.material) ? (mesh.material as THREE.ShaderMaterial) : null;
     if (!cur?.uniforms?.uWbBase || !cur.defines || !("WB_ARCH" in cur.defines)) return null;
     const ts = new TideStone();
+    ts.owner = mats;
     mesh.material = ts.bind(mats.surface("arch", {
       key: "pharos-tide-stone", base: cur.uniforms.uWbBase.value as THREE.Color, objectId: cur.uniforms.uWbObjectId?.value as number | undefined,
       patternAttr: "WB_PATTERN_ATTR" in cur.defines, side: cur.side,
@@ -315,13 +320,17 @@ export class TideStone {
   }
 
   /** Per frame: the stability record is carved only while its truth is current (anything else: the dry blank stone). */
-  update(dt: number, model: TideStoneModel | null | undefined, stability: TideStonePayload | null | undefined, reduced: boolean): void {
+  update(dt: number, model: TideStoneModel | null | undefined, stability?: TideStonePayload | null | undefined, reduced = false): void {
     const c = this.cur, psi = model?.readings?.psi, s = psi?.score;
-    c.fresh = model?.truth?.stability?.state === "current" && !!stability;
+    const hist = stability !== undefined ? (stability?.history ?? null) : (model?.readings?.psiArchive ?? null);
+    const hasRecord = stability !== undefined ? !!stability : (Array.isArray(hist) && hist.length > 0) || (typeof s === "number" && Number.isFinite(s));
+    c.fresh = model?.truth?.stability?.state === "current" && hasRecord;
     c.atSec = psi?.computedAt ?? null;
-    c.methodologyVersion = stability?.current?.methodologyVersion ?? stability?.methodology?.version ?? null;
+    c.methodologyVersion = stability !== undefined
+      ? (stability?.current?.methodologyVersion ?? stability?.methodology?.version ?? null)
+      : (psi?.methodologyVersion ?? null);
     this.score = typeof s === "number" && Number.isFinite(s) ? s : null;
-    this.history = stability?.history ?? null;
+    this.history = hist;
     this.set(this.history, c.fresh ? this.score : null, this.watched, c);
     this.step(dt, reduced);
   }
@@ -375,7 +384,9 @@ export class TideStone {
 
   dispose(): void {
     this.texture.dispose();
-    this.material?.dispose();
+    if (this.owner?.release) this.owner.release(this.material);
+    else this.material?.dispose();
     this.material = null;
+    this.owner = null;
   }
 }

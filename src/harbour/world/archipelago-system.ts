@@ -175,7 +175,10 @@ export class ArchipelagoSystem implements WorldSystem {
     if (monuments.length) {
       this.portMonuments = new portsMod.PortMonuments();
       this.portMonuments.init(ctx, monuments, this.materials);
-      ctx.services.set("monuments", { readout: (slug) => this.portMonuments?.readout(slug) ?? null });
+      ctx.services.set("monuments", {
+        readout: (slug) => this.portMonuments?.readout(slug) ?? null,
+        subscribe: (fn) => this.portMonuments?.onChange(fn) ?? (() => {}),
+      });
     }
   }
 
@@ -219,10 +222,11 @@ export class ArchipelagoSystem implements WorldSystem {
     if (this.portMonuments) {
       const life = ctx.services.get("life");
       const wind = life?.wind ?? 0.35;
-      // P3-B the Nilometers and kinetic monuments read the live chains truth (a stale or missing one keeps them dry / at rest)
+      // P3-B the Nilometers and kinetic monuments read the installed model's chains snapshot atomically with its truth
+      const model = ctx.services.get("model");
       const live = this.monumentLive;
-      live.chainsCurrent = ctx.services.get("model")?.truth?.chains?.state === "current";
-      live.chains = ctx.services.get("feed")?.payloads?.chains?.data?.chains ?? null;
+      live.chainsCurrent = model?.truth?.chains?.state === "current";
+      live.chains = model?.readings?.chainRows ?? null;
       live.windTo = life?.windTo ?? null;
       live.sunDir = ctx.uniforms.uSunDir?.value ?? null;
       live.pharos = ctx.services.get("lighthouse")?.position ?? null;

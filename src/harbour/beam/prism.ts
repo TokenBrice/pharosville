@@ -177,6 +177,7 @@ export class PrismRays {
       },
       transparent: true, depthWrite: false, fog: false, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendEquation: THREE.AddEquation, blendEquationAlpha: THREE.AddEquation,
       blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
     });
     this.material.name = "hb_beam_prism_wb";
@@ -219,15 +220,17 @@ export class PrismRays {
     const dirs = u.uDir.value as THREE.Vector3[];
     const night = THREE.MathUtils.clamp(f.nightK, 0, 1);
     const maxBlend = night > 0.5;
+    const gainMix = THREE.MathUtils.smoothstep(night, 0.3, 0.65);
     PRISM_KEYS.forEach((k, i) => {
       const s = this.specs.find((x) => x.key === k);
       const a = base + (s?.yaw ?? 0), p = s?.pitch ?? 0;
       dirs[i].set(Math.cos(a) * Math.cos(p), Math.sin(p), Math.sin(a) * Math.cos(p));
-      (u.uColor.value as THREE.Color[])[i].set(PRISM_COLORS[k]).multiplyScalar(maxBlend ? this.gains[i] : 1);
+      (u.uColor.value as THREE.Color[])[i].set(PRISM_COLORS[k]).multiplyScalar(THREE.MathUtils.lerp(1, this.gains[i], gainMix));
     });
     u.uAlpha.value = THREE.MathUtils.lerp(PRISM_ALPHA.day, PRISM_ALPHA.night, night) * f.litLevel;
     u.uMaxBlend.value = maxBlend ? 1 : 0;
     this.material.blendEquation = maxBlend ? THREE.MaxEquation : THREE.AddEquation;
+    this.material.blendEquationAlpha = THREE.AddEquation;
     // a faint optical shimmer (± 4 %), never under reduced motion
     u.uShimmer.value = f.reduced ? 0 : SHIMMER * Math.sin(f.time * 1.7);
     u.uWidth.value = Math.max(0.9, f.lantern.distanceTo(f.camera) * 0.006);

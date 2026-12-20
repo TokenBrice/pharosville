@@ -127,6 +127,7 @@ function dewsDetailOf(row: StressPayload["signals"][string] | undefined): DewsDe
   const sig = rec(row?.signals), amp = rec(row?.amplifiers);
   if (!sig && !amp) return null;
   const signals = Object.entries(sig ?? {}).flatMap(([key, v]) => {
+    if (v === null) return [{ key, value: null, available: false }];
     const r = rec(v);
     return r ? [{ key, value: num(r.value), available: r.available === true && num(r.value) != null }] : [];
   });
@@ -135,6 +136,12 @@ function dewsDetailOf(row: StressPayload["signals"][string] | undefined): DewsDe
 
 function flowSignalOf(row: NonNullable<MintBurnPayload["coins"]>[number] | undefined): CoinFlowSignal | null {
   if (!row) return null;
+  const cov = row.coverage;
+  const val = row.valuation?.window24h;
+  const complete24h = cov?.status === "full" && cov.isPartial !== true && cov.has24hWindow === true
+    && val?.completeness === "complete"
+    && typeof row.netFlow24hUsd === "number" && Number.isFinite(row.netFlow24hUsd);
+  if (!complete24h) return null;
   const out: CoinFlowSignal = {
     pressureShiftState: oneOf(row.pressureShiftState, ["improving", "stable", "worsening", "nr"] as const),
     netFlowDirection24h: oneOf(row.netFlowDirection24h, ["minting", "burning", "flat", "inactive"] as const),
@@ -417,8 +424,10 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
     harbours,
     readings: {
       psi: { ...psiReading(payloads.stability?.data ?? null, truth.stability),
-        components: psiComponentsOf(payloads.stability?.data?.current?.components), contributors: psiContributorsOf(payloads.stability?.data?.current?.contributors) },
+        components: psiComponentsOf(payloads.stability?.data?.current?.components), contributors: psiContributorsOf(payloads.stability?.data?.current?.contributors),
+        methodologyVersion: str(payloads.stability?.data?.current?.methodologyVersion) ?? str(payloads.stability?.data?.methodology?.version) },
       tide: tideFactsReading(chainsPayload, truth.chains),
+      chainRows: (chainsPayload?.chains ?? []).map((c) => ({ id: c.id ?? undefined, name: c.name ?? undefined, change7dPct: num(c.change7dPct), healthScore: num(c.healthScore) })),
       seaState: seaStateReading(liveCore, peg != null, truth.pegSummary),
       weather: weatherReading(liveCore, stress != null, truth.stress),
       flows: { ...flowsReading(payloads.mintBurn?.data ?? null, truth.mintBurn, liveCoreIds), gauge: flowGaugeOf(payloads.mintBurn?.data?.gauge) },

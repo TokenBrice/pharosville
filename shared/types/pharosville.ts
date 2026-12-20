@@ -65,7 +65,7 @@ export const PHAROSVILLE_API_PAYLOAD_SCHEMAS = {
     })),
   }),
   stress: z.object({ ...meta, methodology, updatedAt: z.number().nonnegative().optional(), signals: z.record(z.string(), StressSignalEntrySchema.pick({ score: true, band: true }).extend({
-    signals: z.record(z.string(), z.object({ value: nullableNumber, available: z.boolean() })).optional(),
+    signals: z.record(z.string(), z.object({ value: nullableNumber, available: z.boolean() }).nullable()).optional(),
     amplifiers: z.object({ psi: optNumber, contagion: optNumber }).nullish(),
   }).nullable()) }),
   safetyGrades: z.object({ ...meta, methodologyVersion: version, updatedAt: z.number().nonnegative().optional(), grades: z.array(SafetyGradeEntrySchema.pick({ id: true, grade: true, ratingStatus: true, notRatedReason: true })) }),

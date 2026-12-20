@@ -15,26 +15,48 @@ export interface RevolutionStrip { date: number; x: number; w: number; score: nu
 export interface RevolutionTick { savedAt: number; x: number; score: number; label: string; comparable: boolean }
 export interface RevolutionPlan { strips: RevolutionStrip[]; ticks: RevolutionTick[]; fromMs: number | null; toMs: number | null }
 
+const DAY_S = 86400;
+const DAY_MS = 86400_000;
 const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /**
- * Lay the strips (equal slits, oldest left) and the visit ticks (placed by time across the same span; marks outside
- * the recorded days are dropped, not stretched in) over a w-wide band whose sea sits `h` tall.
+ * Lay the strips (one equal slit per recorded UTC calendar day, oldest left, latest row per UTC day if duplicated)
+ * and the visit ticks placed strictly inside their matching recorded UTC day strip (marks on missing days or outside
+ * the recorded days are excluded, never misplaced across gaps).
  */
 export function revolutionPlan(days: readonly PsiArchiveDay[], marks: readonly VisitMark[], w: number = REVOLUTION_SIZE.w, h: number = REVOLUTION_SIZE.h): RevolutionPlan {
   if (!days.length) return { strips: [], ticks: [], fromMs: null, toMs: null };
-  const slit = w / days.length;
-  const strips = days.map((d, i) => ({
-    date: d.date, x: i * slit, w: slit, score: d.score, band: d.band, ink: d.band ? ARCHIVE_INK[d.band] : ARCHIVE_UNRECORDED,
-    // the score sets the horizon: a calmer sea rides lower, a stressed one climbs the sky
-    horizon: h * (0.35 + 0.45 * (1 - Math.max(0, Math.min(100, d.score)) / 100)),
-    label: utcDay(d.date),
-  }));
-  const fromMs = days[0].date * 1000, toMs = (days.at(-1)!.date + 86400) * 1000;
-  const ticks = marks.filter((m) => m.savedAt >= fromMs && m.savedAt <= toMs).map((m) => ({
-    savedAt: m.savedAt, x: ((m.savedAt - fromMs) / (toMs - fromMs)) * w, score: m.psi.score, comparable: m.psi.complete,
-    label: `Visit ${iso(m.savedAt)} · PSI ${m.psi.score.toFixed(1)}${m.psi.complete ? "" : " (qualified)"}`,
-  }));
+  const byDay = new Map<number, PsiArchiveDay>();
+  for (const d of days) {
+    const dk = Math.floor(d.date / DAY_S);
+    const prev = byDay.get(dk);
+    if (!prev || d.date >= prev.date) byDay.set(dk, d);
+  }
+  const ordered = [...byDay.entries()].sort((a, b) => a[0] - b[0]);
+  const slit = w / ordered.length;
+  const dayIndex = new Map<number, number>();
+  const strips = ordered.map(([dk, d], i) => {
+    dayIndex.set(dk, i);
+    return {
+      date: d.date, x: i * slit, w: slit, score: d.score, band: d.band, ink: d.band ? ARCHIVE_INK[d.band] : ARCHIVE_UNRECORDED,
+      // the score sets the horizon: a calmer sea rides lower, a stressed one climbs the sky
+      horizon: h * (0.35 + 0.45 * (1 - Math.max(0, Math.min(100, d.score)) / 100)),
+      label: utcDay(dk * DAY_S),
+    };
+  });
+  const firstDay = ordered[0][0], lastDay = ordered.at(-1)![0];
+  const fromMs = firstDay * DAY_MS, toMs = (lastDay + 1) * DAY_MS;
+  const ticks: RevolutionTick[] = [];
+  for (const m of marks) {
+    const dk = Math.floor(m.savedAt / DAY_MS);
+    const idx = dayIndex.get(dk);
+    if (idx == null) continue;
+    const frac = Math.max(0, Math.min(1, (m.savedAt - dk * DAY_MS) / DAY_MS));
+    ticks.push({
+      savedAt: m.savedAt, x: (idx + frac) * slit, score: m.psi.score, comparable: m.psi.complete,
+      label: `Visit ${iso(m.savedAt)} · PSI ${m.psi.score.toFixed(1)}${m.psi.complete ? "" : " (qualified)"}`,
+    });
+  }
   return { strips, ticks, fromMs, toMs };
 }
 

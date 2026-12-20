@@ -1091,7 +1091,9 @@ export class HarbourUIStore {
   private syncPrism(): void {
     const { selected, model, prismOff } = this.state;
     const psi = model?.readings.psi;
-    const c = !prismOff && selected?.kind === "landmark" && selected.id === "pharos" && model?.truth.stability.state === "current" && psi?.lit ? psi.components ?? null : null;
+    const raw = !prismOff && selected?.kind === "landmark" && selected.id === "pharos" && model?.truth.stability.state === "current" && psi?.lit ? psi.components ?? null : null;
+    const hasRay = raw != null && [raw.severity, raw.breadth, raw.stressBreadth, raw.trend].some((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) > 1e-4);
+    const c = hasRay ? raw : null;
     if (c === this.prismFor) return;
     this.prismFor = c;
     this.ctx.services.get("beam")?.setPrism?.(c);

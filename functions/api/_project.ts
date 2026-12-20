@@ -102,7 +102,9 @@ function projectStress(payload: ProjectionJson): ProjectionJson {
   return { ...out, signals: Object.fromEntries(Object.entries(payload.signals).map(([id, row]) => {
     const entry = pick(row, ["score", "band"]);
     if (!isObject(entry) || !isObject(row) || typeof row.band !== "string" || !PROJECTED_STRESS_DETAIL_BANDS.includes(row.band)) return [id, entry];
-    if (isObject(row.signals)) entry.signals = Object.fromEntries(Object.entries(row.signals).filter(([, s]) => isObject(s)).map(([key, s]) => [key, pick(s, ["value", "available"])]));
+    if (isObject(row.signals)) entry.signals = Object.fromEntries(Object.entries(row.signals)
+      .filter(([, s]) => s === null || isObject(s))
+      .map(([key, s]) => [key, s === null ? null : pick(s, ["value", "available"])]));
     if (Object.hasOwn(row, "amplifiers")) entry.amplifiers = pick(row.amplifiers, ["psi", "contagion"]);
     return [id, entry];
   })) };

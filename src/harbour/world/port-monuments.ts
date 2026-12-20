@@ -132,6 +132,8 @@ export interface PortMonumentMaterials {
   apply(root: THREE.Object3D, opts?: { legacyColors?: boolean }): number;
   /** WoodblockMaterials.surface: each Nilometer's own (patched) hb_wb_arch program. Absent: the shaft keeps the shared one. */
   surface?(kind: "arch", opts: WoodblockSurfaceOptions): THREE.ShaderMaterial;
+  /** Evict and dispose a dedicated surface material so WoodblockMaterials never retains a disposed cache entry. */
+  release?(mat: THREE.ShaderMaterial | null | undefined): void;
 }
 
 // ------------------------------------------------------------------ P3-B the Nilometers
@@ -365,8 +367,19 @@ export class PortMonuments {
   private lanternScale = 1;
   /** P3-B per-port Nilometer + kinetic state (index loop each frame: no iterator allocation). */
   private readonly ports: PortState[] = [];
+  private readonly listeners = new Set<() => void>();
   private rowsSeen: readonly PortChainRow[] | null = null;
   private currentSeen = false;
+
+  /** Subscribe to monument publication or chain-reading updates (used by open Chain panels). */
+  onChange(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => { this.listeners.delete(fn); };
+  }
+
+  private notify(): void {
+    for (const fn of this.listeners) fn();
+  }
 
   constructor(opts: PortMonumentsOptions = {}) {
     this.group.name = "port-monuments";
@@ -503,10 +516,24 @@ export class PortMonuments {
       }
     }
     if (this.aborted(ctx)) return;
+    if (port) {
+      // Re-sync against the latest chains/truth observed while prepareGroup was pending so stale transitions never leave a fresh gauge wet.
+      port.reading = nilometerReading(chainRowFor(this.rowsSeen, port.slug, PORT_MONUMENT_SPECS[port.slug].chain), this.currentSeen);
+      port.uniforms.uNiloValid.value = port.reading.valid ? 1 : 0;
+      port.uniforms.uNiloLevel.value = port.reading.level;
+      port.uniforms.uNiloDir.value = port.reading.dir;
+      for (const k of port.kinetic) {
+        if (k.spec.drive === "health") {
+          k.value = portcullisLift(port.reading);
+          k.node.position.y = k.baseY + k.value;
+        }
+      }
+      this.ports.push(port);
+    }
     this.group.add(root);
     this.roots.set(anchor.slug, root);
     this.sailNodes.push(...sails);
-    if (port) this.ports.push(port);
+    this.notify();
   }
 
   /**
@@ -551,6 +578,7 @@ export class PortMonuments {
       const p = this.ports[i];
       p.reading = nilometerReading(chainRowFor(live.chains, p.slug, PORT_MONUMENT_SPECS[p.slug].chain), live.chainsCurrent);
     }
+    if (this.ports.length) this.notify();
   }
 
   /** P3-B eases the gauges and drives the pivots (`dt` already clamped; 0 = no time passed). */
@@ -584,6 +612,7 @@ export class PortMonuments {
             break;
           }
           case "pharos": {
+            // Reduced motion holds the dome's current bearing without slewing; stale chains likewise hold without moving.
             const h = !reduced && r.valid && live?.pharos ? headingOf(live.pharos.x - k.wx, live.pharos.z - k.wz) : null;
             if (h == null) break;
             const bias = KINETIC.domeBias * (r.level - NILOMETER_GAUGE.datum) / NILOMETER_GAUGE.span;
@@ -592,6 +621,7 @@ export class PortMonuments {
             break;
           }
           case "wind": {
+            // Reduced motion holds the vane's current bearing without slewing.
             const h = !reduced && live?.windTo ? headingOf(-live.windTo[0], -live.windTo[1]) : null;
             if (h == null) break;
             k.value = turnToward(k.value, h - p.yaw, KINETIC.vaneTurn * dt);
@@ -642,9 +672,13 @@ export class PortMonuments {
     this.group.clear();
     this.roots.clear();
     this.sailNodes.length = 0;
-    // the Nilometer programs are WoodblockMaterials cache entries no other mesh shares: free their GPU programs now
-    for (const p of this.ports) p.material?.dispose();
+    // Evict and free each dedicated Nilometer program through WoodblockMaterials when available.
+    for (const p of this.ports) {
+      if (this.materials?.release) this.materials.release(p.material);
+      else p.material?.dispose();
+    }
     this.ports.length = 0;
+    this.listeners.clear();
     this.rowsSeen = null;
     this.ctx = null;
     this.materials = null;

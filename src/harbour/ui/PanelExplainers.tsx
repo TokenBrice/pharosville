@@ -1,10 +1,17 @@
-import { lazy, Suspense, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import type { DewsBand, HarbourModel, PsiComponentsReading } from "../model/types";
 import { useStore, useUISlice } from "./hooks";
 import { age, bps, MINUS, money, share, titleCase } from "./format";
 
 const TemporalScroll = lazy(() => import("./TemporalScroll"));
 const OneRevolution = lazy(() => import("./OneRevolution"));
+
+/** Matching pigment dots for the Prism of the Pharos rays (mirrors beam/prism.ts PRISM_COLORS, without importing three). */
+const PRISM_SWATCH: Readonly<Record<keyof PsiComponentsReading, string>> = {
+  severity: "#3f5f7a", breadth: "#4f9a80", stressBreadth: "#5d6294", trend: "#b8963f",
+};
+const hasPrismRays = (c: PsiComponentsReading | null | undefined): boolean =>
+  c != null && [c.severity, c.breadth, c.stressBreadth, c.trend].some((v) => typeof v === "number" && Number.isFinite(v) && Math.abs(v) > 1e-4);
 
 /**
  * P3-A pv5 explainers (a lazy chunk, so the record's own chunk keeps its budget): chain health factors, the PSI's
@@ -41,10 +48,14 @@ export function PsiComponents({ c, score }: { c: PsiComponentsReading; score: nu
     ["breadth", "Breadth", "how much supply is off peg", c.breadth == null ? null : -c.breadth],
     ["stressBreadth", "Stress breadth", "supply under early warning", c.stressBreadth == null ? null : -c.stressBreadth],
     ["trend", "Trend", "the drift of recent days", c.trend],
-  ] as const).flatMap(([key, label, hint, pts]) => (pts == null ? [] : [{ key, label: <>{label}<em>{hint}</em></>, v: pts, text: Math.abs(pts) < 0.005 ? "0.00" : signed(pts), pts }]));
+  ] as const).flatMap(([key, label, hint, pts]) => (pts == null ? [] : [{
+    key,
+    label: <><i aria-hidden="true" style={{ display: "inline-block", width: 7, height: 7, borderRadius: "50%", background: PRISM_SWATCH[key], marginRight: 5, verticalAlign: "middle" }} />{label}<em>{hint}</em></>,
+    v: pts, text: Math.abs(pts) < 0.005 ? "0.00" : signed(pts), pts,
+  }]));
   return <Sec title="Points off 100">
     <Bars rows={rows} max={Math.max(5, ...rows.map((r) => Math.abs(r.pts)))} label="The PSI's components, points moved" />
-    <p className="hb-caption">100 {rows.map((r) => `${r.pts < 0 ? MINUS : "+"} ${Math.abs(r.pts).toFixed(2)}`).join(" ")} = {score.toFixed(1)}. Red costs points; green adds them back.</p>
+    <p className="hb-caption">100 {rows.map((r) => `${r.pts < 0 ? MINUS : "+"} ${Math.abs(r.pts).toFixed(2)}`).join(" ")} = {score.toFixed(1)}. Pigment dots match the Prism rays; red bars cost points, green adds them back.</p>
   </Sec>;
 }
 
@@ -55,13 +66,15 @@ function Pharos({ model }: { model: HarbourModel | null }) {
   const p = model?.readings.psi;
   const days = model?.readings.psiArchive ?? [];
   const truth = model?.truth.stability;
-  const prismReady = current(model, "stability") && p?.lit === true && p.components != null;
+  const livePsi = current(model, "stability");
+  const prismReady = livePsi && p?.lit === true && hasPrismRays(p.components);
   const freshness = truth ? `${truth.state}${truth.ageSec != null ? `, ${age(truth.ageSec)} old` : ""}` : "unavailable";
   const tideText = store.ctx?.services.get("lighthouse")?.tideStoneText?.();
   return <>
-    {p?.score != null && p.components && <PsiComponents c={p.components} score={p.score} />}
+    {livePsi && p?.score != null && p.components && <PsiComponents c={p.components} score={p.score} />}
+    {!livePsi && p?.score != null && <p className="hb-caption">Live PSI components and contributors are withheld while stability readings are {truth?.state ?? "unavailable"}.</p>}
     {tideText && <p className="hb-caption">{tideText}</p>}
-    {p?.score != null && !!p.contributors?.length && <Sec title="Largest contributors">
+    {livePsi && p?.score != null && !!p.contributors?.length && <Sec title="Largest contributors">
       <ul className="hb-list">{p.contributors.map((c) => <li key={c.id}><button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id: c.id })}>
         <span><b>{c.symbol}</b> <em>{[c.bps != null ? bps(c.bps) : null, c.ageDays != null ? `${c.ageDays.toFixed(c.ageDays < 10 ? 1 : 0)} d off peg` : null, c.mcapUsd != null ? money(c.mcapUsd) : null].filter(Boolean).join(" · ") || "details not reported"}</em></span>
         <span className="hb-num">{c.factor != null ? `×${c.factor.toFixed(2)}` : "—"}</span></button></li>)}</ul>
@@ -73,8 +86,8 @@ function Pharos({ model }: { model: HarbourModel | null }) {
         <button type="button" className="hb-control" onClick={() => setTool("roll")}>30-Day Emakimono Sounding Roll</button>
         <button type="button" className="hb-control" onClick={() => setTool("revolution")}>One Revolution of the Middle Sea</button>
       </div>
-      <p className="hb-caption">{prismReady ? (prismOff ? "The Prism is lowered." : "The Prism splits the beam into four rays: severity, breadth, stress breadth and trend, each as long as the points it moves (the list above).")
-        : "The Prism stands only over a current, lit PSI with all its components."} The roll and the panorama print recorded days: archive, never the live reading.</p>
+      <p className="hb-caption">{prismReady ? (prismOff ? "The Prism is lowered." : "The Prism splits the beam into up to four rays for reported non-zero components (severity, breadth, stress breadth and trend), each as long as the points it moves.")
+        : "The Prism stands only over a current, lit PSI with at least one reported non-zero component."} The roll and the panorama print recorded days: archive, never the live reading.</p>
     </Sec>
     {tool && <Suspense fallback={<p className="hb-caption">Unrolling the archive…</p>}>
       {tool === "roll" ? <TemporalScroll days={days} onClose={() => setTool(null)} /> : <OneRevolution days={days} freshness={freshness} onClose={() => setTool(null)} />}
@@ -90,14 +103,18 @@ const PORT_SLUGS: Record<string, string> = {
 
 function Chain({ model, id }: { model: HarbourModel | null; id: string }) {
   const store = useStore();
+  const [, setMonoRev] = useState(0);
+  useEffect(() => store.ctx?.services.get("monuments")?.subscribe(() => setMonoRev((n) => n + 1)), [store]);
   const h = model?.harbours.find((x) => x.chain === id);
   const slug = PORT_SLUGS[id.toLowerCase()];
   const monoText = slug ? store.ctx?.services.get("monuments")?.readout(slug) : null;
-  if ((!h || (!h.healthBand && !h.healthFactors && !h.dominantStablecoin)) && !monoText) return null;
-  const f = h?.healthFactors;
+  const hasExplainer = !!h && (!!h.healthBand || !!h.healthFactors || !!h.dominantStablecoin);
+  if (!hasExplainer && !monoText) return null;
+  const liveChains = current(model, "chains");
+  const f = liveChains ? h?.healthFactors : null;
   return <>
-    {h && (h.healthBand || h.healthFactors || h.dominantStablecoin) && !current(model, "chains") && <p className="hb-caption">Last received chain health; the chain comparisons are not current.</p>}
-    {h && (h.healthBand || h.dominantStablecoin) && <dl className="hb-dl">
+    {hasExplainer && !liveChains && <p className="hb-caption">Chain health factors are withheld while chain readings are {model?.truth.chains.state ?? "unavailable"}.</p>}
+    {liveChains && h && (h.healthBand || h.dominantStablecoin) && <dl className="hb-dl">
       {h.healthBand && <><dt>Health band</dt><dd>{titleCase(h.healthBand)}</dd></>}
       {h.dominantStablecoin && <><dt>Dominant coin</dt><dd>{h.dominantStablecoin.symbol} {h.dominantStablecoin.share != null ? share(h.dominantStablecoin.share) : <em>share not reported</em>}</dd></>}
     </dl>}
@@ -111,10 +128,12 @@ function Dews({ model, id }: { model: HarbourModel | null; id: string }) {
   const d = b?.dewsDetail;
   if (!b || !d || !current(model, "stress") || !b.dews || !DETAIL_BANDS.includes(b.dews)) return null;
   const on = d.signals.filter((s) => s.available);
+  const ampLine = d.amplifiers ? `Amplifiers: PSI ${d.amplifiers.psi != null ? `×${d.amplifiers.psi.toFixed(2)}` : "not reported"}, contagion ${d.amplifiers.contagion != null ? `×${d.amplifiers.contagion.toFixed(2)}` : "not reported"}.` : "";
+  if (d.signals.length === 0 && !ampLine) return null;
   return <div className="hb-sec">
     {d.signals.length > 0 && <Bars max={Math.max(1, ...on.map((s) => Math.abs(s.value ?? 0)))} label={`${b.symbol} early-warning sub-signals`}
       rows={d.signals.map((s) => ({ key: s.key, label: words(s.key), v: s.available ? s.value : null, text: s.available && s.value != null ? s.value.toFixed(2) : "Unavailable", ink: "var(--brass-ink)" }))} />}
-    <p className="hb-caption">{on.length} of {d.signals.length} sub-signals available.{d.amplifiers ? ` Amplifiers: PSI ${d.amplifiers.psi != null ? `×${d.amplifiers.psi.toFixed(2)}` : "not reported"}, contagion ${d.amplifiers.contagion != null ? `×${d.amplifiers.contagion.toFixed(2)}` : "not reported"}.` : ""}</p>
+    <p className="hb-caption">{[d.signals.length > 0 ? `${on.length} of ${d.signals.length} sub-signals available.` : "", ampLine].filter(Boolean).join(" ")}</p>
   </div>;
 }
 

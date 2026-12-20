@@ -667,4 +667,29 @@ describe("P3-B PortMonuments runtime: Nilometer programs and kinetic pivots", ()
     expect(wrapped(vane.rotation.y, Math.PI - yaw("base"))).toBeLessThan(1e-6);
     pm.dispose();
   });
+
+  it("re-syncs a newly published port against a stale transition that happened while prepareGroup was pending", async () => {
+    let releasePrepare!: () => void;
+    const prepareGroup = vi.fn(() => new Promise<void>((res) => { releasePrepare = res; }));
+    const { ctx: baseCtx } = fakeCtx();
+    const ctx = { ...baseCtx, services: new Map<string, unknown>([["preparation", { prepareGroup }]]) as unknown as PortMonumentContext["services"] };
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    const pm = new PortMonuments();
+    const rows = [{ id: "tron", name: "Tron", healthScore: 90, change7dPct: 0.02 }];
+    const live = liveOf({ chains: rows, chainsCurrent: true });
+    pm.init(ctx, [anchor("tron", 1)], mats);
+    pm.update(0.016, 0.3, false, live);
+    const loadP = pm.startLazyLoad();
+    await Promise.resolve();
+    // Chains turn stale BEFORE prepareGroup finishes!
+    live.chainsCurrent = false;
+    pm.update(0.016, 0.3, false, live);
+    releasePrepare();
+    await loadP;
+    const tronMat = (pm.monument("tron")!.getObjectByName(nilometerNode("tron")) as THREE.Mesh).material as THREE.ShaderMaterial;
+    expect(tronMat.uniforms.uNiloValid.value).toBe(0);
+    expect(pm.readout("tron")).toContain("Nilometer dry");
+    pm.dispose();
+    mats.dispose();
+  });
 });

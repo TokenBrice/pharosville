@@ -345,9 +345,13 @@ describe("P3-B the Tide-Stone on the woodblock Pharos", () => {
 
     const T = Date.UTC(2026, 11, 20) / 1000;
     const history = [{ date: T - 86_400, score: 70, methodologyVersion: "psi-1" }, { date: T, score: 72, methodologyVersion: "psi-1" }];
-    const model = { truth: { stability: { state: "current" } }, readings: { psi: { score: 74, computedAt: T + 3600 } } };
+    const model = {
+      truth: { stability: { state: "current" } },
+      readings: { psi: { score: 74, computedAt: T + 3600, methodologyVersion: "psi-1" }, psiArchive: history },
+    };
     services.set("model", model);
-    services.set("feed", { payloads: { stability: { data: { history, current: { score: 74, band: "STEADY", methodologyVersion: "psi-1" } } } } });
+    // A newer/unrelated feed payload must not mix into the installed model snapshot
+    services.set("feed", { payloads: { stability: { data: { history: [{ date: T, score: 10, methodologyVersion: "psi-2" }], current: { score: 10, band: "CRISIS", methodologyVersion: "psi-2" } } } } });
     system.update(frame, ctx);
     expect(data[29 * 4]).toBe(Math.round(0.74 * 255));      // the live score overrides today's record, rightmost
     expect(data[29 * 4 + 3]).toBe(255);

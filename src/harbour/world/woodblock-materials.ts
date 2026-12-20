@@ -524,6 +524,19 @@ export class WoodblockMaterials implements TierPreparationScope {
 
   get programs(): readonly THREE.ShaderMaterial[] { return [...this.materials.values()]; }
 
+  /** Evict and dispose a single dedicated surface material (e.g. TideStone / Nilometer) without leaving stale cache entries. */
+  release(mat: THREE.ShaderMaterial | null | undefined): void {
+    if (!mat) return;
+    for (const [k, v] of this.materials) {
+      if (v === mat) {
+        this.materials.delete(k);
+        this.materialGeneration++;
+        break;
+      }
+    }
+    mat.dispose();
+  }
+
   dispose(): void {
     if (this.materials.size) this.materialGeneration++;
     for (const m of this.materials.values()) m.dispose();

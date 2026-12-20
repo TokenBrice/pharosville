@@ -380,7 +380,7 @@ export class LighthouseSystem implements WorldSystem {
     // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark,
     // glint or light the lens core on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
     const psiLit = ctx.services.get("readings")?.psi?.lit === true;
-    this.tideStone?.update(frame.delta, ctx.services.get("model"), ctx.services.get("feed")?.payloads?.stability?.data, reduced);
+    this.tideStone?.update(frame.delta, ctx.services.get("model"), undefined, reduced);
     if (this.lensMat) {
       const nightK = THREE.MathUtils.clamp(Number.isFinite(night) ? night : 0, 0, 1);
       const day = 1 - nightK;

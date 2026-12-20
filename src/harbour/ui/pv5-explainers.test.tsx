@@ -45,10 +45,13 @@ describe("P3-A pv5 explainers", () => {
     expect(prism.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("a stale PSI lowers the Prism but keeps the archive (archive, never live)", () => {
+  it("a stale PSI lowers the Prism and withholds live components/contributors, while keeping the archive", () => {
     model(() => {}, ["stability"]);
     render(<PanelExplainers k="pharos" />);
     expect((screen.getByRole("button", { name: "Prism of the Pharos" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("heading", { name: "Points off 100" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Largest contributors" })).toBeNull();
+    expect(screen.getByText(/Live PSI components and contributors are withheld/)).toBeTruthy();
     expect(screen.getByText(/The Prism stands only over a current, lit PSI/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "30-Day Emakimono Sounding Roll" }) as HTMLButtonElement).disabled).toBe(false);
   });
@@ -84,13 +87,18 @@ describe("P3-A pv5 explainers", () => {
     expect(screen.getByRole("button", { hidden: true, name: "Save PNG" })).toBeTruthy();
   });
 
-  it("the chain: health band, five factors and the dominant coin", () => {
+  it("the chain: health band, five factors and the dominant coin, withheld when chains are stale", () => {
     model();
     render(<PanelExplainers k="chain" id="Ethereum" />);
     expect(screen.getByText("Healthy")).toBeTruthy();
     expect(screen.getByText("Peg stability")).toBeTruthy();
     expect(screen.getByText("97")).toBeTruthy();
     expect(screen.getByText(/USDC 100/)).toBeTruthy();
+    cleanup();
+    model(() => {}, ["chains"]);
+    render(<PanelExplainers k="chain" id="Ethereum" />);
+    expect(screen.queryByText("Healthy")).toBeNull();
+    expect(screen.getByText(/Chain health factors are withheld/)).toBeTruthy();
   });
 
   it("a coin's DEWS detail shows only at WATCH and worse, and only while stress is current", () => {
@@ -108,11 +116,17 @@ describe("P3-A pv5 explainers", () => {
     expect(render(<PanelExplainers k="dews" id={TRUTH_COIN_ID} />).container.textContent).toBe("");
   });
 
-  it("a coin's pressure shift shows only while mint/burn is current", () => {
+  it("a coin's pressure shift shows only while mint/burn is current and 24 h coverage/valuation are complete", () => {
     model();
     render(<PanelExplainers k="flow" id={TRUTH_COIN_ID} />);
     expect(screen.getByText("Stable")).toBeTruthy();
     expect(screen.getByText("Flat")).toBeTruthy();
+    cleanup();
+    model((u) => {
+      const c = (u.mintBurn.coins as Array<Record<string, unknown>>)[0];
+      c.coverage = { status: "disabled", has24hWindow: false, isPartial: true };
+    });
+    expect(render(<PanelExplainers k="flow" id={TRUTH_COIN_ID} />).container.textContent).toBe("");
     cleanup();
     model(() => {}, ["mintBurn"]);
     expect(render(<PanelExplainers k="flow" id={TRUTH_COIN_ID} />).container.textContent).toBe("");

@@ -294,6 +294,8 @@ export interface PsiReading {
   components?: PsiComponentsReading | null;
   /** pv5: the largest contributors, largest |factor| first ([] when not sent). */
   contributors?: PsiContributor[];
+  /** Methodology version from the same installed stability snapshot (used by the Tide-Stone). */
+  methodologyVersion?: string | null;
 }
 
 export interface SeaStateReading {
@@ -342,6 +344,8 @@ export interface TideFactsReading {
 export interface HarbourReadings {
   psi: PsiReading;
   tide: TideFactsReading;
+  /** Per-chain snapshot rows from the same installed /api/chains payload as `truth.chains` (used by outer Nilometers). */
+  chainRows?: ReadonlyArray<{ id?: string | undefined; name?: string | undefined; change7dPct?: number | null | undefined; healthScore?: number | null | undefined }>;
   seaState: SeaStateReading;
   weather: WeatherReading;
   flows: FlowsReading;
