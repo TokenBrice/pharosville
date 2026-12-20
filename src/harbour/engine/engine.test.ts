@@ -953,15 +953,126 @@ describe("engine preparation and rendered readiness", () => {
 
   it("binds post preparation instead of baking the legacy grade LUT on woodblock boot", async () => {
     const { engine, ctx } = frameEngine();
-    const bindPreparation = vi.fn();
+    const bindPreparation = vi.fn(), ensureLegacy = vi.fn(async () => {});
     const batch = completeBatch();
     primeBoot(engine, {
       woodblock: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
-      bindPreparation,
+      bindPreparation, ensureLegacy,
     }, { prepareWorld: vi.fn(async () => batch) });
     await engine.init();
     expect(bindPreparation).toHaveBeenCalledWith(ctx);
+    expect(ensureLegacy).not.toHaveBeenCalled(); // the v3 press never loads the legacy grade chunk
     expect(engine.booted).toBe(true);
+  });
+
+  it("installs the lazy legacy grade before sealing a v1/v2 chain, and stops quietly when aborted meanwhile", async () => {
+    const { engine, ctx } = frameEngine();
+    const order: string[] = [];
+    const ensureLegacy = vi.fn(async () => { order.push("legacy"); });
+    primeBoot(engine, { ensureLegacy, seal: vi.fn(() => order.push("seal")) });
+    await engine.init();
+    expect(ensureLegacy).toHaveBeenCalledExactlyOnceWith(ctx.signal);
+    expect(order).toEqual(["legacy", "seal"]);
+    expect(engine.booted).toBe(true);
+
+    const aborted = frameEngine().engine;
+    const gate = deferred<void>();
+    primeBoot(aborted, { ensureLegacy: vi.fn(() => gate.promise) });
+    const boot = aborted.init();
+    await flush();
+    aborted.abort();
+    gate.reject(new DOMException("aborted", "AbortError"));
+    await expect(boot).resolves.toBeUndefined();
+    expect((aborted.post as unknown as { seal: Mock }).seal).not.toHaveBeenCalled();
+    expect(aborted.booted).toBe(false);
+  });
+
+  it("opens the vigil frontier after decoration, settled deferred work and a calibrated ladder", () => {
+    const { engine, ctx } = frameEngine();
+    const mark = vi.spyOn(performance, "mark");
+    const governor = engine.governor as unknown as { settled: boolean };
+    governor.settled = true;
+    engine.frame(16);
+    engine.frame(32);
+    expect(ctx.assets.vigilReady).toBeFalsy();     // decoration still closed
+    ctx.assets.decorationsReady = true;
+    governor.settled = false;
+    engine.frame(48);
+    engine.frame(64);
+    expect(engine.governor.setDeferredReady).toHaveBeenCalledOnce();
+    expect(ctx.assets.vigilReady).toBeFalsy();     // ladder still calibrating
+    governor.settled = true;
+    engine.frame(80);
+    expect(ctx.assets.vigilReady).toBe(true);
+    engine.frame(96);
+    expect(mark.mock.calls.filter(([name]) => name === "pv:vigil-ready")).toHaveLength(1);
+  });
+
+  it("holds the vigil frontier while deferred life/identity still initialize", async () => {
+    const { engine, ctx } = frameEngine();
+    primeBoot(engine);
+    const life = deferred<void>();
+    engine.later.push({ name: "life", init: () => life.promise, update() {}, dispose: vi.fn() });
+    await engine.init();
+    ctx.assets.decorationsReady = true;
+    engine.frame(16); engine.frame(32);
+    await flush();
+    engine.frame(48);
+    expect(ctx.assets.vigilReady).toBeFalsy();
+    life.resolve();
+    await flush();
+    engine.frame(64);
+    expect(ctx.assets.vigilReady).toBe(true);
+    engine.abort();
+  });
+
+  it("paces idle frames at 30 Hz under the opt-in vigil cadence and wakes on input, lightning and staged moments", () => {
+    const add = vi.fn(), remove = vi.fn();
+    vi.stubGlobal("addEventListener", add);
+    vi.stubGlobal("removeEventListener", remove);
+    const { engine, ctx, composer } = frameEngine();
+    const gl = { RENDERER: 0x1f01, getExtension: () => null, getParameter: () => "Apple M1" } as unknown as WebGL2RenderingContext;
+    const governor = new QualityGovernor(gl, () => {});
+    Object.assign(engine, { governor, booted: true });
+    const now = vi.spyOn(performance, "now").mockReturnValue(0);
+    const live = engine as unknown as Engine;
+    expect(live.vigilMode).toBe(false);
+    live.setVigilMode(true);
+    expect(live.vigilMode).toBe(true);
+    const types = add.mock.calls.map(([type]) => type);
+    expect(types).toEqual(["pointerdown", "pointermove", "wheel", "keydown"]);
+    for (const [, , options] of add.mock.calls) expect(options).toEqual({ capture: true, passive: true });
+    engine.start();
+    const tick = vi.mocked(requestAnimationFrame).mock.calls[0][0];
+    let t = 0;
+    const drive = (seconds: number): number => {
+      const before = composer.render.mock.calls.length;
+      for (const end = t + seconds * 1000; t < end;) { t += 1000 / 60; tick(t); }
+      return composer.render.mock.calls.length - before;
+    };
+    expect(drive(2.9)).toBeGreaterThanOrEqual(173);   // enabling is a wake: the full rate first
+    drive(0.2);
+    expect(drive(2)).toBeLessThanOrEqual(61);         // idle: 30 Hz
+    now.mockReturnValue(t);
+    add.mock.calls[0][1]();                            // pointer input
+    expect(drive(2.9)).toBeGreaterThanOrEqual(173);
+    drive(0.2);
+    expect(drive(1)).toBeLessThanOrEqual(31);
+    ctx.uniforms.uLightning.value = 0.6;               // a lightning flash
+    expect(drive(1)).toBeGreaterThanOrEqual(59);
+    ctx.uniforms.uLightning.value = 0;
+    drive(3.1);
+    expect(drive(1)).toBeLessThanOrEqual(31);
+    ctx.services.set("events", { current: { id: "moment" } } as unknown as ServiceMap["events"]); // a staged moment
+    expect(drive(1)).toBeGreaterThanOrEqual(59);
+    ctx.services.delete("events");
+    drive(3.1);
+    expect(drive(1)).toBeLessThanOrEqual(31);
+    live.setVigilMode(false);
+    expect(live.vigilMode).toBe(false);
+    expect(remove.mock.calls.map(([type, fn, options]) => [type, fn === add.mock.calls[0][1], options]))
+      .toEqual(types.map((type) => [type, true, { capture: true }]));
+    expect(drive(1)).toBeGreaterThanOrEqual(59);
   });
 
   it("launches prepareResources concurrently right after layout resolves and awaits each system before its init", async () => {
@@ -1128,6 +1239,8 @@ describe("engine preparation and rendered readiness", () => {
     const broken: WorldSystem = { name: "broken", init() {}, update() {}, dispose() { throw new Error("boom"); } };
     const other: WorldSystem = { name: "other", init() {}, update() {}, dispose: otherDispose };
     engine.systems.push(broken, other); engine.ready.add(broken); engine.ready.add(other);
+    const vigilWake = vi.fn();
+    Object.assign(engine, { vigilListening: true, vigilWake });
 
     expect(() => engine.dispose()).not.toThrow();
     expect(warn).toHaveBeenCalledWith("[harbour] broken dispose failed", expect.any(Error));
@@ -1145,6 +1258,7 @@ describe("engine preparation and rendered readiness", () => {
     expect(canvas.removeEventListener).toHaveBeenCalledWith("webglcontextlost", engine.onContextLost);
     expect(canvas.removeEventListener).toHaveBeenCalledWith("webglcontextrestored", engine.onContextRestored);
     expect(removeGlobal).toHaveBeenCalledWith("resize", engine.onResize);
+    for (const type of ["pointerdown", "pointermove", "wheel", "keydown"]) expect(removeGlobal).toHaveBeenCalledWith(type, vigilWake, { capture: true });
     const visibility = (engine as unknown as { onVisibility: () => void }).onVisibility;
     expect(docRemove).toHaveBeenCalledWith("visibilitychange", visibility);
     const resolution = (engine as unknown as { resolution: { removeEventListener: Mock } }).resolution;

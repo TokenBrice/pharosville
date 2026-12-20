@@ -23,8 +23,66 @@ function preparationDefinesOf(material: THREE.Material): DefinesRecord | undefin
 
 /** The program-affecting shader-stage identity: Three interns custom shader code by exact source string. */
 interface FingerprintContext {
+  /** This pass's memo: a material is fingerprinted once per collection (or per verification). */
   readonly cache: WeakMap<THREE.Material, string>;
   readonly shaderIds: Map<string, number>;
+  /** Cross-pass signatures (collection only: verification always recomputes from live state). */
+  readonly store?: SignatureStore;
+}
+
+/** Bound on interned shader sources; past it the table and every stored signature restart together. */
+const SHADER_ID_CAP = 2048;
+
+interface StoredSignature {
+  readonly generation: number;
+  readonly version: number;
+  readonly programKey: string;
+  readonly defines: string;
+  readonly envMap: unknown;
+  readonly toneMapped: boolean;
+  readonly key: string;
+}
+
+/**
+ * Material fingerprints kept across preparation passes (boot, each tier, late groups, seasons), so a repeated pass does
+ * not rebuild every material's full program identity. An entry stands while everything Three itself re-keys a live
+ * program on still matches: `material.version` (needsUpdate), the custom program cache key and the defines — both
+ * read under the pass's tier scope, so scoped Low/High variants never share an entry — plus the auto-detected
+ * tone-mapping flag and environment map. Shader ids are interned in the same table for the store's lifetime: stored
+ * keys embed them, so the two only ever reset together.
+ */
+export class SignatureStore {
+  readonly shaderIds = new Map<string, number>();
+  private entries = new WeakMap<THREE.Material, StoredSignature>();
+  private generation = 0;
+  hits = 0;
+  misses = 0;
+
+  /** Start of a collection pass: never resets mid-pass, so one pass's keys always share one id table. */
+  begin(): void { if (this.shaderIds.size > SHADER_ID_CAP) this.clear(); }
+
+  lookup(material: THREE.Material, programKey: string, defines: string): string | undefined {
+    const entry = this.entries.get(material);
+    const m = material as unknown as Record<string, unknown>;
+    if (entry && entry.generation === this.generation && entry.version === material.version && entry.programKey === programKey
+      && entry.defines === defines && entry.envMap === (m.envMap ?? null) && entry.toneMapped === !!m.toneMapped) {
+      this.hits++;
+      return entry.key;
+    }
+    this.misses++;
+    return undefined;
+  }
+
+  remember(material: THREE.Material, programKey: string, defines: string, key: string): void {
+    const m = material as unknown as Record<string, unknown>;
+    this.entries.set(material, {
+      generation: this.generation, version: material.version, programKey, defines, envMap: m.envMap ?? null, toneMapped: !!m.toneMapped, key,
+    });
+  }
+
+  forget(material: THREE.Material | undefined): void { if (material) this.entries.delete(material); }
+
+  clear(): void { this.shaderIds.clear(); this.entries = new WeakMap(); this.generation++; }
 }
 
 const TEXTURE_PROGRAM_SLOTS = [
@@ -55,6 +113,10 @@ function materialFingerprint(material: THREE.Material, ctx: FingerprintContext):
   const cached = ctx.cache.get(material);
   if (cached !== undefined) return cached;
   const m = material as unknown as Record<string, unknown>;
+  const defines = definesKey(preparationDefinesOf(material) ?? m.defines);
+  const programKey = material.customProgramCacheKey();
+  const stored = ctx.store?.lookup(material, programKey, defines);
+  if (stored !== undefined) { ctx.cache.set(material, stored); return stored; }
   const parts: unknown[] = [
     m.type, m.isRawShaderMaterial ? 1 : 0, m.glslVersion ?? "", m.precision ?? "",
     m.side ?? 0, m.shadowSide ?? -1, m.transparent ? 1 : 0, m.blending ?? 0,
@@ -68,11 +130,11 @@ function materialFingerprint(material: THREE.Material, ctx: FingerprintContext):
   ];
   const extensions = m.extensions as { clipCullDistance?: boolean; multiDraw?: boolean } | undefined;
   parts.push(extensions?.clipCullDistance ? 1 : 0, extensions?.multiDraw ? 1 : 0);
-  parts.push(definesKey(preparationDefinesOf(material) ?? m.defines));
+  parts.push(defines);
   const vertexShader = typeof m.vertexShader === "string" ? m.vertexShader : "";
   const fragmentShader = typeof m.fragmentShader === "string" ? m.fragmentShader : "";
   parts.push(internShader(ctx, vertexShader), internShader(ctx, fragmentShader));
-  parts.push(material.customProgramCacheKey());
+  parts.push(programKey);
   for (const slot of TEXTURE_PROGRAM_SLOTS) {
     const texture = m[slot] as (THREE.Texture & { channel?: number; isVideoTexture?: boolean }) | null | undefined;
     if (!texture) { parts.push("-"); continue; }
@@ -96,6 +158,7 @@ function materialFingerprint(material: THREE.Material, ctx: FingerprintContext):
   );
   const key = parts.join("|");
   ctx.cache.set(material, key);
+  ctx.store?.remember(material, programKey, defines, key);
   return key;
 }
 
@@ -243,10 +306,15 @@ export class ProgramPreparation implements PreparationService {
   private disposed = false;
   private timeoutWarned = false;
   private current: PreparedPrograms | undefined;
+  private readonly signatures = new SignatureStore();
   constructor(private readonly ctx: EngineContext) { this.uninstallShaderFailure = installShaderFailureHook(ctx.renderer); }
 
   get generation(): number { return this.epoch; }
   get stats() { return this.queue.stats; }
+  /** Cross-pass material signature reuse (diagnostics and tests). */
+  get signatureStats(): { readonly hits: number; readonly misses: number; readonly shaders: number } {
+    return { hits: this.signatures.hits, misses: this.signatures.misses, shaders: this.signatures.shaderIds.size };
+  }
 
   submit<T>(work: (deadline: number) => T, options: SubmissionOptions = {}): Promise<T> {
     return this.queue.submit(work, { signal: this.ctx.signal, ...options });
@@ -326,9 +394,13 @@ export class ProgramPreparation implements PreparationService {
 
   stageTextures(root: THREE.Object3D, options: SubmissionOptions = {}): void {
     const textures = new Set<THREE.Texture>();
+    const seen = new Set<THREE.Material>();
     root.traverse((object) => {
       const material = (object as THREE.Mesh).material;
       for (const m of Array.isArray(material) ? material : material ? [material] : []) {
+        // instanced scenery shares a handful of materials: scan each one's texture slots once
+        if (seen.has(m)) continue;
+        seen.add(m);
         for (const value of Object.values(m)) if (value instanceof THREE.Texture) textures.add(value);
         if (m instanceof THREE.ShaderMaterial) for (const uniform of Object.values(m.uniforms)) {
           if (uniform.value instanceof THREE.Texture) textures.add(uniform.value);
@@ -459,7 +531,8 @@ export class ProgramPreparation implements PreparationService {
         shadowMap?: { enabled?: boolean; type?: number };
       };
       const globals = `tm:${r.toneMapping ?? ""};oc:${r.outputColorSpace ?? ""};sm:${r.shadowMap?.enabled ? 1 : 0}:${r.shadowMap?.type ?? ""};clip:${r.localClippingEnabled ? 1 : 0}:${r.clippingPlanes?.length ?? 0}`;
-      const fingerprints: FingerprintContext = { cache: new WeakMap(), shaderIds: new Map() };
+      this.signatures.begin();
+      const fingerprints: FingerprintContext = { cache: new WeakMap(), shaderIds: this.signatures.shaderIds, store: this.signatures };
       const standIns = new Map<THREE.Scene | undefined, Map<THREE.Camera, { scene: THREE.Scene; lighting: string }>>();
       const standInFor = (scene: THREE.Scene | undefined, camera: THREE.Camera): { scene: THREE.Scene; lighting: string } => {
         let byCamera = standIns.get(scene);
@@ -538,7 +611,11 @@ export class ProgramPreparation implements PreparationService {
             const targetKind = item.shadow ? "rt" : targetVariant(resolvedTarget);
             const verifyCtx: FingerprintContext = { cache: new WeakMap(), shaderIds: fingerprints.shaderIds };
             const verified = signatureOf({ ...item, targetKind }, verifyCtx);
-            if (verified !== item.key) throw aborted();
+            if (verified !== item.key) {
+              // changed since collection: the retry recomputes these from live state
+              this.signatures.forget(source); this.signatures.forget(object.customDepthMaterial);
+              throw aborted();
+            }
             material = item.shadow ? preparationDepth(object as unknown as THREE.Mesh, source) : preparationMaterial(source);
             materials.push(material);
             object.material = material;
@@ -613,5 +690,6 @@ export class ProgramPreparation implements PreparationService {
     this.current?.dispose();
     for (const batch of this.held.values()) batch.dispose();
     this.held.clear(); this.entries.clear();
+    this.signatures.clear();
   }
 }

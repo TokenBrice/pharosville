@@ -1,7 +1,12 @@
 import * as THREE from "three";
-import { BlendFunction, BloomEffect, EffectComposer, EffectPass, FXAAEffect, MipmapBlurPass, type Pass, RenderPass, TiltShiftEffect, VignetteEffect } from "postprocessing";
+import { readFileSync } from "node:fs";
+import {
+  BlendFunction, BloomEffect, EffectComposer, EffectPass, FXAAEffect, MipmapBlurPass, type Pass, RenderPass, TiltShiftEffect,
+  ToneMappingEffect, VignetteEffect,
+} from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HarbourBloomEffect, PostChain, TILT_MARGIN, TILT_OPACITY, WB_BLOOM, tiltBand } from "./post";
+import { HarbourBloomEffect, PostChain, WB_BLOOM } from "./post";
+import { LegacyGrade, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post-legacy";
 import type { EngineContext } from "./types";
 import type { WorldUniforms } from "./uniforms";
 import { TimeOfDay } from "./time-of-day";
@@ -122,16 +127,20 @@ describe("E08 overview focus", () => {
   it("PostChain: overview tilt-shift defaults OFF (opacity 0) and preserves E08 sharp band & heart fade-out when opted in", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const { camera, rig } = rigAt("overview", 1.6);
-    const tiltShift = new TiltShiftEffect({ focusArea: 0.6, feather: 0.38, offset: 0.06 });
-    const vignette = new VignetteEffect();
+    const bloom = new BloomEffect();
+    // the v2 grade (post-legacy.ts), as PostChain.ensureLegacy installs it
+    const legacy = new LegacyGrade(camera, bloom);
+    const { tiltShift, vignette } = legacy;
     // (private fields set directly: the chain is built without a WebGL renderer)
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer: { toneMappingExposure: 1 }, composer: { passes: [] }, bloom: new BloomEffect(), tiltShift, vignette,
-      cam: camera, focusV: new THREE.Vector3(), band: { lo: 0, hi: 0 },
+      renderer: { toneMappingExposure: 1 }, composer: { passes: [] }, bloom, legacy,
+      cam: camera, focusV: new THREE.Vector3(),
       tiltNear: 715, tiltFar: 1000, tiltShiftEnabled: false,
       tiltFocus: [new THREE.Vector3(...heroPoints(L)[0]), lantern], tiltDock: dock,
     });
+    expect(chain.tiltShift).toBe(tiltShift);
+    expect(chain.vignette).toBe(vignette);
     // Decision A3: OFF by default at overview (0.00 ms GPU skip), while vignette still tracks z
     chain.update(0.016, new TimeOfDay(), rig);
     expect(tiltShift.blendMode.opacity.value).toBe(0);
@@ -151,6 +160,7 @@ describe("E08 overview focus", () => {
     Object.assign(chain as unknown as Record<string, unknown>, { cam: heart.camera });
     chain.update(0.016, new TimeOfDay(), heart.rig);
     expect(tiltShift.blendMode.opacity.value).toBe(0);
+    legacy.pass.dispose();
   });
 });
 
@@ -164,8 +174,7 @@ describe("PostChain pass order", () => {
     const passes: Pass[] = [new RenderPass(new THREE.Scene(), camera), main];
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain, {
-      cam: camera, renderer: {}, composer: { passes }, bloom: new BloomEffect(), tiltShift: new TiltShiftEffect(),
-      vignette: new VignetteEffect(), tiltNear: 260, tiltFar: 700,
+      cam: camera, renderer: {}, composer: { passes }, bloom: new BloomEffect(), tiltNear: 260, tiltFar: 700,
     });
     const tod = new TimeOfDay();
     const check = () => {
@@ -189,7 +198,7 @@ describe("PostChain pass order", () => {
     rig.update(0.016);
     check();
     for (const pass of passes) pass.dispose();
-    chain.bloom.dispose(); chain.tiltShift.dispose(); chain.vignette.dispose();
+    chain.bloom.dispose();
   });
 
   it("seals depth prepass at index 0, RenderPass at index 1, StaleFog at index 2, beam, scrub, main, and FXAA", () => {
@@ -222,6 +231,7 @@ describe("PostChain pass order", () => {
     const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
     const chain = new PostChain(renderer, composer, new THREE.Scene(), new THREE.PerspectiveCamera());
     expect(await chain.ensureFsr()).toBe(true);
+    await chain.ensureLegacy();   // a v2 chain: the Engine installs the legacy grade right before seal()
     chain.seal();
     const [, , main, fxaa, fsr] = composer.passes;
     const fxaaScene = (fxaa as unknown as { scene: THREE.Scene }).scene;
@@ -416,6 +426,80 @@ describe("PostChain pass order", () => {
     prep.dispose();
     chain.dispose();
     composer.dispose();
+  });
+});
+
+describe("lazy legacy grade (v1/v2 only)", () => {
+  function realChain() {
+    const size = (v: THREE.Vector2) => v.set(1600, 1000);
+    const renderer = {
+      getSize: size, getDrawingBufferSize: size, setDrawingBufferSize: vi.fn(), getPixelRatio: () => 1,
+      getContext: () => ({ getContextAttributes: () => ({ alpha: false }) }), properties: { get: () => ({}) }, shadowMap: {},
+    } as unknown as THREE.WebGLRenderer;
+    const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
+    const camera = new THREE.PerspectiveCamera();
+    return { composer, camera, chain: new PostChain(renderer, composer, new THREE.Scene(), camera) };
+  }
+  const effectsOf = (passes: readonly Pass[]) => passes.flatMap((pass) => (pass as unknown as { effects?: unknown[] }).effects ?? []);
+
+  it("v3 never builds tilt-shift, AgX or vignette, and ensureLegacy is a no-op once the press is in", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const mod = await import("./woodblock-post");
+    const { composer, camera, chain } = realChain();
+    const wb = chain.enableWoodblock(mod, { services: new Map() } as unknown as EngineContext);
+    const beam = new EffectPass(camera, new VignetteEffect());
+    chain.insertBeforeMain(beam);
+    await chain.ensureLegacy();
+    chain.seal();
+    const passes = composer.passes as Pass[];
+    expect(chain.toneMapping).toBeNull();
+    expect(chain.tiltShift).toBeNull();
+    expect(chain.vignette).toBeNull();
+    const effects = effectsOf(passes.filter((pass) => pass !== beam));
+    expect(effects.some((e) => e instanceof TiltShiftEffect || e instanceof ToneMappingEffect || e instanceof VignetteEffect)).toBe(false);
+    // the enabled order is unchanged: press → beam → composite → bloom + finish → FXAA (the scrub folded into the composite)
+    expect(passes.filter((pass) => pass.enabled).map((pass) => pass === beam ? "beam" : pass.name))
+      .toEqual(["WoodblockMRTPass", "beam", "WoodblockCompositePass", "EffectPass", "EffectPass"]);
+    expect(passes.indexOf(wb.main)).toBe(passes.indexOf(wb.composite) + 1);
+    chain.dispose(); beam.dispose();
+    wb.mrt.dispose(); wb.composite.dispose(); wb.finish.dispose();
+    composer.dispose();
+  });
+
+  it("v2 installs the grade once, ahead of FXAA and behind the scene-linear passes and the scrub", async () => {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const { composer, camera, chain } = realChain();
+    const fog = new EffectPass(camera, new VignetteEffect());
+    composer.addPass(fog, 1);   // StaleFog's slot, right after the RenderPass
+    const beam = new EffectPass(camera, new VignetteEffect());
+    chain.insertBeforeMain(beam);
+    expect(chain.toneMapping).toBeNull();   // nothing is built before the Engine asks for it
+    const first = chain.ensureLegacy(), second = chain.ensureLegacy();
+    expect(second).toBe(first);
+    await first;
+    await chain.ensureLegacy();
+    chain.seal();
+    const passes = composer.passes as Pass[];
+    const main = passes.at(-2) as EffectPass;
+    expect((main as unknown as { effects: unknown[] }).effects).toEqual([chain.tiltShift, chain.bloom, chain.toneMapping, chain.vignette]);
+    expect(chain.toneMapping).toBeInstanceOf(ToneMappingEffect);
+    expect(passes.map((pass) => pass === fog ? "fog" : pass === beam ? "beam" : pass === main ? "main" : pass.name))
+      .toEqual(["RenderPass", "fog", "beam", "NanScrubPass", "main", "EffectPass"]);
+    // the tilt blur compiles with the other post programs at boot (v2 only)
+    const prep = chain.preparationEntries();
+    const blur = (chain.tiltShift!.blurPass as unknown as { scene: THREE.Scene }).scene;
+    expect(prep.entries.some((entry) => entry.root === blur)).toBe(true);
+    prep.dispose();
+    chain.dispose(); fog.dispose(); beam.dispose();
+    composer.dispose();
+  });
+
+  it("keeps the legacy grade and the stale fog out of the harbour-app chunk: no static importers", () => {
+    const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
+    const staticImport = (module: string) => new RegExp(`^(?:import|export)\\s+(?!type\\b)[^;]*from\\s+"${module.replace(/[./]/g, "\\$&")}"`, "m");
+    for (const file of ["./post.ts", "./engine.ts"]) expect(source(file)).not.toMatch(staticImport("./post-legacy"));
+    expect(source("../readings/readings-system.ts")).not.toMatch(staticImport("./fog"));
+    expect(source("./post.ts")).toMatch(/import\("\.\/post-legacy"\)/);
   });
 });
 
