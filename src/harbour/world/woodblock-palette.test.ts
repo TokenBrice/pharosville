@@ -11,16 +11,22 @@ import {
   NOON_HORIZON_PEARL,
   PEG_CLOTH_PALETTE,
   WB_FINISHED_BEACON,
+  WB_KEYLINE_MOOD_INK,
   WOODBLOCK_MOODS,
   WOODBLOCK_TOKENS,
   hexToHsl,
+  hexToLinearRgb,
+  hexToOklab,
   inWarmHueGuard,
   isAlarmScarlet,
   isAlarmScarletRgb,
+  linearRgbToHex,
+  linearToOklab,
   nightRungY,
+  oklabToLinear,
   rgbToHsl,
 } from "./woodblock-palette";
-import { BLUE_HOUR_NIGHT, blueHourShare, moodWeights } from "./woodblock-materials";
+import { BLUE_HOUR_NIGHT, blendMood, blueHourShare, moodWeights } from "./woodblock-materials";
 
 describe("woodblock-palette semantic firewall", () => {
   it("keeps canonical alarm scarlet inside the reserved band", () => {
@@ -181,5 +187,66 @@ describe("P1-12 ratio-only Law 4 night ladder (Master §3)", () => {
       expect(isAlarmScarlet(hex)).toBe(false);
       expect(inWarmHueGuard(hex)).toBe(false);
     }
+  });
+});
+
+describe("P1-A OKLab hour-plate transitions", () => {
+  const moods = Object.keys(WOODBLOCK_MOODS) as (keyof typeof WOODBLOCK_MOODS)[];
+  const hexOf = (c: THREE.Color) => `#${c.getHexString()}`;
+
+  it("round-trips sRGB ↔ OKLab (white L = 1, grey achromatic)", () => {
+    const w = hexToOklab("#ffffff");
+    expect(w[0]).toBeCloseTo(1, 4);
+    expect(Math.abs(w[1]) + Math.abs(w[2])).toBeLessThan(1e-3);
+    const g = hexToOklab("#777777");
+    expect(Math.abs(g[1]) + Math.abs(g[2])).toBeLessThan(1e-3);
+    for (const hex of ["#092032", "#e6c27e", "#34506e", "#f4e6c4"]) {
+      expect(linearRgbToHex(oklabToLinear(linearToOklab(hexToLinearRgb(hex))))).toBe(hex);
+    }
+  });
+
+  it("returns a plate's own pigments at full weight", () => {
+    for (const m of moods) {
+      const res = blendMood({ [m]: 1 });
+      for (const k of Object.keys(res) as (keyof typeof res)[]) {
+        const want = new THREE.Color(WOODBLOCK_MOODS[m][k]);
+        expect(Math.abs(res[k].r - want.r) + Math.abs(res[k].g - want.g) + Math.abs(res[k].b - want.b), `${m}.${k}`).toBeLessThan(2e-3);
+      }
+    }
+  });
+
+  it("keeps every blend of every mood pair, in 5 % steps, clear of the One Scarlet and the warm-hue guard", () => {
+    let checked = 0;
+    for (let i = 0; i < moods.length; i++) for (let j = i + 1; j < moods.length; j++) {
+      for (let s = 0; s <= 20; s++) {
+        const t = s / 20, res = blendMood({ [moods[i]!]: 1 - t, [moods[j]!]: t });
+        for (const k of Object.keys(res) as (keyof typeof res)[]) {
+          const hex = hexOf(res[k]);
+          expect(isAlarmScarlet(hex), `${moods[i]}→${moods[j]} ${t} ${k} ${hex}`).toBe(false);
+          expect(inWarmHueGuard(hex), `${moods[i]}→${moods[j]} ${t} ${k} ${hex}`).toBe(false);
+          checked++;
+        }
+      }
+    }
+    expect(checked).toBe(((moods.length * (moods.length - 1)) / 2) * 21 * Object.keys(WOODBLOCK_MOODS.noon).length);
+  });
+
+  it("walks a dusk → night change through even OKLab lightness (no muddy linear-light dip)", () => {
+    const L = (t: number) => linearToOklab([...blendMood({ dusk: 1 - t, night: t }).skyHorizon.toArray()] as [number, number, number])[0];
+    const a = L(0), b = L(1);
+    for (let s = 1; s < 20; s++) {
+      const t = s / 20;
+      expect(Math.abs(L(t) - (a + (b - a) * t))).toBeLessThan(0.02);
+    }
+  });
+
+  it("gives every hour plate a legal enkin keyline ink: dark, cool or neutral, never scarlet", () => {
+    for (const m of moods) {
+      const hex = WB_KEYLINE_MOOD_INK[m];
+      expect(isAlarmScarlet(hex), m).toBe(false);
+      expect(inWarmHueGuard(hex), m).toBe(false);
+      expect(hexToHsl(hex).l, m).toBeLessThan(0.25);
+    }
+    expect(WB_KEYLINE_MOOD_INK.noon).toBe(WOODBLOCK_TOKENS.inkKeyline);
   });
 });

@@ -1,3 +1,5 @@
+import { useId } from "react";
+import { useReadingNow } from "../source-state";
 import type { PanelPayload } from "@shared/types/pharosville-panels";
 
 function EventTime({ seconds }: { seconds: number }) {
@@ -16,9 +18,41 @@ function duration(start: number, end: number) {
   return `Recorded duration: ${parts.join(" ")}.`;
 }
 
-export function DepegHistory({ data }: { data: PanelPayload<"depegEvents"> }) {
+type DepegEvent = PanelPayload<"depegEvents">["events"][number];
+
+/**
+ * Severity by duration, engraved: the peg as a rule, each event a bar along time whose depth is √ of its peak (above or
+ * below the rule as recorded), solid when live and hatched when backfilled. Only an unended event on a coin off peg now
+ * keeps an open One Scarlet end; an unended event without that confirmation ends in a dashed ink tick.
+ */
+function SeverityStrip({ events, active }: { events: DepegEvent[]; active: boolean }) {
+  const uid = useId();
+  const now = useReadingNow() / 1000;
+  const end = (e: DepegEvent) => e.endedAt ?? Math.max(e.startedAt, now);
+  const t0 = Math.min(...events.map((e) => e.startedAt)), t1 = Math.max(t0 + 1, ...events.map(end));
+  const x = (t: number) => 4 + (t - t0) / (t1 - t0) * 292;
+  const depth = Math.sqrt(Math.max(1, ...events.map((e) => Math.abs(e.peakDeviationBps))));
+  const latestOpen = events.findIndex((e) => e.endedAt == null);
+  return <svg viewBox="0 0 300 40" style={{ display: "block", width: "100%" }} role="img" aria-label={`Depeg severity by duration: ${events.length} recorded events, bar depth the square root of peak deviation. Details in the list that follows.`}>
+    <defs><pattern id={uid} width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0" stroke="currentColor" strokeWidth="0.6" /></pattern></defs>
+    <path d="M0 20H300" stroke="currentColor" strokeWidth="0.6" />
+    {events.map((e, i) => {
+      const h = Math.max(1, Math.sqrt(Math.abs(e.peakDeviationBps)) / depth * 17), a = x(e.startedAt), w = Math.max(1.5, x(end(e)) - a), top = e.direction === "above" ? 20 - h : 20;
+      const openScarlet = active && i === latestOpen;
+      return <g key={i}>
+        <rect x={a} y={top} width={w} height={h} fill={e.source === "live" ? "currentColor" : `url(#${uid})`} stroke="currentColor" strokeWidth="0.4"><title>{`${Math.abs(e.peakDeviationBps)} bps ${e.direction} peg, ${e.source === "live" ? "live" : "backfill"} record`}</title></rect>
+        {e.endedAt == null && (openScarlet
+          ? <path className="hb-down" d={`M${a + w} ${top - 2}l4 ${h / 2 + 2}l-4 ${h / 2 + 2}`} fill="none" stroke="currentColor" strokeWidth="1.2" />
+          : <path d={`M${a + w} ${top}v${h}`} stroke="currentColor" strokeWidth="0.8" strokeDasharray="1.5 1.5" />)}
+      </g>;
+    })}
+  </svg>;
+}
+
+export function DepegHistory({ data, active = false }: { data: PanelPayload<"depegEvents">; active?: boolean }) {
   const events = [...data.events].sort((a, b) => b.startedAt - a.startedAt).slice(0, 30);
   return <>
+    {events.length > 0 && <SeverityStrip events={events} active={active} />}
     {events.length ? <ol className="hb-list hb-events" aria-label="Depeg events, newest first">
       {events.map((event, index) => <li key={index}>
         <p>Started <EventTime seconds={event.startedAt} />.</p>

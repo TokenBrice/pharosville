@@ -87,6 +87,8 @@ export interface AmbienceInputs {
   /** nearness 0..1 of Wreck Cove (the hush: no gulls, darker laps, the wind in the ribs), and its pan */
   cove: number;
   covePan: number;
+  /** burn availability (true when Burn plot exists, reading finite, civic unbanked) */
+  burnAvailable?: boolean;
   /** nearness 0..1 of the Shipyard's slipways (0 when there is none), and its pan */
   ship: number;
   shipPan: number;
@@ -111,6 +113,10 @@ export interface AmbienceInputs {
   dewsKnown: boolean;
   psiLit: boolean;
   pegCurrent: boolean;
+  /** True when at least one live core coin has an observed peg reading (or confirmed depeg). */
+  pegObserved?: boolean;
+  /** True when the currently selected vessel has a confirmed active depeg under current peg readings. */
+  selectedDepeg?: boolean;
   /** precipitation intensity 0..1, rain and snow (the TYPE follows the season, the INTENSITY the DEWS band) */
   rain: number;
   snow: number;
@@ -162,6 +168,17 @@ export interface AmbienceInputs {
   nextBeamAt?: number | null;
   /** a lit, current PSI lamp in a calm band (BEDROCK / STEADY), motion not reduced (DEFAULTS: false) */
   calmPsi?: boolean;
+  /** nearness 0..1 of the Heptastadion's arches (1 on the Waterline rail): the genius loci's stone reflections */
+  arch?: number;
+  /** the nearest monument's tint, 0 ashlar stone … 1 timber (its port archetype) */
+  monumentTint?: number;
+  /** the second fall's pan (null/undefined: one fall placed) and the nearer fall's share 0..1 of the falls' nearness */
+  waterfallPan2?: number;
+  waterfallBalance?: number;
+  /** follow mode's decorative listener on deck 0..1, the followed hull's class pitch (Hz) and her way 0..1 */
+  deck?: number;
+  deckHz?: number;
+  deckSpeed?: number;
 }
 
 export const NEUTRAL_SEA: AmbienceInputs["sea"] = [0.1, 0.35, 0, 0.8];
@@ -179,6 +196,30 @@ export const DEFAULTS: Readonly<AmbienceInputs> = {
   precipGate: 0, recovery: false, dewsKnown: false, psiLit: false, pegCurrent: false,
   stale: false, nextBeamAt: null, calmPsi: false,
 };
+
+/**
+ * Genius loci: the room the listener stands in, for the Air's FDN (place −1 damped warmth … +1 a cliff's kodama;
+ * enclosure 0 open sea … 0.5 neutral … 1 gorge or arch). Wreck Cove's cliffs answer with a dry hush and a kodama,
+ * the waterfall gorges and the Heptastadion's arches close in bright and stony, the Reserve Anchorage damps warm,
+ * and open water thins the early reflections. The far view (the Atlas) returns to the neutral room. Decorative.
+ */
+export function geniusLoci(i: Partial<AmbienceInputs>): { place: number; enclosure: number } {
+  const near = 1 - airFar(i.zoom ?? 0.5), c = (x: number | undefined) => clamp01(x ?? 0);
+  const cove = c(i.cove), sea = clamp01(1 - 1.5 * Math.max(c(i.shore), c(i.harbour), c(i.land)));
+  const place = near * (0.9 * cove - 0.7 * c(i.reserve) * (1 - cove));
+  const enclosure = 0.5 + near * (0.45 * c(i.waterfall) + 0.45 * c(i.arch) + 0.15 * c(i.monument) - 0.25 * cove - 0.3 * sea);
+  return { place: Math.max(-1, Math.min(1, place)) + 0, enclosure: clamp01(enclosure) };
+}
+
+/** Far ambience one-shots (distance over this) recede into Harbour Air by their place() send. */
+export const FAR_AIR_FROM = 0.35;
+/** A far one-shot's extra direct Air send: place()'s send beyond what it has at FAR_AIR_FROM. */
+const NEAR_AIR_SEND = place({ pan: 0, distanceNorm: FAR_AIR_FROM }).airSend;
+export const farAirSend = (airSend: number, dist: number): number => (dist > FAR_AIR_FROM ? Math.max(0, airSend - NEAR_AIR_SEND) : 0);
+
+/** The By ear auditions: each data cue's calm two-second sample (dry on the ui bus, never a live cooldown). */
+export const AUDITION_SEC = 2;
+export const AUDITION_GAIN = 0.6;
 
 export interface AmbienceOptions {
   /** Lazy CC0 samples by default live, disabled by default offline, or predecoded for a deterministic render. */
@@ -450,6 +491,14 @@ const KIND: Readonly<Record<ClipKind, KindSpec>> = {
   flick: { bus: "ui", lane: "ui", priority: 0, gain: CUE_GAIN },
 };
 
+/** Each By ear cue id's audition clip (null: a live synth, no clip). Ids outside DATA_CUE_CLAUSES never audition. */
+export const AUDITION_CLIP: Readonly<Record<string, readonly [ClipKind, number] | null>> = {
+  surf: ["shore", 0.8], shoals: ["reef", 1], wind: ["rustle", 1.6], rain: ["drip", 1], thunder: ["rumble", 0.5], "storm-weight": ["rumble", 0.5],
+  "recovery-one-third": null, "stale-veil": null, foghorn: null, kento: null,
+  "pharos-breath": null, "pharos-fire": ["crackle", 0.6], "pharos-cadence": null, mint: null, burn: null,
+  "ship-depeg-sawari": null, "cove-death": ["tolling", 0.7], "cove-anniversary": null,
+};
+
 /** A one-shot kind's linear gain on its clip (tests, the mix report). */
 export const kindGain = (kind: ClipKind): number => KIND[kind].gain;
 
@@ -507,6 +556,13 @@ export class Ambience {
   private readonly cueGate: GainNode;
   /** The cue bus's direct Air send (mirrors cueGate's mode gate); null without a live Air. */
   private readonly cueWetGate: GainNode | null;
+  /** Far ambience one-shots' direct Air send (settled like ambIn), behind its own mirror of the ambience gate. */
+  private readonly ambAirIn: GainNode | null;
+  private readonly ambAirGate: GainNode | null;
+  /** Owned audition lane: bounded to AUDITION_SEC, cancelled on pause/mute/dispose/next audition. */
+  private auditioning = false;
+  private auditionGate: GainNode | null = null;
+  private auditionSources: AudioScheduledSourceNode[] = [];
   private readonly musicGate: GainNode;
   private readonly musicLayerGates: Record<MusicLayerName, GainNode>;
   private music: MusicInput | null = null;
@@ -574,7 +630,7 @@ export class Ambience {
       noise: this.manual ? "sync" : "sliced",
       paused: this.paused && !this.manual,
       voiceLanes: HARBOUR_VOICE_LANES,
-      governorCooldowns: { foghorn: HORN_COOLDOWN },
+      governorCooldowns: { foghorn: HORN_COOLDOWN, audition: AUDITION_SEC + 0.25 },
       ...(opts.destination !== undefined ? { destination: opts.destination } : {}),
       ...(opts.volumeStep !== undefined ? { volumeStep: opts.volumeStep } : {}),
       ...(opts.waitForWorklet !== undefined ? { waitForWorklet: opts.waitForWorklet } : {}),
@@ -613,6 +669,9 @@ export class Ambience {
     this.cueGate = gain(1); this.cueGate.connect(graph.input.cue);
     this.cueWetGate = graph.input.air ? gain(1) : null;
     if (this.cueWetGate && graph.input.air) this.cueWetGate.connect(graph.input.air);
+    this.ambAirGate = graph.input.air ? gain(AMBIENCE_TRIM) : null;
+    this.ambAirIn = this.ambAirGate ? gain(1) : null;
+    if (this.ambAirGate && this.ambAirIn && graph.input.air) { this.ambAirIn.connect(this.ambAirGate); this.ambAirGate.connect(graph.input.air); }
     this.musicGate = gain(1); this.musicGate.connect(graph.input.music);
     const layerGate = (name: MusicLayerName) => {
       const g = gain(MUSIC_TRIM);
@@ -671,7 +730,11 @@ export class Ambience {
     this.musicFormantHz = Number.isFinite(hz) && hz > 0 ? hz : null;
     if (this.beds && !this.paused) this.beds.update(this.bedInputs(), this.ac.currentTime);
   }
-  setVolumeStep(step: number): void { if (!this.disposed) this.engine.graph.setVolumeStep(step); }
+  setVolumeStep(step: number): void {
+    if (this.disposed) return;
+    if (step <= 0) this.stopAudition();
+    this.engine.graph.setVolumeStep(step);
+  }
   setBalance(mode: BalanceMode): void { if (!this.disposed) this.engine.graph.setBalance(mode); }
   setOutputMode(mode: OutputMode): void { if (!this.disposed) this.engine.graph.setOutputMode(mode); }
   /** Mute or open whole buses (a sound mode's choice), with a short glide. */
@@ -691,8 +754,11 @@ export class Ambience {
       }
     }
     if (gates.ambience !== undefined) {
-      this.ambGate.gain.cancelScheduledValues(t);
-      this.ambGate.gain.setTargetAtTime(gates.ambience ? AMBIENCE_TRIM : 0, t, 0.08);
+      for (const g of [this.ambGate, this.ambAirGate]) {
+        if (!g) continue;
+        g.gain.cancelScheduledValues(t);
+        g.gain.setTargetAtTime(gates.ambience ? AMBIENCE_TRIM : 0, t, 0.08);
+      }
     }
     glide(this.cueGate.gain, gates.cue);
     if (this.cueWetGate) glide(this.cueWetGate.gain, gates.cue);
@@ -779,6 +845,7 @@ export class Ambience {
       }
     }
     this.paused = true;
+    this.stopAudition();
     this.cancelBeam();
     this.pendingThunder.length = 0;
     this.queued.length = 0;
@@ -869,7 +936,7 @@ export class Ambience {
     this.beds = null;
     if (this.dropletsReserved) this.engine.releaseExternal(DROPLET_KEY);
     this.engine.dispose(); // its voice pool (ours) and governor with it
-    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.cueGate, this.cueWetGate, this.musicGate, ...Object.values(this.musicLayerGates), this.music]) {
+    for (const n of [this.bedTrim, this.ambIn, this.ambGate, this.ambAirIn, this.ambAirGate, this.cueGate, this.cueWetGate, this.musicGate, ...Object.values(this.musicLayerGates), this.music]) {
       try { n?.disconnect(); } catch { /* ignore */ }
     }
     this.aims.clear();
@@ -884,7 +951,11 @@ export class Ambience {
   set(i: Partial<AmbienceInputs>): void {
     Object.assign(this.inputs, i);
     if (i.reduced !== undefined) this.governor.setReduced(i.reduced);
-    if (this.inputs.reduced) this.cancelBeam();
+    if (this.inputs.reduced) {
+      // reduced motion: no breath, and no motion-derived sweep (a passing hull) still waiting for its time
+      this.cancelBeam();
+      if (this.queued.some((q) => q.motion)) this.queued = this.queued.filter((q) => !q.motion);
+    }
     this.syncHybridBeds();
   }
 
@@ -1011,19 +1082,16 @@ export class Ambience {
   private bedInputs(): BedInputs {
     const I = this.inputs;
     const s = I.seaAvailable ? clamp01((I.sea[0] - 0.1) / 0.75) : 0;
+    // the beds read the same-named inputs as they are (the decorative presences included); the rest is shaped here
     return {
+      ...I,
       seaAmp: I.seaAvailable ? 0.25 + 0.75 * s : 0,
       seaCaps: I.seaAvailable ? clamp01(0.1 + 0.9 * clamp01(I.sea[2])) : 0,
-      seaAvailable: I.seaAvailable,
-      shore: I.shore, shorePan: I.shorePan, reef: I.reef, reefPan: I.reefPan,
-      garden: I.garden, reserve: I.reserve, cove: I.cove, covePan: I.covePan,
       windNow: I.wind, windPan: clampPan(I.treesPan * 0.3), gust: I.paw >= 0 ? clamp01(0.4 * I.gust + 0.6 * clamp01(I.paw)) : I.gust,
-      rain: I.rain, snow: I.snow, precipGate: I.precipGate, land: I.land,
-      waterfall: I.waterfall * (1 - NEAR_THIN * airFar(I.zoom) ** 2), waterfallPan: I.waterfallPan,
-      burn: I.burn, burnPan: I.burnPan, burnRate: I.burnRate,
-      fire: I.fire, firePan: I.firePan,
-      fog: I.fog, night: I.night, storm: I.storm, zoom: I.zoom, reduced: I.reduced, lean: I.lean,
+      waterfall: I.waterfall * (1 - NEAR_THIN * airFar(I.zoom) ** 2),
       ...(this.musicFormantHz !== null ? { formantHz: this.musicFormantHz } : {}),
+      // reduced motion's still Pharos: a steady pure fifth while the lamp is lit and near (the breath never sweeps)
+      psiFifth: I.reduced && I.psiLit && !I.stale ? clamp01(4 * I.fire) : 0, psiPan: I.firePan,
     };
   }
 
@@ -1061,6 +1129,7 @@ export class Ambience {
     const settleTau = now < this.tierUntil ? this.tierTau : SETTLE_BREATH_TAU_SEC;
     const settle = dbToGain(settleDb(att, now, this.breathPhase, deep));
     this.aim(this.ambIn.gain, settle, settleTau);
+    if (this.ambAirIn) this.aim(this.ambAirIn.gain, settle, settleTau);
     this.attnLevel = this.attnLevel < 0 ? settle : this.attnLevel + (settle - this.attnLevel) * (1 - Math.exp(-dt / settleTau));
     if (Math.abs(this.attnLevel - this.attnAim) > 0.004) { this.attnAim = this.attnLevel; graph.setAttention(this.attnLevel, now); }
     // altitude: from the overview the quay's detail falls away; the far view sits in more Air (Zoom → Air)
@@ -1074,8 +1143,9 @@ export class Ambience {
     const tau = rain > this.wetness ? 8 : 45;
     this.wetness += (rain - this.wetness) * (1 - Math.exp(-dt / tau));
     const stale = !I.dewsKnown || !I.seaAvailable || !I.psiLit ? 0.6 : 0;
-    const mood = { night: clamp01(night), fog: clamp01(fog), rain, stale };
-    const key = [mood.night, mood.fog, mood.rain, mood.stale].map((v) => v.toFixed(2)).join();
+    const room = geniusLoci(I);
+    const mood = { night: clamp01(night), fog: clamp01(fog), rain, stale, ...room, still: I.reduced };
+    const key = [mood.night, mood.fog, mood.rain, mood.stale, room.place, room.enclosure, +I.reduced].map((v) => v.toFixed(2)).join();
     if (key !== this.moodKey) { this.moodKey = key; graph.setMood(mood, now); }
     if (Math.abs(snow - this.snowAim) > 0.005) { this.snowAim = snow; graph.setSnow(snow, now); }
     this.beds.update(this.bedInputs(), now);
@@ -1281,6 +1351,7 @@ export class Ambience {
   // ---------------------------------------------------------------------------------------------------------
 
   private busIn(bus: Bus): AudioNode {
+    if (this.auditioning && this.auditionGate) return this.auditionGate;
     return bus === "ambience" ? this.ambIn : bus === "cue" ? this.cueGate : this.engine.graph.input.ui;
   }
 
@@ -1322,6 +1393,13 @@ export class Ambience {
       nodes.push(dry, send);
     } else {
       tail.connect(this.busIn(spec.bus));
+      // a far ambience one-shot recedes into Harbour Air (its place() send beyond the near field's)
+      const far = spec.bus === "ambience" && !this.auditioning ? farAirSend(p.airSend, dist) : 0;
+      if (far > 1e-3 && this.ambAirIn) {
+        const send = ac.createGain(); send.gain.value = far;
+        tail.connect(send); send.connect(this.ambAirIn);
+        nodes.push(send);
+      }
     }
     const voice = this.voices.admit({ lane: spec.lane, priority: spec.priority, startedAt: start, expectedEnd: start + dur, gainNode: amp, nodes, source: src });
     if (!voice) {
@@ -1330,6 +1408,10 @@ export class Ambience {
       return 0;
     }
     src.start(start);
+    if (this.auditioning) {
+      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
+      this.auditionSources.push(src);
+    }
     this.onPlay?.({ kind, at, ok: true, level });
     return dur;
   }
@@ -1447,7 +1529,7 @@ export class Ambience {
   oneThird(at = this.ac.currentTime): void {
     if (this.disposed || this.paused) return;
     this.event("one-third", "ceremonial", Math.max(at, this.ac.currentTime), (t) => {
-      const v = triggerOneThird(this.ac, t, this.cueGate);
+      const v = triggerOneThird(this.ac, t, this.cueGate, { centred: this.inputs.reduced });
       if (v) admitLive(this.voices, v, "ceremonial", 3, t);
     }, { level: 1 });
   }
@@ -1562,6 +1644,10 @@ export class Ambience {
       return 0;
     }
     src.start(start);
+    if (this.auditioning) {
+      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
+      this.auditionSources.push(src);
+    }
     this.onPlay?.({ kind, at, ok: true, level });
     return dur;
   }
@@ -1618,6 +1704,68 @@ export class Ambience {
   panelCue(kind: PanelCue, finalRel = 0, scale?: readonly number[]): void { this.foley()?.panel(kind, finalRel, scale); }
   /** The camera glides at `speed` (0..1): a breath of air, never under reduced motion. */
   cameraGlide(speed: number): void { this.foley()?.glide(speed, this.inputs.reduced); }
+
+  /**
+   * The By ear audition of a data cue (`id`, keyed like DATA_CUE_CLAUSES): a calm ~2 s sample of its voice from the
+   * existing synths, centred and dry on the ui bus (so a mode gate never hides it). It passes the governor as its
+   * own kind ("audition", cooled AUDITION_SEC): two never overlap, and no live cue's cooldown is spent or tripped.
+   */
+  audition(id: string): boolean {
+    if (this.disposed || this.paused) return false;
+    const a = AUDITION_CLIP[id], clip = a?.[0];
+    if (a === undefined) return false;
+    if (clip) this.need(clip);
+    this.event("audition", "ui", this.ac.currentTime + 0.03, (t) => {
+      this.auditioning = true;
+      try { this.auditionNow(id, t); } finally { this.auditioning = false; }
+    }, clip ? { clip, wait: 1.5 } : {});
+    return true;
+  }
+
+  private stopAudition(): void {
+    for (const s of this.auditionSources) { try { s.stop(); } catch { /* ignore */ } try { s.disconnect(); } catch { /* ignore */ } }
+    this.auditionSources.length = 0;
+    if (this.auditionGate) { try { this.auditionGate.disconnect(); } catch { /* ignore */ } this.auditionGate = null; }
+  }
+
+  private auditionNow(id: string, t: number): void {
+    this.stopAudition();
+    const gate = this.ac.createGain();
+    gate.gain.setValueAtTime(1, t);
+    gate.gain.setValueAtTime(1, t + AUDITION_SEC - 0.08);
+    gate.gain.linearRampToValueAtTime(0, t + AUDITION_SEC);
+    gate.connect(this.uiIn());
+    this.auditionGate = gate;
+    const o = { destination: gate, attack: 0.006, detunes: [-0.35, 0.35] };
+    const ring = (hz: number, lvl: number, sec = AUDITION_SEC, at = t, partials: ReadonlyArray<readonly [number, number]> = [[1, 1]]) =>
+      this.chime(at, hz, lvl, 0, partials, Math.min(sec, Math.max(0.2, t + AUDITION_SEC - at)), "ui", 0, o);
+    switch (id) {
+      case "mint": case "burn": {
+        const [a, b] = id === "mint" ? [D4, 1.5 * D4] : [1.5 * D4, D4];
+        ring(a, 2 * CIVIC_GAIN, 0.9); ring(b, 1.7 * CIVIC_GAIN, 0.9, t + 0.32);
+        return;
+      }
+      case "recovery-one-third": {
+        const v = triggerOneThird(this.ac, t, gate, { gain: 0.5, centred: true });
+        if (v) { v.stop(t + AUDITION_SEC); admitLive(this.voices, v, "ui", 0, t); }
+        return;
+      }
+      case "stale-veil": case "foghorn":
+        this.auditionSources.push(...(this.beds?.triggerFoghorn(t, 0, 0.5, gate, AUDITION_SEC) ?? []));
+        return;
+      // Kentō: a single pipe drifting a few cents against itself (slow beating), never the live block's detune
+      case "kento": o.attack = 0.3; o.detunes = [-1.2, 1.2]; ring(1.5 * D4, 0.03); return;
+      case "pharos-breath": case "pharos-cadence":
+        this.auditionSources.push(...(this.beds?.triggerBeamBreath(0.8 * BREATH_PEAK, 0, AUDITION_SEC / 0.8, t, gate, true) ?? []));
+        return;
+      case "ship-depeg-sawari": this.foley()?.select({ sizeClass: "medium", activeDepeg: true, pegCurrent: true }); return;
+      case "cove-anniversary": ring(3 * 146.83, ANNIVERSARY_GAIN, AUDITION_SEC, t, RIN_PARTIALS); return;
+      default: {
+        const a = AUDITION_CLIP[id];
+        if (a) this.play(a[0], t, AUDITION_GAIN * a[1], 0, 1, 0.2);
+      }
+    }
+  }
 
   /** A UI cue: one tiny paper-or-wood sound, centred and dry on the ui bus (never ducked, no Air). */
   cue(name: CueName): void {

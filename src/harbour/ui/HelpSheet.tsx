@@ -4,6 +4,7 @@ import { ACTIONS, type HarbourAction, useHarbourAction } from "./KeyList";
 import { useStore, useUISlice } from "./hooks";
 import { WatchStartButton } from "./WatchControls";
 import { isArchipelago } from "./services";
+import { VISUAL_CUE_CLAUSES } from "../readings/visual-legend";
 
 export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
   onClose: () => void; shortcuts: boolean; setShortcuts: (enabled: boolean) => void;
@@ -38,6 +39,9 @@ export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
           {(["up", "down", "left", "right"] as const).map((id) => button(id))}
           {button("zoomIn", ZoomIn)}{button("zoomOut", ZoomOut)}
         </div></details>
+      </details>
+      <details><summary>By eye</summary>
+        <ul>{VISUAL_CUE_CLAUSES.map((c) => <li key={c.id}>{c.signal} <em>{c.missingBehavior}</em></li>)}</ul>
       </details>
       <div className="hb-help-preferences">
         <label><input type="checkbox" checked={still} onChange={(e) => store.motion.setStill(e.currentTarget.checked)} /> Still world</label>

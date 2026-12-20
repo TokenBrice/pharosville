@@ -1,9 +1,9 @@
 import * as THREE from "three";
-import { BloomEffect, EffectComposer, ToneMappingEffect } from "postprocessing";
+import { EffectComposer, type BloomEffect, type ToneMappingEffect } from "postprocessing";
 import { FrameProfile } from "./frame-profile";
 import { AssetStore } from "./assets";
 import { QualityGovernor } from "./governor";
-import { installGpuPassProfiler, type GpuPassProfiler } from "./gpu-passes";
+import type { GpuPassProfiler } from "./gpu-passes";
 import { PostChain, type PostPreparation } from "./post";
 import { extraEnabled } from "./extras";
 import { prefetchHarbour } from "./prefetch";
@@ -32,6 +32,21 @@ const DEFERRED_PREPARATION_ATTEMPTS = 3;
 const BOOTING_FALLBACK_MS = 5_000;
 /** Deferred overlays (life + identity) start after the fleet is on screen, or after this offline fallback. */
 const DEFERRED_INIT_FALLBACK_MS = 8_000;
+/** Vigil cadence: input that wakes the harbour to the full rate, and the lightning flash level that counts as activity. */
+const VIGIL_WAKE_EVENTS = ["pointerdown", "pointermove", "wheel", "keydown"] as const;
+const VIGIL_FLASH = 0.01;
+
+declare module "./assets" {
+  interface AssetStore {
+    /**
+     * Frontier 2, after decorationsReady: opened by the engine once the deferred life/identity systems settled and the
+     * governor's quality ladder calibrated, so late optional work queues behind a harbour that already runs steadily.
+     * Declared here, not in assets.ts: that module is inside the archipelago compiler's source closure, whose digest
+     * every published world pins (assets/harbour/archipelago-manifest.json).
+     */
+    vigilReady?: boolean;
+  }
+}
 /** `?prof=1` stage tags, built once per stage name (a profiled frame laps ~25 stages). */
 const STAGE_TAGS = new Map<string, string>();
 
@@ -58,6 +73,11 @@ export class Engine {
   private bootingFallbackTimer: ReturnType<typeof setTimeout> | undefined;
   private deferredStarted = false;
   private deferredFallbackTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Deferred life/identity init settled (or there was none): one of the vigil frontier's conditions. */
+  private deferredSettled = false;
+  private vigilListening = false;
+  /** Input is activity: the vigil cadence returns to the full rate (passive, capture: never consumes the event). */
+  private vigilWake: (() => void) | undefined;
 
   get canPublish(): boolean {
     if (this.aborted || this.disposed || this.lifecycle.state === "RECOVERING" || this.lifecycle.state === "FAILED") return false;
@@ -141,7 +161,6 @@ export class Engine {
     return now;
   }
   readonly bloom: BloomEffect;
-  readonly toneMapping: ToneMappingEffect;
   readonly post: PostChain;
   readonly governor: QualityGovernor;
   private readonly input: CameraInput;
@@ -176,7 +195,6 @@ export class Engine {
     const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
     this.post = new PostChain(renderer, composer, scene, camera);
     this.bloom = this.post.bloom;
-    this.toneMapping = this.post.toneMapping;
     this.governor = new QualityGovernor(gl, (settings) => {
       this.post.setQuality(settings);
       if (this.ctx) this.resize();
@@ -211,6 +229,9 @@ export class Engine {
     }
     prefetchHarbour(this.ctx.assets, this.governor.tier);
   }
+
+  /** v1/v2 only: the legacy grade's AgX tone mapping (null on the v3 woodblock press, which never loads it). */
+  get toneMapping(): ToneMappingEffect | null { return this.post.toneMapping; }
 
   /** Register a system; order of registration is update order. One added after boot (the UI's frame hook) runs once its init settles. */
   add(system: WorldSystem): this {
@@ -299,6 +320,12 @@ export class Engine {
       if (!resourcesLaunched && s.name === "layout") launchResources();
     }
     if (this.aborted) return;
+    // v1/v2 layouts only: the legacy grade (tilt-shift, AgX, vignette) is its own chunk, never loaded by the v3 press
+    const legacy = this.post.woodblock ? undefined : this.post.ensureLegacy?.(this.ctx.signal);
+    if (legacy) {
+      try { await legacy; } catch (error) { if (this.aborted) return; throw error; }
+      if (this.aborted || this.disposed) return;
+    }
     this.post.seal();
     this.resize(true);
     this.ctx.timeOfDay.update(Date.now(), 0, this.ctx.uniforms);
@@ -325,6 +352,9 @@ export class Engine {
     // coverage. Do not add a second, pre-update render to the serial startup frontier.
     boot.compile = Math.round(performance.now() - t);
     if (GPU_PROF && !this.aborted && !this.disposed) {
+      // `?prof=gpu` measurement tooling: its own chunk, never part of an ordinary harbour-app load
+      const { installGpuPassProfiler } = await abortable(import("./gpu-passes"), this.ctx.signal);
+      if (this.aborted || this.disposed) return;
       this.gpuPasses = installGpuPassProfiler(this.ctx.renderer, this.ctx.composer);
       window.__gpuPasses = this.gpuPasses;
     }
@@ -432,7 +462,39 @@ export class Engine {
   }
 
   private markDeferredReady(): void {
+    this.deferredSettled = true;
     (this.governor as { setDeferredReady?: () => void }).setDeferredReady?.();
+  }
+
+  /** Opt-in 30 Hz idle cadence (QualityGovernor.vigilTick); default off. */
+  get vigilMode(): boolean { return (this.governor as { vigilMode?: boolean }).vigilMode ?? false; }
+
+  /**
+   * Opt in to (or out of) the vigil cadence: while visible and idle the harbour renders at a steady 30 Hz; pointer,
+   * wheel or keyboard input, a lightning flash or a staged moment restores the full rate for three seconds.
+   */
+  setVigilMode(enabled: boolean): void {
+    if (this.disposed) return;
+    if (enabled && this.aborted) return;
+    this.governor.setVigilMode(enabled, performance.now());
+    if (enabled === this.vigilListening) return;
+    this.vigilListening = enabled;
+    const wake = this.vigilWake ??= () => { this.governor.wakeVigil(performance.now()); };
+    for (const type of VIGIL_WAKE_EVENTS) {
+      if (enabled) addEventListener(type, wake, { capture: true, passive: true });
+      else removeEventListener(type, wake, { capture: true });
+    }
+  }
+
+  /** rAF gate under the vigil cadence: active lightning and live staged moments play at full rate; idle frames pace at 30 Hz. */
+  private vigilFrame(now: number): boolean {
+    const { ctx } = this;
+    const reduced = ctx.services.get("motion")?.reduced === true;
+    const moment = ctx.services.get("events")?.current;
+    const liveMoment = !reduced && moment != null && (typeof moment.endMs !== "number" || moment.endMs > Date.now());
+    const liveFlash = !reduced && !document.hidden && ctx.uniforms.uLightning.value > VIGIL_FLASH;
+    if (liveFlash || liveMoment) this.governor.wakeVigil(now);
+    return this.governor.vigilTick(now);
   }
 
   /** Release the boot preparation allowance once, cancelling its first-frame fallback. */
@@ -488,6 +550,7 @@ export class Engine {
     const tick = (now: number) => {
       if (!this.running || document.hidden || this.disposed || this.aborted) { this.reconcileRunning(); return; }
       this.raf = requestAnimationFrame(tick);
+      if (this.vigilListening && !this.vigilFrame(now)) return;
       this.frame(now);
     };
     this.raf = requestAnimationFrame(tick);
@@ -754,6 +817,11 @@ export class Engine {
       this.releaseBooting();
       if (this.firstFrameMs !== null) this.openDeferred();
       this.scheduleWarmQuality();
+      // frontier 2: decorations open, deferred systems settled and the ladder calibrated
+      if (!this.ctx.assets.vigilReady && this.deferredSettled && ((this.governor as { settled?: boolean }).settled ?? true)) {
+        this.ctx.assets.vigilReady = true;
+        performance.mark("pv:vigil-ready");
+      }
     }
   }
 
@@ -887,6 +955,11 @@ export class Engine {
       // Shared owners, listeners and GPU handles always release even when a system or earlier step threw.
       guard("resize listener", () => removeEventListener("resize", this.onResize));
       guard("visibility listener", () => document.removeEventListener("visibilitychange", this.onVisibility));
+      guard("vigil listeners", () => {
+        if (!this.vigilListening || !this.vigilWake) return;
+        this.vigilListening = false;
+        for (const type of VIGIL_WAKE_EVENTS) removeEventListener(type, this.vigilWake, { capture: true });
+      });
       guard("resolution listener", () => this.resolution?.removeEventListener("change", this.onResize));
       guard("scene listener", () => this.ctx.scene.removeEventListener("childadded", this.onSceneAddition));
       guard("sound", () => this.ctx.services.get("sound")?.dispose());

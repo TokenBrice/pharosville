@@ -222,6 +222,19 @@ export function flowTotals(m: HarbourModel | null): { mint: number; burn: number
   return { mint: f.hourly.reduce((s, h) => s + h.mintUsd, 0), burn: f.hourly.reduce((s, h) => s + h.burnUsd, 0), net: flowValued(f.hourly) ? f.net24hUsd : null };
 }
 
+/**
+ * The Shoals' coverage gap: the sea state is withheld because supply without a peg reading could put it in another
+ * step. Reports the confirmed off-peg share and the unobserved share only when both stablecoins and peg readings are
+ * current; null when stale/unavailable or when the step stands.
+ */
+export function seaGapLine(m: HarbourModel | null): string | null {
+  if (!m || sourceTruth(m, "pegSummary").state !== "current" || sourceTruth(m, "stablecoins").state !== "current") return null;
+  const s = m.readings.seaState;
+  if (!s?.uncertain || s.unobservedShare == null || s.minOffPegShare == null) return null;
+  const confirmed = s.minOffPegShare > 0 ? `${share(s.minOffPegShare)} of tracked supply is confirmed off peg` : "No tracked supply is confirmed off peg";
+  return `Sea state withheld: ${confirmed}, and ${share(s.unobservedShare)} has no peg reading.`;
+}
+
 /** Optional live counts a landmark tag can quote. */
 export interface PlaceCounts { yard?: number | undefined; roads?: number | undefined }
 
@@ -254,7 +267,9 @@ export function landmarkFact(id: string, m: HarbourModel | null, underWay: numbe
     }
     case "shoals": {
       const n = r?.shoals.length ?? 0;
-      return { fact: n === 0 ? observedEmpty(m, "shoals") : `${sourceTruth(m, "pegSummary").state === "current" ? "" : "Last observed: "}${n} ${n === 1 ? "boat" : "boats"} off peg` };
+      const fact = n === 0 ? observedEmpty(m, "shoals") : `${sourceTruth(m, "pegSummary").state === "current" ? "" : "Last observed: "}${n} ${n === 1 ? "boat" : "boats"} off peg`;
+      const gap = seaGapLine(m);
+      return { fact: gap ? `${fact}${n === 0 ? "" : "."} ${gap}` : fact };
     }
     case "customs-house": case "tide-board": {
       const f = r?.flows;
@@ -320,21 +335,26 @@ export const obituaryText = (s: string) => s.replace(/\s*\((?:Excluded from|Note
 
 /** The declared visual key, shared by the ledger and subject explanations. */
 export const SAIL_RULE = "Ordinary sail motion is decorative. Shoals placement, listing, distressed canvas and the checkered flag indicate an observed depeg; weather strength follows stress.";
-export const SEA_RULE = "Sea-state thresholds are below 0.5%, 0.5% to below 2%, 2% to below 10%, and 10% or more of tracked supply observed off peg.";
+export const SEA_RULE = "Sea-state thresholds are below 0.5%, 0.5% to below 2%, 2% to below 10%, and 10% or more of tracked supply observed off peg. When supply without a peg reading could change the step, the sea state is withheld, never drawn calm.";
 export const LETTERING_RULE = "Sea zones are lettered on the water. Chain harbours use crests; optional chart labels name the chains.";
 export const OFFICE_RULE = "Office works begin at +8% over 30 days and remain until below +6%; furled awnings begin at −8% and remain until above −6%. Unavailable or stale comparisons leave offices neutral.";
 export const FLOW_RULE = "Mint and Burn activity uses 60% of the 24-hour mean and 40% of the latest completed hour, on a compressed scale. Direction is unavailable when net valuation is withheld.";
 export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B. The ten named Titans keep their own silhouettes across supply classes.";
 export const PRINT_RULE = "Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.";
-export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies as a monumental great hulk whatever its cause, sized by that peak.";
+export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies monumentally in her own cause's silhouette (or as a monumental great hulk when killed by decree or unknown cause), sized by that peak.";
 
 /**
- * D11 truth in copy: the silhouette Wreck Cove actually draws for a dead coin. A $1B+ peak (wreck-forms HERO_CAP) lies
- * as the monumental great hulk whatever its cause, so the copy names the great hulk and the threshold, never the
- * cause family's own form (the cause itself is printed apart, as the cause of death); below it, the family's form.
+ * D11 + P2-A truth in copy: the silhouette Wreck Cove actually draws for a dead coin. A $1B+ peak (wreck-forms
+ * HERO_CAP) lies monumentally in her own cause family's silhouette (capsized, burned, broken, mast stump, rib cage;
+ * decree or unknown cause keeps the monumental great hulk); below $1B, the family's ordinary form stands.
  */
 export function wreckFormLine(family: CauseFamily, peakMcap: number | null | undefined): string {
-  if (isHero(peakMcap)) return `a monumental great hulk, the form of every coin whose peak cap reached $${HERO_CAP / 1e9}B or more, whatever its cause`;
+  if (isHero(peakMcap)) {
+    if (family === "decree") {
+      return `a monumental great hulk, scaled for a recorded peak of $${HERO_CAP / 1e9}B or more`;
+    }
+    return `monumentally as ${FAMILIES[family].form}, scaled for a recorded peak of $${HERO_CAP / 1e9}B or more`;
+  }
   return FAMILIES[family].form;
 }
 export const WREATH_RULE = "A fresh wreath marks the newest recorded death within 90 days; month-only dates count from month end.";

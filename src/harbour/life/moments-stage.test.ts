@@ -89,3 +89,130 @@ describe("VIS-SYNC-01 the v3 reef beacon (the depeg flare is live on the real la
     expect(flareGain(0, 1.34, WB_FINISHED_BEACON)).toBe(1);
   });
 });
+
+describe("P2-B the complete Market Liturgy", async () => {
+  const M = await import("./moments-stage");
+  const { KARAZURI_PAPER, KARAZURI_SHADE } = await import("./karazuri");
+  const layout = layoutJson as unknown as HarbourLayout;
+  const setup = (current: unknown, o: { reduced?: boolean; night?: number; life?: unknown } = {}) => {
+    const stage = new MomentsStage(), scene = new THREE.Scene();
+    const events = { current, book: [], version: 0 };
+    const motion = { reduced: o.reduced ?? false };
+    const services = new Map<string, unknown>([["layout", layout], ["motion", motion], ["events", events]]);
+    if (o.life) services.set("life", o.life);
+    const ctx = { scene, services, uniforms: { uNight: { value: o.night ?? 0 }, uSunDir: { value: new THREE.Vector3(0.5, 0.6, 0.3) } } } as unknown as EngineContext;
+    stage.init(ctx);
+    const at = (ms: number) => stage.update({ delta: 0.05, elapsed: ms / 1000, nowMs: ms }, ctx);
+    const shown = (name: string) => (scene.getObjectByName(name)?.visible ?? false);
+    return { stage, scene, ctx, events, motion, at, shown };
+  };
+  const moment = (kind: string, extra: Record<string, unknown> = {}) => ({ event: { kind, ...extra }, startMs: 0, endMs: 20000 });
+
+  it("keeps every rite pigment out of the One Scarlet and the warm-hue guard", () => {
+    for (const hex of [M.MINT_FIRE_HEX, M.BURN_FIRE_HEX, M.COLLAR_HEX, M.COVE_LANTERN_HEX, M.PLOVER_HEX, M.COVE_MIST_HEX, KARAZURI_PAPER, KARAZURI_SHADE]) {
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), hex).toBe(false);
+    }
+  });
+
+  it("puts each rite light exactly on its Law 4 rung at night, the collar under the beam and the fire", () => {
+    const L = NIGHT_LUMINANCE_LADDER;
+    for (const [rung, hex, peak] of [[L.civicDataFire, M.MINT_FIRE_HEX, 0.85], [L.lanternHousing, M.COLLAR_HEX, 0.7], [L.toro, M.COVE_LANTERN_HEX, 0.9]] as const) {
+      const c = new THREE.Color(hex), luma = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+      for (const exp of [0.8, 1.34]) expect(peak * luma * M.rungGain(1, rung, luma, peak, exp, WB_FINISHED_BEACON) * exp).toBeCloseTo(rung * WB_FINISHED_BEACON, 6);
+      expect(M.rungGain(0, rung, luma, peak, 1.34, WB_FINISHED_BEACON)).toBe(1);
+    }
+    expect(L.lanternHousing).toBeLessThan(L.beamShaft);
+    expect(L.toro).toBeLessThan(L.civicDataFire);
+  });
+
+  it("lifts the plovers off the reef, climbing and widening, gone by the rite's end", () => {
+    const a = Array.from(M.ploverAt(0, 1)), b = Array.from(M.ploverAt(0, 8));
+    expect(b[1]).toBeGreaterThan(a[1]);
+    expect(Math.hypot(b[0], b[2])).toBeGreaterThan(Math.hypot(a[0], a[2]));
+    expect(M.ploverAt(0, M.PLOVER_LIFT_S)[4]).toBe(0);
+    expect(M.ploverAt(3, 0)[4]).toBe(0);
+    expect(M.PLOVER_LIFT_S * 1000).toBeLessThanOrEqual(MOMENT_DURATION_MS.recovery ?? 20000);
+    // the fires answer each other and rest inside their rite; the collar breathes twice; the cove comes and goes
+    expect(M.firesAt(0.3, true)).toBe(0);
+    expect(M.firesAt(0.3)).toBeGreaterThan(0);
+    expect(M.firesAt(M.FIRES_S)).toBe(0);
+    expect(M.collarAt(M.COLLAR_S / 4)).toBeCloseTo(1, 6);
+    expect(M.coveAt(0)).toBe(0);
+    expect(M.coveAt(M.COVE_S)).toBe(0);
+  });
+
+  it("stages each kind's rite on the real layout, and only the side(s) of the flows that surged", () => {
+    const burn = setup(moment("flow-hour", { sides: "burn" }));
+    burn.at(2000);
+    expect(burn.shown("moments-burn-fire")).toBe(true);
+    expect(burn.shown("moments-mint-fire")).toBe(false);
+    burn.stage.dispose(burn.ctx);
+    const both = setup(moment("flow-hour", { sides: "both" }));
+    both.at(2000);
+    expect(both.shown("moments-burn-fire") && both.shown("moments-mint-fire")).toBe(true);
+    both.stage.dispose(both.ctx);
+    // an event without its sides (never invented): no fire
+    const none = setup(moment("flow-hour"));
+    none.at(2000);
+    expect(none.shown("moments-burn-fire") || none.shown("moments-mint-fire")).toBe(false);
+    none.stage.dispose(none.ctx);
+    const rec = setup(moment("recovery"));
+    rec.at(3000);
+    expect(rec.shown("moments-chidori-lift")).toBe(true);
+    rec.stage.dispose(rec.ctx);
+    const psi = setup(moment("psi-band"));
+    psi.at(2000);
+    expect(psi.shown("moments-pharos-collar")).toBe(true);
+    psi.stage.dispose(psi.ctx);
+    const death = setup(moment("death"));
+    death.at(4000);
+    expect(death.shown("moments-cove-lantern") && death.shown("moments-cove-mist")).toBe(true);
+    death.stage.dispose(death.ctx);
+  });
+
+  it("ends a rite the frame its moment is no longer current (ended or voided by re-validation)", () => {
+    const s = setup(moment("recovery"));
+    s.at(2000);
+    expect(s.shown("moments-chidori-lift")).toBe(true);
+    s.events.current = null;
+    s.at(2100);
+    expect(s.shown("moments-chidori-lift")).toBe(false);
+    s.at(3000);
+    expect(s.shown("moments-chidori-lift")).toBe(false);
+    s.stage.dispose(s.ctx);
+  });
+
+  it("stages nothing under reduced motion and replays nothing on resume", () => {
+    const s = setup(moment("death"), { reduced: true });
+    s.at(4000);
+    for (const n of ["moments-cove-lantern", "moments-cove-mist", "life-karazuri"]) expect(s.shown(n), n).toBe(false);
+    s.motion.reduced = false;
+    s.at(5000);
+    expect(s.shown("moments-cove-lantern")).toBe(false);
+    s.stage.dispose(s.ctx);
+  });
+
+  it("holds the cove ceremony once a visit on an exact-date anniversary, after arrival and between moments", () => {
+    const life = { toroPlan: { groups: [{ date: "2020-12-20", years: 6, coins: [{ id: "x", symbol: "X" }] }], lanterns: 3, washi: [] } };
+    const s = setup(null, { life });
+    s.at(0);
+    s.at(10_000);
+    expect(s.shown("moments-cove-lantern")).toBe(false);
+    s.at(M.ANNIVERSARY_DELAY_MS + 3000);
+    s.at(M.ANNIVERSARY_DELAY_MS + 6000);
+    expect(s.shown("moments-cove-lantern")).toBe(true);
+    s.at(M.ANNIVERSARY_DELAY_MS + 60_000);
+    s.at(M.ANNIVERSARY_DELAY_MS + 64_000);
+    expect(s.shown("moments-cove-lantern")).toBe(false);
+    s.at(M.ANNIVERSARY_DELAY_MS + 200_000);
+    s.at(M.ANNIVERSARY_DELAY_MS + 205_000);
+    expect(s.shown("moments-cove-lantern")).toBe(false);
+    s.stage.dispose(s.ctx);
+    // no anniversary in the record: no ceremony
+    const quiet = setup(null, { life: { toroPlan: { groups: [], lanterns: 0, washi: [] } } });
+    quiet.at(0); quiet.at(M.ANNIVERSARY_DELAY_MS + 5000);
+    expect(quiet.shown("moments-cove-lantern")).toBe(false);
+    quiet.stage.dispose(quiet.ctx);
+  });
+});

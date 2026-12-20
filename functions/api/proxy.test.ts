@@ -124,12 +124,12 @@ const projectionFixtures: Array<{ key: PharosVilleApiEndpointKey; input: Project
   {
     key: "chains",
     input: { _meta: projectionMeta, globalTotalUsd: 100, globalChange7dPct: -2, chains: [{ id: "ethereum", name: "Ethereum", totalUsd: 100, healthScore: null, change24hPct: 1, change7dPct: -2, change30dPct: null, healthFactors: { quality: 1 }, topStablecoins: [] }] },
-    expected: { _meta: projectionMeta, globalChange7dPct: -2, chains: [{ id: "ethereum", name: "Ethereum", totalUsd: 100, healthScore: null, change24hPct: 1, change7dPct: -2, change30dPct: null }] },
+    expected: { _meta: projectionMeta, globalChange7dPct: -2, chains: [{ id: "ethereum", name: "Ethereum", totalUsd: 100, healthScore: null, change24hPct: 1, change7dPct: -2, change30dPct: null, healthFactors: { quality: 1 } }] },
   },
   {
     key: "stability",
     input: { _meta: projectionMeta, current: { score: 80, band: "STEADY", avg24h: 79, components: { severity: 5, breadth: 3, stressBreadth: 2, trend: -10, extra: 999 }, contributors: [], computedAt: 100 }, history: [...Array.from({ length: 40 }, (_, i) => ({ date: 40 - i, score: 80 + i / 10, band: "STEADY", methodologyVersion: "v9" })), { date: 100, score: null }], methodology: {} },
-    expected: { _meta: projectionMeta, current: { score: 80, band: "STEADY", avg24h: 79, components: { severity: 5, breadth: 3, stressBreadth: 2, trend: -10 }, computedAt: 100 }, history: Array.from({ length: 30 }, (_, i) => ({ date: i + 11, score: 80 + (29 - i) / 10, methodologyVersion: "v9" })), methodology: {} },
+    expected: { _meta: projectionMeta, current: { score: 80, band: "STEADY", avg24h: 79, components: { severity: 5, breadth: 3, stressBreadth: 2, trend: -10 }, contributors: [], computedAt: 100 }, history: Array.from({ length: 30 }, (_, i) => ({ date: i + 11, score: 80 + (29 - i) / 10, band: "STEADY", methodologyVersion: "v9" })), methodology: {} },
   },
   {
     key: "pegSummary",
@@ -144,7 +144,7 @@ const projectionFixtures: Array<{ key: PharosVilleApiEndpointKey; input: Project
   {
     key: "mintBurn",
     input: { _meta: projectionMeta, gauge: { score: null }, hourly: [{ hourTs: 100, netFlowUsd: null, mintVolumeUsd: 0, burnVolumeUsd: 0, valuation: "partial" }, { hourTs: 200, netFlowUsd: 10, mintVolumeUsd: 20, burnVolumeUsd: 10 }], scope: { chainIds: ["ethereum"], label: "Scope" }, coins: [{ stablecoinId: "fixture", mintVolume24hUsd: 0, burnVolume24hUsd: 0, netFlow24hUsd: null, netFlow7dUsd: null, netFlow30dUsd: 100, coverage: { status: "partial-history", isPartial: true }, valuation: { window24h: { completeness: "partial" } } }] },
-    expected: { _meta: projectionMeta, hourly: [{ hourTs: 100, netFlowUsd: null, mintVolumeUsd: 0, burnVolumeUsd: 0, valuation: "partial" }, { hourTs: 200, netFlowUsd: 10, mintVolumeUsd: 20, burnVolumeUsd: 10 }], scope: { chainIds: ["ethereum"] }, coins: [{ stablecoinId: "fixture", mintVolume24hUsd: 0, burnVolume24hUsd: 0, netFlow24hUsd: null, netFlow7dUsd: null, coverage: { status: "partial-history", isPartial: true }, valuation: { window24h: { completeness: "partial" } } }] },
+    expected: { _meta: projectionMeta, gauge: { score: null }, hourly: [{ hourTs: 100, netFlowUsd: null, mintVolumeUsd: 0, burnVolumeUsd: 0, valuation: "partial" }, { hourTs: 200, netFlowUsd: 10, mintVolumeUsd: 20, burnVolumeUsd: 10 }], scope: { chainIds: ["ethereum"] }, coins: [{ stablecoinId: "fixture", mintVolume24hUsd: 0, burnVolume24hUsd: 0, netFlow24hUsd: null, netFlow7dUsd: null, coverage: { status: "partial-history", isPartial: true }, valuation: { window24h: { completeness: "partial" } } }] },
   },
 ];
 describe("PharosVille API proxy", () => {

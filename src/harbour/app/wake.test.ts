@@ -12,7 +12,7 @@ import { lampWaveUniforms } from "../lights/lamp-wave";
 import { ensureMotionService } from "../ui/services";
 import {
   arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakePivot, wakeStart, wantsWake,
-  WAKE_MS, WAKE_PULLBACK, wakeDrifts,
+  WAKE_MS, WAKE_PULLBACK, wakeDrifts, ARRIVAL_CUES_S, ARRIVAL_END_S, ARRIVAL_EVENT, arrivalStepAt,
 } from "./wake";
 
 const arrive = lampWaveUniforms.uLampArrive;
@@ -288,7 +288,8 @@ describe("2.1 a deep link owns the arrival", () => {
   it("drifts only when no subject link is pending", () => {
     expect(wakeDrifts({ search: "", hash: "" })).toBe(true);
     expect(wakeDrifts({ search: "?wake=1", hash: "" })).toBe(true);
-    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals", "?restrike=1,2,3,4,5,6,35"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    expect(wakeDrifts({ search: "?restrike=not-a-pose", hash: "" })).toBe(true);
     expect(wakeDrifts({ search: "", hash: "#sel=lighthouse" })).toBe(false);
   });
 
@@ -315,5 +316,45 @@ describe("2.1 a deep link owns the arrival", () => {
     expect(arrive.value).toBe(1);
     expect(frames).toHaveLength(0);
     expect(h.rig.gliding).toBe(false);
+  });
+});
+
+describe("P2-C the 5-second arrival: three anchors tagged in turn during the drift", () => {
+  const listen = () => {
+    const steps: number[] = [];
+    const on = (e: Event) => steps.push((e as CustomEvent<{ step: number }>).detail.step);
+    addEventListener(ARRIVAL_EVENT, on);
+    return { steps, off: () => removeEventListener(ARRIVAL_EVENT, on) };
+  };
+
+  it("steps the Pharos, the flagship and the water inside five seconds, then lets go", () => {
+    expect(ARRIVAL_CUES_S.every((t) => t < ARRIVAL_END_S)).toBe(true);
+    expect(ARRIVAL_END_S).toBeLessThanOrEqual(5);
+    expect([arrivalStepAt(0), arrivalStepAt(0.8), arrivalStepAt(2.5), arrivalStepAt(4.9), arrivalStepAt(5), arrivalStepAt(NaN)]).toEqual([-1, 0, 1, 2, -1, -1]);
+    const h = harness(), l = listen();
+    const stop = startWake(h.engine, { anchors: true });
+    for (let t = 0; t < 6000; t += 50) frame(50);
+    expect(l.steps).toEqual([0, 1, 2, -1]);
+    stop(); l.off();
+  });
+
+  it("any key, press or wheel ends the anchors at once; none without a ready fleet or a drift", () => {
+    const h = harness(), l = listen();
+    const stop = startWake(h.engine, { anchors: true });
+    for (let t = 0; t < 1000; t += 50) frame(50);
+    expect(l.steps).toEqual([0]);
+    dispatchEvent(new KeyboardEvent("keydown", { key: "Tab" }));
+    for (let t = 0; t < 5000; t += 50) frame(50);
+    expect(l.steps).toEqual([0, -1]);
+    stop();
+    for (const opts of [{}, { anchors: true, drift: false }]) {
+      const g = harness();
+      l.steps.length = 0;
+      const s2 = startWake(g.engine, opts);
+      for (let t = 0; t < 6000; t += 50) frame(50);
+      expect(l.steps).toEqual([]);
+      s2();
+    }
+    l.off();
   });
 });

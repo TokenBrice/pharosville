@@ -10,6 +10,9 @@ import { BlendFunction, Effect, EffectAttribute, EffectPass, type EffectComposer
  * out of the bank, drifting in banks with clear lanes between them, starting beyond the near foreground
  * (which stays crisp) and thickening with distance. Bright lamps keep and spread their HDR excess, so
  * the harbour lights bloom through the murk as halos. The pass is disabled at zero.
+ *
+ * v1/v2 layouts only, and its own lazy chunk: ReadingsSystem imports this module only off the v3 woodblock press, whose
+ * composite prints the same stale amount (readings.fog) as stratified sumi fog. Keep it free of static importers.
  */
 const FRAG = /* glsl */ `
 uniform float uAmount;

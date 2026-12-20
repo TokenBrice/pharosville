@@ -87,10 +87,38 @@ def contract(root, info, st):
             assert f'brazier_{i}' in objs and objs[f'brazier_{i}'].type == 'EMPTY', f'missing brazier_{i}'
         ce = objs.get('courtyard_embers')
         assert ce is not None and ce.type == 'MESH' and ce.data.materials[0].name == 'hb_emissive', 'courtyard_embers'
+    if V3:
+        tide_stone_contract(objs)
     if 'triton_z' in info:
         base, shoulders, crown = info['triton_z']
         # hbPharosFire lights the tritons at 55..64 m above the foot (53.5/66 m feathers): keep the figures in it
         assert 55.0 <= shoulders and crown <= 64.0, f'tritons {info["triton_z"]} outside the flare band'
+
+
+def tide_stone_contract(objs):
+    """P3-B the Tide-Stone (world/tide-stone.ts carves the 30-day PSI record into it by TEXCOORD_0): one hb_opaque mesh
+    of <= 60 triangles on the seaward front bastion face (Blender -y, right of the gate), its field inside the bastion
+    envelope at z 2.2..5.4, UV u 0..1 left -> right seen from the sea (+x), glTF v 0..1 bottom -> top (+z): Blender V is
+    authored 1 - v because the glTF exporter flips V."""
+    ts = objs.get('tide_stone')
+    assert ts is not None and ts.type == 'MESH' and ts.data.materials[0].name == 'hb_opaque', 'tide_stone must be hb_opaque'
+    assert ts.parent is not None and ts.parent.name == 'pharos', 'tide_stone hangs off the pharos root'
+    me = ts.data
+    me.calc_loop_triangles()
+    assert len(me.loop_triangles) <= 60, f'tide_stone: {len(me.loop_triangles)} triangles > 60'
+    uv = me.uv_layers.get('UVMap')
+    assert uv is not None, 'tide_stone carries no TEXCOORD_0'
+    ws = [ts.matrix_world @ v.co for v in me.vertices]
+    x0, x1 = min(p.x for p in ws), max(p.x for p in ws)
+    z0, z1 = min(p.z for p in ws), max(p.z for p in ws)
+    assert 9.0 <= x0 and x1 <= 18.5 and 2.2 - 1e-3 <= z0 and z1 <= 5.4 + 1e-3, f'tide_stone {x0:.2f}..{x1:.2f} x {z0:.2f}..{z1:.2f}'
+    assert all(-23.6 <= p.y <= -22.0 for p in ws), 'tide_stone left the front bastion face'
+    for poly in me.polygons:
+        for li in poly.loop_indices:
+            p, (u, v) = ts.matrix_world @ me.vertices[me.loops[li].vertex_index].co, uv.data[li].uv
+            assert -1e-6 <= u <= 1 + 1e-6 and -1e-6 <= v <= 1 + 1e-6, f'tide_stone uv ({u}, {v}) outside [0, 1]'
+            assert abs(u - (p.x - x0) / (x1 - x0)) < 1e-3 and abs((1 - v) - (p.z - z0) / (z1 - z0)) < 1e-3, 'tide_stone uv axes'
+        assert poly.normal.y < -0.9, 'tide_stone faces the sea (-y)'
 
 
 def srgb8(lin):

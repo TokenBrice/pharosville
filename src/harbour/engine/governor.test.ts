@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QualityGovernor } from "./governor";
+import { QualityGovernor, VIGIL } from "./governor";
 import type { QualitySettings } from "./quality";
 import { deferred } from "./deferred";
 
@@ -521,5 +521,182 @@ describe("display and lifecycle decision generations", () => {
     ready.resolve(); await ready.promise; await Promise.resolve();
     expect([g.tier, g.dpr]).toEqual(["low", 1]);
     expect(applied).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("vigil cadence (opt-in 30 Hz idle)", () => {
+  const M1 = "ANGLE (Apple, Apple M1, OpenGL 4.1)";
+  const RTX = "ANGLE (NVIDIA, NVIDIA GeForce RTX 4070 Laptop GPU)";
+
+  /** Drive a display at `hz` from `from` for `seconds`, gating each rAF with vigilTick; returns the rendered stamps. */
+  function drive(g: QualityGovernor, hz: number, from: number, seconds: number, onFrame?: (now: number) => void): number[] {
+    const step = 1000 / hz, rendered: number[] = [];
+    let last = from;
+    for (let now = from; now < from + seconds * 1000; now += step) {
+      onFrame?.(now);
+      if (!g.vigilTick(now)) continue;
+      g.begin();
+      g.end((now - last) / 1000);
+      last = now;
+      rendered.push(now);
+    }
+    return rendered;
+  }
+
+  it("is off by default: every frame renders and the ladder decides as before", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    expect(g.vigilMode).toBe(false);
+    expect(g.vigilPaced).toBe(false);
+    expect(drive(g, 60, 0, 2)).toHaveLength(120);
+    g.wakeVigil(0);                         // no-op while off
+    expect(g.vigilPaced).toBe(false);
+  });
+
+  it.each([60, 75, 120, 144])("paces an idle %i Hz display at a steady 30 Hz after the wake window", (hz) => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    g.setVigilMode(true, 0);
+    expect(g.vigilMode).toBe(true);
+    const awake = drive(g, hz, 0, VIGIL.wakeMs / 1000);
+    expect(awake.length).toBeGreaterThanOrEqual(Math.floor(hz * VIGIL.wakeMs / 1000) - 1); // enabling counts as a wake
+    expect(g.vigilPaced).toBe(false);
+    const idle = drive(g, hz, VIGIL.wakeMs, 10);
+    expect(g.vigilPaced).toBe(true);
+    expect(idle.length).toBeGreaterThanOrEqual(298);
+    expect(idle.length).toBeLessThanOrEqual(301);
+    // steady: exactly every other (fourth) frame on 60 (120) Hz; within one display frame of 33.3 ms otherwise
+    const tolerance = 120 % hz === 0 ? 0.01 : 1000 / hz;
+    for (let i = 1; i < idle.length; i++) expect(Math.abs(idle[i] - idle[i - 1] - VIGIL.intervalMs)).toBeLessThan(tolerance);
+  });
+
+  it("never reads paced 30 Hz intervals as overload", () => {
+    const applied: string[] = [];
+    const g = new QualityGovernor(fakeGl(M1), (s, d) => applied.push(`${s.tier}@${d}`));
+    g.setDeferredReady();
+    const start = g.level;
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 40);                    // 3 s full rate, then 37 s of 33.3 ms intervals
+    expect(g.vigilPaced).toBe(true);
+    expect(g.level).toBe(start);
+    expect(applied).toEqual([]);
+    // the same intervals unpaced do downgrade (control)
+    const control = new QualityGovernor(fakeGl(M1), () => {});
+    control.setDeferredReady();
+    run(control, 12, 33.4);
+    expect(control.level).toBeLessThan(start);
+  });
+
+  it("wakes to the full rate for 3 s on activity, then returns to 30 Hz", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 5);
+    expect(g.vigilPaced).toBe(true);
+    const wakeAt = 5000;
+    g.wakeVigil(wakeAt);
+    const awake = drive(g, 60, wakeAt, VIGIL.wakeMs / 1000 - 0.05);
+    expect(g.vigilPaced).toBe(false);
+    expect(awake.length).toBeGreaterThanOrEqual(176);  // every 60 Hz frame
+    const after = drive(g, 60, wakeAt + VIGIL.wakeMs, 2);
+    expect(g.vigilPaced).toBe(true);
+    expect(after.length).toBeGreaterThanOrEqual(59);
+    expect(after.length).toBeLessThanOrEqual(61);
+  });
+
+  it("extends the wake window on repeated activity without shortening it", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    g.setVigilMode(true, 0);
+    g.wakeVigil(2000);
+    expect(g.vigilTick(4900)).toBe(true);
+    expect(g.vigilPaced).toBe(false);
+    g.wakeVigil(100);                       // an older stamp never shortens the window
+    expect(g.vigilTick(4950)).toBe(true);
+    expect(g.vigilPaced).toBe(false);
+    g.vigilTick(5001);
+    expect(g.vigilPaced).toBe(true);
+  });
+
+  it("crosses each cadence change at a pause/resume boundary (fresh timing generation)", () => {
+    const gpu = { ms: 2 };
+    const g = new QualityGovernor(timedGl(RTX, gpu), () => {});
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 2);
+    const awakeState = g.completedGpuSamples().at(-1)!.state;
+    drive(g, 60, 2000, 3);                  // crosses into the paced cadence at 3 s
+    const pacedState = g.completedGpuSamples().at(-1)!.state;
+    expect(pacedState).toBeGreaterThan(awakeState);
+    g.wakeVigil(5000);
+    drive(g, 60, 5000, 1);
+    expect(g.completedGpuSamples().at(-1)!.state).toBeGreaterThan(pacedState);
+  });
+
+  it("does not mistake the first full-rate frames after a wake for headroom or overload", () => {
+    const applied: string[] = [];
+    const g = new QualityGovernor(timedGl(RTX, { ms: 2 }), (s, d) => applied.push(`${s.tier}@${d}`));
+    g.setDeferredReady();
+    const start = g.level;
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 20);
+    g.wakeVigil(20000);
+    drive(g, 60, 20000, 2.9);
+    expect(g.level).toBe(start);
+    expect(applied).toEqual([]);
+  });
+
+  it("disabling while paced resumes the full rate at once", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 4);
+    expect(g.vigilPaced).toBe(true);
+    g.setVigilMode(false, 4000);
+    expect(g.vigilMode).toBe(false);
+    expect(g.vigilPaced).toBe(false);
+    expect(drive(g, 60, 4000, 1)).toHaveLength(60);
+  });
+
+  it("restarts the phase after a stall instead of bursting to catch up", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    g.setVigilMode(true, 0);
+    drive(g, 60, 0, 4);
+    expect(g.vigilTick(4500)).toBe(true);   // after a 500 ms stall
+    expect(g.vigilTick(4516.7)).toBe(false);
+    expect(g.vigilTick(4533.3)).toBe(true);
+  });
+
+  it("is settled once deferred work settled and the ladder calibrated (pinned or paced ladders count)", () => {
+    const g = new QualityGovernor(fakeGl(M1), () => {});
+    expect(g.settled).toBe(false);
+    run(g, 2, 16.7);
+    expect(g.settled).toBe(false);          // deferred initialization still pending
+    g.setDeferredReady();
+    expect(g.settled).toBe(false);          // fresh calibration boundary
+    run(g, 1.2, 16.7);
+    expect(g.settled).toBe(true);
+
+    const paced = new QualityGovernor(fakeGl(M1), () => {});
+    paced.setDeferredReady();
+    paced.setVigilMode(true, 0);
+    paced.vigilTick(VIGIL.wakeMs);
+    expect(paced.vigilPaced).toBe(true);
+    expect(paced.settled).toBe(true);
+
+    vi.stubGlobal("location", { search: "?quality=low" });
+    const pinned = new QualityGovernor(fakeGl(M1), () => {});
+    pinned.setDeferredReady();
+    expect(pinned.settled).toBe(true);
+  });
+
+  it("preserves a pending manual tier pin across entering vigil idle cadence", async () => {
+    const ready = deferred();
+    const applied: string[] = [];
+    const g = new QualityGovernor(fakeGl(RTX), (s, d) => applied.push(`${s.tier}@${d}`));
+    g.setPreparation(() => ready.promise);
+    g.setVigilMode(true, 0);
+    g.set("low");
+    // Cross the 3 s idle threshold while the manual low-tier preparation is still running.
+    expect(g.vigilTick(VIGIL.wakeMs + 50)).toBe(true);
+    expect(g.vigilPaced).toBe(true);
+    ready.resolve();
+    await ready.promise; await Promise.resolve(); await Promise.resolve();
+    expect(g.tier).toBe("low");
+    expect(applied.at(-1)).toMatch(/^low@/);
   });
 });

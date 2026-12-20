@@ -33,7 +33,7 @@ function context(over: Partial<HarbourLayout> = {}, tier: "high" | "medium" | "l
   const scene = new THREE.Scene();
   const ctx = {
     services, scene, assets: { json, gltf: vi.fn() }, tierScopes: new Set<TierPreparationScope>(),
-    uniforms: { uNight: { value: 1 }, uLamp: { value: 0 } },
+    uniforms: { uNight: { value: 1 }, uLamp: { value: 0 }, uWindowGlow: { value: 0 } },
     timeOfDay: { hour: 22, clockHour: 22 },
   } as unknown as EngineContext;
   return { ctx, json, scene };
@@ -55,8 +55,14 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     // the submerged 3D koi are retired: the koi are printed on the lagoon's one opaque disc (P2-02)
     expect(named(sys, "life-koi")).toBeUndefined();
     // no townsfolk, smoke, flags or herds: the v2 walkway life is retired (the tōrō's Pass-B reflection is its own
-    // sibling; the P3-01 kigo drift is one Pass-B draw)
-    expect(sys.group.children.length).toBe(6);
+    // sibling; the P3-01 kigo drift is one Pass-B draw; P2-B the cove's unprinted washi strips are one instanced draw)
+    expect(sys.group.children.length).toBe(7);
+    expect(named(sys, "cove-washi-strips")).toBeDefined();
+    // P2-B the day's Watch Almanac on the life service: deterministic for the day, struck once
+    const life = ctx.services.get("life")!;
+    const almanac = life.almanac!;
+    expect(almanac.dateKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(life.almanac).toBe(almanac);
     sys.update(frame(1 / 60), ctx);
     sys.dispose(ctx);
     expect(scene.children).not.toContain(sys.group);

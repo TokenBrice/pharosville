@@ -48,8 +48,17 @@ void hbDockedYardJitter(inout vec3 p, inout vec3 n, float node, float furl, floa
 }
 `;
 
-/** uFleetData texels per batch instance (F-fleet3: texel 2 = motion, see FleetUniforms). */
-export const FLEET_DATA_TEXELS = 3;
+/**
+ * uFleetData texels per batch instance (F-fleet3: texel 2 = motion; P2-A texel 3 = (yard brace, reef, gust, Reserve
+ * linen stencil), see FleetUniforms and fleet-motion-glsl.ts).
+ */
+export const FLEET_DATA_TEXELS = 4;
+/**
+ * P2-A the navToken stencil a Reserve Anchorage cover carries (texel 3.w): 1 = accruing NAV (three rising bars), 2 =
+ * fixed $1 (a level double bar), 0 = not stated (plain linen, never a claim). The vertex pass hands it to the cover's
+ * fragment as vSailDye.w = -code (a cover wears no sail dye, so its vSailDye is otherwise 0 and no sail test fires).
+ */
+export const STENCIL_NAV = 1, STENCIL_PAR = 2;
 /**
  * Static livery texels per instance in uFleetPaint: topside, trim, deck, coachroof, sail dye (field), and (v3 brand
  * cloth, Wave 1A) texel 5 = the sail trim: secondary rgb + packed motif / peg header / night floor / far lift bits.
@@ -99,7 +108,7 @@ flat varying float vFleetShoaled; // P0-07: 1 aground on the Shoals (texel 0.w +
 varying vec4 vFleetMisc;    // highlight, flip (mirrored node now), kind, brand mask | sail role
 varying vec4 vFleetUV;      // sail uv, emblem uv
 varying vec4 vFleetRig;     // furl, node, flag, side (posed object-space normal z: covers print their roundel on ±z)
-varying vec4 vSailDye;      // sails: dye rgb, mode (uFleetPaint texel 4)
+varying vec4 vSailDye;      // sails: dye rgb, mode (uFleetPaint texel 4); covers: (0, 0, 0, -Reserve navToken stencil)
 varying float vFleetLamp;   // 06-F6: the stern lantern lit 0|1 (texel 2.z); E27: rig, -coverage
 varying vec2 vHullSea;      // x: hull origin world Y (batchingMatrix[3].y), y: coastal wave damping (0..1, matching OCEAN_VERT)
 float hbHullDamp(vec2 xz) {
@@ -164,15 +173,17 @@ void hbFleetPose(vec3 p, vec3 n) {
   vec4 a = hbFleetTexel(idx, 0);
   vec4 b = hbFleetTexel(idx, 1);
   vec4 mo = hbFleetTexel(idx, 2);
+  vec4 ex = hbFleetTexel(idx, 3);
   float phase = hbPaintTexel(idx, 2).w;
   float furl = a.x, swing = a.y;
   float node = aMeta.y;
-  float mf = hbOarFurl(node, furl, mo);
+  float mf = hbSailFurl(node, furl, mo, ex);
   p += aFurl * mf;
   vec3 nn = n + aFurlN * mf;
   n = dot(nn, nn) > 1e-6 ? normalize(nn) : vec3(0.0, 1.0, 0.0);
-  p = hbSailBreath(p, n, mo, furl, node, phase);
+  p = hbSailBreath(p, n, mo, ex, mf, node, phase);
   p = hbOarStroke(p, n, mo, node, phase);
+  hbYardBrace(p, n, node, furl, ex);
   hbDockedYardJitter(p, n, node, furl, phase);
   // USDS signal-tower brazier flame gentle vertex waver (unpainted opaque flame cones above deck)
   #if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA )
@@ -211,7 +222,7 @@ void hbFleetPose(vec3 p, vec3 n) {
   vFleetBrand = b;
   vFleetShoaled = hbFleetShoaled(a.w);
   bool hbSail = aMeta.x > 0.5 && aMeta.x < 1.5;
-  vSailDye = hbSail ? hbPaintTexel(idx, 4) : vec4(0.0);
+  vSailDye = hbSail ? hbPaintTexel(idx, 4) : aMeta.x > 1.5 && aMeta.x < 2.5 && ex.w > 0.5 ? vec4(0.0, 0.0, 0.0, -floor(ex.w + 0.5)) : vec4(0.0);
   // sails paint no livery region (aPaint.x < 0), so vPaintB carries their v3 brand-cloth trim (texel 5)
   if (hbSail) vPaintB = hbPaintTexel(idx, 5);
   vFleetMisc = vec4(a.z, flip, aMeta.x, aMeta.z);
@@ -265,13 +276,16 @@ vec3 hbFleetPoseP(vec3 p) {
   int idx = int(getIndirectIndex(gl_DrawID));
   vec4 a = hbFleetTexel(idx, 0);
   vec4 mo = hbFleetTexel(idx, 2);
+  vec4 ex = hbFleetTexel(idx, 3);
   float phase = hbFleetPhase(idx);
   float furl = a.x, swing = a.y;
   float node = aMeta.y;
-  p += aFurl * hbOarFurl(node, furl, mo);
+  float mf = hbSailFurl(node, furl, mo, ex);
+  p += aFurl * mf;
   vec3 n0 = vec3(0.0, 1.0, 0.0);
-  p = hbSailBreath(p, n0, mo, furl, node, phase);
+  p = hbSailBreath(p, n0, mo, ex, mf, node, phase);
   p = hbOarStroke(p, n0, mo, node, phase);
+  hbYardBrace(p, n0, node, furl, ex);
   hbDockedYardJitter(p, n0, node, furl, phase);
   if (aMeta.w > 0.5 && a.w < 0.5) p = vec3(0.0);
   if (hbFleetStruck(a.w)) p = vec3(0.0);

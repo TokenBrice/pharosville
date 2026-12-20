@@ -11,6 +11,7 @@ import * as moves from "./camera-moves";
 import { KEY_ORBIT_NUDGE, stepKeyOrbit } from "./camera-moves";
 import { preloadDetails } from "./details";
 import { HelpSheet } from "./HelpSheet";
+import { VISUAL_CUE_CLAUSES } from "../readings/visual-legend";
 import { StoreContext } from "./hooks";
 import { ACTIONS, performAction } from "./KeyList";
 import { ensureMotionService } from "./services";
@@ -348,5 +349,42 @@ describe("ship chooser and help motion control", () => {
     fireEvent.click(checkbox); expect(motion.still).toBe(true);
     fireEvent.click(checkbox); expect(motion.still).toBe(false); expect(motion.reduced).toBe(true);
     motion.dispose();
+  });
+
+  it("folds the By eye key into Help and controls: one keyboard-reachable disclosure listing every visual cue", () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    const ctx = { services: new Map() } as unknown as EngineContext, motion = ensureMotionService(ctx);
+    const store = { ctx, motion, getSnapshot: () => ({ selected: null, ledgerOpen: false }), subscribe: () => () => {} } as unknown as HarbourUIStore;
+    const { container } = render(<StoreContext.Provider value={store}><HelpSheet onClose={() => {}} shortcuts={true} setShortcuts={() => {}} /></StoreContext.Provider>);
+    const summary = screen.getByText("By eye");
+    expect(summary.tagName).toBe("SUMMARY");
+    const details = summary.closest("details")!;
+    expect(details.open).toBe(false);
+    expect(details.querySelectorAll("li")).toHaveLength(VISUAL_CUE_CLAUSES.length);
+    for (const c of VISUAL_CUE_CLAUSES) expect(within(details).getByText(c.signal, { exact: false })).toBeTruthy();
+    expect(container.querySelectorAll("details > summary").length).toBeGreaterThan(1);
+    motion.dispose();
+  });
+});
+
+describe("spatial hover stepping (P1-D)", () => {
+  it("steps the hover across on-screen objects in reading order with . and , and announces the tag's own fact", () => {
+    expect(Object.values(ACTIONS).flatMap((a) => a.keys as readonly string[]).filter((k) => k === "." || k === ",")).toEqual([]);
+    setup();
+    const boat = f.model.boats[0]!.id, chain = f.model.harbours[0]!.chain;
+    vi.spyOn(f.store, "hullsInView").mockReturnValue([boat]);
+    vi.spyOn(f.store.picking, "screenPosition").mockImplementation((hit) => hit.kind === "boat" ? { x: 300, y: 200, visible: true }
+      : hit.kind === "harbour" && hit.id === chain ? { x: 100, y: 200, visible: true } : { x: -5, y: 0, visible: true });
+    fireEvent.keyDown(window, { key: "." });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "harbour", id: chain });
+    expect(f.store.getSnapshot().announce).toMatch(new RegExp(`Harbour: .+\\.$`));
+    fireEvent.keyDown(window, { key: "." });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "boat", id: boat });
+    expect(f.store.getSnapshot().announce.startsWith(`${f.model.boats[0]!.symbol}: `)).toBe(true);
+    fireEvent.keyDown(window, { key: "," });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "harbour", id: chain });
+    // the pointer takes the hover back on its next move
+    fireEvent.pointerMove(window);
+    expect(f.store.getSnapshot().hover).toBeNull();
   });
 });

@@ -9,7 +9,7 @@ import { coalescedDensity, CueGovernor } from "./governor";
 import { createAudioGraph, DUCK_SPLICE_SEC, FALLBACK_DIP_SEC, FALLBACK_RISE_SEC, STEM_ORDER, veilHz, wireStemProbe } from "./graph";
 import {
   AIR_COMPACT_SEC, AIR_DAY, AIR_DORMANT_AFTER_SEC, AIR_NIGHT, airPresetsFor, airMoodX, dtftAt, generateVelvetIr, HarbourAir,
-  AIR_MOOD_TAU_SEC, fdnAirBytes, LATTICE_PARTIALS_HZ, REVERB_LIVE_TIMEOUT_MS, REVERB_PROCESSOR_NAME, velvetFrames, velvetIrSteps,
+  AIR_MOOD_TAU_SEC, AIR_ROOM_STILL_TAU_SEC, AIR_ROOM_TAU_SEC, fdnAirBytes, LATTICE_PARTIALS_HZ, REVERB_LIVE_TIMEOUT_MS, REVERB_PROCESSOR_NAME, velvetFrames, velvetIrSteps,
 } from "./harbour-air";
 import { Limiter, LIMITER_LIVE_TIMEOUT_MS, LIMITER_XFADE_SEC, NATIVE_MAKEUP_DB, PROCESSOR_NAME, softClipCurve } from "./limiter";
 import {
@@ -136,7 +136,7 @@ const fakeParam = (p: unknown) => p as FakeParam;
 
 class FakeWorkletNode extends FakeNode {
   static created: FakeWorkletNode[] = [];
-  readonly parameters = new Map([["mood", new FakeParam()], ["wet", new FakeParam(1)]]);
+  readonly parameters = new Map([["mood", new FakeParam()], ["wet", new FakeParam(1)], ["place", new FakeParam(0)], ["enclosure", new FakeParam(0.5)]]);
   constructor(_ac: unknown, name: string, options: unknown) { super(`worklet:${name}`, options); FakeWorkletNode.created.push(this); }
 }
 
@@ -695,6 +695,34 @@ describe("harbour air: node", () => {
   });
 });
 
+describe("harbour air: genius loci rooms (P1-C)", () => {
+  it("glides the worklet's place and enclosure (slower when still), clamped; the native fallback ignores the room", async () => {
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext(8000);
+    const air = new HarbourAir(asAc(ac), { manual: true, waitForWorklet: true });
+    air.setRoom(0.9, 0.2, 0);
+    await expect(air.ready).resolves.toBe("worklet");
+    const node = FakeWorkletNode.created[0]!;
+    const place = node.parameters.get("place")!, enclosure = node.parameters.get("enclosure")!;
+    // set before the worklet booted: applied at boot
+    expect(place.last()).toMatchObject({ type: "target", v: 0.9, tau: AIR_ROOM_TAU_SEC });
+    expect(enclosure.last()).toMatchObject({ type: "target", v: 0.2, tau: AIR_ROOM_TAU_SEC });
+    ac.currentTime = 4;
+    air.setRoom(-3, 7, 4, AIR_ROOM_STILL_TAU_SEC);
+    expect(place.last()).toEqual({ type: "target", v: -1, t: 4, tau: AIR_ROOM_STILL_TAU_SEC });
+    expect(enclosure.last()).toEqual({ type: "target", v: 1, t: 4, tau: AIR_ROOM_STILL_TAU_SEC });
+    const n = place.events.length;
+    air.setRoom(-1, 1, 5);
+    expect(place.events).toHaveLength(n);
+    air.setRoom(Number.NaN, Number.NaN, 6);
+    expect([place.last()!.v, enclosure.last()!.v]).toEqual([0, 0.5]);
+    air.dispose();
+    const native = new HarbourAir(asAc(new FakeContext(8000)), { manual: true });
+    expect(() => native.setRoom(1, 1, 0)).not.toThrow();
+    native.dispose();
+  });
+});
+
 describe("output stage", () => {
   it("applies the M/S width matrix per mode with a 0.1 s glide, then BW HPF 30 / LPF 14.5k", () => {
     const ac = new FakeContext();
@@ -953,6 +981,16 @@ describe("cue governor", () => {
     expect(r.submit({ kind: "swish", tier: "scenery", at: 0, motionDerived: true })).toBe(false);
     expect(r.submit({ kind: "bell", tier: "world", at: 0 })).toBe(true);
     expect(new CueGovernor({ voiceCap: 99 }).voiceCap).toBe(VOICE_CAP);
+  });
+
+  it("turning reduced motion on discards the motion sweeps already pending, keeping the rest", () => {
+    const g = new CueGovernor();
+    g.submit({ kind: "swish", tier: "scenery", at: 0, motionDerived: true });
+    g.submit({ kind: "bell", tier: "world", at: 0 });
+    expect(g.pending).toBe(2);
+    g.setReduced(true);
+    expect(g.pending).toBe(1);
+    expect(g.drain(0.2).map((c) => c.kind)).toEqual(["bell"]);
   });
 });
 

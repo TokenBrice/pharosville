@@ -54,6 +54,7 @@ export const PHAROSVILLE_RELEASE_VERSIONS = {
   theWoodblockArchipelago: "v2.0.0",
   sailsAndShores: "v2.1.0",
   inkAndAir: "v2.2.0",
+  prismAndTide: "v2.3.0",
 } as const;
 
-export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.inkAndAir;
+export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.prismAndTide;

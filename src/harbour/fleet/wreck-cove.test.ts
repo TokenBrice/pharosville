@@ -5,12 +5,14 @@ import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world
 import { WB_SOLID_MRT_INK } from "../world/materials";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { inScarletGuard } from "./livery";
+import { ITEM_LOA, KIT_PLAN } from "./wreck-forms";
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
 import { causeFamily } from "../ui/cemetery-classify";
 import {
-  buildWreath, composeCove, CoveService, formFor, freshDeath, HERO_CAP, heroSpread, isHero, isWreckAnniversary, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
+  buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero, isWreckAnniversary,
+  PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
   TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
   toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
@@ -127,7 +129,7 @@ describe("Wreck Cove stories", () => {
     expect(r("wind-down-2").item).toBe("wreck_skiff");
   });
 
-  it("lays every $1B+ collapse as a great hulk whatever its cause, sized by peak cap on one fixed log scale", () => {
+  it("P2-A: lays every $1B+ collapse monumental in her own cause's silhouette, sized by peak cap on one fixed log scale", () => {
     expect(HERO_CAP).toBe(1e9);
     expect(isHero(1e9)).toBe(true);
     expect(isHero(999e6)).toBe(false);
@@ -139,11 +141,18 @@ describe("Wreck Cove stories", () => {
     const heroes = [big("decree", 2.3e10, 0), big("spiral", 1.9e10, 1), big("wind-down", 2.3e9, 2), big("spiral", 1.02e9, 3), big("spiral", 8e8, 4)];
     const pieces = composeCove(heroes, authored, null).filter((p) => p.coin);
     const of = (id: string) => pieces.find((p) => p.coin!.id === id)!;
-    for (const id of ["decree-0", "spiral-1", "wind-down-2", "spiral-3"]) expect(of(id).item).toBe("wreck_great_hulk");
-    // under the line: her cause's form again (a spiral keel-up: the dinghy, on a small boat's slot)
+    // killed by decree: the great hulk laid up whole; the rest their cause's own form, never shrunk to a small boat's
+    expect(of("decree-0").item).toBe("wreck_great_hulk");
+    expect(of("spiral-1").item).toBe("wreck_capsized");
+    expect(of("wind-down-2").item).toBe("wreck_rib_cage");
+    expect(of("spiral-3").item).toBe("wreck_capsized");
+    // under the line: her cause's form at the slot's size (a spiral keel-up: the dinghy, on a small boat's slot)
     expect(of("spiral-4").item).toBe("wreck_dinghy");
     // a hero on a great hulk's slot: the slot's scale × her place on the fixed $1B-$30B log scale
     expect(of("decree-0").scale).toBeCloseTo(heroSpread(2.3e10), 9);
+    // a cause hero is as large as the great hulk's reserved plan allows (the compiler keeps that plan clear)
+    const [, hs] = heroForm("wreck_skiff", 0.45);
+    expect(of("spiral-3").scale).toBeCloseTo(hs * heroFit("wreck_capsized") * heroSpread(1.02e9), 9);
   });
 
   it("stages the whole 135-coin register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
@@ -165,7 +174,12 @@ describe("Wreck Cove stories", () => {
     expect(new Set(wrecks.map((p) => p.coin!.id)).size).toBe(deadAll.length);
     const heroes = deadAll.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol).sort();
     expect(heroes).toEqual(["BUSD", "FEI", "MIM", "USDN", "UST"]);
-    for (const w of wrecks) expect(w.item === "wreck_great_hulk", w.coin!.symbol).toBe(isHero(w.coin!.peakMcap) || w.coin!.family === "decree");
+    // P2-A hero restoration: every hero lies in her own cause's form; only a decree (or an unknown cause) is the great hulk
+    for (const w of wrecks.filter((x) => isHero(x.coin!.peakMcap))) {
+      const f = w.coin!.family;
+      expect(w.item === "wreck_great_hulk", w.coin!.symbol).toBe(!f || !FAMILY_KIT[f] || f === "decree");
+    }
+    for (const w of wrecks.filter((x) => !isHero(x.coin!.peakMcap))) expect(w.item === "wreck_great_hulk", w.coin!.symbol).toBe(w.coin!.family === "decree");
     // the five heroes take the first five slots (the biggest), on the strand and in the shallows
     expect(wrecks.filter((w) => w.rank < 5).map((w) => w.coin!.symbol).sort()).toEqual(heroes);
     // no sand wreck below -1 m: authored resting heights (validate.ts proves them against the cove's mesh)
@@ -396,5 +410,104 @@ describe("tōrō-nagashi: the anniversary lanterns on Wreck Cove's water", () =>
     toro.setCount(0);
     expect(toro.releasedAtSec).toHaveLength(0);
     toro.dispose();
+  });
+});
+
+describe("P2-A Wreck Cove dignity: hero restoration, age patina, epitaph sigils", () => {
+  const within = (inner: readonly number[], outer: readonly number[]) =>
+    inner[0] >= outer[0] - 1e-9 && inner[1] <= outer[1] + 1e-9 && inner[2] >= outer[2] - 1e-9 && inner[3] <= outer[3] + 1e-9;
+  const plan = (item: string, k: number) => KIT_PLAN[item].map((v) => v * k);
+
+  it("restores each cause's silhouette inside the great hulk's reserved plan, at every slot the compiler reserves", () => {
+    for (const kit of Object.keys(ITEM_LOA)) for (const scale of [0.45, 0.8, 1, 1.4]) for (const water of [false, true]) {
+      const [, hs] = heroForm(kit, scale);
+      for (const family of [...SIGIL_FAMILIES, undefined, "unheard-of"]) {
+        const [item, s] = heroCauseForm(family, kit, scale, water);
+        expect(within(plan(item, s), plan("wreck_great_hulk", hs)), `${family} on ${kit}×${scale}${water ? " (water)" : ""}: ${item}`).toBe(true);
+      }
+    }
+    // each family its own form; a decree or an unknown cause keeps the great hulk; a drained hero in the shallows sank there
+    expect(SIGIL_FAMILIES.map((f) => heroCauseForm(f, "wreck_great_hulk", 1, false)[0])).toEqual(SIGIL_FAMILIES.map((f) => FAMILY_KIT[f]));
+    expect(heroCauseForm(undefined, "wreck_great_hulk", 1, false)[0]).toBe("wreck_great_hulk");
+    expect(heroCauseForm("run", "wreck_merchant_sunk", 1, true)[0]).toBe("wreck_merchant_sunk");
+    // monumental: never smaller than the cause form on the same slot under the hero line
+    expect(heroCauseForm("spiral", "wreck_skiff", 0.45, false)[1]).toBeGreaterThan(formFor("spiral", "wreck_capsized", 0.45, false)[1]);
+    expect(heroFit("wreck_great_hulk")).toBe(1);
+  });
+
+  it("ages a wreck's timber on a log clock: fresh, sepia by three years, verdigris grey by ten; unknown age claims none", () => {
+    expect(wreckPatina(null)).toEqual([...PATINA_FRESH]);
+    expect(wreckPatina(undefined)).toEqual([...PATINA_FRESH]);
+    expect(wreckPatina(Number.NaN)).toEqual([...PATINA_FRESH]);
+    expect(wreckPatina(0)).toEqual([...PATINA_FRESH]);
+    for (const [k, v] of wreckPatina(PATINA_DAYS.sepia).entries()) expect(v).toBeCloseTo(PATINA_SEPIA[k], 9);
+    for (const [k, v] of wreckPatina(PATINA_DAYS.verdigris).entries()) expect(v).toBeCloseTo(PATINA_VERDIGRIS[k], 9);
+    expect(wreckPatina(PATINA_DAYS.verdigris * 3)).toEqual(wreckPatina(PATINA_DAYS.verdigris));
+    // monotone (only ever darker with the years: Law 4) and never warm-red
+    let prev = 1;
+    for (const days of [1, 30, 90, 365, 700, 1095, 2000, 3650]) {
+      const w = wreckPatina(days), y = 0.2126 * w[0] + 0.7152 * w[1] + 0.0722 * w[2];
+      expect(Math.max(...w)).toBeLessThanOrEqual(1);
+      expect(y, String(days)).toBeLessThanOrEqual(prev + 1e-12);
+      prev = y;
+      const hex = `#${new THREE.Color().setRGB(w[0] * WRECK_TINT, w[1] * WRECK_TINT, w[2] * WRECK_TINT, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+    }
+  });
+
+  it("carves the recorded peak, never $0 for an unrecorded one", () => {
+    expect(formatPeakMcap(1.87e10)).toBe("peak $18.7B");
+    expect(formatPeakMcap(2e9)).toBe("peak $2B");
+    expect(formatPeakMcap(340e6)).toBe("peak $340M");
+    expect(formatPeakMcap(12_500)).toBe("peak $12.5K");
+    expect(formatPeakMcap(1.2e12)).toBe("peak $1.2T");
+    for (const v of [null, undefined, 0, -5, Number.NaN, Infinity]) expect(formatPeakMcap(v as number | null), String(v)).toBe("peak unrecorded");
+  });
+
+  // a recording 2D context: enough of the canvas API for the boards (node has no canvas)
+  const recorder = () => {
+    const calls: string[] = [], texts: string[] = [];
+    const g = new Proxy({ font: "", fillStyle: "", strokeStyle: "", lineWidth: 1, lineCap: "", lineJoin: "", textAlign: "", textBaseline: "" } as Record<string, unknown>, {
+      get(t, k: string) {
+        if (k in t) return t[k];
+        return (...args: unknown[]) => {
+          calls.push(k);
+          if (k === "fillText") texts.push(String(args[0]));
+          return k === "measureText" ? { width: String(args[0]).length * 10 } : undefined;
+        };
+      },
+      set(t, k: string, v) { t[k] = v; return true; },
+    });
+    return { g: g as unknown as CanvasRenderingContext2D, calls, texts };
+  };
+
+  it("carves one of six cause sigils (none for an unknown cause), balanced save / restore", () => {
+    expect(SIGIL_FAMILIES).toHaveLength(6);
+    const shapes = new Set<string>();
+    for (const family of SIGIL_FAMILIES) {
+      const r = recorder();
+      expect(drawSigil(r.g, family, 20, 20, 10), family).toBe(true);
+      expect(r.calls.filter((c) => c === "save").length).toBe(r.calls.filter((c) => c === "restore").length);
+      expect(r.calls.some((c) => c === "stroke" || c === "fill"), family).toBe(true);
+      shapes.add(r.calls.join(","));
+    }
+    expect(shapes.size).toBe(6);
+    for (const family of [undefined, "unheard-of"]) {
+      const r = recorder();
+      expect(drawSigil(r.g, family, 20, 20, 10)).toBe(false);
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  it("lays out an epitaph board: sigil, symbol, then name, year and recorded peak", () => {
+    const r = recorder();
+    drawEpitaph(r.g, 0, 0, { id: "ust", name: "TerraUSD", symbol: "UST", deathDate: "2022-05-12", peakMcap: 1.87e10, family: "spiral" });
+    expect(r.texts).toEqual(["UST", "TerraUSD  ·  † 2022  ·  peak $18.7B"]);
+    expect(r.calls).toContain("stroke");
+    const bare = recorder();
+    drawEpitaph(bare.g, 0, 0, { id: "x", name: "X", symbol: "X", deathDate: "", peakMcap: null });
+    expect(bare.texts).toEqual(["X", "peak unrecorded"]);
+    expect(bare.calls).not.toContain("stroke");
+    expect(EpitaphBoards.CELL_W).toBeGreaterThan(0);
   });
 });

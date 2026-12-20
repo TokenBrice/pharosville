@@ -6,6 +6,8 @@ import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { BREATH_PEAK, NEUTRAL_SEA, type Ambience, type AmbienceInputs } from "./ambience";
+import type { ActiveCue, ActiveCues, CueStatus } from "./controller";
+import { SHIP_CLASS_HZ, type ShipClass } from "./engine/ui-foley";
 import {
   buildLampAnchors, LampWaveTracker, type LampAnchor, type LampEvent, type LampWaveParams,
 } from "./lamp-wave";
@@ -55,6 +57,8 @@ export interface SimLike {
 
 /** Controller callbacks the Feeder can forward (optional: older callers keep the direct ambience path). */
 export interface FeederHooks {
+  /** Whether the music is loaded and playing (the Kentō and the Pharos cadence are the music's). */
+  musicOn?(): boolean;
   onLampNote?(ev: LampEvent): void;
   onCivicRipple?(kind: "mint" | "burn", pan: number, level: number): void;
   onRecovery?(): void;
@@ -111,7 +115,16 @@ interface Sources {
   garden: Vec2 | null;
   reserve: Vec2 | null;
   monument: Vec3[];
+  /** each monument's tint, 0 ashlar stone … 1 timber (by its port archetype), in `monument`'s order */
+  tint: number[];
+  /** the Heptastadion arch's hanging lanterns (its soffit), the genius loci's stone vault */
+  arches: Vec3[];
 }
+
+/** Port archetype → the monument's voice in the wind: 0 ashlar stone … 1 timber (unknown archetypes are stone). */
+export const MONUMENT_TINT: Readonly<Record<string, number>> = {
+  "zakros-minoan": 1, "canopus-canal": 0.8, "carthage-cothon": 0.6, "rhodes-mandraki": 0.25,
+};
 
 const centroid = (pts: ReadonlyArray<Vec2>): Vec2 | null => {
   if (!pts.length) return null;
@@ -219,10 +232,10 @@ function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
     if (p) waterfall.push(p);
   }
   // the seven outer islands' port monuments
-  const monument: Vec3[] = [];
+  const monument: Vec3[] = [], tint: number[] = [];
   for (const p of L.archipelago?.portMonuments ?? []) {
     const v = vec3Of(p.position);
-    if (v) monument.push(v);
+    if (v) { monument.push(v); tint.push(MONUMENT_TINT[p.archetype] ?? 0); }
   }
   const reserve = centroid(L.zones?.reserveAnchorage?.polygon ?? []);
   return {
@@ -230,7 +243,9 @@ function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
     berths: (L.piers ?? []).flatMap((p) => p.berths.map((b) => [b.position[0], b.position[2]] as Vec2)),
     cove, reef, fire, mint: m ? [m[0], m[1] + 12, m[2]] : null, ship: y ? [y[0], y[1] + 4, y[2]] : null, burn: bu ? [bu[0], bu[1] + 8, bu[2]] : null,
     town: (L.lights ?? []).filter((l) => l.kind === "window").map((l) => [l.position[0], l.position[2]] as Vec2),
-    trees, waterfall, garden, reserve, monument,
+    trees, waterfall, garden, reserve, monument, tint,
+    // the Heptastadion's central arch, marked by the lanterns hung beneath it
+    arches: (L.lights ?? []).filter((l) => l.kind === "arch_lamp").map((l) => l.position as Vec3),
   };
 }
 
@@ -380,6 +395,51 @@ export function deepAttentionFor(idleSec: number): number {
   return idleSec < 600 ? 1 : Math.max(0, 1 - (idleSec - 600) / 600);
 }
 
+/** The followed hull is the pose within this many metres of the chase target; the deck blend's ease (s). */
+export const FOLLOW_RADIUS = 30, DECK_TAU_SEC = 1.5;
+
+type TruthMap = Partial<Record<string, { readonly state?: string; readonly ageSec?: number | null }>>;
+/** The endpoints a By ear cue reads, by letter (its source age is the oldest of them). */
+const CUE_SOURCE: Readonly<Record<string, string>> = { p: "pegSummary", c: "stablecoins", s: "stress", b: "stability", m: "mintBurn" };
+
+/**
+ * The live By ear field guide: each data cue's status from the inputs the sound itself follows (never louder
+ * than its evidence). `sounding`: its voice is in the mix now (or armed for its event); `quiet-calm`: the reading
+ * is current and calls for quiet; `silent-stale` / `silent-unavailable`: its evidence is stale or missing, so it is
+ * silent (the fog's voices then speak). Ages are the oldest source reading (s), null when unknown.
+ */
+export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefined, o: { civic: boolean; music: boolean }): ActiveCues {
+  const fog = !!i.stale || !i.dewsKnown || !i.psiLit || !i.seaAvailable, still = !!i.reduced, storm = i.storm ?? 0;
+  const sea = i.seaAvailable, dews = i.dewsKnown, psi = i.psiLit, coins = truth?.stablecoins?.state;
+  const kept = coins === "current", burn = i.burnRate ?? 0;
+  const burnOk = i.burnAvailable ?? (o.civic && Number.isFinite(i.burnRate) && burn > 0);
+  // id → [its evidence is current, its voice is in the mix, its sources]
+  const table: Record<string, [unknown, unknown, string]> = {
+    surf: [sea, (i.sea?.[0] ?? 0) > 0.12, "pc"], shoals: [sea, (i.reef ?? 0) > 0.05, "pc"],
+    wind: [dews, 1, "s"], rain: [dews, (i.rain ?? 0) * (i.precipGate ?? 0) > 0.05, "s"], thunder: [dews, storm >= 0.6, "s"],
+    "storm-weight": [dews, storm > 0.2, "s"], "recovery-one-third": [dews, i.recovery, "s"],
+    "stale-veil": [1, fog, "cpsb"], foghorn: [1, fog, "cpsb"], kento: [1, fog && o.music && !still, "cpsb"],
+    "pharos-breath": [psi, !still, "b"], "pharos-fire": [psi, (i.fire ?? 0) > 0.03, "b"], "pharos-cadence": [psi, i.calmPsi && o.music, "b"],
+    mint: [i.mintAvailable, (i.mintRate ?? 0) > 0.08, "m"], burn: [burnOk, burn > 0.08, "m"],
+    "ship-depeg-sawari": [i.pegCurrent && i.pegObserved !== false, !!i.selectedDepeg, "pc"], "cove-death": [kept, 0, "c"], "cove-anniversary": [kept, 0, "c"],
+  };
+  const out: Record<string, ActiveCue> = {};
+  for (const [id, [ok, on, src]] of Object.entries(table)) {
+    let ageSec: number | null = null, srcStale = false, srcMissing = false;
+    for (const k of src) {
+      const r = truth?.[CUE_SOURCE[k]!], a = r?.ageSec;
+      if (a != null && Number.isFinite(a)) ageSec = Math.max(ageSec ?? 0, Math.round(a));
+      if (r?.state === "stale") srcStale = true;
+      else if (r?.state === "unavailable" || r?.state === "unknown") srcMissing = true;
+    }
+    const old = srcStale || (!!i.stale && !srcMissing && truth !== undefined);
+    // a silent cue whose own evidence (or the whole harbour's truth) is stale says so; otherwise it is missing
+    const status: CueStatus = ok ? (on ? "sounding" : "quiet-calm") : old ? "silent-stale" : "silent-unavailable";
+    out[id] = { status, ageSec };
+  }
+  return out;
+}
+
 export class Feeder {
   private src: Sources | null = null;
   private srcFor: unknown = null;
@@ -433,6 +493,13 @@ export class Feeder {
   private readonly passGenMap = new Map<string, number>();
   private passGen = 0;
   private passes: number[] = [];
+  /** follow mode: the followed hull's id, the deck blend 0..1 and its last wall time */
+  private followId: string | null = null;
+  private deck = 0;
+  private deckAt = 0;
+  private readonly deckPose = { x: 0, y: 0, z: 0, hz: SHIP_CLASS_HZ.medium, speed: 0 };
+  /** The By ear field guide's live statuses (the controller's snapshot reads them). */
+  cues: ActiveCues = {};
 
   constructor(private readonly ctx: EngineContext, private readonly amb: Ambience, private readonly hooks: FeederHooks = {}) {}
 
@@ -470,12 +537,17 @@ export class Feeder {
     const psiLit = (lh?.lit ?? true) && psi?.lit === true;
     // a peg reading is current only while it AND the fleet it is joined to are (dispatch.ts liveFeed)
     const pegCurrent = model?.truth?.pegSummary?.state === "current" && model?.truth?.stablecoins?.state === "current";
+    const pegObserved = (model?.boats ?? []).some((b) => b.state !== "wrecked" && (!b.nullPeg || b.activeDepeg));
+    const selId = ctx.services.get("post")?.keylineTargets?.selected ?? null;
+    const selBoat = selId ? (model?.boats ?? []).find((b) => b.id === selId) : null;
+    const selectedDepeg = pegCurrent && !!selBoat?.activeDepeg;
     const sea = ctx.services.get("ocean")?.shared?.uSea?.value;
     const seaAvailable = pegCurrent && model?.readings?.seaState?.step != null && !model.readings.seaState.stale
       && !!sea && [sea.x, sea.y, sea.z, sea.w].every(Number.isFinite);
     const civic = ctx.services.get("civic");
     const civicPlots = (civic as { plots?: PlotMap } | undefined)?.plots;
     const mintRaw = civic?.levels?.mint ?? civic?.mintRate;
+    const burnRaw = civic?.levels?.burn ?? civic?.burnRate;
     const reduced = !!ctx.services.get("motion")?.reduced;
     // TRUE staleness only (the fog has risen or the truth says stale): data not loaded yet is not "stale"
     const stale = fog >= STALE_FOG || model?.truth?.stablecoins?.state === "stale";
@@ -483,9 +555,9 @@ export class Feeder {
     const inputs: Partial<AmbienceInputs> = {
       zoom: Math.sqrt(zoom), fog, night: ctx.uniforms.uNight.value, hour: ctx.timeOfDay.hour, clock: ctx.timeOfDay.clockHour,
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
-      pegCurrent, psiLit, stale, calmPsi,
+      pegCurrent, pegObserved, selectedDepeg, psiLit, stale, calmPsi,
       mintRate: clamp01(mintRaw ?? 0), mintAvailable: false,
-      burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic),
+      burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic), burnAvailable: false,
       fire: 0, firePan: 0,
       waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
       ...weatherInputs(weather, ctx.services.get("season"), wind, wetU),
@@ -505,7 +577,8 @@ export class Feeder {
       this.right[0] = rx; this.right[1] = rz;
       this.ear[0] = lx; this.ear[1] = ly; this.ear[2] = lz;
       const near = (dg: number, h: number, ref: number) => Math.min(1, (ref * ref) / (dg * dg + h * h + 1));
-      const pan = (x: number, z: number) => { const dx = x - lx, dz = z - lz; return Math.max(-1, Math.min(1, (dx * rx + dz * rz) / (Math.hypot(dx, dz) + 40))); };
+      const panFrom = (ox: number, oz: number) => (x: number, z: number) => { const dx = x - ox, dz = z - oz; return Math.max(-1, Math.min(1, (dx * rx + dz * rz) / (Math.hypot(dx, dz) + 40))); };
+      const pan = panFrom(lx, lz);
       // the camera looks down its -z: its forward on the ground; how far behind the listener's look a source lies
       const fl = Math.hypot(e[8], e[10]) || 1, fx = -e[8] / fl, fz = -e[10] / fl;
       const back = (x: number, z: number) => behindOf(x - lx, z - lz, fx, fz);
@@ -544,6 +617,8 @@ export class Feeder {
         inputs.burn = near(Math.hypot(S.burn[0] - lx, S.burn[2] - lz), ly - S.burn[1], 70);
         inputs.burnPan = pan(S.burn[0], S.burn[2]); inputs.burnBack = back(S.burn[0], S.burn[2]);
         inputs.burnRate = burnRateOf(civic);
+        inputs.burnAvailable = civic?.banked === false && Number.isFinite(burnRaw)
+          && (civicPlots === undefined || hasPlotKind(civicPlots, "burn"));
       } else inputs.burn = 0;
       // the wind's gusts are the shared cat's-paws (the ones that heel the fleet), felt where the listener is
       const g = ctx.services.get("gust");
@@ -561,27 +636,47 @@ export class Feeder {
       const onLand = S.land.some((p) => p.outer.length > 2 && inside(lx, lz, p.outer)
         && !p.holes.some((h) => h.length > 2 && inside(lx, lz, h)));
       inputs.land = onLand ? near(0, ly, 170) : 0.4 * (inputs.shore ?? 0);
+      // on deck (follow mode) the DECORATIVE listener eases toward the followed hull: the trees, the falls, the
+      // monuments and the arches are heard from her deck; every analytical voice stays camera-referenced
+      const deck = this.onDeck(inputs, nowMs, !!inputs.reduced);
+      const dk = deck ? this.deck : 0, hx = deck?.x ?? lx, hz = deck?.z ?? lz;
+      const dx0 = lx + (hx - lx) * dk, dy0 = ly + ((deck?.y ?? ly) + 4 - ly) * dk, dz0 = lz + (hz - lz) * dk;
+      const dnear = (x: number, z: number, h: number, ref: number) => near(Math.hypot(x - dx0, z - dz0), dy0 - h, ref);
+      const dpan = panFrom(dx0, dz0);
       if (S.trees.length) {
-        inputs.trees = near(nearest(lx, lz, S.trees), ly, 140);
-        inputs.treesPan = pan(hit[0], hit[1]);
+        inputs.trees = near(nearest(dx0, dz0, S.trees), dy0, 140);
+        inputs.treesPan = dpan(hit[0], hit[1]);
       } else {
         inputs.trees = 0; inputs.treesPan = 0;
       }
       // the waterways and the outer islands' landmarks
       const nearest3 = (pts: Vec3[], ref: number) => {
-        let best: Vec3 | null = null, bd = Infinity;
-        for (const p of pts) {
-          const dd = Math.hypot(p[0] - lx, p[2] - lz);
-          if (dd < bd) { bd = dd; best = p; }
+        let best = -1, bd = Infinity;
+        for (const [k, p] of pts.entries()) {
+          const dd = Math.hypot(p[0] - dx0, p[2] - dz0);
+          if (dd < bd) { bd = dd; best = k; }
         }
-        return best ? { near: near(bd, ly - best[1], ref), pan: pan(best[0], best[2]) } : null;
+        const p = pts[best];
+        return p ? { near: dnear(p[0], p[2], p[1], ref), pan: dpan(p[0], p[2]), k: best } : null;
       };
+      // the two falls: each Taki read follows its own fall (the nearer leads), sharing power by nearness
       const wf = S.waterfall.length ? nearest3(S.waterfall, 140) : null;
-      if (wf) { inputs.waterfall = wf.near; inputs.waterfallPan = wf.pan; }
+      if (wf) {
+        inputs.waterfall = wf.near; inputs.waterfallPan = wf.pan;
+        const other = S.waterfall.length > 1 ? S.waterfall[wf.k === 0 ? 1 : 0]! : null;
+        if (other) {
+          const n2 = dnear(other[0], other[2], other[1], 140);
+          inputs.waterfallPan2 = dpan(other[0], other[2]);
+          inputs.waterfallBalance = wf.near + n2 > 1e-6 ? wf.near / (wf.near + n2) : 0.5;
+        }
+      }
       if (S.garden) { inputs.garden = near(Math.hypot(S.garden[0] - lx, S.garden[1] - lz), ly, 120); inputs.gardenPan = pan(S.garden[0], S.garden[1]); }
       if (S.reserve) { inputs.reserve = near(Math.hypot(S.reserve[0] - lx, S.reserve[1] - lz), ly, 160); inputs.reservePan = pan(S.reserve[0], S.reserve[1]); }
       const m3 = S.monument.length ? nearest3(S.monument, 140) : null;
-      if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; }
+      if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; inputs.monumentTint = S.tint[m3.k] ?? 0; }
+      // the Heptastadion's arches (the genius loci's stone): near a span, or riding the Waterline rail beneath it
+      const a3 = S.arches.length ? nearest3(S.arches, 60) : null;
+      inputs.arch = Math.max(a3?.near ?? 0, (ctx.rig as { mode?: string }).mode === "rail" ? 1 : 0);
       // the lamps' dusk/dawn wave and arrival cascade chime softly (decorative, quiet at night)
       const wave = (ctx.services.get("lights") as { wave?: LampWaveParams } | undefined)?.wave;
       if (wave) {
@@ -610,7 +705,7 @@ export class Feeder {
       this.prevRecovery = rec;
     }
     if (!inputs.reduced && camSpeed > 28) {
-      amb.cameraGlide(Math.min(1, (camSpeed - 20) / 140));
+      amb.cameraGlide?.(Math.min(1, (camSpeed - 20) / 140));
     }
     this.beam(amb, inputs);
     // the foreseen beam crossing (the music's kyū and its Awakening may land on it)
@@ -644,7 +739,58 @@ export class Feeder {
     this.listen();
     if (L) this.passing(amb, !!inputs.reduced);
     this.frontThunder(amb, weather?.state?.front, !!inputs.reduced);
+    this.cues = cueStatuses(inputs, model?.truth, { civic: !!civic && civic.banked === false, music: this.hooks.musicOn?.() ?? false });
     return inputs;
+  }
+
+  /**
+   * Follow mode, read structurally: the camera's CHASE director holds its target on a hull, so the followed vessel
+   * is the sim pose nearest the chase target (within FOLLOW_RADIUS m). The deck blend eases in over ~1.5 s and out
+   * as the chase ends; the inputs gain the hull's class pitch and her way. Never under reduced motion (no chase).
+   */
+  private onDeck(inputs: Partial<AmbienceInputs>, nowMs: number, reduced: boolean): { x: number; y: number; z: number } | null {
+    const { ctx } = this, rig = ctx.rig as { mode?: string; chaseId?: string | null; target?: { x: number; z: number } };
+    const pose = ctx.services.get("sim")?.pose;
+    let found = -1;
+    if (reduced) {
+      this.deck = 0; this.followId = null; this.deckAt = nowMs;
+      inputs.deck = 0; inputs.deckSpeed = 0;
+      return null;
+    }
+    if (rig.mode === "chase" && pose) {
+      if (rig.chaseId != null) {
+        found = pose.ids ? pose.ids.indexOf(rig.chaseId) : -1;
+      } else if (rig.target) {
+        let bd = FOLLOW_RADIUS;
+        for (let i = 0; i < pose.count; i++) {
+          const d = Math.hypot(pose.position[i * 3] - rig.target.x, pose.position[i * 3 + 2] - rig.target.z);
+          if (d < bd) { bd = d; found = i; }
+        }
+      }
+    }
+    const dt = this.deckAt ? Math.min(1, (nowMs - this.deckAt) / 1000) : 0;
+    this.deckAt = nowMs;
+    this.deck += ((found >= 0 ? 1 : 0) - this.deck) * (1 - Math.exp(-dt / DECK_TAU_SEC));
+    if (this.deck < 1e-3) this.deck = 0;
+    const D = this.deckPose;
+    if (found >= 0 && pose) {
+      const id = pose.ids?.[found] ?? `#${found}`;
+      if (id !== this.followId) {
+        // her class pitch (the model's hull class; a "boat" or an unknown hull is a skiff)
+        const boat = ctx.services.get("model")?.boats?.find((b) => b.id === id);
+        D.hz = SHIP_CLASS_HZ[boat?.hullClass as ShipClass] ?? SHIP_CLASS_HZ.skiff;
+      }
+      this.followId = id;
+      D.x = pose.position[found * 3]; D.y = pose.position[found * 3 + 1]; D.z = pose.position[found * 3 + 2];
+      D.speed = clamp01((pose.speed[found] ?? 0) / 6);
+    } else this.followId = null;
+    if (!(this.deck > 0)) {
+      inputs.deck = 0; inputs.deckSpeed = 0;
+      return null;
+    }
+    // the chase ended: the listener eases back to the camera from where the deck last was (her way falls still)
+    inputs.deck = this.deck; inputs.deckHz = D.hz; inputs.deckSpeed = this.followId ? D.speed : 0;
+    return D;
   }
 
   /** Pan and nearness (0..1, `ref` m) of a world point for the listener. */
@@ -698,6 +844,8 @@ export class Feeder {
     for (let i = 0; i < n; i++) {
       const id = pose.ids?.[i] ?? `#${i}`;
       this.passGenMap.set(id, gen);
+      // the followed hull is the listener's own deck: she never passes herself
+      if (id === this.followId) { this.passD.delete(id); continue; }
       const ph = pose.phase[i], v = pose.speed[i];
       const x = pose.position[i * 3], z = pose.position[i * 3 + 2];
       const d = Math.hypot(x - lx, z - lz), was = this.passD.get(id);

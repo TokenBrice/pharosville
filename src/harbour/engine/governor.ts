@@ -6,6 +6,13 @@ const SAMPLE_CAPACITY = 256;
 const TARGET_SECONDS = 0.0167;
 
 /**
+ * Vigil cadence (opt-in, default off): an idle, visible harbour renders at a steady 30 Hz; any activity (input,
+ * lightning, a staged moment) restores the display's full rate for `wakeMs`. `slackMs` absorbs rAF jitter so a 60 Hz
+ * display alternates exactly; the schedule is phase-locked, so 75/120/144 Hz displays still average 30 Hz.
+ */
+export const VIGIL = { intervalMs: 1000 / 30, wakeMs: 3000, slackMs: 4 } as const;
+
+/**
  * Quality governor: walks the (tier, pixel ratio) ladder from measured frame cost. Exposed as the
  * 'quality' service.
  *  - GPU p10 is compared to the target budget, never to an already-missed presentation interval.
@@ -67,6 +74,11 @@ export class QualityGovernor implements QualityService {
   private prepared: ((settings: QualitySettings) => boolean) | undefined;
   private pending: AbortController | undefined;
   private disposed = false;
+  private vigil = false;
+  /** The vigil cadence is pacing frames now (enabled and idle): the ladder is frozen. */
+  private paced = false;
+  private awakeUntil = 0;
+  private nextDue = 0;
 
   constructor(private readonly gl: WebGL2RenderingContext, private readonly apply: (s: QualitySettings, dpr: number) => void, measureGpu = true) {
     const q = new URLSearchParams(location.search);
@@ -95,6 +107,15 @@ export class QualityGovernor implements QualityService {
   get gpuP50Ms(): number | null { return this.measuredN ? this.measuredSorted[Math.floor(this.measuredN * 0.5)] : null; }
   get gpuSamples(): number { return this.measuredN; }
   get gpuPendingQueries(): number { return this.queryN + (this.active ? 1 : 0); }
+  /** Opt-in 30 Hz idle cadence (setVigilMode). */
+  get vigilMode(): boolean { return this.vigil; }
+  /** True while the vigil cadence paces frames (enabled and idle); quality decisions are frozen meanwhile. */
+  get vigilPaced(): boolean { return this.paced; }
+  /**
+   * Deferred initialization settled, no tier transition pending and the ladder calibrated since (pinned and vigil-paced
+   * ladders do not calibrate: they count as settled). Opens the engine's vigil frontier.
+   */
+  get settled(): boolean { return this.deferredReady && !this.pending && (!this.auto || this.paced || !this.calibrating); }
 
   /** Diagnostic-only copy; the frame path reuses every record and query handle. */
   completedGpuSamples(): CompletedGpuSample[] {
@@ -152,6 +173,54 @@ export class QualityGovernor implements QualityService {
     this.resetTiming();
     if (this.pinnedTier && this.pinnedTier !== tier) this.go(this.richest(this.pinnedTier));
     return true;
+  }
+
+  /**
+   * Opt-in vigil cadence. Enabling counts as activity (full rate for VIGIL.wakeMs first); disabling while paced resumes the
+   * ladder from a fresh timing boundary at once.
+   */
+  setVigilMode(enabled: boolean, now = performance.now()): void {
+    if (enabled === this.vigil || this.disposed) return;
+    this.vigil = enabled;
+    if (enabled) { this.awakeUntil = now + VIGIL.wakeMs; return; }
+    if (this.paced) { this.paced = false; this.resume(); }
+  }
+
+  /** Activity (input, lightning, a staged moment): full rate until VIGIL.wakeMs from `now`. No-op unless vigil mode. */
+  wakeVigil(now = performance.now()): void {
+    if (this.vigil) this.awakeUntil = Math.max(this.awakeUntil, now + VIGIL.wakeMs);
+  }
+
+  /**
+   * rAF gate: whether the frame at `now` renders. Always true unless vigil mode is on and the harbour is idle; then true
+   * at a phase-locked 30 Hz. Entering or leaving the paced cadence is a pause/resume boundary: 30 Hz intervals never
+   * count as overload, and the first full-rate frames after a wake never count as headroom.
+   */
+  vigilTick(now: number): boolean {
+    if (!this.vigil || this.disposed) return true;
+    const idle = now >= this.awakeUntil;
+    if (idle !== this.paced) {
+      this.paced = idle;
+      // Cadence transitions cancel only automatic ladder moves; an explicit manual pin keeps its pending preparation.
+      if (idle) this.pauseAuto();
+      else {
+        this.pauseAuto();
+        if (this.pinnedTier && !this.pending) this.go(this.richest(this.pinnedTier));
+      }
+      this.nextDue = now;
+    }
+    if (!idle) return true;
+    if (now < this.nextDue - VIGIL.slackMs) return false;
+    this.nextDue += VIGIL.intervalMs;
+    // a stall (long task, throttled rAF) restarts the phase rather than bursting to catch up
+    if (this.nextDue <= now) this.nextDue = now + VIGIL.intervalMs;
+    return true;
+  }
+
+  /** Cancel only automatic decisions (preserving an explicit manual tier pin across vigil cadence changes). */
+  private pauseAuto(): void {
+    if (!this.pinnedTier) { this.pending?.abort(); this.pending = undefined; }
+    this.resetTiming();
   }
 
   /** Pending automatic decisions and query generations cannot cross a pause boundary. */
@@ -260,7 +329,7 @@ export class QualityGovernor implements QualityService {
         if (this.gpuN < this.decisionSamples.length) this.decisionSamples[this.gpuN++] = slot.ms;
       }
     }
-    if (!this.auto || this.pending || delta <= 0 || !Number.isFinite(delta)) return;
+    if (!this.auto || this.pending || this.paced || delta <= 0 || !Number.isFinite(delta)) return;
     if (this.settling > 0) { this.settling -= delta; this.resetWindow(); return; }
     this.frames++;
     this.windowTime += delta;

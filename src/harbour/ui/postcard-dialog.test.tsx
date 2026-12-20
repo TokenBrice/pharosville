@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import axe from "axe-core";
 import { Postcard } from "./Postcard";
 import { StoreContext } from "./hooks";
 import { accessFixture } from "./access-test-support";
-import { composePostcard, postcardCaption, postcardReceipt, type PostcardFrame } from "./postcard";
+import { composePostcard, OBAN_MAX_PX, postcardCaption, postcardReceipt, type PostcardFrame } from "./postcard";
 import { HarbourUI } from "./App";
 import type { RenderedFleetState } from "../engine/types";
 import type { HarbourFeed } from "../data/fetch";
@@ -308,4 +308,114 @@ it("pulls a print from the instrument pill's stamp, returning focus to it on clo
   expect(within(dialog).getByRole("img").getAttribute("alt")).toBe("Woodblock print of the harbour");
   fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
   expect(document.activeElement).toBe(stamp);
+});
+
+describe("the proof press: Suri, lenses, Ōban tiles, PNG copy and restrike", () => {
+  function pressSetup(press: Record<string, unknown> | null) {
+    const s = setup();
+    f.store.ctx.services.set("post", { woodblock: press } as never);
+    return s;
+  }
+  it("pulls the six-second Suri stepped under reduced motion, switches proof lenses, and restores Nishiki-e on close", async () => {
+    const press = { setSuriProgress: vi.fn(), setProofLens: vi.fn(), setPrintTile: vi.fn() };
+    const { opener } = pressSetup(press);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    const lenses = screen.getByRole("group", { name: "Press-proof lens" });
+    expect(within(lenses).getByRole("button", { name: "Nishiki-e" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(lenses).getByRole("button", { name: "Aizuri-e" }));
+    expect(press.setProofLens).toHaveBeenLastCalledWith("aizuri-e");
+    expect(screen.getByRole("button", { name: "Pull again with this lens" })).toBeTruthy();
+    vi.useFakeTimers();
+    act(() => f.store.set({ reducedMotion: true }));
+    fireEvent.click(within(lenses).getByRole("button", { name: "Pull block proof (Suri)" }));
+    act(() => { vi.advanceTimersByTime(0); });
+    expect(press.setSuriProgress).toHaveBeenLastCalledWith(0);
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("Suri: Keyblock: sumi");
+    act(() => { vi.advanceTimersByTime(1200 * 2); });
+    expect(press.setSuriProgress).toHaveBeenLastCalledWith(0.5);
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("Suri: Mineral colour");
+    act(() => { vi.advanceTimersByTime(6000); });
+    expect(press.setSuriProgress.mock.calls.map(([t]) => t)).toEqual([0, 0.25, 0.5, 0.75, 1, 1]);
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("Proof pulled: the finished print.");
+    vi.useRealTimers();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(press.setProofLens).toHaveBeenLastCalledWith("nishiki-e");
+  });
+
+  it("inherits an active store proof lens, syncs changes through the store, and restores the opening lens on close", async () => {
+    const press = { setSuriProgress: vi.fn(), setProofLens: vi.fn(), setPrintTile: vi.fn() };
+    const { opener } = pressSetup(press);
+    act(() => f.store.setProofLens("sumi"));
+    expect(f.store.getSnapshot().proofLens).toBe("sumi");
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    const lenses = screen.getByRole("group", { name: "Press-proof lens" });
+    expect(within(lenses).getByRole("button", { name: "Sumi-zuri" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(lenses).getByRole("button", { name: "Aizuri-e" }));
+    expect(f.store.getSnapshot().proofLens).toBe("aizuri");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(f.store.getSnapshot().proofLens).toBe("sumi");
+    expect(press.setProofLens).toHaveBeenLastCalledWith("sumi-zuri");
+  });
+
+  it("scales Ōban tile offsets by 1/k so adjacent cropped edges meet seamlessly in woodblock grain space", async () => {
+    const press = { setPrintTile: vi.fn() };
+    const { opener } = pressSetup(press);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban2" } });
+    await waitFor(() => expect(vi.mocked(composePostcard).mock.calls.at(-1)?.[2]).toEqual({ maxPx: OBAN_MAX_PX }));
+    const tileCalls = press.setPrintTile.mock.calls.filter((c) => c[2] !== 1) as Array<[number, number, number]>;
+    expect(tileCalls).toHaveLength(4);
+    const [t00, t10, t01] = tileCalls;
+    const cw = f.canvas.width || 1600, ch = f.canvas.height || 1000;
+    const crop = 0.02 / 0.54, keep = 0.5 / 0.54;
+    const rightEdge00 = (Math.round(cw * crop) + Math.round(cw * keep)) * t00[2] + t00[0];
+    const leftEdge10 = Math.round(cw * crop) * t10[2] + t10[0];
+    expect(Math.abs(rightEdge00 - leftEdge10)).toBeLessThan(1);
+    const bottomEdge00 = (ch - (Math.round(ch * crop) + Math.round(ch * keep))) * t00[2] + t00[1];
+    const topEdge01 = (ch - Math.round(ch * crop)) * t01[2] + t01[1];
+    expect(Math.abs(bottomEdge00 - topEdge01)).toBeLessThan(1);
+  });
+
+  it("says plainly when the press has no proof stages or tiles, and prints an Ōban request from a single frame", async () => {
+    const { opener, capture } = pressSetup(null);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    expect((screen.getByRole("button", { name: "Pull block proof (Suri)" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Aizuri-e" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("This harbour’s press has no proof stages.")).toBeTruthy();
+    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban2" } });
+    await screen.findByText("This harbour's press cannot tile: printed from a single frame.");
+    expect(capture).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(composePostcard).mock.calls.at(-1)).toHaveLength(2);
+  });
+
+  it("pulls a 2×2 Ōban through the press's print window at the wider print size", async () => {
+    const press = { setPrintTile: vi.fn() };
+    const { opener, capture } = pressSetup(press);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban2" } });
+    await waitFor(() => expect(vi.mocked(composePostcard).mock.calls.at(-1)?.[2]).toEqual({ maxPx: OBAN_MAX_PX }));
+    expect(capture).toHaveBeenCalledTimes(5);
+    expect(press.setPrintTile).toHaveBeenLastCalledWith(0, 0, 1);
+  });
+
+  it("copies the PNG where the clipboard can hold images, says so truthfully where it cannot, and copies the restrike link", async () => {
+    const { opener } = pressSetup(null);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    vi.stubGlobal("ClipboardItem", undefined);
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy PNG" })); });
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("This browser cannot copy images to the clipboard. Use Save instead.");
+    const write = vi.fn().mockResolvedValue(undefined), writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("ClipboardItem", class { constructor(readonly items: Record<string, Blob>) {} });
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { write, writeText } });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy PNG" })); });
+    expect(write).toHaveBeenCalledOnce();
+    expect(within(screen.getByRole("dialog")).getByRole("status").textContent).toBe("Print copied as a PNG.");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Copy restrike link" })); });
+    const link = new URL(writeText.mock.calls[0][0] as string);
+    expect(link.origin).toBe("https://pharosville.pharos.watch");
+    expect(link.searchParams.get("restrike")).toMatch(/^-?[\d.]+(,-?[\d.]+){6}$/);
+    await scanDialog();
+  });
 });

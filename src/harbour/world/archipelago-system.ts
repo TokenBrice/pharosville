@@ -26,7 +26,7 @@ import { setWoodblockLivery } from "../fleet/livery";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import type { WoodblockMaterials } from "./woodblock-materials";
 import type { Waterfalls } from "./waterfalls";
-import type { PortMonuments } from "./port-monuments";
+import type { PortMonumentLive, PortMonuments } from "./port-monuments";
 import { setWoodblockCivicFire } from "../civic/fx";
 import { lagoonFrom } from "../life/koi";
 
@@ -71,6 +71,8 @@ export class ArchipelagoSystem implements WorldSystem {
   private materials: WoodblockMaterials | null = null;
   private waterfalls: Waterfalls | null = null;
   private portMonuments: PortMonuments | null = null;
+  /** P3-B the monuments' live inputs (chains rows + truth, wind, sun, Pharos), one object refilled every frame. */
+  private readonly monumentLive: PortMonumentLive = { chains: null, chainsCurrent: false, windTo: null, sunDir: null, pharos: null };
   private offQuality: (() => void) | null = null;
   private clock: MotionClock | null = null;
   private occlusionSet = false;
@@ -173,6 +175,10 @@ export class ArchipelagoSystem implements WorldSystem {
     if (monuments.length) {
       this.portMonuments = new portsMod.PortMonuments();
       this.portMonuments.init(ctx, monuments, this.materials);
+      ctx.services.set("monuments", {
+        readout: (slug) => this.portMonuments?.readout(slug) ?? null,
+        subscribe: (fn) => this.portMonuments?.onChange(fn) ?? (() => {}),
+      });
     }
   }
 
@@ -214,8 +220,17 @@ export class ArchipelagoSystem implements WorldSystem {
     if (!this.active) return;
     // the woodblock materials update after the sun rig (IslandSystem.update): it binds the key light's live shadow map
     if (this.portMonuments) {
-      const wind = ctx.services.get("life")?.wind ?? 0.35;
-      this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced);
+      const life = ctx.services.get("life");
+      const wind = life?.wind ?? 0.35;
+      // P3-B the Nilometers and kinetic monuments read the installed model's chains snapshot atomically with its truth
+      const model = ctx.services.get("model");
+      const live = this.monumentLive;
+      live.chainsCurrent = model?.truth?.chains?.state === "current";
+      live.chains = model?.readings?.chainRows ?? null;
+      live.windTo = life?.windTo ?? null;
+      live.sunDir = ctx.uniforms.uSunDir?.value ?? null;
+      live.pharos = ctx.services.get("lighthouse")?.position ?? null;
+      this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced, live);
     }
     if (!this.waterfalls) return;
     this.clock ??= new MotionClock(ensureMotionService(ctx));
@@ -236,6 +251,7 @@ export class ArchipelagoSystem implements WorldSystem {
     this.waterfalls = null;
     this.portMonuments?.dispose();
     this.portMonuments = null;
+    ctx.services.delete("monuments");
     if (this.root) ctx.scene.remove(this.root);
     this.root = null;
     this.materials?.dispose();

@@ -30,18 +30,28 @@ export type CoinRow = Pick<StablecoinData, "id" | "name" | "symbol" | "pegType" 
   & Partial<Record<"circulatingPrevDay" | "circulatingPrevWeek" | "circulatingPrevMonth", SupplyBuckets | null | undefined>>;
 export interface StablecoinsPayload { peggedAssets: CoinRow[] }
 
-export type ChainRow = Pick<ChainSummary, "id" | "name" | "totalUsd"> & Partial<Pick<ChainSummary, "dominanceShare" | "healthScore" | "healthBand" | "change24hPct" | "change7dPct" | "change30dPct">>;
+/** pv5 explainers arrive loosely typed: the client guard does not check them, so build.ts sanitises every field. */
+type Loose<T> = { [K in keyof T]?: T[K] | null | undefined };
+export type ChainRow = Pick<ChainSummary, "id" | "name" | "totalUsd"> & Partial<Pick<ChainSummary, "dominanceShare" | "healthScore" | "change24hPct" | "change7dPct" | "change30dPct">>
+  & { healthBand?: string | null; healthFactors?: Loose<ChainHealthFactorsReading> | null; dominantStablecoin?: Loose<ChainDominantCoin> | null };
 export interface ChainsPayload extends Partial<Pick<ChainsResponse, "globalTotalUsd" | "unattributedTotalUsd" | "globalChange24hPct" | "globalChange7dPct" | "globalChange30dPct">> { chains: ChainRow[] }
 
 export interface StabilityPayload {
-  current: (Pick<StabilityIndexCurrent, "score" | "band"> & Partial<Pick<StabilityIndexCurrent, "avg24h" | "computedAt" | "methodologyVersion">> & { inputDegradation?: { dewsUnavailable?: boolean; depegEventsUnavailable?: boolean } | null }) | null;
+  current: (Pick<StabilityIndexCurrent, "score" | "band"> & Partial<Pick<StabilityIndexCurrent, "avg24h" | "computedAt" | "methodologyVersion">> & {
+    inputDegradation?: { dewsUnavailable?: boolean; depegEventsUnavailable?: boolean } | null;
+    components?: Loose<PsiComponentsReading> | null;
+    contributors?: Array<Loose<PsiContributor>> | null;
+  }) | null;
   methodology?: { version?: string | null } | null;
-  history?: Array<{ date: number; score: number; methodologyVersion?: string | null }>;
+  history?: Array<{ date: number; score: number; methodologyVersion?: string | null; band?: string | null; components?: Loose<PsiComponentsReading> | null }>;
 }
 export type PegCoinRow = Pick<PegSummaryCoin, "id" | "currentDeviationBps" | "activeDepeg"> & Partial<Pick<PegSummaryCoin, "pegScore" | "methodologyVersion">>;
 export interface PegSummaryPayload { coins: PegCoinRow[]; methodology?: { version?: string | null; asOf?: number } | null }
 export interface StressPayload {
-  signals: Record<string, Pick<StressSignalEntry, "score" | "band"> | null>;
+  signals: Record<string, (Pick<StressSignalEntry, "score" | "band"> & {
+    signals?: Record<string, { value?: number | null; available?: boolean } | null> | null;
+    amplifiers?: Loose<DewsAmplifiers> | null;
+  }) | null>;
   methodology?: { version?: string | null } | null;
   updatedAt?: number;
   coverageRatio?: number;
@@ -52,10 +62,12 @@ export interface SafetyGradesPayload {
   updatedAt?: number;
 }
 export interface MintBurnPayload {
+  gauge?: Loose<FlowGauge> | null;
   hourly: Array<Pick<MintBurnFlowsResponse["hourly"][number], "hourTs" | "netFlowUsd" | "mintVolumeUsd" | "burnVolumeUsd"> & { valuation?: HourValuation | undefined }>;
   coins?: Array<Pick<MintBurnFlowsResponse["coins"][number], "stablecoinId" | "mintVolume24hUsd" | "burnVolume24hUsd" | "netFlow24hUsd" | "netFlow7dUsd"> & {
     coverage?: Pick<NonNullable<MintBurnFlowsResponse["coins"][number]["coverage"]>, "status"> & Partial<Pick<NonNullable<MintBurnFlowsResponse["coins"][number]["coverage"]>, "has24hWindow" | "historyStartAt" | "isPartial">>;
     valuation?: { window24h: { completeness: "complete" | "partial" | "unknown"; mintCompleteness?: "complete" | "partial" | "unknown"; burnCompleteness?: "complete" | "partial" | "unknown" }; netFlow7d?: "complete" | "partial" | "unknown" };
+    pressureShiftState?: string | null; netFlowDirection24h?: string | null; flowIntensity?: number | null;
   }>;
   scope?: { chainIds: string[]; label?: string } | undefined;
 }
@@ -138,6 +150,27 @@ export interface ReviewHoldEntry extends ReportedSupply {
   name: string;
 }
 
+// ------------------------------------------------------------------ pv5 explainers (absent, never zero, when unsent)
+
+export type ChainHealthBand = "robust" | "healthy" | "mixed" | "fragile" | "concentrated";
+/** /api/chains health factors (0..100 each; quality is null when too little supply is graded). */
+export interface ChainHealthFactorsReading { concentration: number | null; quality: number | null; pegStability: number | null; backingDiversity: number | null; chainEnvironment: number | null }
+export interface ChainDominantCoin { id: string; symbol: string; share: number | null }
+/** The PSI's four deductions (points off 100; trend may add back). A missing component stays null, never 0. */
+export interface PsiComponentsReading { severity: number | null; breadth: number | null; stressBreadth: number | null; trend: number | null }
+/** One of the PSI's largest contributors (≤ 8 on the wire). */
+export interface PsiContributor { id: string; symbol: string; bps: number | null; mcapUsd: number | null; ageDays: number | null; factor: number | null }
+/** One dated PSI observation for the archival roll (UTC epoch seconds). `band` null = not recorded. */
+export interface PsiArchiveDay { date: number; score: number; band: ConditionBand | null; components: PsiComponentsReading | null; methodologyVersion: string | null }
+export interface DewsAmplifiers { psi: number | null; contagion: number | null }
+/** pv5 DEWS detail, sent only for WATCH-and-worse coins. */
+export interface DewsDetail { signals: Array<{ key: string; value: number | null; available: boolean }>; amplifiers: DewsAmplifiers | null }
+export type PressureShift = "improving" | "stable" | "worsening" | "nr";
+export type NetFlowDirection = "minting" | "burning" | "flat" | "inactive";
+export interface CoinFlowSignal { pressureShiftState: PressureShift | null; netFlowDirection24h: NetFlowDirection | null; flowIntensity: number | null }
+/** The mint/burn gauge, including the flight-to-quality flag (null = not reported). */
+export interface FlowGauge { score: number | null; band: string | null; flightToQuality: boolean | null; flightIntensity: number | null; trackedCoins: number | null; trackedMcapUsd: number | null }
+
 export const isTokenizedFund = (b: { listingClass?: BoatListingClass | undefined; state?: BoatState | undefined } | null | undefined): boolean =>
   b?.listingClass === "tokenized-fund" || b?.state === "reserve";
 
@@ -196,6 +229,10 @@ export interface Boat extends ReportedSupply {
   maiden: boolean;
   /** DA-04: the storm signal at her masthead (one of the ≤ 5 worst DEWS ALERT+ coins), or null. */
   stormSignal: StormSignalShape | null;
+  /** pv5: DEWS sub-signals + amplifiers (WATCH and worse only), as last received; the panel gates on current stress. */
+  dewsDetail?: DewsDetail | null;
+  /** pv5: per-coin pressure shift / 24 h direction, as last received; the panel gates on current mint/burn. */
+  flowSignal?: CoinFlowSignal | null;
 }
 
 /** DA-04 masthead shape, in the Storm-signal Station's vocabulary: ALERT cone, WARNING drum, DANGER cone + drum. */
@@ -213,6 +250,10 @@ export interface Harbour {
   /** /api/chains totalUsd when present. */
   chainsTotalUsd: number | null;
   healthScore: number | null;
+  /** pv5 /api/chains explainers; null when not sent. */
+  healthBand?: ChainHealthBand | null;
+  healthFactors?: ChainHealthFactorsReading | null;
+  dominantStablecoin?: ChainDominantCoin | null;
 }
 
 export type Freshness = "current" | "stale" | "unknown" | "unavailable";
@@ -249,6 +290,12 @@ export interface PsiReading {
   qualified: boolean;
   /** Qualification evidence travels with the installed score, even while a newer feed is preparing. */
   inputDegradation?: Readonly<{ dewsUnavailable: boolean; depegEventsUnavailable: boolean }>;
+  /** pv5: the score's four components from the same snapshot (null when not sent or not all finite). */
+  components?: PsiComponentsReading | null;
+  /** pv5: the largest contributors, largest |factor| first ([] when not sent). */
+  contributors?: PsiContributor[];
+  /** Methodology version from the same installed stability snapshot (used by the Tide-Stone). */
+  methodologyVersion?: string | null;
 }
 
 export interface SeaStateReading {
@@ -260,13 +307,15 @@ export interface SeaStateReading {
 }
 
 export interface WeatherReading {
-  /** Supply-weighted DEWS level 0 (CALM) … 4 (DANGER) over covered supply; null when unknown. */
+  /** Supply-weighted DEWS level 0 (CALM) … 4 (DANGER) over covered supply; null when unknown or withheld. */
   level: number | null;
   band: DewsBand | null;
   cloudCover: number | null;
   wind: number | null;
   /** Share of supply with a DEWS reading. */
   coverage: number | null;
+  /** Deterministic fingerprint of observed DEWS coin IDs; a membership change rebaselines events and recovery. */
+  observedKey?: string | null;
   stale: boolean;
 }
 
@@ -275,6 +324,8 @@ export interface FlowsReading {
   hourly: Array<{ hourTs: number; netUsd: number | null; mintUsd: number; burnUsd: number; valuation?: HourValuation | undefined }>;
   coins?: MintBurnPayload["coins"];
   net24hUsd: number | null;
+  /** pv5: the gauge (flight to quality), null when not sent. */
+  gauge?: FlowGauge | null;
   scope: string[];
   stale: boolean;
   available: boolean;
@@ -295,6 +346,8 @@ export interface TideFactsReading {
 export interface HarbourReadings {
   psi: PsiReading;
   tide: TideFactsReading;
+  /** Per-chain snapshot rows from the same installed /api/chains payload as `truth.chains` (used by outer Nilometers). */
+  chainRows?: ReadonlyArray<{ id?: string | undefined; name?: string | undefined; change7dPct?: number | null | undefined; healthScore?: number | null | undefined }>;
   seaState: SeaStateReading;
   weather: WeatherReading;
   flows: FlowsReading;
@@ -303,6 +356,8 @@ export interface HarbourReadings {
   /** Storm cones hoisted: one per ALERT+ coin, max 5; `extra` is the "+N". null = unknown. */
   stormCones: { count: number; shown: number; extra: number } | null;
   shoals: Array<{ id: string; bps: number | null; supply: number | null }>;
+  /** pv5: the dated PSI observations (≤ 30, oldest first) for the archival roll; [] when none. Archive, never live. */
+  psiArchive?: PsiArchiveDay[];
   /** The dead, oldest first. `family`: the cause family (model/obituary.ts) that picks the wreck's form. */
   wrecks: Array<{ id: string; name: string; symbol: string; cause: string; family: CauseFamily; deathDate: string; peakMcap: number | null }>;
 }

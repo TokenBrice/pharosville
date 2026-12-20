@@ -41,6 +41,12 @@ export interface SoundPrefs {
   readonly musicCues: boolean;
 }
 
+/** A By ear cue's live state: its voice is in the mix, quiet because the reading is calm, or silent for want of evidence. */
+export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable" | "muted";
+export interface ActiveCue { readonly status: CueStatus; readonly ageSec: number | null }
+/** Keyed like DATA_CUE_CLAUSES (legend.ts). */
+export type ActiveCues = Readonly<Record<string, ActiveCue>>;
+
 export interface SoundSnapshot {
   readonly mode: SoundMode;
   readonly status: SoundStatus;
@@ -53,6 +59,8 @@ export interface SoundSnapshot {
   readonly musicLoading?: boolean;
   /** What the music is playing ("Title · subtitle"), only while the music plays. */
   readonly nowSounding?: string;
+  /** The live By ear field guide (only while the sound plays): each data cue's status and source age. */
+  readonly activeCues?: ActiveCues;
 }
 
 /** What selecting a ship tells the sound (the sawari buzz only when depeg + current peg reading). */
@@ -102,6 +110,8 @@ export interface SoundController {
   cue(name: CueName): void;
   /** A decorative hover brush: a no-op unless the sound is playing. */
   hover?(): void;
+  /** Audition a By ear cue (a DATA_CUE_CLAUSES id): a calm ~2 s sample, never overlapping, no live cooldown spent. */
+  previewCue?(id: string): void;
   /** A vessel was selected (size class + peg truth): a no-op unless the sound is playing. */
   selectShip?(opts: ShipSelectOptions): void;
   /** Engine-owned teardown: removes listeners and releases audio immediately, without changing the choice. */
@@ -110,6 +120,23 @@ export interface SoundController {
 
 /** Inputs that count as watching (pointer moves included: a hand on the mouse is attention). */
 const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
+
+const AMB_CUES = new Set(["surf", "shoals", "wind", "rain", "thunder", "storm-weight", "stale-veil", "pharos-fire"]);
+const CUE_CUES = new Set(["recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
+const MUSIC_CUES = new Set(["kento", "pharos-cadence"]);
+
+function gateCues(raw: ActiveCues | undefined, mode: SoundMode, volume: number, musicCues: boolean): ActiveCues | undefined {
+  if (!raw) return undefined;
+  const mutedAll = volume <= 0 || mode === "off";
+  const ambOff = mode === "music", cueOff = mode === "music" && !musicCues, musicOff = mode === "ambience";
+  if (!mutedAll && !ambOff && !cueOff && !musicOff) return raw;
+  const out: Record<string, ActiveCue> = {};
+  for (const [id, c] of Object.entries(raw)) {
+    const off = mutedAll || (ambOff && AMB_CUES.has(id)) || (cueOff && CUE_CUES.has(id)) || (musicOff && MUSIC_CUES.has(id));
+    out[id] = off ? { status: "muted", ageSec: c.ageSec } : c;
+  }
+  return out;
+}
 
 const MODES: readonly SoundMode[] = ["off", "harbour-music", "music", "ambience"];
 const BALANCES: readonly BalanceMode[] = ["music", "balanced", "sea"];
@@ -225,6 +252,9 @@ class Controller implements SoundController {
   private musicImport: Promise<typeof import("./music")> | null = null;
   private musicFailed = false;
   private nowSounding = "";
+  /** the Matsukaze formant last sent (NaN: the beds' own) and the field guide's last key */
+  private formantHz = Number.NaN;
+  private cuesKey = "";
   private ac: AudioContext | null = null;
   private poll = 0;
   private starting = false;
@@ -234,6 +264,7 @@ class Controller implements SoundController {
     output: this.prefs.output, soften: this.prefs.soften, musicCues: this.prefs.musicCues,
   };
   private feeder: Feeder | null = null;
+  private snapCues = "";
   private contextTask: Promise<void> = Promise.resolve();
   private transition = 0;
   private disposed = false;
@@ -291,13 +322,18 @@ class Controller implements SoundController {
     const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
       : this.starting || (this.mode === "music" && musicLoading) ? "starting" : running ? "playing" : "paused";
     const nowSounding = hasMusic(this.mode) && status === "playing" && this.music && p.volume > 0 ? this.nowSounding : "";
+    const cues = status === "playing" ? gateCues(this.feeder?.cues, this.mode, p.volume, p.musicCues) : undefined;
+    const cuesKey = cues ? this.cuesKey : "";
     const prev = this.snapshot;
     if (prev.mode === this.mode && prev.status === status && prev.volume === p.volume && prev.balance === p.balance
       && prev.output === p.output && prev.soften === p.soften && prev.musicCues === p.musicCues
-      && !!prev.musicFailed === musicFailed && !!prev.musicLoading === musicLoading && (prev.nowSounding ?? "") === nowSounding) return;
+      && !!prev.musicFailed === musicFailed && !!prev.musicLoading === musicLoading && (prev.nowSounding ?? "") === nowSounding
+      && this.snapCues === cuesKey) return;
+    this.snapCues = cuesKey;
     this.snapshot = {
       mode: this.mode, status, volume: p.volume, balance: p.balance, output: p.output, soften: p.soften, musicCues: p.musicCues,
       ...(musicFailed ? { musicFailed: true } : {}), ...(musicLoading ? { musicLoading: true } : {}), ...(nowSounding ? { nowSounding } : {}),
+      ...(cues ? { activeCues: cues } : {}),
     };
     for (const fn of this.listeners) fn();
   }
@@ -493,8 +529,17 @@ class Controller implements SoundController {
       return music.triggerRin(t + 0.6, undefined, pan, 0.35 * level, true, amb.cueIn()) ?? rin;
     };
     amb.onBonsho = (level, pan, at) => music.triggerBonsho(at, pan, level, amb.cueIn());
-    amb.onLampNote = (freqHz, pan, vel, at) => { music.triggerLampNote(freqHz, pan, vel, at); };
-    amb.onCivicRipple = (kind, pan, level, at) => { music.triggerCivicRipple(kind, pan, level, at); };
+    // the lamps' and the civic ripples' notes are harbour cues: Music only sounds them only with harbour cues chosen
+    amb.onLampNote = (freqHz, pan, vel, at) => { if (this.harbourCues()) music.triggerLampNote(freqHz, pan, vel, at); };
+    amb.onCivicRipple = (kind, pan, level, at) => { if (this.harbourCues()) music.triggerCivicRipple(kind, pan, level, at); };
+  }
+
+  /** Whether harbour cues sound in this mode (Music only: the visitor's harbour-cue choice). */
+  private harbourCues(): boolean { return this.mode !== "music" || this.prefs.musicCues; }
+
+  previewCue(id: string): void {
+    if (!this.playing || !this.amb || this.prefs.volume <= 0) return;
+    (this.amb as Partial<Pick<Ambience, "audition">>).audition?.(id);
   }
 
   private finalRel(): number {
@@ -610,6 +655,7 @@ class Controller implements SoundController {
         onCivicRipple: (kind, pan, level) => this.forwardCivic(kind, pan, level),
         onRecovery: () => this.forwardRecovery(),
         onBonsho: (level, pan) => this.forwardBonsho(level, pan),
+        musicOn: () => !!this.music && hasMusic(this.mode),
       });
       this.lastInput = performance.now();
       this.applyPrefs();
@@ -650,6 +696,15 @@ class Controller implements SoundController {
     if (!this.amb || this.disposed || this.failed || this.ac?.state !== "running" || document.hidden) return;
     const i = this.feeder?.feed((performance.now() - this.lastInput) / 1000);
     if (i) this.music?.set(musicStateOf(i));
+    // the Matsukaze formant sings in the music's live chapter key: its tonic folded into 900–1800 Hz (D6 · 2^(k/12))
+    const pc = this.music && hasMusic(this.mode) ? this.music.director?.tonicAt?.(this.amb.ac.currentTime) : undefined;
+    const k = pc === undefined || !Number.isFinite(pc) ? Number.NaN : (((pc - 2) % 12) + 12) % 12;
+    const hz = 1174.66 * 2 ** (k / 12);
+    const formant = hz >= 1800 ? hz / 2 : hz;
+    if (!Object.is(formant, this.formantHz)) { this.formantHz = formant; this.amb.setMusicFormantHz?.(formant); }
+    const cues = this.feeder?.cues;
+    const key = cues ? Object.entries(cues).map(([id, c]) => `${id}${c.status}${c.ageSec === null ? "" : Math.floor(c.ageSec / 60)}`).join() : "";
+    if (key !== this.cuesKey) { this.cuesKey = key; this.emit(); }
   }
 
   private cancelStop(): void {

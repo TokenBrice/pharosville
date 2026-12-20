@@ -13,6 +13,10 @@ import type { QualitySettings } from "../engine/quality";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { getBeamUniforms, type BeamUniforms } from "./uniforms";
 import { woodblockGlobals } from "../world/shaders/woodblock";
+import { bakeShadowSpokes, resetShadowSpokes, shadowSpokeUniforms, spokeTexture, type SpokeRing } from "./spokes";
+import { SPOKE_FAN } from "./shaders/shaft";
+import type { PsiComponentsReading } from "../model/types";
+import type { PrismRays } from "./prism";
 
 /**
  * BEAM: the Pharos's mirror-thrown firelight (D16). A depth-aware post effect (scene-linear, before bloom /
@@ -42,6 +46,11 @@ export interface BeamService {
   readonly introScale?: number;
   /** The beam's eased reach 0..1 as shown (× lit): audio's beam breath follows it. */
   reach?(): number;
+  /**
+   * P3-A the Prism of the Pharos: the live PSI components while the Pharos's record is open and its reading is current
+   * and lit; null hides it (0 draws). The prism's chunk loads on the first non-null call.
+   */
+  setPrism?(components: PsiComponentsReading | null): void;
 }
 
 interface LighthouseLike {
@@ -192,6 +201,17 @@ export class BeamSystem implements WorldSystem {
   private helio: THREE.Mesh | null = null;
   private helioMat: THREE.ShaderMaterial | null = null;
   private woodblock = false;
+  /** v3 Alexandrian Shadow Spokes: the fire's centre for the spill and the fan's gain (0 until the map is baked). */
+  private readonly spokeU = { uLantern: new THREE.Uniform(new THREE.Vector3()), uFanK: new THREE.Uniform(0) };
+  private spokeTex: THREE.DataTexture | null = null;
+  private readonly spokeAt = new THREE.Vector3(Number.NaN, 0, 0);
+  private spokeRings: SpokeRing[] = [];
+  /** P3-A the Prism (lazy; null until first asked for) and the components it was last asked to show. */
+  private prism: PrismRays | null = null;
+  private prismWant: PsiComponentsReading | null = null;
+  private prismLoading = false;
+  private disposed = false;
+  private scene: THREE.Scene | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     this.fx = await acquireFxTextures(ctx);
@@ -210,6 +230,14 @@ export class BeamSystem implements WorldSystem {
     const shaftUniforms = new Map(Object.entries(this.U)) as Map<string, THREE.Uniform>;
     if (woodblock) {
       for (const k of ["uWbExposure", "uWbLadderRef", "uWbHorizonHaze"] as const) shaftUniforms.set(k, woodblockGlobals[k] as THREE.Uniform);
+      // the Alexandrian Shadow Spokes: the baked tholos map (module uniforms: the sea reads the same) and the fan
+      shaftUniforms.set("uSpokes", shadowSpokeUniforms.uSpokes as THREE.Uniform);
+      shaftUniforms.set("uSpokesOn", shadowSpokeUniforms.uSpokesOn as THREE.Uniform);
+      shaftUniforms.set("uLantern", this.spokeU.uLantern);
+      shaftUniforms.set("uFanK", this.spokeU.uFanK);
+      // the major islands' land (the Pharos crag excluded) casts the spill's lee on the water
+      this.spokeRings = (layout?.islands ?? []).filter((i) => i.id !== "pharos-crag").flatMap((i) => i.land.map((p) => p.outer as SpokeRing));
+      this.bakeSpokes();
     }
     this.effect = new BeamEffect(shaftUniforms, woodblock);
     this.SH.uShNoise.value = this.fx.noise;
@@ -256,7 +284,9 @@ export class BeamSystem implements WorldSystem {
       setQualified: (q) => { this.qualified = q ? 1 : 0; },
       introScale: 1,
       reach: () => this.shown,
+      setPrism: (c) => this.setPrism(c),
     };
+    this.scene = ctx.scene;
     ctx.services.set("beam", svc);
     const p = sceneParams(location.search);
     if (p.has("reach")) svc.setReach(Number(p.get("reach")));
@@ -273,6 +303,35 @@ export class BeamSystem implements WorldSystem {
     this.reachS = this.reach; this.colorS.copy(this.color);
   }
 
+  private setPrism(c: PsiComponentsReading | null): void {
+    this.prismWant = c;
+    if (this.prism) { this.prism.set(c); return; }
+    if (!c || this.prismLoading) return;
+    this.prismLoading = true;
+    void import("./prism").then(({ PrismRays }) => {
+      this.prismLoading = false;
+      if (this.disposed || !this.scene) return;
+      this.prism = new PrismRays(woodblockGlobals.uWbExposure as THREE.IUniform<number>);
+      this.prism.set(this.prismWant);
+      this.scene.add(this.prism.mesh);
+    }, () => { this.prismLoading = false; });
+  }
+
+  /**
+   * Bake (or re-bake once the lighthouse's own lantern anchor lands, > 0.5 m away) the Alexandrian Shadow Spokes map
+   * for the current lantern: deterministic, ~4 KB, no runtime shadow pass.
+   */
+  private bakeSpokes(): void {
+    if (!this.woodblock || (this.spokeTex && this.spokeAt.distanceTo(this.lantern) <= 0.5)) return;
+    this.spokeAt.copy(this.lantern);
+    const tex = spokeTexture(bakeShadowSpokes(this.lantern, this.spokeRings));
+    this.spokeTex?.dispose();
+    this.spokeTex = tex;
+    shadowSpokeUniforms.uSpokes.value = tex;
+    shadowSpokeUniforms.uSpokesOn.value = 1;
+    this.spokeU.uFanK.value = SPOKE_FAN.gain;
+  }
+
   update(frame: FrameState, ctx: EngineContext): void {
     const dt = frame.delta;
     const motion = ensureMotionService(ctx);
@@ -282,6 +341,7 @@ export class BeamSystem implements WorldSystem {
     const lp = this.lighthouse?.lanternPosition;
     if (Array.isArray(lp)) this.lantern.set(lp[0], lp[1], lp[2]);
     else if (lp) this.lantern.copy(lp);
+    if (this.woodblock) { this.bakeSpokes(); this.spokeU.uLantern.value.copy(this.lantern); }
     // internal convention: the beam points along (cos a, 0, sin a)
     const angle = this.lighthouse?.sweepAngle ? Math.PI / 2 - this.lighthouse.sweepAngle() : (time * 2 * Math.PI) / 12;
     const litLevel = THREE.MathUtils.clamp(
@@ -389,6 +449,8 @@ export class BeamSystem implements WorldSystem {
       this.helioMat.uniforms.uPulse.value = pulse;
       this.helio.visible = pulse > 0.004;
     }
+    // P3-A the Prism: only with a current, lit PSI (the readings say so); the store already gates on the open record
+    this.prism?.update({ lantern: this.lantern, camera: cam, nightK, litLevel: psiLit ? litLevel : 0, reduced, time });
     const sunLitK = (v3PsiOk ? 1 : 0) * litK;
     const sunK = HELIO_GAIN * day * (0.5 + 0.5 * this.reachS) * sunLitK * THREE.MathUtils.clamp(1 - 1.1 * cloud, 0, 1);
     const sc = ctx.uniforms.uSunColor.value;
@@ -396,6 +458,9 @@ export class BeamSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    this.disposed = true;
+    this.prism?.dispose();
+    this.prism = this.prismWant = this.scene = null;
     this.offQuality?.();
     ctx.composer.removePass(this.pass);
     this.pass.dispose();
@@ -407,6 +472,11 @@ export class BeamSystem implements WorldSystem {
       this.helio.geometry.dispose();
       this.helioMat?.dispose();
       this.helio = this.helioMat = null;
+    }
+    if (this.spokeTex) {
+      resetShadowSpokes();
+      this.spokeTex.dispose();
+      this.spokeTex = null;
     }
     this.fx.release();
     ctx.services.delete("beam");

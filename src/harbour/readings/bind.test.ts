@@ -24,7 +24,7 @@ function payloads(over: HarbourPayloads = {}): HarbourPayloads {
       { id: "b", name: "B", symbol: "B", pegType: "peggedUSD", circulating: { peggedUSD: 5e9 }, chainCirculating: { Tron: { current: 5e9 } }, chains: ["Tron"] },
     ] }) as NonNullable<HarbourPayloads["stablecoins"]>,
     stability: snap({ current: { score: 91.2, band: "BEDROCK" } }) as NonNullable<HarbourPayloads["stability"]>,
-    pegSummary: snap({ coins: [{ id: "b", currentDeviationBps: -300, activeDepeg: true }] }) as NonNullable<HarbourPayloads["pegSummary"]>,
+    pegSummary: snap({ coins: [{ id: "a", currentDeviationBps: 2, activeDepeg: false }, { id: "b", currentDeviationBps: -300, activeDepeg: true }] }) as NonNullable<HarbourPayloads["pegSummary"]>,
     stress: snap({ signals: { a: { score: 10, band: "CALM" }, b: { score: 70, band: "ALERT" } } }) as NonNullable<HarbourPayloads["stress"]>,
     chains: snap({ chains: [], globalChange7dPct: -0.0036 }) as NonNullable<HarbourPayloads["chains"]>,
   };
@@ -71,6 +71,24 @@ describe("readings → world targets", () => {
   it("sea state: 4 declared steps of the supply-weighted off-peg share", () => {
     expect([0.001, 0.005, 0.019, 0.02, 0.099, 0.1, 0.5].map(seaStepForShare)).toEqual([0, 1, 1, 2, 2, 3, 3]);
     expect(derive(payloads()).sea).toBe(2); // ~5 % of supply on the Shoals
+    expect(derive(payloads()).seaCoverage).toEqual({ coverage: 1, unobservedShare: 0, range: [5 / 95, 5 / 95], uncertain: false });
+  });
+
+  it("sea state: supply without a peg reading that could change the step withholds the sea, never calm", () => {
+    const noPegFor = (ids: string[]) => payloads({ pegSummary: snap({ coins: [{ id: "a", currentDeviationBps: 2, activeDepeg: false }, { id: "b", currentDeviationBps: -300, activeDepeg: true }].filter((c) => !ids.includes(c.id)) }) as NonNullable<HarbourPayloads["pegSummary"]> });
+    // A (90/95) unobserved beside B's confirmed 5 %: [5 %, 100 %] spans steps 2 and 3
+    const gap = derive(noPegFor(["a"]));
+    expect(gap.sea).toBeNull();
+    expect(gap.seaCoverage).toMatchObject({ uncertain: true, range: [5 / 95, 1] });
+    expect(gap.seaCoverage?.unobservedShare).toBeCloseTo(90 / 95, 12);
+    // zero matching peg rows: total uncertainty, still no calm sea
+    const none = derive(noPegFor(["a", "b"]));
+    expect(none.sea).toBeNull();
+    expect(none.seaCoverage).toEqual({ coverage: 0, unobservedShare: 1, range: [0, 1], uncertain: true });
+    // a stale peg feed reports no coverage at all (the sea is unknown)
+    const stalePeg = derive(payloads({ pegSummary: { ...payloads().pegSummary!, meta: { ...fresh, status: "stale" as never, ageSeconds: 1e7, updatedAt: NOW / 1000 - 1e7 } } }));
+    expect(stalePeg.sea).toBeNull();
+    expect(stalePeg.seaCoverage).toBeNull();
   });
 
   it("weather and cones follow the same supply-weighted DEWS band, unknown stays unknown", () => {

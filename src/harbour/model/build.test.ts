@@ -153,7 +153,15 @@ describe("buildHarbourModel", () => {
     expect(m.readings.flows.hourly[5].netUsd).toBeNull();
     expect(m.readings.flows.net24hUsd).toBeNull(); // a partial hour makes the 24 h net unknown, not 0
     expect(m.readings.flows.scope).toEqual(["ethereum", "base", "arbitrum"]);
-    expect(m.readings.seaState.step).toBe(0);
+    // ~45 % of the fixture's supply has no peg reading: it could cross every threshold, so the sea is withheld, not calm
+    expect(m.readings.seaState).toMatchObject({ offPegShare: 0, minOffPegShare: 0, step: null, uncertain: true });
+    expect(m.readings.seaState.unobservedShare).toBeGreaterThan(0.4);
+  });
+
+  it("a peg payload that matches no live coin is total uncertainty, never a calm sea", () => {
+    const p = makePayloads();
+    const m = buildHarbourModel({ ...p, pegSummary: { ...p.pegSummary!, data: { coins: [] } } } as HarbourPayloads, T0_MS, opts);
+    expect(m.readings.seaState).toMatchObject({ offPegShare: 0, step: null, uncertain: true, coverage: 0, unobservedShare: 1, minOffPegShare: 0, maxOffPegShare: 1 });
   });
 
   it("harbours reconcile with the boats' chain supply", () => {
@@ -391,5 +399,39 @@ describe("Policy 2.0 classification and strict core-aggregate separation", () =>
     const withoutFundGrade = makePayloads({ coins: [coreA, coreB, buidl, dynamicFund] });
     withoutFundGrade.safetyGrades!.data!.grades = [{ id: coreA.id, grade: "A" }];
     expect(buildHarbourModel(withoutFundGrade, T0_MS, opts).planKey).not.toBe(m.planKey);
+  });
+});
+
+describe("pv5 explainers", () => {
+  it("carries chain health, PSI contributors/components, archive days, DEWS detail, flow signal and the gauge", async () => {
+    const { projectedPayloads, upstreamFixtures, TRUTH_COIN_ID, TRUTH_NOW } = await import("../__fixtures__/projection");
+    const input = upstreamFixtures();
+    (input.stress.signals as Record<string, unknown>)[TRUTH_COIN_ID] = { score: 40, band: "ALERT", signals: { supply: { value: 0.3, available: true }, pool: { value: 0, available: false } }, amplifiers: { psi: 1.2, contagion: 1 } };
+    const m = buildHarbourModel(projectedPayloads(input), TRUTH_NOW, { dead: [] });
+    const h = m.harbours.find((x) => x.chain === "Ethereum")!;
+    expect(h.healthBand).toBe("healthy");
+    expect(h.healthFactors).toEqual({ concentration: 62, quality: 81, pegStability: 97, backingDiversity: 55, chainEnvironment: 88 });
+    expect(h.dominantStablecoin).toEqual({ id: TRUTH_COIN_ID, symbol: "USDC", share: 1 });
+    expect(m.readings.psi.components).toEqual({ severity: 1, breadth: 1, stressBreadth: 1, trend: 0 });
+    expect(m.readings.psi.contributors).toEqual([{ id: TRUTH_COIN_ID, symbol: "USDC", bps: 4, mcapUsd: 1e9, ageDays: 1, factor: 0.5 }]);
+    expect(m.readings.psiArchive?.map((d) => [d.band, d.components?.trend ?? null])).toEqual([["BEDROCK", -1], ["BEDROCK", null]]);
+    const b = m.boats.find((x) => x.id === TRUTH_COIN_ID)!;
+    expect(b.dewsDetail).toEqual({ signals: [{ key: "supply", value: 0.3, available: true }, { key: "pool", value: 0, available: false }], amplifiers: { psi: 1.2, contagion: 1 } });
+    expect(b.flowSignal).toEqual({ pressureShiftState: "stable", netFlowDirection24h: "flat", flowIntensity: 0 });
+    expect(m.readings.flows.gauge).toMatchObject({ band: "BALANCED", flightToQuality: false, flightIntensity: null });
+  });
+
+  it("never fabricates explainers when upstream omits or garbles them (pv4 bodies)", () => {
+    const payloads = makePayloads();
+    const cur = payloads.stability!.data!.current as Record<string, unknown>;
+    cur.components = { severity: "x", breadth: 1, trend: 0 };
+    payloads.stability!.data!.history = [{ date: 86400, score: 50, band: "NOT-A-BAND" }, { date: -1, score: 1 }, { date: 2 * 86400, score: Number.NaN }];
+    const m = buildHarbourModel(payloads, T0_MS, opts);
+    expect(m.readings.psi.components).toBeNull();
+    expect(m.readings.psi.contributors).toEqual([]);
+    expect(m.readings.psiArchive).toEqual([{ date: 86400, score: 50, band: null, components: null, methodologyVersion: null }]);
+    expect(m.readings.flows.gauge ?? null).toBeNull();
+    for (const h of m.harbours) expect([h.healthBand, h.healthFactors, h.dominantStablecoin]).toEqual([null, null, null]);
+    for (const b of m.boats.slice(0, 20)) expect(b.flowSignal ?? null).toBeNull();
   });
 });

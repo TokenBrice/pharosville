@@ -8,10 +8,11 @@ import { useFrame, useFrameWrite, usePresence, useStore, useSticky, useUISlice }
 import { getFeed, getLayout, sameHit, titanName, type PickHit, type ScreenPoint } from "./services";
 import { devicePx, setStyle, tagPlacement, useMeasurements } from "./measurements";
 import { LANDMARK_ENDPOINT } from "../readings/bind";
-import { isTokenizedFund, type EndpointKey } from "../model/types";
+import { isTokenizedFund, type EndpointKey, type HarbourModel } from "../model/types";
+import type { HarbourUIStore } from "./store";
 import { supplyFigure } from "./format";
 import { Freshness } from "./bits";
-import { observedEmpty, qualificationCopy } from "./source-state";
+import { isCompactCurrent, observedEmpty, qualificationCopy } from "./source-state";
 import { scarletSafe } from "../fleet/livery";
 import { crestInk, SET_PIECES, shortPort } from "./PortolanStrip";
 import { money } from "./format";
@@ -24,6 +25,65 @@ const SET_PIECE_HOVER: Record<string, string> = {
 
 /** A coin's crest pigment: its brand through the One Scarlet firewall (a red brand prints as red ochre, never alarm). */
 const crestOf = (hex: string | null | undefined): string | null => !hex ? null : /^#[0-9a-f]{6}$/i.test(hex) ? scarletSafe(hex) : hex;
+
+/** The tag's name, one fact, badge and crest for a hit: the words the hover tag prints and keyboard stepping announces. */
+export function tagText(store: HarbourUIStore, model: HarbourModel | null, hit: PickHit): { name: string; fact: string; badge: string; decorative: boolean; swatch: string | null } {
+  let name = "", fact = "", badge = "", decorative = false, swatch: string | null = null;
+  if (hit.kind === "boat") {
+    const b = store.boat(hit.id);
+    if (b) {
+      name = b.symbol;
+      const w = store.whereaboutsOf(b.id);
+      if (isTokenizedFund(b)) {
+        badge = "Tokenized fund · not a stablecoin";
+        fact = `${supplyFigure(b)} · in Reserve Anchorage`;
+      } else {
+        badge = titanName(store.ctx, b) ?? "";
+        fact = boatFact(b, w).slice(b.symbol.length + 3);
+        // a coin launched during this visit sails dressed overall for her first circuit (fleet/bunting.ts)
+        if (!b.maiden && store.ctx.services.get("bunting")?.isDressed?.(b.id)) fact += ` · ${LAUNCH_HOVER}`;
+        decorative = w.kind === "outing";
+      }
+      swatch = crestOf(b.brandColor);
+    }
+  } else if (hit.kind === "wreck") {
+    const r = deadSummaries().get(hit.id);
+    if (r) {
+      name = r.symbol;
+      fact = wreckFact(r.id);
+      swatch = FAMILIES[r.family].ink;
+    }
+  } else if (hit.kind === "yard") {
+    const c = yardCoins(store.ctx).find((y) => y.id === hit.id);
+    if (c) {
+      name = c.symbol;
+      fact = `on the slips · ${c.phase ? PHASE_NAME[c.phase].toLowerCase() : "phase not stated"}${c.expected ? ` · ${expectedLabel(c.expected)}` : ""}`;
+    }
+  } else if (hit.kind === "landmark" && SET_PIECES[hit.id]) {
+    // a civic set-piece: its chart name and what its folio opens on (decorative: the stage, not a reading)
+    name = SET_PIECES[hit.id].name;
+    fact = SET_PIECE_HOVER[hit.id] ?? "";
+    decorative = true;
+  } else if (hit.kind === "landmark") {
+    name = placeName(getLayout(store.ctx), hit.id);
+    const f = landmarkFact(hit.id, model, store.underWay(), {
+      yard: hit.id === "slipway" ? yardCoins(store.ctx).length : undefined,
+      roads: hit.id === "the-roads" ? store.boatsInZone("the-roads")?.length : undefined,
+    });
+    fact = f.fact; decorative = !!f.decorative;
+  } else {
+    // an island's cartouche: `Solana Harbour · $X.XB · N vessels`, then the office's month (T6: readings.offices; the
+    // 30-day figure from the same /api/chains row the panel prints) and the chain's crest pigment
+    const h = model?.harbours.find((x) => x.chain === hit.id);
+    name = `${h?.piered ? shortPort(hit.id) : hit.id} Harbour`;
+    const office = store.ctx.services.get("readings")?.offices?.[hit.id];
+    const row = (getFeed(store.ctx)?.payloads.chains?.data?.chains ?? []).find((c) => c.name === hit.id);
+    const rest = harbourFact(hit.id, model, office, row?.change30dPct).split(" · ").slice(2).join(" · ");
+    fact = h ? [`${money(h.supplyUsd)} · ${h.visitors} ${h.visitors === 1 ? "vessel" : "vessels"}`, rest].filter(Boolean).join(" · ") : "harbour";
+    if (h?.piered) swatch = crestInk(hit.id);
+  }
+  return { name, fact, badge, decorative, swatch };
+}
 
 /**
  * The chart-paper tag: a printed cartouche (washi slip, double hairline, kento corner ticks) with the name, one fact
@@ -83,60 +143,7 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
     setStyle(el, "transform", next.anchor);
   });
 
-  let name = "", fact = "", badge = "", decorative = false, swatch: string | null = null;
-  if (hit.kind === "boat") {
-    const b = store.boat(hit.id);
-    if (b) {
-      name = b.symbol;
-      const w = store.whereaboutsOf(b.id);
-      if (isTokenizedFund(b)) {
-        badge = "Tokenized fund · not a stablecoin";
-        fact = `${supplyFigure(b)} · in Reserve Anchorage`;
-      } else {
-        badge = titanName(store.ctx, b) ?? "";
-        fact = boatFact(b, w).slice(b.symbol.length + 3);
-        // a coin launched during this visit sails dressed overall for her first circuit (fleet/bunting.ts)
-        if (!b.maiden && store.ctx.services.get("bunting")?.isDressed?.(b.id)) fact += ` · ${LAUNCH_HOVER}`;
-        decorative = w.kind === "outing";
-      }
-      swatch = crestOf(b.brandColor);
-    }
-  } else if (hit.kind === "wreck") {
-    const r = deadSummaries().get(hit.id);
-    if (r) {
-      name = r.symbol;
-      fact = wreckFact(r.id);
-      swatch = FAMILIES[r.family].ink;
-    }
-  } else if (hit.kind === "yard") {
-    const c = yardCoins(store.ctx).find((y) => y.id === hit.id);
-    if (c) {
-      name = c.symbol;
-      fact = `on the slips · ${c.phase ? PHASE_NAME[c.phase].toLowerCase() : "phase not stated"}${c.expected ? ` · ${expectedLabel(c.expected)}` : ""}`;
-    }
-  } else if (hit.kind === "landmark" && SET_PIECES[hit.id]) {
-    // a civic set-piece: its chart name and what its folio opens on (decorative: the stage, not a reading)
-    name = SET_PIECES[hit.id].name;
-    fact = SET_PIECE_HOVER[hit.id] ?? "";
-    decorative = true;
-  } else if (hit.kind === "landmark") {
-    name = placeName(getLayout(store.ctx), hit.id);
-    const f = landmarkFact(hit.id, model, store.underWay(), {
-      yard: hit.id === "slipway" ? yardCoins(store.ctx).length : undefined,
-      roads: hit.id === "the-roads" ? store.boatsInZone("the-roads")?.length : undefined,
-    });
-    fact = f.fact; decorative = !!f.decorative;
-  } else {
-    // an island's cartouche: `Solana Harbour · $X.XB · N vessels`, then the office's month (T6: readings.offices; the
-    // 30-day figure from the same /api/chains row the panel prints) and the chain's crest pigment
-    const h = model?.harbours.find((x) => x.chain === hit.id);
-    name = `${h?.piered ? shortPort(hit.id) : hit.id} Harbour`;
-    const office = store.ctx.services.get("readings")?.offices?.[hit.id];
-    const row = (getFeed(store.ctx)?.payloads.chains?.data?.chains ?? []).find((c) => c.name === hit.id);
-    const rest = harbourFact(hit.id, model, office, row?.change30dPct).split(" · ").slice(2).join(" · ");
-    fact = h ? [`${money(h.supplyUsd)} · ${h.visitors} ${h.visitors === 1 ? "vessel" : "vessels"}`, rest].filter(Boolean).join(" · ") : "harbour";
-    if (h?.piered) swatch = crestInk(hit.id);
-  }
+  const { name, fact, badge, decorative, swatch } = tagText(store, model, hit);
   useLayoutEffect(() => () => { store.holdHover(false); if (overlayRef) overlayRef.current.visible = false; }, [store, overlayRef]);
   useLayoutEffect(() => {
     measurements.invalidate(ref.current?.firstElementChild as HTMLElement | null);
@@ -146,6 +153,8 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
   const primary = hit.kind === "landmark" ? LANDMARK_ENDPOINT[hit.id as keyof typeof LANDMARK_ENDPOINT] ?? extraSources[hit.id] : undefined;
   const sources: EndpointKey[] = hit.kind === "boat" ? ["stablecoins"] : hit.kind === "harbour" ? ["stablecoins", "chains"]
     : primary === "pegSummary" || primary === "stress" ? [primary, "stablecoins"] : primary ? [primary] : [];
+  // a fully covered, current, dated reading folds quietly (in DOM for AT); stale, partial or unavailable always prints
+  const loud = sources.filter((source) => !isCompactCurrent(model, source));
   const qualification = hit.kind === "landmark" && hit.id === "pharos" ? qualificationCopy(getFeed(store.ctx)?.payloads) : "";
 
   return (
@@ -155,7 +164,7 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
         <span className="hb-tag-name">{name}</span>
         {badge && <span className="hb-pill hb-sc">{badge}</span>}
         {fact && <span className={`hb-tag-fact hb-num${decorative ? " decorative" : ""}`}>{fact}</span>}
-        {sources.length > 0 && <div style={{ flexBasis: "100%" }}>{sources.map((source) => <Freshness key={source} model={model} source={source} />)}</div>}
+        {sources.length > 0 && <div style={{ flexBasis: "100%" }}>{sources.map((source) => <div key={source} className={loud.includes(source) ? undefined : "hb-sr"}><Freshness model={model} source={source} /></div>)}</div>}
         {hit.kind === "landmark" && hit.id === "storm-mast" && model?.readings.stormCones?.count === 0 && <span>{observedEmpty(model, "alerts")}</span>}
         {qualification && <span>{qualification}</span>}
       </div>

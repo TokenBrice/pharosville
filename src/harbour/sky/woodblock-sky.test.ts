@@ -689,7 +689,8 @@ describe("P1-09 rain curtains, never comb teeth; snow never rains", () => {
     expect(snowSkyK(1)).toBe(1);
     expect(WOODBLOCK_SKY_FRAG).toContain("float rain = uWeather.y * (1.0 - snowK);");
     expect(WOODBLOCK_SKY_FRAG).toContain("vec4 st = wbStormSky(az, el, storm, rain, uTime, sInk, sSlate, sMist);");
-    expect(WOODBLOCK_SKY_FRAG).toContain("if (storm > 0.001 || rain > 0.001) {");
+    // the storm sky's branch is uniform (it takes derivatives): this frame's storm bound, never the per-bearing front share
+    expect(WOODBLOCK_SKY_FRAG).toContain("if (stormMax > 0.001 || rain > 0.001) {");
     expect(WOODBLOCK_SKY_FRAG).not.toContain("uWeather.y, uTime");
     expect(WOODBLOCK_SKY_FRAG).toContain(`col = mix(col, mix(vec3(wbLuma(col)), col, ${YUKIZORA.keep.toFixed(4)}) * WB_YUKI_TINT, snowK * ${YUKIZORA.mix.toFixed(4)});`);
     // cool, not tinted warm: the pearl's blue gain is the strongest

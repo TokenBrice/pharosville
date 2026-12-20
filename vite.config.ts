@@ -263,7 +263,7 @@ export function isCoreAudioModuleId(id: string): boolean {
   return !mountedAudioUiModules.has(relativePath);
 }
 
-const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet)-[A-Za-z0-9_-]+\.js$/;
+const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet|sounding-stone|unplayed-names)-[A-Za-z0-9_-]+\.js$/;
 
 /**
  * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):

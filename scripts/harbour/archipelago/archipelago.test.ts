@@ -230,7 +230,7 @@ describe("Archipelago v3 offline compiler", () => {
         expect(oid.getNormalized()).toBe(false);
         const ids = oid.getArray()!, idx = prim.getIndices()!.getArray()!, el: number[] = [];
         expect(Math.min(...ids)).toBeGreaterThanOrEqual(8);
-        expect(Math.max(...ids)).toBeLessThanOrEqual(250);
+        expect(Math.max(...ids)).toBeLessThanOrEqual(179);
         // one constant id per authored object: no triangle ever mixes ids
         for (let i = 0; i < idx.length; i += 3)
           if (ids[idx[i]] !== ids[idx[i + 1]] || ids[idx[i]] !== ids[idx[i + 2]]) throw Error("Mixed _OBJECTID in " + mesh.getName());

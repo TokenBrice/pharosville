@@ -11,6 +11,9 @@ import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { TITANS } from "../fleet/titans";
 import { ANNIVERSARY_MA_SEC, BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
+import { cueStatuses, FOLLOW_RADIUS } from "./feed";
+import { SHIP_CLASS_HZ } from "./engine/ui-foley";
+import { DATA_CUE_CLAUSES } from "./legend";
 
 const CAM = { minDistance: 90, maxDistance: 1150 };
 const rect = (cx: number, cz: number, hx: number, hz: number): Vec2[] => [
@@ -1322,5 +1325,160 @@ describe("thin service exposures for audio", () => {
       expect(civic.levels).toEqual({ mint: 0, burn: 0 });
       sys.dispose(ctx);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe("sound feed: on deck and the live By ear field guide (P1-C)", () => {
+  function chase(ids: string[]) {
+    const w = world();
+    place(w.ctx, 0, 0, 0);
+    const n = ids.length;
+    const pose = { count: n, ids, position: new Float32Array(n * 3), heading: new Float32Array(n), speed: new Float32Array(n), phase: new Uint8Array(n) };
+    w.services.set("sim", { pose } as unknown as ServiceMap["sim"]);
+    return { ...w, pose, rig: w.ctx.rig as unknown as { mode?: string | undefined } };
+  }
+
+  it("follows the chased hull on deck (easing in and out), with her class creak, and she never passes herself", () => {
+    const clock = fakeNow(10_000);
+    const { feeder, spies, pose, rig } = chase(["a"]);
+    pose.phase[0] = 2; pose.speed[0] = 3; pose.position[0] = 100;
+    try {
+      rig.mode = "chase";
+      let i = feeder.feed(0);
+      expect(i.deck ?? 0).toBe(0);
+      // the chase target sits on her: on deck within FOLLOW_RADIUS
+      pose.position[0] = 5;
+      for (let k = 0; k < 6; k++) { clock.add(1000); i = feeder.feed(0); }
+      expect(i.deck).toBeGreaterThan(0.9);
+      expect(i.deckHz).toBe(SHIP_CLASS_HZ.skiff);
+      expect(i.deckSpeed).toBeCloseTo(0.5, 6);
+      expect(spies.passing).not.toHaveBeenCalled();
+      // the chase ends: the deck eases out (her way falls still), never snapping back
+      rig.mode = undefined;
+      clock.add(500); i = feeder.feed(0);
+      expect(i.deck).toBeGreaterThan(0.5);
+      expect(i.deckSpeed).toBe(0);
+      for (let k = 0; k < 12; k++) { clock.add(1000); i = feeder.feed(0); }
+      expect(i.deck ?? 0).toBe(0);
+    } finally { feeder.dispose(); clock.spy.mockRestore(); }
+  });
+
+  it("is never on deck under reduced motion", () => {
+    const clock = fakeNow(10_000);
+    const { services, feeder, pose, rig } = chase(["a"]);
+    services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
+    rig.mode = "chase"; pose.position[0] = 2;
+    try {
+      let i = feeder.feed(0);
+      for (let k = 0; k < 4; k++) { clock.add(1000); i = feeder.feed(0); }
+      expect(i.deck ?? 0).toBe(0);
+    } finally { feeder.dispose(); clock.spy.mockRestore(); }
+  });
+
+  it("pitches her creak by the model's hull class, and follows only within FOLLOW_RADIUS of the chase target", () => {
+    expect(FOLLOW_RADIUS).toBe(30);
+    const clock = fakeNow(10_000);
+    const { services, feeder, pose, rig } = chase(["a"]);
+    services.set("model", { boats: [{ id: "a", hullClass: "large" }] } as unknown as ServiceMap["model"]);
+    rig.mode = "chase"; pose.position[0] = 5;
+    try {
+      let i = feeder.feed(0);
+      clock.add(1000); i = feeder.feed(0);
+      expect(i.deckHz).toBe(SHIP_CLASS_HZ.large);
+    } finally { feeder.dispose(); clock.spy.mockRestore(); }
+    const far = chase(["b"]);
+    far.rig.mode = "chase"; far.pose.position[0] = 31;
+    try {
+      far.feeder.feed(0); clock.add(1000);
+      expect(far.feeder.feed(0).deck ?? 0).toBe(0);
+    } finally { far.feeder.dispose(); }
+  });
+
+  it("hears the Heptastadion arch from its hanging lanterns, and the Waterline rail rides beneath it", () => {
+    const layout = { camera: CAM, civic: [], lights: [{ kind: "arch_lamp", position: [0, 38, 0] }, { kind: "window", position: [400, 5, 400] }] };
+    const { ctx, feeder } = world(layout);
+    try {
+      place(ctx, 0, 0, 0);
+      expect(feeder.feed(0).arch).toBeGreaterThan(0.9);
+      place(ctx, 600, 0, 600);
+      expect(feeder.feed(0).arch).toBeLessThan(0.05);
+      (ctx.rig as unknown as { mode: string }).mode = "rail";
+      expect(feeder.feed(0).arch).toBe(1);
+    } finally { feeder.dispose(); }
+  });
+
+  const live = {
+    seaAvailable: true, dewsKnown: true, psiLit: true, mintAvailable: true, pegCurrent: true, stale: false,
+    sea: [0.5, 0, 0, 0] as [number, number, number, number], reef: 0, storm: 0.1, rain: 0, precipGate: 1, fire: 0.2, mintRate: 0.3, burnRate: 0,
+  };
+
+  it("reads each data cue's live status from its own evidence, and missing evidence is never calm", () => {
+    const truth = { stablecoins: { state: "current", ageSec: 40 }, pegSummary: { state: "current", ageSec: 100 }, stress: { state: "current", ageSec: 30 }, stability: { state: "current", ageSec: 10 }, mintBurn: { state: "current", ageSec: 5 } };
+    const c = cueStatuses({ ...live, burnAvailable: true, burnRate: 0 }, truth, { civic: true, music: false });
+    expect(Object.keys(c).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
+    expect(c.surf).toEqual({ status: "sounding", ageSec: 100 });
+    expect(c.shoals!.status).toBe("quiet-calm");
+    expect(c.mint!.status).toBe("sounding");
+    expect(c.burn!.status).toBe("quiet-calm");
+    expect(c["cove-death"]!.status).toBe("quiet-calm");
+    expect(c.thunder!.status).toBe("quiet-calm");
+    expect(c["stale-veil"]!.status).toBe("quiet-calm");
+    expect(c["stale-veil"]!.ageSec).toBe(100);
+    // unknown or unavailable stablecoin truth never reads as calm for Cove cues
+    expect(cueStatuses(live, { ...truth, stablecoins: { state: "unknown", ageSec: null } }, { civic: true, music: false })["cove-death"]!.status).toBe("silent-unavailable");
+    expect(cueStatuses(live, { ...truth, stablecoins: { state: "unavailable", ageSec: null } }, { civic: true, music: false })["cove-anniversary"]!.status).toBe("silent-unavailable");
+    // stale: every evidence-read cue goes silent-stale, and the veil and the horn speak
+    const s = cueStatuses({ ...live, stale: true, seaAvailable: false }, truth, { civic: true, music: true });
+    expect(s.surf!.status).toBe("silent-stale");
+    expect(cueStatuses({ ...live, mintAvailable: false, burnAvailable: false }, { ...truth, mintBurn: { state: "stale", ageSec: 9000 } }, { civic: false, music: false }).burn)
+      .toEqual({ status: "silent-stale", ageSec: 9000 });
+    expect(cueStatuses({ ...live, mintAvailable: false }, { ...truth, mintBurn: { state: "stale", ageSec: 9000 } }, { civic: true, music: false }).mint)
+      .toEqual({ status: "silent-stale", ageSec: 9000 });
+    expect(s.foghorn!.status).toBe("sounding");
+    expect(s.kento!.status).toBe("sounding");
+    // missing: silent-unavailable, never quiet-calm; no truth → no age
+    const u = cueStatuses({ ...live, seaAvailable: false, mintAvailable: false, burnAvailable: false }, undefined, { civic: false, music: false });
+    expect(u.surf).toEqual({ status: "silent-unavailable", ageSec: null });
+    expect(u.mint!.status).toBe("silent-unavailable");
+    expect(u.burn!.status).toBe("silent-unavailable");
+    expect(u["cove-death"]!.status).toBe("silent-unavailable");
+    // reduced motion: the Kentō drift stays quiet
+    expect(cueStatuses({ ...live, stale: true, reduced: true }, truth, { civic: true, music: true }).kento!.status).toBe("quiet-calm");
+  });
+
+  it("follows the exact chaseId even with an offset pivot and adjacent hull, and clears deck on reduced motion", () => {
+    const { feeder, ctx } = world();
+    try {
+      const pose = {
+        count: 2,
+        ids: ["neighbour", "chased"],
+        position: new Float32Array([10, 0, 10, 45, 0, 10]),
+        heading: new Float32Array([0, 0]),
+        speed: new Float32Array([4, 3]),
+        phase: new Uint8Array([1, 1]),
+      };
+      ctx.services.set("sim", { pose } as never);
+      ctx.services.set("model", { boats: [{ id: "neighbour", hullClass: "skiff" }, { id: "chased", hullClass: "flagship" }] } as never);
+      Object.assign(ctx.rig, { mode: "chase", chaseId: "chased", target: { x: 10, y: 0, z: 10 } });
+      const first = feeder.feed(0);
+      expect(first.deck).toBeGreaterThanOrEqual(0);
+      vi.spyOn(performance, "now").mockReturnValueOnce(performance.now() + 500);
+      const second = feeder.feed(0);
+      expect(second.deck).toBeGreaterThan(0);
+      expect(second.deckHz).toBeCloseTo(146.83, 1); // flagship pitch (D3), not neighbour skiff (D5)
+      ctx.services.set("motion", { reduced: true } as never);
+      const calm = feeder.feed(0);
+      expect(calm.deck).toBe(0);
+      expect(calm.deckSpeed).toBe(0);
+    } finally { feeder.dispose(); }
+  });
+
+  it("publishes the field guide on every feed", () => {
+    const { feeder } = world();
+    try {
+      feeder.feed(0);
+      expect(Object.keys(feeder.cues).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
+      expect(feeder.cues.surf!.status).not.toBe("quiet-calm");
+    } finally { feeder.dispose(); }
   });
 });

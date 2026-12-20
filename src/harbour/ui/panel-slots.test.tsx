@@ -23,9 +23,9 @@ it.each(["boat", "harbourmaster"])("mounts %s slots in panel order", (kind) => {
       expect(slot).toHaveBeenCalled();
     }
     if (kind === "boat") {
-      expect(slots[0].mock.calls[0][0]).toEqual({ id: f.model.boats[0].id, model: f.model });
+      expect(slots[0].mock.calls[0][0]).toEqual({ id: f.model.boats[0].id, model: f.model, boat: f.model.boats[0] });
       const details = Array.from(ui.container.querySelectorAll<HTMLDetailsElement>(".hb-panel-body > details"));
-      expect(details.map((el) => el.querySelector("summary")?.textContent)).toEqual(["Depeg history", "Backing", "Liquidity", "How this appears in the harbour"]);
+      expect(details.map((el) => el.querySelector("summary")?.textContent)).toEqual(["Depeg history", "Backing", "Liquidity", "Specimen plate", "Transparent atlas", "How this appears in the harbour"]);
       expect(details.every((el) => !el.open)).toBe(true);
     }
     const aside = within(ui.container).getByRole("complementary");

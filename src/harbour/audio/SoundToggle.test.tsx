@@ -5,7 +5,7 @@ import { gzipSync } from "node:zlib";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SoundMutePill, SoundToggle } from "./SoundToggle";
-import { BY_EAR } from "./legend";
+import { BY_EAR, DATA_CUE_CLAUSES } from "./legend";
 import type { SoundSnapshot } from "./controller";
 
 type TestHit = { kind: string; id: string } | null;
@@ -89,13 +89,53 @@ it("shows the exact By ear contract on demand without starting sound or changing
   const help = within(dialog).getByRole("button", { name: "How to read the sounds" });
   expect(help.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(help);
-  expect(screen.getByText(BY_EAR)).toBeTruthy();
+  const guide = document.getElementById("hb-sound-reading")!;
+  expect(help.getAttribute("aria-controls")).toBe("hb-sound-reading");
+  // every By ear clause, in order, as the field guide's headings
+  expect([...guide.querySelectorAll("p")].map((p) => p.textContent).join(" ")).toBe(BY_EAR);
   expect(help.getAttribute("aria-expanded")).toBe("true");
-  expect(help.getAttribute("aria-describedby")).toBe(screen.getByText(BY_EAR).id);
+  // sound off: every data cue row reads "sound off" and its audition waits
+  const rows = within(guide).getAllByRole("listitem");
+  expect(rows).toHaveLength(Object.keys(DATA_CUE_CLAUSES).length);
+  expect(within(guide).getByText("Surf: sound off")).toBeTruthy();
+  for (const b of within(guide).getAllByRole("button")) expect((b as HTMLButtonElement).disabled).toBe(true);
   expect(harness.ctl.toggle).not.toHaveBeenCalled();
   expect(harness.ctl.setMode).not.toHaveBeenCalled();
   fireEvent.click(help);
-  expect(screen.queryByText(BY_EAR)).toBeNull();
+  expect(document.getElementById("hb-sound-reading")).toBeNull();
+});
+
+it("reads each data cue's live status and source age, auditions it, and arrows between the auditions", async () => {
+  const previewCue = vi.fn();
+  Object.assign(harness.ctl, { previewCue });
+  harness.ctl.snapshot = fresh({
+    mode: "harbour-music", status: "playing",
+    activeCues: {
+      surf: { status: "sounding", ageSec: 30 }, foghorn: { status: "quiet-calm", ageSec: 30 },
+      mint: { status: "silent-unavailable", ageSec: null }, "pharos-breath": { status: "silent-stale", ageSec: 900 },
+    },
+  });
+  render(<SoundToggle />);
+  const dialog = await openPopover();
+  fireEvent.click(within(dialog).getByRole("button", { name: "How to read the sounds" }));
+  const guide = document.getElementById("hb-sound-reading")!;
+  expect(within(guide).getByText("Surf: sounding, fresh")).toBeTruthy();
+  expect(within(guide).getByText("Foghorn: quiet, calm, fresh")).toBeTruthy();
+  expect(within(guide).getByText("Mint: silent, unavailable")).toBeTruthy();
+  expect(within(guide).getByText("Pharos breath: silent, stale, 15 min old")).toBeTruthy();
+  for (const list of within(guide).getAllByRole("list")) expect(list.getAttribute("aria-live")).toBeNull();
+  const statusRegion = within(guide).getByRole("status");
+  expect(statusRegion.getAttribute("aria-live")).toBe("polite");
+  const surf = within(guide).getByRole("button", { name: "Audition Surf" });
+  fireEvent.click(surf);
+  expect(previewCue).toHaveBeenCalledWith("surf");
+  expect(statusRegion.textContent).toBe("Auditioning Surf");
+  surf.focus();
+  fireEvent.keyDown(surf, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(guide).getByRole("button", { name: "Audition Shoals" }));
+  fireEvent.keyDown(document.activeElement!, { key: "End" });
+  expect(document.activeElement).toBe(within(guide).getByRole("button", { name: "Audition Anniversary bell" }));
+  delete (harness.ctl as { previewCue?: unknown }).previewCue;
 });
 
 it("opens on the checked mode, moves through all four modes live, and restores caret focus on Escape", async () => {
@@ -352,7 +392,7 @@ it("renders volume, balance, More output and checkboxes, and reduced-motion copy
   expect((cues as HTMLInputElement).checked).toBe(true);
   fireEvent.click(cues);
   expect(harness.ctl.setMusicCues).toHaveBeenCalledWith(false);
-  expect(within(dialog).getByText("Motion is still. Beam, ship, glide, and drift cues stay quiet while readings update.")).toBeTruthy();
+  expect(within(dialog).getByText(/^Motion is still\. Beam, ship, glide, and drift cues stay quiet while readings update; a lit Pharos holds a steady pure fifth/)).toBeTruthy();
 });
 
 it("closes on outside pointerdown/focusin and when a panel, ledger or search opens", async () => {

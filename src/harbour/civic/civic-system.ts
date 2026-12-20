@@ -8,17 +8,18 @@ import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import type { WoodblockMaterials } from "../world/woodblock-materials";
-import { archipelagoHandoff } from "../world/archipelago-system";
+import { archipelagoHandoff, shoalsDisc } from "../world/archipelago-system";
 import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
-import { applyFlowOverrides, civicFlows, workLevels, type CivicFlows, type FlowSide } from "./flows";
+import { applyFlowOverrides, civicFlows, flowLedger, flowValued, workLevels, type CivicFlows, type FlowSide } from "./flows";
+import type { AcropolisInstruments, InstrumentInputs, ScopeTargets } from "./instruments";
 import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
-import { Shipyard } from "./shipyard";
-import { fillStaffage, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers, type WorkerSlot } from "./workers";
-import { gradeTally, launchedIds, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
-import { paintCrestFlag, paintFrieze, paintGradeBoard, paintRegisterFlag, paintWeatherBoard } from "./paint";
+import type { Shipyard } from "./shipyard";
+import type { QuayPort, Workers, WorkerSlot } from "./workers";
+import { gradeTally, launchedIds, officeGrades, supplyWeightedGrade, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
+import type { StelePrint } from "./paint";
 
 /**
  * CIVIC: the P6 utility quarter (D19–D21). Loads public/harbour/civic/<kind>.glb at every layout.civic plot
@@ -73,7 +74,15 @@ export interface CivicService {
 const PANEL_ID: Record<string, string> = { customs: "customs-house", stormstation: "storm-mast", shipyard: "slipway" };
 const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 22, chartroom: 12, stormstation: 10, harbourmaster: 30, keeperslog: 10 };
 const YARD_WORKERS = 30;
-const WORKERS = MINT_WORKERS + YARD_WORKERS + STAFFAGE;
+/** P2-B the inhabited outer quays: up to QUAY_PER_PORT figures on each of the seven outer-port plazas (same draw). */
+const OUTER_PORTS = 7;
+/** The Customs dial's size (m: inside the ~1.9 m drum face), the frieze pages' size and their centres (plot frame). */
+const CUSTOMS_DIAL_M = 1.7;
+const CUSTOMS_PAGE_M: readonly [number, number] = [8.4, 1.0];
+const CUSTOMS_PAGE_X = 15.8;
+const CUSTOMS_PODIUM_FACE_Z = 13;
+/** A stele's two-to-four-letter cut: "hyperliquid-l1" → "HYPE", "bsc" → "BSC". */
+export const steleLabel = (slug: string): string => (slug.split("-")[0] ?? slug).slice(0, 4).toUpperCase();
 const MOVING_NO_SHADOW = /^(press_\d+|wheel|crane_\d+_wheel)$/;
 /** Compact build-time projection; the full narrative book still installs lazily with DetailPanels. */
 const PRELAUNCH_COINS = prelaunchBook.coins as unknown as PrelaunchCoin[];
@@ -121,6 +130,31 @@ export class CivicSystem implements WorldSystem {
   private staffSlots: WorkerSlot[] = [];
   private staffStations: Array<[number, number, number, number]> = [];
   private staffGrounded = false;
+  /** P2-B the outer quays: their slots, the ports' stations, pier → chain, the berthed count per chain (null: no fleet) */
+  private quaySlots: WorkerSlot[] = [];
+  private quayPorts: QuayPort[] = [];
+  private pierChain = new Map<string, string>();
+  private readonly berthed = new Map<string, number>();
+  private quayCounts: Map<string, number> | null = null;
+  private quayWait = 0;
+  private readonly slotOf = (i: number) => this.ctxSim?.slotOf(i) ?? null;
+  private ctxSim: { slotOf(i: number): { where: string } | null } | null = null;
+  /** P2-B the Acropolis instruments (bell, vane, glass) and the glass's subjects */
+  private instruments: AcropolisInstruments | null = null;
+  private scopeSubjectFn: (typeof import("./instruments"))["scopeSubject"] | null = null;
+  private paintMod: typeof import("./paint") | null = null;
+  private workersMod: typeof import("./workers") | null = null;
+  private scopeAt: ScopeTargets = { shoals: null, pharos: null, slipway: null, cove: null, customs: null };
+  private readonly instrIn: InstrumentInputs = { book: null, bookVersion: -1, wind: null, target: null };
+  private readonly instrWind = { dx: 0, dz: 0, amp: 0 };
+  private depeg = false;
+  private depegModel: HarbourModel | null = null;
+  /** P2-B the Customs House: the 24 h dial and the double-entry frieze's two pages */
+  private dial: BoardSlot | null = null;
+  private ledger: { mint: BoardSlot; burn: BoardSlot } | null = null;
+  private flowKey = "";
+  /** P2-B the Registry's office steles: the harbour offices' slugs, in plot order */
+  private officeSlugs: string[] = [];
   private motion: MotionService | null = null;
   private flows: CivicFlows = civicFlows(null);
   private flowLevels: { mint: number; burn: number } = workLevels(this.flows);
@@ -260,7 +294,15 @@ export class CivicSystem implements WorldSystem {
     clearMovingCivicShadows(this.plots);
     ctx.scene.add(this.group);
 
-    this.workers = new Workers(mats, WORKERS, 17);
+    // the dormant Acropolis's instruments, board painters & workers: lazy-chunked outside harbour-app
+    const [instrMod, paintMod, workersMod] = await Promise.all([import("./instruments"), import("./paint"), import("./workers")]);
+    if (this.disposed) return;
+    this.scopeSubjectFn = instrMod.scopeSubject;
+    this.paintMod = paintMod;
+    this.workersMod = workersMod;
+
+    const totalWorkers = MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE + OUTER_PORTS * workersMod.QUAY_PER_PORT;
+    this.workers = new workersMod.Workers(mats, totalWorkers, 17);
     this.group.add(this.workers.mesh);
     // Decision #5: the workers are kit-chained MRT solids, so on the v3 press they now cast in Pass A; the figure
     // registration is kept only for an actual Pass-A caster (paired with dispose below)
@@ -268,14 +310,24 @@ export class CivicSystem implements WorldSystem {
     this.unregisterWorkers = sun && castsInPassA(this.workers.mesh, mats) ? sun.casters.figures(this.workers.mesh, 1.75) : null;
     this.mintSlots = this.workers.slots.slice(0, MINT_WORKERS);
     this.yardSlots = this.workers.slots.slice(MINT_WORKERS, MINT_WORKERS + YARD_WORKERS);
-    this.staffSlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS);
-    this.staffStations = staffageStations(plots, manifest.kinds);
+    this.staffSlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS, MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE);
+    this.staffStations = workersMod.staffageStations(plots, manifest.kinds);
+    this.quaySlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE);
+    this.quayPorts = workersMod.outerQuayStations((layout.archipelago?.portMonuments ?? []).slice(0, OUTER_PORTS));
+    this.pierChain = new Map((layout.piers ?? []).map((p) => [p.id, p.chain]));
+    this.officeSlugs = plots.filter((p) => p.kind.startsWith("harbour-office:")).map((p) => p.kind.slice("harbour-office:".length));
+
+    this.instruments = new instrMod.AcropolisInstruments(instrMod.instrumentSites(byKind));
+    this.group.add(this.instruments.mesh);
+    const customs = byKind("customs");
+    this.scopeAt = instrMod.scopeTargets(layout, shoalsDisc(layout), customs ? customs.plot.position : null);
 
     // the painted boards and flags (one atlas, one draw)
     this.boards = new CivicBoards(2048, ctx.renderer, ctx.services.get("preparation"), ctx.signal);
     this.group.add(this.boards.mesh);
     this.placeBoards(byKind, ctx);
     await this.boards.stage();
+    if (this.disposed) return;
 
     const yp = byKind("shipyard"), stageSpec = manifest.kinds["hull-stages"];
     if (yp && stageSpec) {
@@ -301,6 +353,8 @@ export class CivicSystem implements WorldSystem {
       this.book = PRELAUNCH_COINS;
       const lp = (layout.zones as { slipway?: { launchPath?: number[][] } }).slipway?.launchPath?.[0];
       if (!this.boards) return;
+      const { Shipyard } = await import("./shipyard");
+      if (this.disposed) return;
       const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null);
       if (this.disposed) { yard.dispose(); return; }
       try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
@@ -393,11 +447,13 @@ export class CivicSystem implements WorldSystem {
     const level = readings?.cones ?? null;
     if (`${level}` !== this.signalKey && this.boards && this.weather) {
       this.signalKey = `${level}`;
-      this.boards.paint(this.weather, (c, s) => paintWeatherBoard(c, s, level));
+      this.boards.paint(this.weather, (c, s) => this.paintMod?.paintWeatherBoard(c, s, level));
     }
     this.paintGrades();
     this.paintMovers(ctx, windTo);
+    this.paintFlows();
     this.boards?.update(dt, moving, u.uNight.value, wind);
+    this.updateInstruments(dt, moving, ctx, windTo, wind);
 
     if (this.workers) {
       const tier = ctx.services.get("quality")?.tier ?? "high";
@@ -413,7 +469,19 @@ export class CivicSystem implements WorldSystem {
         // a station whose ground reads > 1.5 m off its entrance (a terrace edge, a stair) is dropped: never afloat or buried
         this.staffStations = this.staffStations.filter((p) => Math.abs(ground.heightAt(p[0], p[2]) - p[1]) <= 1.5);
       }
-      fillStaffage(this.staffSlots, this.staffStations, STAFFAGE_CAP[tier]);
+      const wm = this.workersMod;
+      if (wm) {
+        wm.fillStaffage(this.staffSlots, this.staffStations, wm.STAFFAGE_CAP[tier]);
+        // the outer quays: their berthed boats' crews, re-counted each second (none without a current fleet)
+        if ((this.quayWait -= dt) <= 0) {
+          this.quayWait = 1;
+          const sim = ctx.services.get("sim");
+          this.ctxSim = sim ?? null;
+          const fleet = !!this.model?.hasFleet && this.model.truth.stablecoins.state === "current";
+          this.quayCounts = fleet && sim ? wm.berthedByChain(sim.pose, this.slotOf, this.pierChain, this.berthed) : null;
+        }
+        wm.fillQuays(this.quaySlots, this.quayPorts, this.quayCounts, wm.QUAY_CAP[tier]);
+      }
       const wg = u.uWindowGlow?.value ?? 0;
       this.workers.update(dt, moving, THREE.MathUtils.smoothstep(wg, 0.18, 0.5));
     }
@@ -435,20 +503,35 @@ export class CivicSystem implements WorldSystem {
       boards.paint(slot, fn);
       return slot;
     };
+    const pm = this.paintMod!;
     const reg = byKind("registry");
     if (reg) {
       const fr = anchor<Wall>(reg, "frieze"), gb = anchor<Wall>(reg, "grade_board"), fl = anchor<Hoist>(reg, "register_flag");
-      if (fr) wall(reg, fr, "registry:frieze", 1024, paintFrieze);
-      if (gb) this.grades = wall(reg, gb, "registry:grades", 1024, (c, s) => paintGradeBoard(c, s, null));
+      if (fr) wall(reg, fr, "registry:frieze", 1024, pm.paintFrieze);
+      if (gb) this.grades = wall(reg, gb, "registry:grades", 1024, (c, s) => pm.paintGradeBoard(c, s, null));
       const slot = fl ? boards.alloc(256, Math.round(256 * fl.size[1] / fl.size[0])) : null;
       if (fl && slot) {
-        boards.paint(slot, paintRegisterFlag);
+        boards.paint(slot, pm.paintRegisterFlag);
         this.registryFlag = { slot, hoist: toWorld(reg.root, fl.hoist), size: fl.size };
       }
     }
+    // the Customs House: the 24 h Mint / Burn dial on the Tower of Winds' drum (the clock anchor) and the double-entry
+    // frieze on the podium faces either side of the stair (Mint's page left, Burn's right); both unprinted until read
+    const cu = byKind("customs");
+    const clock = cu ? anchor<number[]>(cu, "clock") : null;
+    if (cu && Array.isArray(clock) && clock.length >= 3) {
+      this.dial = wall(cu, { centre: [clock[0], clock[1], clock[2]], normal: [0, 0, 1], size: [CUSTOMS_DIAL_M, CUSTOMS_DIAL_M] }, "customs:dial", 256, (c, s) => pm.paintFlowDial(c, s, null));
+    }
+    const podium = cu ? anchor<number>(cu, "podium_y") : null;
+    if (cu && typeof podium === "number") {
+      const page = (x: number, key: string, side: "mint" | "burn") =>
+        wall(cu, { centre: [x, podium * 0.5, CUSTOMS_PODIUM_FACE_Z], normal: [0, 0, 1], size: [CUSTOMS_PAGE_M[0], Math.min(CUSTOMS_PAGE_M[1], podium * 0.7)] }, key, 1024, (c, s) => pm.paintLedgerPage(c, s, side, null));
+      const mint = page(-CUSTOMS_PAGE_X, "customs:ledger-mint", "mint"), burn = page(CUSTOMS_PAGE_X, "customs:ledger-burn", "burn");
+      if (mint && burn) this.ledger = { mint, burn };
+    }
     const st = byKind("stormstation");
     const wb = st ? anchor<Wall>(st, "weather_board") : null;
-    if (st && wb) this.weather = wall(st, wb, "storm:weather", 512, (c, s) => paintWeatherBoard(c, s, null));
+    if (st && wb) this.weather = wall(st, wb, "storm:weather", 512, (c, s) => pm.paintWeatherBoard(c, s, null));
     const hm = byKind("harbourmaster");
     const mu = hm ? anchor<Hoist>(hm, "mover_up") : null, md = hm ? anchor<Hoist>(hm, "mover_down") : null;
     if (hm && mu && md) {
@@ -473,10 +556,13 @@ export class CivicSystem implements WorldSystem {
     if (!this.boards || !this.grades || !this.model || this.model === this.gradeModel) return;
     this.gradeModel = this.model;
     const tally = this.model.hasFleet && this.model.truth.stablecoins.state === "current" && this.model.truth.safetyGrades.state === "current" ? gradeTally(this.model.boats) : null;
-    const key = `${this.model.truth.stablecoins.state}:${this.model.truth.safetyGrades.state}:${tally ? [...tally].join(",") : "none"}`;
+    const seal = tally ? supplyWeightedGrade(this.model.boats) : null;
+    const og = tally ? officeGrades(this.model.boats, this.officeSlugs) : null;
+    const steles: StelePrint[] = this.officeSlugs.map((slug) => ({ slug, label: steleLabel(slug), grade: og?.get(slug)?.grade ?? null }));
+    const key = `${this.model.truth.stablecoins.state}:${this.model.truth.safetyGrades.state}:${tally ? [...tally].join(",") : "none"}:${seal?.grade ?? "-"}:${steles.map((x) => x.grade ?? "-").join("")}`;
     if (key === this.gradeKey) return;
     this.gradeKey = key;
-    this.boards.paint(this.grades, (c, s) => paintGradeBoard(c, s, tally));
+    this.boards.paint(this.grades, (c, s) => this.paintMod?.paintGradeBoard(c, s, tally, seal, steles));
   }
 
   /** The movers hoist (and the register flag) fly downwind; the flags follow /api/chains' 24 h change. */
@@ -499,8 +585,8 @@ export class CivicSystem implements WorldSystem {
       if (key !== this.moversKey) {
         this.moversKey = key;
         const { img, chains } = this.crests;
-        if (m.up) boards.paint(mv.up, (c, s) => paintCrestFlag(c, s, img, chains[m.up!.slug].flag, "#2F8A45"));
-        if (m.down) boards.paint(mv.down, (c, s) => paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#B23A30"));
+        if (m.up) boards.paint(mv.up, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.up!.slug].flag, "#2F8A45"));
+        if (m.down) boards.paint(mv.down, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#7E5A4C"));
         boards.place("harbourmaster:up", mv.up, flagPlace(mv.hoist.up, this.flagWind, mv.size[0], mv.size[1]), !!m.up);
         boards.place("harbourmaster:down", mv.down, flagPlace(mv.hoist.down, this.flagWind, mv.size[0], mv.size[1]), !!m.down);
         return;
@@ -512,6 +598,42 @@ export class CivicSystem implements WorldSystem {
     }
   }
 
+  /** The Customs dial and frieze follow the flows (banked / not fully valued: neutral and unentered). */
+  private paintFlows(): void {
+    if (!this.boards || (!this.dial && !this.ledger)) return;
+    const hourly = this.model?.readings.flows.hourly ?? [];
+    const led = flowLedger(this.flows, this.dev && this.q.has("mint") ? true : flowValued(hourly.map((h) => ({ hourTs: h.hourTs, valuation: h.valuation ?? "complete" }))));
+    const key = led ? `${led.mint.gross.toPrecision(3)}:${led.burn.gross.toPrecision(3)}:${led.mint.net?.toPrecision(3) ?? "-"}` : "banked";
+    if (key === this.flowKey) return;
+    this.flowKey = key;
+    if (this.dial) this.boards.paint(this.dial, (c, s) => this.paintMod?.paintFlowDial(c, s, led?.mintShare ?? null));
+    if (this.ledger) {
+      this.boards.paint(this.ledger.mint, (c, s) => this.paintMod?.paintLedgerPage(c, s, "mint", led?.mint ?? null));
+      this.boards.paint(this.ledger.burn, (c, s) => this.paintMod?.paintLedgerPage(c, s, "burn", led?.burn ?? null));
+    }
+  }
+
+  /** The bell, the vane and the glass: the Day Book, the live wind and the highest-attention subject. */
+  private updateInstruments(dt: number, moving: boolean, ctx: EngineContext, windTo: readonly [number, number], wind: number): void {
+    const inst = this.instruments;
+    if (!inst) return;
+    const model = this.model;
+    if (model !== this.depegModel) {
+      this.depegModel = model;
+      this.depeg = !!model && model.truth.stablecoins.state === "current" && model.truth.pegSummary.state === "current" && model.boats.some((b) => b.activeDepeg);
+    }
+    const ev = ctx.services.get("events"), gust = ctx.services.get("gust");
+    const subject = this.scopeSubjectFn ? this.scopeSubjectFn({ current: ev?.current?.event.kind ?? null, depeg: this.depeg, psiLit: ctx.services.get("readings")?.psi?.lit === true }) : "pharos";
+    const w = this.instrWind;
+    if (gust) { w.dx = gust.dirX; w.dz = gust.dirZ; w.amp = gust.amp; } else { w.dx = windTo[0]; w.dz = windTo[1]; w.amp = wind; }
+    const input = this.instrIn;
+    input.book = ev?.book ?? null;
+    input.bookVersion = ev?.version ?? -1;
+    input.wind = gust || ctx.services.get("life") ? w : null;
+    input.target = subject ? this.scopeAt[subject] : null;
+    inst.update(dt, moving, input);
+  }
+
   dispose(ctx: EngineContext): void {
     this.disposed = true;
     this.yardPending = null;
@@ -521,7 +643,7 @@ export class CivicSystem implements WorldSystem {
     ctx.services.delete("civic");
     const lights = ctx.services.get("lights");
     for (const id of this.lightIds) lights?.remove(id);
-    this.mint?.dispose(); this.burn?.dispose(); this.yard?.dispose(); this.workers?.dispose();
+    this.mint?.dispose(); this.burn?.dispose(); this.yard?.dispose(); this.workers?.dispose(); this.instruments?.dispose();
     this.unregisterWorkers?.(); this.unregisterWorkers = null;
     this.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.name.startsWith("civic-merged")) m.geometry.dispose(); });
     this.fx?.release();

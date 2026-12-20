@@ -10,10 +10,15 @@ import { freshCalmReading, KigoDrift, kigoCalm, kigoSites } from "./kigo-drift";
 import { lagoonFrom, type KoiLagoon, type KoiRipple } from "./koi";
 import { rng } from "./rng";
 import { KoiLagoonSurface } from "../world/koi-lagoon";
+import { hydrologyUniforms, waterfallFlow } from "../world/waterfalls";
+import { drySeasonAt } from "../world/ground-year";
 import { shoalsDisc } from "../world/archipelago-system";
 import { woodblockGlobals } from "../world/shaders/woodblock";
-import { toroCount, toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
+import { toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
 import { worldToday } from "../model/anniversary";
+import { almanacDateKey, watchAlmanac, type WatchAlmanac } from "../model/almanac";
+import { toroPlan, WashiStrips, type ToroPlan } from "./toro-nagashi";
+import { lampKindledAt } from "../lights/lamp-wave";
 import type { HarbourLayout } from "../layout/types";
 
 /**
@@ -93,6 +98,10 @@ export interface LifeService {
   readonly toro?: { readonly count: number; readonly clock: number; readonly checked: boolean };
   /** Wreck Cove's tōrō-nagashi visual drift clock and per-lantern release times, kept separate from the recheck clock */
   readonly toroDrift?: ToroDriftState | undefined;
+  /** P2-B today's plan for the cove: exact-date anniversaries grouped by date (lit tōrō), month-only wrecks (washi) */
+  readonly toroPlan?: ToroPlan | null;
+  /** P2-B THE WATCH ALMANAC: the day's deterministic, date-seeded almanac (season, moon, tides, kigo, remembrances) */
+  readonly almanac?: WatchAlmanac | null;
 }
 
 const NO_RIPPLES: readonly KoiRipple[] = [];
@@ -121,6 +130,9 @@ export function lagoonPlunge(lagoon: KoiLagoon, falls: HarbourLayout["waterfalls
 export class LifeSystem implements WorldSystem {
   readonly name = "life";
   private gulls: Gulls | null = null;
+  /** The window glow this frame, for the roost wave's cue (one bound closure, no per-frame allocation). */
+  private windowGlow = 0;
+  private readonly settleAt = (x: number, z: number): number => lampKindledAt(x, z, this.windowGlow);
   private dolphins: Dolphins | null = null;
   /** P3-01 the season's drift and the one kasumi owner (one Pass-B draw) */
   private kigo: KigoDrift | null = null;
@@ -145,6 +157,14 @@ export class LifeSystem implements WorldSystem {
   /** the ocean told to step aside inside the lagoon's footprint (cleared on dispose) */
   private lagoonSea: KoiLagoonSea | null = null;
   private toroWait = 0;
+  /** P2-B the cove's unprinted washi strips (month-only wrecks) and today's plan */
+  private washi: WashiStrips | null = null;
+  private plan: ToroPlan | null = null;
+  /** P2-B the almanac, re-struck when the day or the wrecks change */
+  private almanac: WatchAlmanac | null = null;
+  private almanacKey = "";
+  private almanacWrecks: unknown = null;
+  private model: { readings?: { wrecks?: ReadonlyArray<{ id: string; symbol: string; name: string; deathDate: string }> } } | null = null;
   private readonly toroState = { count: 0, clock: 0, checked: false };
   /** dev `?toro=1`: preview the anniversary lanterns without faking a death date */
   private readonly toroPreview = import.meta.env.DEV && new URLSearchParams(location.search).get("toro") === "1";
@@ -157,6 +177,8 @@ export class LifeSystem implements WorldSystem {
       get koiRipples() { return sys.lagoon?.ripples ?? NO_RIPPLES; },
       get toro() { return sys.toroState; },
       get toroDrift() { return sys.toroDriftState(); },
+      get toroPlan() { return sys.plan; },
+      get almanac() { return sys.almanacNow(); },
     };
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- the service getters read live state
     const sys = this;
@@ -220,6 +242,9 @@ export class LifeSystem implements WorldSystem {
       // it would be skipped with it (split-pass safe)
       const toroReflect = (this.toro as { reflectMesh?: THREE.Object3D }).reflectMesh;
       if (toroReflect) { this.group.add(toroReflect); this.toroReflect = toroReflect; }
+      // P2-B the unprinted washi strips for wrecks whose record holds only a month (never a lit lantern)
+      this.washi = new WashiStrips(site);
+      this.group.add(this.washi.mesh);
     }
 
     // P3-01 kigo drift: petals, hotaru, leaves and the kasumi cards in one Pass-B draw, its program prepared in idle turns
@@ -247,6 +272,7 @@ export class LifeSystem implements WorldSystem {
       season: season?.weights ?? null, winter: season ? season.season === "winter" : undefined, fog: readings?.fog ?? 0,
       storm: THREE.MathUtils.smoothstep(cover, 0.38, 0.75), atlasMix: woodblockGlobals.uAtlasMix.value,
       viewH: ctx.renderer?.domElement?.height, heightAt: ground ? (x, z) => ground.heightAt(x, z) : undefined,
+      flow: hydrologyUniforms.uFlow.value,
     });
   }
 
@@ -264,6 +290,18 @@ export class LifeSystem implements WorldSystem {
    * The tōrō-nagashi as the ambience layer reads them. The drift clock and the release times are read structurally so
    * this compiles before and after the lanterns expose them (fallbacks: the private drift clock, no releases).
    */
+  /** The day's Watch Almanac (deterministic from the date and the recorded wrecks), struck once a day. */
+  private almanacNow(): WatchAlmanac | null {
+    const today = worldToday(), key = almanacDateKey(today);
+    const wrecks = this.model?.readings?.wrecks ?? null;
+    if (key !== this.almanacKey || wrecks !== this.almanacWrecks || !this.almanac) {
+      this.almanacKey = key;
+      this.almanacWrecks = wrecks;
+      this.almanac = watchAlmanac(today, wrecks ?? []);
+    }
+    return this.almanac;
+  }
+
   private toroDriftState(): ToroDriftState | undefined {
     const toro = this.toro;
     if (!toro) return undefined;
@@ -294,9 +332,12 @@ export class LifeSystem implements WorldSystem {
       const pts = marks.filter((m) => m.perch).sort((a, b) => b.len - a.len).slice(0, 7).map((m) => new THREE.Vector3(...m.perch!));
       if (pts.length) { this.gulls.addPerches(pts, 3); this.covePerched = true; }
     }
+    this.model = ctx.services.get("model") ?? this.model;
     const sim = ctx.services.get("sim");
     this.gulls?.setShips(sim?.pose ?? null, ctx.services.get("mastheads") ?? null);
     if (moving) this.updateGeese(dt, ctx, night);
+    // the roost wave: the birds settle as the lamps round them kindle (motion only; reduced motion perches all at once)
+    if (this.gulls) { this.windowGlow = u.uWindowGlow?.value ?? 0; this.gulls.settleAt = moving ? this.settleAt : null; }
     this.gulls?.update(dt, moving, ARCHIPELAGO_GULLS[tier] / ARCHIPELAGO_GULLS.high, night, 0);
     if (this.kigo) this.updateKigo(dt, ctx, moving, night);
     // dolphins only in the calm bands of a fresh reading (the honest sea has none in a storm or without a reading)
@@ -308,6 +349,13 @@ export class LifeSystem implements WorldSystem {
     const glint = weather?.band === "CALM" && freshCalmReading(ctx.services.get("model")?.readings?.weather);
     this.dolphins?.update(dt, calm, moving, ctx.services.get("layout")?.seaLevel ?? 0, ctx.services.get("wake"), glint, night);
     this.lagoon?.update(dt, moving);
+    // P2-B seasonal hydrology: the falls' volume and the lagoon's clarity follow the year; the lagoon dimples only while
+    // a live (read, not stale) weather rains
+    const dry = drySeasonAt(u.uSeasonPhase?.value ?? 0.5);
+    hydrologyUniforms.uFlow.value = waterfallFlow(dry);
+    const reading = ctx.services.get("model")?.readings?.weather;
+    const rain = weather && reading && reading.level != null && !reading.stale ? weather.rain : 0;
+    this.lagoon?.setHydrology(dry, rain, dt, moving);
     if (this.toro) {
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
       this.toroWait -= dt;
@@ -317,7 +365,11 @@ export class LifeSystem implements WorldSystem {
         if (model) {
           const live = new Set(model.boats.map((b) => b.id) ?? []);
           const dead = (model.readings?.wrecks ?? []).filter((w) => !live.has(w.id));
-          const next = toroCount(dead, worldToday(), this.toroPreview);
+          // exact-date anniversaries grouped by their date (each coin once), month-only wrecks as washi strips
+          const plan = toroPlan(dead, worldToday(), this.toroPreview);
+          this.plan = plan;
+          this.washi?.setCount(plan.washi.length);
+          const next = plan.lanterns;
           const changed = this.toro.count !== next;
           if (changed) this.toro.setCount(next);
           this.toroState.count = next;
@@ -331,6 +383,10 @@ export class LifeSystem implements WorldSystem {
         this.toro.update(dt, moving, Math.min(1, night), ocean ? (x, z) => ocean.heightAt(x, z) : undefined, keep);
         if (this.toro.uniforms.uToroGlow.value > TORO_GLOW) this.toro.uniforms.uToroGlow.value = TORO_GLOW;
       }
+      if (this.washi?.count) {
+        const ocean = ctx.services.get("ocean");
+        this.washi.update(dt, moving, ocean ? (x, z) => ocean.heightAt(x, z) : undefined);
+      }
     }
   }
 
@@ -342,8 +398,9 @@ export class LifeSystem implements WorldSystem {
     this.toroReflect?.removeFromParent(); this.toroReflect = null;
     for (const off of this.unregPrep.splice(0)) off();
     this.gulls?.dispose(); this.dolphins?.dispose(); this.kigo?.dispose();
-    this.lagoon?.dispose(); this.toro?.dispose();
-    this.gulls = null; this.dolphins = null; this.kigo = null; this.lagoon = null; this.toro = null;
+    this.lagoon?.dispose(); this.toro?.dispose(); this.washi?.dispose();
+    this.gulls = null; this.dolphins = null; this.kigo = null; this.lagoon = null; this.toro = null; this.washi = null;
+    this.plan = null; this.almanac = null; this.almanacKey = ""; this.model = null;
     this.initialized = false;
   }
 }

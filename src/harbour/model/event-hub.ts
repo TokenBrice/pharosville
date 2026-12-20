@@ -9,7 +9,7 @@
  *   ev?.subscribe(() => render(ev.book));                                  // any change: book or staging
  * A staged moment must be over by `m.endMs` (≤ 20 s). Under reduced motion nothing is staged; the book records all.
  */
-import { detectEvents, eventSnapshot, type EventState, type HarbourEvent } from "./events";
+import { detectEvents, eventSnapshot, eventStillHolds, type EventState, type HarbourEvent } from "./events";
 import { EMPTY_MOMENTS, stepMoments, type MomentState, type StagedMoment } from "./moments";
 import type { HarbourModel, HarbourPayloads } from "./types";
 
@@ -45,6 +45,9 @@ export class HarbourEventHub implements EventsService {
   private dropped = 0;
   private readonly listeners = new Set<() => void>();
   private readonly momentListeners = new Set<(m: StagedMoment) => void>();
+
+  /** The scheduler's re-validation against the detector's latest accepted reading (bound once: no per-frame closure). */
+  private readonly holds = (e: HarbourEvent): boolean => eventStillHolds(this.detector, e);
 
   constructor(readonly arrivedAtMs: number) {}
 
@@ -88,7 +91,8 @@ export class HarbourEventHub implements EventsService {
       changed = true;
     }
     const before = this.moments.current;
-    const s = stepMoments(this.moments, nowMs, events, { reduced });
+    // re-validated right before staging: a queued (or running) change that went stale or reversed never plays
+    const s = stepMoments(this.moments, nowMs, events, { reduced, holds: this.holds });
     this.moments = s.state;
     if (s.staged) {
       const id = s.staged.event.id;

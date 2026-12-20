@@ -415,3 +415,18 @@ describe("the arch sea-mist frame and presence (moved from the woodblock rendere
     expect(sites.mist.length).toBeLessThanOrEqual(KIGO_MIST.cards);
   });
 });
+
+describe("P2-B the waterfall feet's kasumi follows the falls' seasonal volume", () => {
+  it("thins a fall's card (never the arch's) with the flow, to half at none", async () => {
+    const { fallMistAlpha, kigoSites: sites } = await import("./kigo-drift");
+    expect(fallMistAlpha(0.1, undefined)).toBe(0.1);
+    expect(fallMistAlpha(0.1, 1)).toBe(0.1);
+    expect(fallMistAlpha(0.1, 0)).toBeCloseTo(0.05, 9);
+    expect(fallMistAlpha(0.1, Number.NaN)).toBe(0.1);
+    const s = sites({
+      seaLevel: 0, islands: [], bridges: [],
+      waterfalls: [{ id: "garden", mistOrigin: [1, 2, 3], widthM: 2 }] as never,
+    });
+    expect(s.mist.every((m) => m.fall === true)).toBe(true);
+  });
+});

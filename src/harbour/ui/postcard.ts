@@ -22,10 +22,14 @@ export interface PostcardReceipt {
   readonly psi: Readonly<Pick<PsiReading, "score" | "band" | "qualified" | "inputDegradation">> | null;
   readonly presentation: Readonly<PresentationStatus>;
   readonly sourceUrl: string;
-  /** Coins at DEWS Alert or worse; null unless the stress readings AND the register are current. */
+  /** Coins at DEWS Alert or worse; null unless the stress readings AND the register are current and observe live coins. */
   readonly activeAlerts: number | null;
-  /** Coins on the Shoals (active depeg); null unless the peg readings AND the register are current. */
+  /** True when activeAlerts covers only a subset of live core coins (qualified as "observed"). */
+  readonly alertsPartial?: boolean;
+  /** Coins on the Shoals (active depeg); null unless the peg readings AND the register are current and observe live coins. */
   readonly offPegCount: number | null;
+  /** True when offPegCount covers only a subset of live core coins (qualified as "observed"). */
+  readonly offPegPartial?: boolean;
   /** Live core stablecoin supply (USD); null unless the register is current and complete. */
   readonly trackedSupplyUsd: number | null;
   readonly lightMood: LightMood;
@@ -43,14 +47,21 @@ export function lightMood(clockHour: number): LightMood {
 const isCurrent = (model: HarbourModel, key: EndpointKey) => model.truth[key]?.state === "current";
 
 /** The headline figures, each only while every feed it is joined from is current: never a stale or invented number. */
-export function headlineFigures(model: HarbourModel | null): Pick<PostcardReceipt, "activeAlerts" | "offPegCount" | "trackedSupplyUsd"> {
+export function headlineFigures(model: HarbourModel | null): Pick<PostcardReceipt, "activeAlerts" | "alertsPartial" | "offPegCount" | "offPegPartial" | "trackedSupplyUsd"> {
   if (!model || !isCurrent(model, "stablecoins")) return { activeAlerts: null, offPegCount: null, trackedSupplyUsd: null };
   const live = model.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked");
   const ids = new Set(live.map((b) => b.id));
   const supply = model.supplyTotal;
+  const stressObserved = live.filter((b) => b.dews != null).length;
+  const pegObserved = live.filter((b) => !b.nullPeg || b.activeDepeg).length;
+  const confirmedOffPeg = model.readings.shoals.filter((s) => ids.has(s.id)).length;
+  const alertsOk = isCurrent(model, "stress") && (live.length === 0 || stressObserved > 0);
+  const pegOk = isCurrent(model, "pegSummary") && (live.length === 0 || pegObserved > 0 || confirmedOffPeg > 0);
   return {
-    activeAlerts: isCurrent(model, "stress") ? alertCoins(live).length : null,
-    offPegCount: isCurrent(model, "pegSummary") ? model.readings.shoals.filter((s) => ids.has(s.id)).length : null,
+    activeAlerts: alertsOk ? alertCoins(live).length : null,
+    ...(alertsOk && stressObserved < live.length ? { alertsPartial: true } : {}),
+    offPegCount: pegOk ? confirmedOffPeg : null,
+    ...(pegOk && pegObserved < live.length ? { offPegPartial: true } : {}),
     trackedSupplyUsd: typeof supply === "number" && Number.isFinite(supply) ? supply : null,
   };
 }
@@ -82,8 +93,8 @@ export function marketLine(receipt: PostcardReceipt): string {
   const gap = (...keys: EndpointKey[]) => keys.some((key) => receipt.sources[key]?.state === "stale") ? "stale" : "unavailable";
   const alerts = receipt.activeAlerts, offPeg = receipt.offPegCount, supply = receipt.trackedSupplyUsd;
   const parts = [
-    alerts != null ? `${count(alerts, "active DEWS alert")}` : `DEWS alerts ${gap("stress", "stablecoins")}`,
-    offPeg != null ? `${count(offPeg, "coin")} off peg` : `off-peg count ${gap("pegSummary", "stablecoins")}`,
+    alerts != null ? `${count(alerts, "active DEWS alert")}${receipt.alertsPartial ? " observed" : ""}` : `DEWS alerts ${gap("stress", "stablecoins")}`,
+    offPeg != null ? `${count(offPeg, "coin")} off peg${receipt.offPegPartial ? " observed" : ""}` : `off-peg count ${gap("pegSummary", "stablecoins")}`,
     supply != null ? `${money(supply)} tracked supply` : `tracked supply ${gap("stablecoins")}`,
   ];
   return `Harbour readings: ${parts.join(" · ")}.`;
@@ -109,13 +120,20 @@ export function postcardCaption(receipt: PostcardReceipt) {
     [truthCopy({ kind: "psi-qualification", ...psi?.inputDegradation }), true],
     [presentationCopy(receipt.presentation), true],
     [`Source: ${receipt.sourceUrl} — this link opens current readings.`, false],
+    [`Plate No. ${plateNumber(receipt)}.`, false],
   ];
   const kept = rows.filter(([line]) => line);
   const lines = kept.map(([line]) => line), gaps = kept.map(([, gap]) => gap);
   const title = `PharosVille — ${receipt.viewLabel ?? "The Harbour"}`;
   const file = `pharosville-${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}.png`;
-  return { title, lines, gaps, text: [title, ...lines].join("\n"), mood, moodLine, night: mood === "Night", palette: printPalette(mood),
+  return { title, lines, gaps, text: [title, ...lines].join("\n"), mood, moodLine, night: mood === "Night", palette: printPalette(mood), plate: lines.at(-1)!,
     stale: Object.values(receipt.sources).some((source) => source.state !== "current"), file };
+}
+
+/** The plate number: the fleet revision the print was pulled from and its UTC capture time (one plate, one pull). */
+export function plateNumber(receipt: Pick<PostcardReceipt, "fleetRevision" | "capturedAtMs">): string {
+  const d = new Date(receipt.capturedAtMs);
+  return `${Math.max(0, Math.trunc(receipt.fleetRevision) || 0)}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
 }
 
 /** The plate's paper follows the print's decorative light, as the overlay's does: low-sun dusk (and dawn) paper, night paper. */
@@ -155,9 +173,11 @@ function printSerif(): string {
 
 /** Museum print width: at least 2400 px from a 1× frame (never more than 2× its pixels), at most 3200 px (canvas OOM). */
 export const PRINT_MIN_PX = 2400, PRINT_MAX_PX = 3200;
-export function printScale(frameWidth: number): number {
+/** The Ōban press's tiled prints may run wider (2×2 or 3×3 tiles), still inside a safe canvas. */
+export const OBAN_MAX_PX = 6400;
+export function printScale(frameWidth: number, maxPx: number = PRINT_MAX_PX): number {
   const w = Math.max(1, frameWidth);
-  const target = Math.min(PRINT_MAX_PX, Math.max(w, Math.min(PRINT_MIN_PX, w * 2)));
+  const target = Math.min(maxPx, Math.max(w, Math.min(PRINT_MIN_PX, w * 2)));
   return target / w;
 }
 
@@ -224,6 +244,33 @@ function seal(c: CanvasRenderingContext2D, x: number, y: number, s: number, ink:
   c.restore();
 }
 
+/** The sun-wheel: eight spokes in a ring, the Pharos Press's blind stamp (paths only). */
+function sunWheel(c: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  c.beginPath();
+  c.arc(x, y, r, 0, Math.PI * 2); c.moveTo(x + r * 0.62, y); c.arc(x, y, r * 0.62, 0, Math.PI * 2);
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2, b = a + Math.PI / 16;
+    c.moveTo(x + Math.cos(a) * r * 0.18, y + Math.sin(a) * r * 0.18); c.lineTo(x + Math.cos(a) * r * 0.92, y + Math.sin(a) * r * 0.92);
+    c.lineTo(x + Math.cos(b) * r * 0.92, y + Math.sin(b) * r * 0.92); c.closePath();
+  }
+}
+
+/** Where the blind emboss sits on a print (canvas pixels), for the Raking Light preview. */
+export interface EmbossSpot { x: number; y: number; r: number }
+/**
+ * A blind emboss: no ink, only relief. Light from `angle` (radians, 0 = from the right) lifts the edge facing it and
+ * shades the far edge; `strength` 0–1 (the print itself carries a whisper, the Raking Light preview more).
+ */
+export function emboss(c: CanvasRenderingContext2D, spot: EmbossSpot, angle: number, strength: number, palette: PrintPalette): void {
+  const d = Math.max(1, spot.r * 0.045), dx = Math.cos(angle) * d, dy = Math.sin(angle) * d;
+  const [lift, shade] = palette === "night" ? ["#3a4a66", "#05080f"] : ["#ffffff", "#5a4a30"];
+  c.save();
+  c.lineWidth = Math.max(1, spot.r * 0.03);
+  c.globalAlpha = strength; c.strokeStyle = lift; c.translate(dx, dy); sunWheel(c, spot.x, spot.y, spot.r); c.stroke();
+  c.translate(-2 * dx, -2 * dy); c.strokeStyle = shade; sunWheel(c, spot.x, spot.y, spot.r); c.stroke();
+  c.restore();
+}
+
 /**
  * Pull the print: the captured frame scaled to museum resolution on a deckle-edged washi sheet with chain lines and a
  * soft bokashi margin, a double Prussian hairline and four corner registration marks, the colophon (the title, a ruled
@@ -231,8 +278,9 @@ function seal(c: CanvasRenderingContext2D, x: number, y: number, s: number, ink:
  * the stale ink; every printed word is the selectable caption, nothing more) and the Indigo Pharos Press seal, on the
  * paper of the print's light (day, dusk, night). Fonts never cause a later reading to be sampled.
  */
-export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<typeof postcardCaption>): Promise<HTMLCanvasElement> {
-  const scale = printScale(frame.width);
+export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<typeof postcardCaption>,
+  opts: { maxPx?: number } = {}): Promise<HTMLCanvasElement & { emboss?: EmbossSpot }> {
+  const scale = printScale(frame.width, opts.maxPx);
   const w = Math.round(frame.width * scale), h = Math.round(frame.height * scale);
   const m = Math.round(Math.max(48, w * 0.05));
   const k = Math.max(1, w / 1600);
@@ -248,7 +296,9 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
   // the colophon bar carries the first two lines (the UTC capture stamp, the scene time) side by side when they fit
   const [stamp = "", scene = ""] = cap.lines, gutter = freshPx * 2;
   const paired = cap.lines.length >= 2 && c.measureText(stamp).width + c.measureText(scene).width + gutter <= textW;
-  const lines = cap.lines.slice(paired ? 2 : 0).flatMap((line, i) => wrap(c, line, textW)
+  // the plate number is printed last, in the deckle margin, beside the blind sun-wheel
+  const plate = cap.plate && cap.lines.at(-1) === cap.plate ? cap.plate : null;
+  const lines = cap.lines.slice(paired ? 2 : 0, plate ? -1 : undefined).flatMap((line, i) => wrap(c, line, textW)
     .map((text) => ({ text, mood: line === cap.moodLine, gap: cap.gaps[i + (paired ? 2 : 0)] })));
   c.font = `${titlePx}px ${serif}`;
   const titles = wrap(c, cap.title, textW);
@@ -320,5 +370,11 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
     c.fillText(text, cx, y);
   });
   seal(c, out.width - m - sealPx, out.height - m - sealPx, sealPx, ink.seal, ink.sealCut);
-  return out;
+  const spot = { x: m + sealPx / 2, y: out.height - m - sealPx / 2, r: sealPx * 0.46 };
+  emboss(c, spot, -Math.PI * 0.75, 0.08, cap.palette);
+  if (plate) {
+    c.font = `italic ${Math.round(freshPx * 0.8)}px ${serif}`; c.textAlign = "left"; c.fillStyle = ink.note;
+    c.fillText(plate, m, out.height - Math.round(m * 0.5));
+  }
+  return Object.assign(out, { emboss: spot });
 }

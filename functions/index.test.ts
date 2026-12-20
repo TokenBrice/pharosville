@@ -6,7 +6,7 @@ import socialCards from "../shared/data/stablecoins/social-cards.json";
 import { CHAIN_META } from "../shared/lib/chains";
 import { canonicalSubjectUrl, parseSubjectUrl, subjectToPick } from "../shared/lib/selection-link";
 import { PANEL_LANDMARKS } from "../src/harbour/ui/facts";
-import { escapeHtml, onRequest, socialCardForSelection } from "./index";
+import { escapeHtml, onRequest, resolveAliasSubject, socialCardForAlias, socialCardForSelection } from "./index";
 
 const SHELL_HTML = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
 
@@ -544,5 +544,42 @@ describe("E28 night key art on the shell route", () => {
     expect(metaContent(html, 'meta[property="og:image"]')).toBe("https://pharosville.pharos.watch/og-card.png");
     expect(html).toContain(`>${socialCardForSelection(`ship.${A_KNOWN_SHIP.id}`)!.subjectLine}</p>`);
     expect(html).not.toMatch(/id="pv-shared-subject"[^>]*hidden/);
+  });
+});
+
+describe("P2-C alias-aware welcome cards", () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+  const q = (search: string) => new URLSearchParams(search);
+
+  it("resolves tickers, ids, chain names and place names to checked-in identities only", () => {
+    expect(resolveAliasSubject(q("?coin=USDC"))).toEqual({ alias: "coin", subject: { kind: "ship", id: "usdc-circle" } });
+    expect(resolveAliasSubject(q("?coin=usdc-circle"))).toEqual({ alias: "coin", subject: { kind: "ship", id: "usdc-circle" } });
+    expect(resolveAliasSubject(q("?ship=usdt"))?.subject).toEqual({ kind: "ship", id: "usdt-tether" });
+    expect(resolveAliasSubject(q("?chain=Ethereum"))?.subject).toEqual({ kind: "chain", id: "ethereum" });
+    expect(resolveAliasSubject(q("?place=pharos"))?.subject).toEqual({ kind: "place", id: "pharos" });
+    expect(resolveAliasSubject(q("?place=passage"))?.subject).toEqual({ kind: "place", id: "the-roads" });
+    expect(resolveAliasSubject(q("?place=The%20Shoals"))?.subject).toEqual({ kind: "place", id: "shoals" });
+    for (const bad of ["?coin=not-a-coin", "?chain=atlantis", "?place=constructor", "?coin=", "?sel=ship.usdc-circle&coin=USDC", `?coin=${"a".repeat(200)}`, "?coin=%3Cscript%3E"]) {
+      expect(resolveAliasSubject(q(bad)), bad).toBeNull();
+    }
+  });
+
+  it("names the exact destination and says truthfully what the link does below the gate", () => {
+    const card = socialCardForAlias(q("?coin=USDC"))!;
+    expect(card.sel).toBe("ship.usdc-circle");
+    expect(card.url).toBe("https://pharosville.pharos.watch/?sel=ship.usdc-circle");
+    expect(card.subjectLine).toBe("Shared coin link: USD Coin (USDC). It opens there on a screen of at least 720×600, either way round; this page shows no live readings.");
+    expect(socialCardForAlias(q("?coin=nope"))).toBeNull();
+  });
+
+  it("rewrites the shell for a resolved alias, carries the canonical sel and never echoes the raw value", async () => {
+    vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
+    const { context } = makeContext("https://pharosville.pharos.watch/?coin=USDC");
+    const html = await (await onRequest(context)).text();
+    expect(html).toContain('data-pv-sel="ship.usdc-circle"');
+    expect(html).toContain("Shared coin link: USD Coin (USDC).");
+    expect(metaContent(html, 'meta[property="og:url"]')).toBe("https://pharosville.pharos.watch/?sel=ship.usdc-circle");
+    const odd = makeContext(`https://pharosville.pharos.watch/?coin=${encodeURIComponent("<b>x</b>")}`);
+    expect(await onRequest(odd.context)).toBe(odd.assetResponse);
   });
 });

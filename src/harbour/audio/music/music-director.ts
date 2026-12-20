@@ -146,6 +146,10 @@ const MOOD_AIR: Readonly<Record<MoodId, { gain: number; darkness: number }>> = {
 };
 
 const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
+
+/** Motific memory: contours kept, the chance a valley recalls one, and how much slower it returns. */
+interface Motif { chapter: number; recalled: boolean; steps: number[]; gaps: number[] }
+export const MOTIF_KEEP = 6, MOTIF_RECALL_CHANCE = 0.55, MOTIF_SLOW = 1.25;
 const between = (rng: Rng, [a, b]: readonly [number, number]): number => a + rng() * (b - a);
 
 export class MusicDirector {
@@ -193,6 +197,9 @@ export class MusicDirector {
   private bassSpans: [start: number, end: number, midi: number][] = [];
   /** Foreground notes placed (onset, flute?): the flute's hourly steering. */
   private fgLog: { t: number; dur: number; flute: boolean }[] = [];
+  /** Motific memory: short completed ha phrase contours (semitones from their first note, onset gaps) by chapter. */
+  private readonly motifs: Motif[] = [];
+  private readonly motifRng: Rng;
 
   constructor(
     private readonly daySeed: number,
@@ -208,6 +215,7 @@ export class MusicDirector {
     this.noteRng = streamRng(daySeed, "music:humanize");
     this.harmonyRng = streamRng(daySeed, "music:air");
     this.accompRng = streamRng(daySeed, "music:accomp");
+    this.motifRng = streamRng(daySeed, "music:motif");
     this.air = new AirTimeline();
     this.clock = new MusicClock(daySeed, "dawn", this.sessionStart);
     this.registerBag = new RegisterBag(daySeed);
@@ -546,6 +554,7 @@ export class MusicDirector {
     endSec: number,
   ): void {
     this.memory.record(movement.id, cell.id, variantIdx, t);
+    if (phase === "ha") this.remember(notes);
     this.onCell?.({ t, movement: movement.id, cellId: cell.id, variantIdx, phase, seat: this.registerBag.current.id });
     // Keep an entire low phrase together above the drone's 38–49 range, including its crossfade.
     const lift = notes.some((n) => n.midi <= 50);
@@ -592,9 +601,11 @@ export class MusicDirector {
       voicing.sort((a, b) => a - b);
       // Keep the first chord through the opening accompaniment roll at six seconds.
       const minDuration = t === this.firstChordAt ? OPENING_ACCOMP_SEC + 0.45 : slow ? 6 : 4.5;
+      // a chord with its own length (a held tonic, a brief passing colour) keeps it, within the section's bounds
+      const drawn = between(this.harmonyRng, [minDuration, slow ? 9 : 7.5]);
       const nextChordAt = valley
         ? chords.length + 1 === count ? until : start + (until - start) * (chords.length + 1) / count
-        : t + between(this.harmonyRng, [minDuration, slow ? 9 : 7.5]);
+        : t + (spec.durationSec ? Math.max(minDuration, Math.min(slow ? 12 : 10, spec.durationSec)) : drawn);
       const chord: ActiveChord = {
         symbol: spec.symbol, rootPc: spec.rootPc, pcs: spec.pcs, quality: spec.quality, voicing, bassMidi,
         inversion: Math.max(0, spec.pcs.indexOf(mod12(voicing[0]))), startedAt: t, nextChordAt,
@@ -619,6 +630,7 @@ export class MusicDirector {
 
   private planAccomp(
     start: number, end: number, movement: MovementSpec, chords: readonly ActiveChord[], velScale: number, isValley: boolean,
+    contour: "jo" | "ha" | "kyu" | null = null,
   ): void {
     const rng = this.accompRng;
     const sparse = movement.id === "snow-stillness" || movement.id === "rain-stone-garden";
@@ -657,7 +669,19 @@ export class MusicDirector {
         });
         at += between(rng, [0.06, 0.15]);
       }
-      if (notes.length >= 2) this.enqueue(notes);
+      if (notes.length < 2) continue;
+      // the roll's contour follows the frame: jo opens upward and unhurried, kyu folds downward and closer, ha as drawn
+      if (contour === "jo" || contour === "kyu") {
+        const up = contour === "jo", rawSpan = notes[notes.length - 1]!.t - t;
+        const maxSpan = Math.max(0, chord.nextChordAt - 0.02 - t);
+        const spread = rawSpan > 1e-6 ? Math.min(up ? 1.25 : 0.7, maxSpan / rawSpan) : 0;
+        const midis = notes.map((n) => n.midi).sort((a, b) => (up ? a - b : b - a));
+        for (const [k, n] of notes.entries()) {
+          n.midi = midis[k]!;
+          n.t = t + (n.t - t) * spread;
+        }
+      }
+      this.enqueue(notes);
     }
   }
 
@@ -694,7 +718,7 @@ export class MusicDirector {
     const filled = this.fillCells("jo", movement.jo, movement, t, until, 1.3, this.rng() < FLUTE_CHANCE ? 2 : 0, vel, openingFlute);
     chords.push(...this.planChords(chords.at(-1)!.nextChordAt, filled, movement));
     const end = chords.at(-1)!.nextChordAt;
-    this.planAccomp(initial ? start + OPENING_ACCOMP_SEC : start, end, movement, chords, vel, false);
+    this.planAccomp(initial ? start + OPENING_ACCOMP_SEC : start, end, movement, chords, vel, false, "jo");
     return end;
   }
 
@@ -706,7 +730,7 @@ export class MusicDirector {
     const filled = this.fillCells("ha", movement.ha, movement, start, until, HA_MA_SCALE, fluteMax, vel);
     chords.push(...this.planChords(chords.at(-1)!.nextChordAt, filled, movement));
     const end = chords.at(-1)!.nextChordAt;
-    this.planAccomp(start, end, movement, chords, vel, false);
+    this.planAccomp(start, end, movement, chords, vel, false, "ha");
     return end;
   }
 
@@ -772,8 +796,51 @@ export class MusicDirector {
     }
     this.place("kyu", movement, pick.cell, pick.variantIdx, t, compiled.notes, compiled.endSec);
     const end = chords.at(-1)!.nextChordAt;
-    this.planAccomp(start, end, movement, chords, vel, false);
+    this.planAccomp(start, end, movement, chords, vel, false, "kyu");
     return end;
+  }
+
+  /** Keep each chapter's first ha phrase contour (3–6 pitched notes), for the last MOTIF_KEEP chapters. */
+  private remember(notes: readonly ScheduledNote[]): void {
+    const line = notes.filter((n) => n.midi > 0).slice(0, 6);
+    if (line.length < 3 || this.motifs.at(-1)?.chapter === this.chapter) return;
+    this.motifs.push({
+      chapter: this.chapter, recalled: false,
+      steps: line.map((n, k) => (k ? n.midi - line[k - 1]!.midi : 0)), gaps: line.map((n, k) => (k ? n.t - line[k - 1]!.t : 0)),
+    });
+    if (this.motifs.length > MOTIF_KEEP) this.motifs.shift();
+  }
+
+  /**
+   * Motific memory in a valley: a phrase heard in an EARLIER chapter returns once, inverted, slower and soft, in this chapter's key and chords, a kodama of the music's own past. Never a
+   * repeat (each contour recalls at most once, always transformed), never under unavailable data. Own RNG stream.
+   */
+  private recallMotif(start: number, end: number, movement: MovementSpec, vel: number): void {
+    const m = this.motifs.find((x) => !x.recalled && x.chapter < this.chapter);
+    if (!m || this.motifRng() >= MOTIF_RECALL_CHANCE) return;
+    m.recalled = true;
+    const { steps, gaps } = m;
+    let t = Math.max(start + 1.5, this.lastFgEnd + 1);
+    const span = gaps.reduce((a, g) => a + g * MOTIF_SLOW, 0) + 2.5;
+    if (t + span > end - 1) return;
+    const notes: ScheduledNote[] = [];
+    // walk the inverted contour step by step (each step ≤ 5 st, turned back at the range's edges): singable
+    let prev = 69 + Math.floor(this.motifRng() * 5);
+    for (const [k, s] of steps.entries()) {
+      t += gaps[k]! * MOTIF_SLOW;
+      const step = Math.max(-5, Math.min(5, -s));
+      const aim = prev + step < 62 || prev + step > 81 ? prev - step : prev + step;
+      if (this.voicesAt(t) >= MUSIC_POLYPHONY - 3) continue;
+      const midi = snapToChordOrScale(aim, this.key.tonicMidiPc, this.key.scale, this.chordAt(t)?.pcs);
+      prev = midi;
+      notes.push({
+        t, dur: 2.2, voice: "feltTine", midi, vel: 0.2 * vel * (k ? 0.9 : 1), pan: 0.3,
+        isForeground: true, layer: "B2", movement: movement.id, cellId: "valley-recall",
+      });
+    }
+    if (notes.length < 3) return;
+    this.enqueue(notes);
+    this.lastFgEnd = Math.max(this.lastFgEnd, notes.at(-1)!.t + 2.2);
   }
 
   private planValley(start: number, movement: MovementSpec, input: DirectorInput): number {
@@ -781,6 +848,7 @@ export class MusicDirector {
     const end = start + len;
     const vel = this.velScale(input);
     const chords = this.planChords(start, end, movement, true);
+    if (!isUnavailable(input)) this.recallMotif(start, end, movement, vel);
     while (end - this.lastFgEnd > DEW_GAP_SEC) {
       const at = Math.max(start, this.lastFgEnd + DEW_GAP_SEC);
       const chord = this.chordAt(at);

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { BalanceMode, OutputMode, SoundController, SoundMode, SoundSnapshot, SoundStatus } from "./controller";
-import { BY_EAR } from "./legend";
+import type { ActiveCue, BalanceMode, CueStatus, OutputMode, SoundController, SoundMode, SoundSnapshot, SoundStatus } from "./controller";
+import { DATA_CUE_CLAUSES, SOUND_DECORATIVE } from "./legend";
 import "./sound-popover.css";
 
 const MODES: ReadonlyArray<[SoundMode, string]> = [
@@ -8,6 +8,20 @@ const MODES: ReadonlyArray<[SoundMode, string]> = [
 ];
 const BALANCES: ReadonlyArray<[BalanceMode, string]> = [["music", "Music"], ["balanced", "Balanced"], ["sea", "Sea"]];
 const OUTPUTS: ReadonlyArray<[OutputMode, string]> = [["speakers", "Speakers"], ["headphones", "Headphones"], ["mono", "Mono"]];
+/** The field guide: each By ear clause, then the live data cues it explains (the decorative clause has none). */
+const GUIDE: ReadonlyArray<[string, string[]]> = [...new Set(Object.values(DATA_CUE_CLAUSES)), SOUND_DECORATIVE]
+  .map((c) => [c, Object.keys(DATA_CUE_CLAUSES).filter((id) => DATA_CUE_CLAUSES[id] === c)]);
+const CUE_NAME: Readonly<Record<string, string>> = {
+  "storm-weight": "Storm weight", "recovery-one-third": "Recovery bloom", "stale-veil": "Sea veil", kento: "Kentō drift",
+  "ship-depeg-sawari": "Depeg buzz", "cove-death": "Cove bell", "cove-anniversary": "Anniversary bell",
+};
+const cueName = (id: string) => CUE_NAME[id] ?? (id[0]!.toUpperCase() + id.slice(1)).replace(/-/g, " ");
+const CUE_STATUS: Record<CueStatus, string> = {
+  sounding: "sounding", "quiet-calm": "quiet, calm", "silent-stale": "silent, stale", "silent-unavailable": "silent, unavailable", muted: "muted",
+};
+const cueText = (c: ActiveCue | undefined) => !c ? "sound off"
+  : CUE_STATUS[c.status] + (c.ageSec === null ? "" : c.ageSec < 120 ? ", fresh" : `, ${Math.round(c.ageSec / 60)} min old`);
+
 const STATUS: Record<SoundStatus, string> = {
   off: "Sound off", starting: "Starting sound", playing: "Sound playing", paused: "Sound paused", unavailable: "Sound unavailable",
 };
@@ -28,9 +42,10 @@ function step(e: KeyboardEvent, len: number, i: number): number | null {
 }
 
 export default function SoundPopover({ ctl, snap, reduced }: SoundPopoverProps) {
-  const { mode, status, volume, balance, output, soften, musicCues, musicFailed, nowSounding } = snap;
+  const { mode, status, volume, balance, output, soften, musicCues, musicFailed, nowSounding, activeCues } = snap;
   const rootRef = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState(false);
+  const [auditioned, setAuditioned] = useState("");
   const soundRetry = status === "paused" || status === "unavailable";
   const bannerVisible = (soundRetry || Boolean(musicFailed)) && mode !== "off";
   const bannerRef = useRef(bannerVisible);
@@ -121,13 +136,40 @@ export default function SoundPopover({ ctl, snap, reduced }: SoundPopoverProps) 
         <label className="hb-sound-chk">
           <input type="checkbox" checked={musicCues} onChange={(e) => ctl.setMusicCues(e.target.checked)} /> Harbour cues in Music only
         </label>
-        {reduced && <p className="hb-sound-note-copy">Motion is still. Beam, ship, glide, and drift cues stay quiet while readings update.</p>}
+        {reduced && <p className="hb-sound-note-copy">Motion is still. Beam, ship, glide, and drift cues stay quiet while readings update; a lit Pharos holds a steady pure fifth, recovery blooms centred, and stale data keeps a still veil with no drift.</p>}
       </details>
       <button type="button" className="hb-sound-help" aria-expanded={reading} aria-controls={reading ? "hb-sound-reading" : undefined}
-        aria-describedby={reading ? "hb-sound-reading" : undefined} onClick={() => setReading((r) => !r)}>
+        onClick={() => setReading((r) => !r)}>
         How to read the sounds
       </button>
-      {reading && <p id="hb-sound-reading" className="hb-sound-reading">{BY_EAR}</p>}
+      {reading && (
+        <div id="hb-sound-reading" className="hb-sound-reading" onKeyDown={(e) => {
+          const all = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
+          const n = step(e, all.length, all.indexOf(e.target as HTMLButtonElement));
+          if (n === null || !all.includes(e.target as HTMLButtonElement)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          all[n]?.focus();
+        }}>
+          <span className="hb-sr" role="status" aria-live="polite">{auditioned}</span>
+          {GUIDE.map(([clause, ids]) => (
+            <div key={clause}>
+              <p>{clause}</p>
+              {ids.length > 0 && (
+                <ul aria-label="Live cues">
+                  {ids.map((id) => (
+                    <li key={id} className="hb-sound-cue">
+                      <span>{cueName(id)}: {cueText(activeCues?.[id])}</span>
+                      <button type="button" disabled={!activeCues || volume <= 0} aria-label={`Audition ${cueName(id)}`}
+                        onClick={() => { ctl.previewCue?.(id); setAuditioned(`Auditioning ${cueName(id)}`); }}>Audition</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

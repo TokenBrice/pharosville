@@ -130,3 +130,31 @@ it("cancels active and queued ceremonies on reduction while retaining and accept
   hub.tick(T + MOMENT_GAP_MS + 2, false);
   expect(hub.current).toBeNull();
 });
+
+describe("re-validation before staging", () => {
+  it("a queued event whose change no longer holds goes to the book unstaged", () => {
+    const s = stepMoments(EMPTY_MOMENTS, T, [ev("depeg")], open).state;
+    const queued = stepMoments(s, T + MIN, [ev("recovery", T + MIN)], open).state;
+    expect(queued.queued?.kind).toBe("recovery");
+    const r = stepMoments(queued, T + MOMENT_GAP_MS, [], { reduced: false, holds: () => false });
+    expect(r.staged).toBeNull();
+    expect(r.state.queued).toBeNull();
+    expect(r.unstaged.map((e) => e.kind)).toEqual(["recovery"]);
+    expect(stepMoments(queued, T + MOMENT_GAP_MS, [], { reduced: false, holds: () => true }).staged?.event.kind).toBe("recovery");
+  });
+
+  it("a ceremony on stage ends at once when its change stops holding", () => {
+    const s = stepMoments(EMPTY_MOMENTS, T, [ev("depeg")], open).state;
+    expect(s.current).not.toBeNull();
+    expect(stepMoments(s, T + 1000, [], { reduced: false, holds: () => false }).state.current).toBeNull();
+    expect(stepMoments(s, T + 1000, [], { reduced: false, holds: () => true }).state.current).toBe(s.current);
+  });
+
+  it("the hub re-reads its detector: a real event with no accepted reading never stages", () => {
+    const hub = new HarbourEventHub(T);
+    // a non-dev event straight into the scheduler (no detector state behind it): voided
+    (hub as unknown as { feed(e: HarbourEvent[], now: number, reduced: boolean): void }).feed([{ ...ev("launch"), stateKey: "live:x", stateValue: "1" }], T, false);
+    expect(hub.current).toBeNull();
+    expect(hub.book[0].staged).toBe(false);
+  });
+});

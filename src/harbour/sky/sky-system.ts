@@ -15,7 +15,8 @@ import { ensureMotionService, MotionClock } from "../ui/services";
 import {
   moonAge, moonIllumination, NOMINAL_LATITUDE, parseMoonOverride, SYNODIC_DAYS,
 } from "../season/calendar";
-import { sunElevationDeg, twilightWindow } from "./twilight";
+import { sunElevationDeg, twilightWindow, type TwilightWindow } from "./twilight";
+import { getBeamUniforms } from "../beam/uniforms";
 import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
 import type { LinearMood } from "../world/woodblock-materials";
@@ -246,6 +247,8 @@ export class SkySystem implements WorldSystem {
     this.moodOf = mood;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
+    // the PSI beam lights the storm deck's underside on Alert+ nights: the dome reads the beam's own uniforms
+    this.dome.bindBeam(getBeamUniforms(ctx));
     ctx.scene.add(this.dome.mesh);
     const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
     this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
@@ -317,6 +320,19 @@ export class SkySystem implements WorldSystem {
     st.paper = mood.paperHighlight;
     st.sunTint = mood.sunPlaneTint;
     st.sea = mood.seaDeep;
+    // W01 the front crosses the dome along the wind (the cloud shadows' own travel), its weight easing in and out at
+    // the sweep's ends; W09 the squall cell where its shadow walks; E22 the anti-solar twilight arch (M+ only)
+    const wind = this.shared.uWeatherSea.value, fr = this.front;
+    const frK = fr ? THREE.MathUtils.smoothstep(fr.progress, 0, 0.06) * (1 - THREE.MathUtils.smoothstep(fr.progress, 0.94, 1)) : 0;
+    st.front = fr && frK > 0
+      ? { dirX: wind.z, dirZ: wind.w, progress: fr.progress, stormFrom: stormOf(fr.coverFrom), stormTo: stormOf(fr.coverTo), k: frK }
+      : null;
+    const sq = ctx.services.get("weather")?.state.squall;
+    st.squall = sq && sq.k > 1e-3 ? { x: wind.z * (sq.pos - 1) * 1100, z: wind.w * (sq.pos - 1) * 1100, k: sq.k * (1 - 0.5 * night) } : null;
+    const tw = this.twilight;
+    st.twilight = tw && tw.k > 1e-3
+      ? { k: tw.k, shadowTopDeg: tw.shadowTop, antiAz: Math.atan2(this.paintedSun.x, -this.paintedSun.z) + Math.PI }
+      : null;
     dome.setLite(ctx.services.get("quality")?.tier === "low");
     dome.update(st);
   }
@@ -351,11 +367,15 @@ export class SkySystem implements WorldSystem {
    * opposite the scene's sunset/sunrise; the kit's IBL warmth reads its strength.
    */
   private twilightK(ctx: EngineContext): number {
+    this.twilight = null;
     if (ctx.services.get("quality")?.tier === "low" || !extraEnabled("twilight")) return 0;
     const season = ctx.services.get("season");
     const rise = season?.sunrise ?? 6, set = season?.sunset ?? 19.85, clock = ctx.timeOfDay.clockHour;
-    return twilightWindow(sunElevationDeg(clock, rise, set, season?.southern ? -NOMINAL_LATITUDE : NOMINAL_LATITUDE)).k;
+    this.twilight = twilightWindow(sunElevationDeg(clock, rise, set, season?.southern ? -NOMINAL_LATITUDE : NOMINAL_LATITUDE));
+    return this.twilight.k;
   }
+  /** E22: this frame's twilight window (null on Low / with the twilight extra off): the dome paints its arch from it. */
+  private twilight: TwilightWindow | null = null;
 
   update(frame: FrameState, ctx: EngineContext): void {
     const { uniforms: W } = ctx;

@@ -142,16 +142,28 @@ void main() {
 export const SHIRO_NUKI = { paper: "#f3ead4", moon: "#c8d0dc", keyline: "#0f2436", dayDens: 0.66, nightDens: 0.42, keyA: 0.92, keyPx: 1.7, nightCap: 0.21 } as const;
 const f3 = (v: number) => v.toFixed(3);
 
+/**
+ * P2-C the responsive water lettering: the hovered place's ground box (min x, min z, max x, max z) and its eased share
+ * (picking.ts UIPicking writes both). Names printed inside it cut a little deeper (SHIRO_HOVER), never brighter than
+ * their own pigment (alpha only: Law 4 holds at night). 0, the default, prints exactly as before.
+ */
+export const letteringHover = { uHoverBox: { value: new THREE.Vector4(0, 0, 0, 0) }, uHoverK: { value: 0 } };
+export const SHIRO_HOVER = { dens: 0.22, key: 0.3 } as const;
+
 /** v3 lettering: *shiro-nuki* (atlas fetch and derivatives hoisted above every branch and discard: uniform control flow). */
 export const FRAG_SHIRO = /* glsl */ `
 uniform sampler2D uAtlas;
 uniform float uNight, uCamDist, uHalo, uWbLadderRef, uWbExposure, uFitScale;
 uniform vec3 uCameraPos, uInkDay, uInkNight, uHaloCol, uSunDir;
+uniform vec4 uHoverBox;
+uniform float uHoverK;
 varying vec2 vUv;
 varying float vA, vRule, vCoast;
 varying vec3 vWorld;
 void main() {
   float d = texture2D(uAtlas, vUv).r;
+  // P2-C the hovered place's names cut a little deeper (0 everywhere while nothing is hovered)
+  float hov = uHoverK * step(uHoverBox.x, vWorld.x) * step(vWorld.x, uHoverBox.z) * step(uHoverBox.y, vWorld.z) * step(vWorld.z, uHoverBox.w);
   float fd = fwidth(d), w = max(fd * 0.75, 0.012), wy = fwidth(vUv.y) * 2.0 + 1e-4;
   if (vA < 0.004) discard;
   float th = 0.45 - 0.07 * smoothstep(450.0, 1000.0, uCamDist);
@@ -165,11 +177,11 @@ void main() {
   float fade = smoothstep(1.5, 7.0, vCoast) * (1.0 - smoothstep(1500.0, 2300.0, length(vWorld.xz - uCameraPos.xz) / ${ATLAS_FIT_GLSL})) * vA;
   float silver = smoothstep(0.5, 0.65, uNight);
 #ifdef HALO_PASS
-  gl_FragColor = vec4(uHaloCol / max(uWbExposure, 1e-3), key * uHalo * mix(1.0, 0.5, silver) * fade);
+  gl_FragColor = vec4(uHaloCol / max(uWbExposure, 1e-3), min(1.0, key * uHalo * mix(1.0, 0.5, silver) * fade * (1.0 + ${SHIRO_HOVER.key.toFixed(2)} * hov)));
 #else
   float grain = 0.91 + 0.09 * sin(vWorld.x * 0.9 + sin(vWorld.z * 0.7) * 2.0);
   float golden = (1.0 - smoothstep(0.06, 0.36, uSunDir.y)) * smoothstep(-0.02, 0.04, uSunDir.y) * (1.0 - silver);
-  float dens = mix(${f3(SHIRO_NUKI.dayDens)}, ${f3(SHIRO_NUKI.nightDens)}, silver) * grain * (1.0 + 0.20 * golden);
+  float dens = mix(${f3(SHIRO_NUKI.dayDens)}, ${f3(SHIRO_NUKI.nightDens)}, silver) * grain * (1.0 + 0.20 * golden) * (1.0 + ${SHIRO_HOVER.dens.toFixed(2)} * hov);
   // noon washi cools through the evening to the moon parchment, at night held under ${SHIRO_NUKI.nightCap} x uWbLadderRef (Law 4)
   vec3 moon = uInkNight * min(1.0, ${f3(SHIRO_NUKI.nightCap)} * uWbLadderRef / max(dot(uInkNight, vec3(0.2126, 0.7152, 0.0722)), 1e-3));
   gl_FragColor = vec4(mix(uInkDay, moon, smoothstep(0.0, 0.65, uNight)) / max(uWbExposure, 1e-3), min(1.0, a * dens * fade));
@@ -269,6 +281,7 @@ export class ChartLettering {
         // v2: a faint knock-out (on the deeper day sea a stronger wash reads as a pale rim round the print); v3: the keyline
         uHalo: { value: night ? SHIRO_NUKI.keyA : 0.04 },
         uWbLadderRef: woodblockGlobals.uWbLadderRef, uWbExposure: woodblockGlobals.uWbExposure,
+        uHoverBox: letteringHover.uHoverBox, uHoverK: letteringHover.uHoverK,
       },
       transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,

@@ -53,6 +53,8 @@ export interface WeatherService {
   readonly recoveryLine: string | null;
   /** P3-03 the recovery bow's (or night clearing veil's) crown in NDC and world azimuth / elevation; null while none shows. */
   readonly rainbowApex: Readonly<RainbowApex> | null;
+  /** v3: the recovery bow as the woodblock sea mirrors its feet (Rainbow.water: k 0 while no bow shows); null before init. */
+  readonly bow: Readonly<{ dir: THREE.Vector3; radius: number; k: number; silver: number }> | null;
   /** A lightning strike (for thunder: play it `thunderDelaySec` later). Returns an unsubscribe. */
   onLightning(cb: (e: StrikeEvent) => void): () => void;
 }
@@ -150,7 +152,7 @@ export class WeatherSystem implements WorldSystem {
       uWindowGlow: ctx.uniforms.uWindowGlow, beam: getBeamUniforms(ctx), noise: this.fx.noise,
       ocean: ctx.services.get("ocean")?.shared,
     });
-    this.lightning = new lightningMod.Lightning();
+    this.lightning = new lightningMod.Lightning(this.woodblock);
     this.lightning.forced = import.meta.env.DEV && this.q.get("strike") === "1";
     this.rainbow = new rainbowMod.Rainbow();
     ctx.scene.add(this.precip.fall, this.precip.ground, this.precip.squall, this.lightning.mesh, this.rainbow.mesh);
@@ -169,6 +171,7 @@ export class WeatherSystem implements WorldSystem {
       get wind() { return sys.windVec; },
       get recoveryLine() { return recoveryLine(sys.director.state.recovery, sys.elapsed); },
       get rainbowApex() { return sys.rainbow?.apex.visible ? sys.rainbow.apex : null; },
+      get bow() { return sys.rainbow?.water ?? null; },
       onLightning: (cb) => this.lightning?.onStrike(cb) ?? (() => {}),
     };
     ctx.services.set("weather", svc);
@@ -264,6 +267,7 @@ export class WeatherSystem implements WorldSystem {
     input.snowShare = share; input.sunUp = sunUp; input.moonUp = moonUp; input.time = this.elapsed;
     // P3-03 a recovery is never celebrated on stale readings (the sea fog rolls in from 0.5)
     input.night = U.uNight.value; input.stale = (readings?.fog ?? 0) >= 0.5;
+    input.coverageKey = fLevel != null ? null : (w?.coverageKey ?? null);
     input.forceRainbow = this.q.get("rainbow") === "1";
     input.still = this.clock.live < 0.5;
     input.frontPin = fLevel != null && fAt != null && Number.isFinite(Number(fAt)) ? Number(fAt) : undefined;

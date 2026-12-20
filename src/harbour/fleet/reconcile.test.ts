@@ -533,8 +533,10 @@ describe("fleet upload ownership", () => {
     fleet.ensureData(300);
     const texture = fleet.uniforms.uFleetData.value;
     const version = texture.version;
+    // an instance whose texels lie on the texture's second row (256 texels a row, FLEET_DATA_TEXELS each)
+    const second = Math.ceil(256 / FLEET_DATA_TEXELS) + 1;
     fleet.writeData(0, 0.1, 0, 0, 0.3, 0.4, 0.5, 3);
-    fleet.writeData(129, 0.2, 0, 0, 0.3, 0.4, 0.5, 4);
+    fleet.writeData(second, 0.2, 0, 0, 0.3, 0.4, 0.5, 4);
     fleet.uploadData();
     expect(texture.updateRanges).toEqual([{ start: 0, count: 1024 }, { start: 1024, count: 1024 }]);
     expect(texture.version).toBe(version + 1);
@@ -549,7 +551,7 @@ describe("fleet upload ownership", () => {
     expect(texture.updateRanges).toEqual([]);
     expect(texture.version).toBe(consumedVersion);
     // Reusing an instance on a model refresh must dirty its old row with the new values.
-    fleet.writeData(129, 0.8, 0, 0, 0.8, 0.4, 0.5, 9);
+    fleet.writeData(second, 0.8, 0, 0, 0.8, 0.4, 0.5, 9);
     fleet.uploadData();
     expect(texture.updateRanges).toEqual([{ start: 1024, count: 1024 }]);
     const before = fleet.data.slice();

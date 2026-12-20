@@ -5,7 +5,7 @@ import { hash01 } from "./variants";
 import { scarletSafe } from "./livery";
 import { daysSinceDeath } from "../model/obituary";
 import { anniversaryToday } from "../model/anniversary";
-import { formFor, heroForm, heroSpread, isHero, ITEM_LOA, TIER_SPREAD } from "./wreck-forms";
+import { FAMILY_KIT, formFor, heroForm, heroSpread, isHero, ITEM_LOA, KIT_PLAN, TIER_SPREAD } from "./wreck-forms";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 
@@ -72,6 +72,56 @@ export { FAMILY_KIT, formFor, HERO_CAP, heroForm, heroSpread, isHero } from "./w
 
 const MID = ["wreck_capsized", "wreck_burned", "wreck_rib_cage"];
 
+// ------------------------------------------------------------------ P2-A: hero restoration and age patina
+
+const HULK = "wreck_great_hulk";
+/** A cause form stood on end looms like a house past these (the same ceilings as wreck-forms' FORM_CEIL). */
+const HERO_FORM_CEIL: Record<string, number> = { wreck_stern_section: 1.3, wreck_mast_stump: 1.4 };
+/**
+ * How large `item` may be drawn, relative to the great hulk's scale, and still lie wholly inside the great hulk's
+ * plan (KIT_PLAN, the slot frame): the island's compiler reserves every hero slot for the great hulk at
+ * HERO_SPREAD[1] (wreck-forms slotForms), so a restored cause form inside that plan never crosses a neighbour.
+ */
+export function heroFit(item: string): number {
+  const p = KIT_PLAN[item], q = KIT_PLAN[HULK];
+  if (!p || !q || item === HULK) return 1;
+  return Math.min(q[1] / p[1], q[0] / p[0], q[3] / p[3], q[2] / p[2]);
+}
+/**
+ * P2-A HERO RESTORATION: a $1B+ collapse lies in her own cause's silhouette (capsized, burned, broken in two, sanded
+ * to the mast, rotted to the ribs; killed by decree: the great hulk laid up whole), monumental: as large as the
+ * great hulk's reserved plan allows. An unknown cause keeps the great hulk. [kit, scale] before the hero spread.
+ */
+export function heroCauseForm(family: string | undefined, kit: string, scale: number, water: boolean): [string, number] {
+  const [hulk, hs] = heroForm(kit, scale);
+  const want = family ? FAMILY_KIT[family] : undefined;
+  if (!want) return [hulk, hs];
+  const item = water && family === "run" ? "wreck_merchant_sunk" : want;
+  if (item === HULK) return [hulk, hs];
+  return [item, Math.min(HERO_FORM_CEIL[item] ?? Infinity, hs * heroFit(item))];
+}
+
+/** The plain grey a v2 wreck piece's texel 1 has always carried; its age wash (wreckPatina) multiplies it. */
+export const WRECK_TINT = 0.6;
+/** Fresh timber (no wash), the sepia of a few years, and the oxidised verdigris grey of a decade on the strand. */
+export const PATINA_FRESH: readonly [number, number, number] = [1, 1, 1];
+export const PATINA_SEPIA: readonly [number, number, number] = [0.94, 0.88, 0.78];
+export const PATINA_VERDIGRIS: readonly [number, number, number] = [0.78, 0.84, 0.81];
+/** Days at which the wash is half way (sepia) and complete (verdigris), on a log clock (the first months show most). */
+export const PATINA_DAYS = { sepia: 3 * 365, verdigris: 10 * 365 } as const;
+/**
+ * P2-A AGE PATINA (register data: daysSinceDeath of her deathDate): the wash a dead coin's wreck takes, a multiplier
+ * ≤ 1 on the timber (Law 4: a wreck only ever darkens; never warm-red, never scarlet). Unknown age: fresh, no claim.
+ */
+export function wreckPatina(days: number | null | undefined): [number, number, number] {
+  if (days == null || !Number.isFinite(days) || days <= 0) return [...PATINA_FRESH];
+  const clock = (d: number) => Math.log1p(d / 30);
+  const t = Math.min(1, clock(days) / clock(PATINA_DAYS.verdigris));
+  const half = clock(PATINA_DAYS.sepia) / clock(PATINA_DAYS.verdigris);
+  const [a, b, k] = t <= half ? [PATINA_FRESH, PATINA_SEPIA, t / half] : [PATINA_SEPIA, PATINA_VERDIGRIS, (t - half) / (1 - half)];
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+}
+
 interface Tier { items: string[]; lo: number; hi: number }
 /** The guide's tiers, rank by rank (index = rank). */
 export function tierPlan(n: number): Array<{ item: string; lo: number; hi: number; tier: number }> {
@@ -124,8 +174,9 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
     const c = dead[i], s = slots[i];
     const [a, b] = span.get(p.tier)!;
     const t = b > a ? (logCap(c) - a) / (b - a) : 0.5;
-    const hero = isHero(c.peakMcap) && p.item !== "wreck_great_hulk";
-    const [item, scale] = hero ? heroForm(p.item, p.lo + (p.hi - p.lo) * t) : [p.item, p.lo + (p.hi - p.lo) * t];
+    const hero = isHero(c.peakMcap);
+    const inWater = (env ? env.coast(s.x, s.z) > 0 : false) || p.item === "wreck_merchant_sunk";
+    const [item, scale] = hero ? heroCauseForm(c.family, p.item, p.lo + (p.hi - p.lo) * t, inWater) : [p.item, p.lo + (p.hi - p.lo) * t];
     let x = s.x, z = s.z, h = s.h, water = false;
     if (item === "wreck_great_hulk" && i === 1) h += 2.4; // the second lies the other way round
     if (item === "wreck_stern_section") h = up(x, z, h) + (hash01(c.id + "#h") - 0.5) * 0.5; // transom to the sea
@@ -171,9 +222,10 @@ function authoredCove(dead: readonly CoveDead[], slotsIn: readonly CoveSlot[], a
     const [a, b] = span.get(tierOf(i))!;
     const t = b > a ? (logCap(c) - a) / (b - a) : 0.5;
     const water = sl.sits === "water";
-    // the hero multi-billion rule: a $1B+ collapse is a great hulk on one fixed log scale; else her cause's form
+    // the hero multi-billion rule: a $1B+ collapse lies monumental on one fixed log scale, in her own cause's
+    // silhouette inside the great hulk's reserved plan (P2-A heroCauseForm); else her cause's form at the slot's size
     const hero = isHero(c.peakMcap);
-    const [item, scale] = hero ? heroForm(sl.kit!, sl.scale ?? 1) : formFor(c.family, sl.kit!, sl.scale ?? 1, water);
+    const [item, scale] = hero ? heroCauseForm(c.family, sl.kit!, sl.scale ?? 1, water) : formFor(c.family, sl.kit!, sl.scale ?? 1, water);
     const spread = hero ? heroSpread(c.peakMcap) : TIER_SPREAD[0] + (TIER_SPREAD[1] - TIER_SPREAD[0]) * t;
     out.push({ item, x: sl.x, z: sl.z, h: sl.h, scale: scale * spread, water, coin: c, board: i >= Math.min(MEMORIAL_N, arc.length), lit: false, rank: i });
   }
@@ -384,7 +436,7 @@ export class EpitaphBoards {
     try {
       for (let i = 0; i < coins.length; i++) {
         const c = coins[i]; b.slots.set(c.id, i);
-        drawBoard(g, (i % cols) * EpitaphBoards.CELL_W, Math.floor(i / cols) * EpitaphBoards.CELL_H, c);
+        drawEpitaph(g, (i % cols) * EpitaphBoards.CELL_W, Math.floor(i / cols) * EpitaphBoards.CELL_H, c);
         yield;
       }
       b.texture.needsUpdate = true; complete = true;
@@ -396,7 +448,76 @@ export class EpitaphBoards {
   dispose(): void { this.texture.dispose(); this.canvas.width = this.canvas.height = 0; }
 }
 
-function drawBoard(g: CanvasRenderingContext2D, x0: number, y0: number, c: CoveDead): void {
+/** The recorded peak market cap, carved small (register data); never a $0 for a peak the register does not hold. */
+export function formatPeakMcap(peak: number | null | undefined): string {
+  if (peak == null || !Number.isFinite(peak) || peak <= 0) return "peak unrecorded";
+  const [v, unit] = peak >= 1e12 ? [peak / 1e12, "T"] : peak >= 1e9 ? [peak / 1e9, "B"] : peak >= 1e6 ? [peak / 1e6, "M"] : peak >= 1e3 ? [peak / 1e3, "K"] : [peak, ""];
+  const digits = v >= 100 || unit === "" ? 0 : 1;
+  return `peak $${v.toFixed(digits).replace(/\.0$/, "")}${unit}`;
+}
+
+/** The six cause-family sigils carved beside the symbol (model/obituary FAMILY_ORDER); an unknown cause: none. */
+export const SIGIL_FAMILIES = ["spiral", "exploit", "counterparty", "run", "wind-down", "decree"] as const;
+/**
+ * P2-A: one cause family's sigil, carved in the board's ink at (cx, cy), radius r: a spiral (death spiral), a
+ * flame (exploited), a link broken in two (counterparty), a glass run dry (drained), a sun gone below its line
+ * (wound down), a struck seal (killed by decree). Returns whether it drew (false: unknown family, nothing carved).
+ */
+export function drawSigil(g: CanvasRenderingContext2D, family: string | undefined, cx: number, cy: number, r: number): boolean {
+  if (!family || !(SIGIL_FAMILIES as readonly string[]).includes(family)) return false;
+  g.save();
+  g.lineWidth = Math.max(1.5, r * 0.16); g.lineCap = "round"; g.lineJoin = "round";
+  g.strokeStyle = "#000"; g.fillStyle = "#000";
+  g.beginPath();
+  switch (family) {
+    case "spiral":
+      for (let k = 0; k <= 48; k++) {
+        const a = k * 0.36, rr = r * (0.08 + 0.92 * k / 48);
+        if (k === 0) g.moveTo(cx + rr, cy); else g.lineTo(cx + Math.cos(a) * rr, cy + Math.sin(a) * rr);
+      }
+      g.stroke();
+      break;
+    case "exploit":
+      g.moveTo(cx, cy - r);
+      g.quadraticCurveTo(cx + r * 0.95, cy - r * 0.05, cx + r * 0.55, cy + r * 0.8);
+      g.quadraticCurveTo(cx, cy + r * 1.05, cx - r * 0.55, cy + r * 0.8);
+      g.quadraticCurveTo(cx - r * 0.95, cy - r * 0.05, cx, cy - r);
+      g.fill();
+      break;
+    case "counterparty":
+      // two half links, parted by a gap
+      g.arc(cx - r * 0.42, cy, r * 0.5, Math.PI * 0.3, Math.PI * 1.7);
+      g.moveTo(cx + r * 0.42 + r * 0.5 * Math.cos(Math.PI * 1.3), cy + r * 0.5 * Math.sin(Math.PI * 1.3));
+      g.arc(cx + r * 0.42, cy, r * 0.5, Math.PI * 1.3, Math.PI * 0.7 + Math.PI * 2);
+      g.stroke();
+      break;
+    case "run":
+      // an hourglass, its upper glass empty, the sand run down
+      g.moveTo(cx - r * 0.7, cy - r); g.lineTo(cx + r * 0.7, cy - r); g.lineTo(cx - r * 0.7, cy + r); g.lineTo(cx + r * 0.7, cy + r); g.closePath();
+      g.stroke();
+      g.beginPath(); g.moveTo(cx - r * 0.45, cy + r * 0.92); g.lineTo(cx + r * 0.45, cy + r * 0.92); g.lineTo(cx, cy + r * 0.3); g.closePath(); g.fill();
+      break;
+    case "wind-down":
+      // a sun half under its horizon
+      g.arc(cx, cy + r * 0.25, r * 0.7, Math.PI, Math.PI * 2);
+      g.stroke();
+      g.beginPath(); g.moveTo(cx - r, cy + r * 0.25); g.lineTo(cx + r, cy + r * 0.25); g.stroke();
+      g.beginPath(); g.moveTo(cx - r * 0.6, cy + r * 0.62); g.lineTo(cx + r * 0.6, cy + r * 0.62); g.stroke();
+      break;
+    default: // decree
+      g.arc(cx, cy, r * 0.82, 0, Math.PI * 2);
+      g.stroke();
+      g.beginPath(); g.moveTo(cx - r * 0.5, cy - r * 0.5); g.lineTo(cx + r * 0.5, cy + r * 0.5); g.moveTo(cx + r * 0.5, cy - r * 0.5); g.lineTo(cx - r * 0.5, cy + r * 0.5); g.stroke();
+  }
+  g.restore();
+  return true;
+}
+
+/**
+ * One epitaph nameboard cell: her cause sigil and symbol carved large, a rule, then her name, the year she went down
+ * and her recorded peak (formatPeakMcap; register data, never a $0 for an unrecorded peak).
+ */
+export function drawEpitaph(g: CanvasRenderingContext2D, x0: number, y0: number, c: CoveDead): void {
   const W = EpitaphBoards.CELL_W, H = EpitaphBoards.CELL_H, mx = W * 0.07;
   const sym = (c.symbol || c.name || c.id).toUpperCase();
   const year = /^\d{4}/.test(c.deathDate ?? "") ? c.deathDate.slice(0, 4) : "";
@@ -404,14 +525,17 @@ function drawBoard(g: CanvasRenderingContext2D, x0: number, y0: number, c: CoveD
   g.fillStyle = "#000";
   g.textAlign = "center";
   g.textBaseline = "alphabetic";
-  // the symbol, carved large
+  // her cause's sigil at the board's left; the symbol keeps the rest of the line
+  const sr = H * 0.16, sigil = drawSigil(g, c.family, x0 + mx + sr, y0 + H * 0.38, sr);
+  const left = sigil ? mx + sr * 2.6 : mx;
+  const room = W - left - mx;
   let size = H * 0.5;
   g.font = `700 ${size}px Georgia, "Times New Roman", serif`;
-  while (g.measureText(sym).width > W - mx * 2 && size > 18) { size -= 2; g.font = `700 ${size}px Georgia, "Times New Roman", serif`; }
-  g.fillText(sym, x0 + W / 2, y0 + H * 0.56, W - mx * 2);
-  // a rule, then the name and the year she went down
+  while (g.measureText(sym).width > room && size > 18) { size -= 2; g.font = `700 ${size}px Georgia, "Times New Roman", serif`; }
+  g.fillText(sym, x0 + left + room / 2, y0 + H * 0.56, room);
+  // a rule, then the name, the year she went down and her recorded peak
   g.fillRect(x0 + W * 0.3, y0 + H * 0.64, W * 0.4, Math.max(1.5, H * 0.018));
-  const line = [c.name && c.name.toUpperCase() !== sym ? c.name : "", year ? `† ${year}` : ""].filter(Boolean).join("  ·  ");
+  const line = [c.name && c.name.toUpperCase() !== sym ? c.name : "", year ? `† ${year}` : "", formatPeakMcap(c.peakMcap)].filter(Boolean).join("  ·  ");
   let s2 = H * 0.2;
   g.font = `italic 400 ${s2}px Georgia, "Times New Roman", serif`;
   while (g.measureText(line).width > W - mx * 2 && s2 > 11) { s2 -= 1; g.font = `italic 400 ${s2}px Georgia, "Times New Roman", serif`; }
@@ -441,6 +565,8 @@ export interface CoveMark {
   /** Lit at dusk (a memorial post), and its nameboard slot (-1: none). */
   lit: boolean;
   board: number;
+  /** P2-A: her timber's age wash (wreckPatina; fresh for memorial posts and furniture). Absent: fresh. */
+  wash?: readonly [number, number, number];
 }
 
 /**

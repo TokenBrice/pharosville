@@ -21,6 +21,7 @@ import type { Vec3 } from "../layout/types";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import type { PosterFade, PosterRegistration } from "./poster";
 import { hasDeepLink } from "../ui/place-index";
+import { parseRestrikeSearch } from "@shared/lib/selection-link";
 
 /**
  * How much further out the drift starts (distance share), about the Pharos's lantern. 8 % rather than v1.6's 12 %: a
@@ -34,6 +35,24 @@ export const BEAT_FROM_S = 2.9;
 export const BEAT_TO_S = 6;
 /** E29: after canvas camera input the beat comes to the clock's true state over this long (s). */
 export const BEAT_SETTLE_S = 0.4;
+/**
+ * P2-C the 5-second arrival: during the drift (never under reduced motion, never for automation, never with a deep link)
+ * and once the fleet is ready, the overlay tags three orientation anchors one after another (watch.ts arrivalAnchors:
+ * the Pharos, the largest live flagship, the Shoals or Stroll Garden), at these times (s from the reveal), and lets go
+ * at ARRIVAL_END_S. Any pointer, key or wheel input ends it at once. The overlay listens for ARRIVAL_EVENT on window
+ * (detail.step: 0…2, −1 = let go): an event, not an import, so the arrival stays in this chunk and the overlay in its own.
+ */
+export const ARRIVAL_EVENT = "pv:arrival-anchor";
+export const ARRIVAL_CUES_S: readonly number[] = [0.8, 2.2, 3.6];
+export const ARRIVAL_END_S = 5;
+export function arrivalStepAt(t: number): number {
+  if (!(t >= 0) || t >= ARRIVAL_END_S) return -1;
+  let step = -1;
+  for (let i = 0; i < ARRIVAL_CUES_S.length; i++) if (t >= ARRIVAL_CUES_S[i]!) step = i;
+  return step;
+}
+const emitArrival = (step: number) => { if (typeof dispatchEvent === "function") dispatchEvent(new CustomEvent(ARRIVAL_EVENT, { detail: { step } })); };
+
 /** E28: the hero points' weights in the poster fit (heroPoints order: the Pharos's foot and lantern first). */
 const HERO_WEIGHTS = [4, 4, 1, 1, 1, 1];
 
@@ -70,14 +89,14 @@ export function beatAt(t: number): number {
  * fight it (whichever glide started second would win). The lamp beat is light, not camera, and still plays.
  */
 export function wakeDrifts(loc: { search: string; hash: string } = location): boolean {
-  return !hasDeepLink(loc);
+  return !hasDeepLink(loc) && !parseRestrikeSearch(loc.search);
 }
 
 /**
  * Start the wake now (call just before the poster crossfade). Returns a cleanup that leaves the true state.
  * `drift: false` (a deep link is pending, or the camera is already flying to a subject) keeps the beat only.
  */
-export function startWake(engine: Engine, wake: { drift?: boolean } = {}): () => void {
+export function startWake(engine: Engine, wake: { drift?: boolean; anchors?: boolean } = {}): () => void {
   const { rig, services, renderer } = engine.ctx;
   // a subject flight already under way (the link resolved before the reveal) keeps the camera as well
   const drift = (wake.drift ?? wakeDrifts()) && !rig.gliding;
@@ -99,6 +118,17 @@ export function startWake(engine: Engine, wake: { drift?: boolean } = {}): () =>
   let done = false;
   let settle: { at: number; from: number } | null = null;
   const canvas = renderer.domElement;
+  // P2-C the arrival's anchors: only with the drift and a ready fleet; any input lets go of them at once
+  let cue = wake.anchors && drift ? -1 : null;
+  const endCues = () => {
+    if (cue === null) return;
+    const shown = cue >= 0;
+    cue = null;
+    removeEventListener("pointerdown", endCues, cueOpts); removeEventListener("keydown", endCues, cueOpts); removeEventListener("wheel", endCues, cueOpts);
+    if (shown) emitArrival(-1);
+  };
+  const cueOpts = { capture: true, passive: true } as const;
+  if (cue !== null) { addEventListener("pointerdown", endCues, cueOpts); addEventListener("keydown", endCues, cueOpts); addEventListener("wheel", endCues, cueOpts); }
   /** Camera input: the visitor takes the camera (the drift lets go) and the beat settles, never cuts. */
   const interrupt = (letGo: boolean) => {
     if (drifting) { drifting = false; if (letGo) rig.cancelGlide(); }
@@ -113,6 +143,7 @@ export function startWake(engine: Engine, wake: { drift?: boolean } = {}): () =>
     done = true;
     cancelAnimationFrame(raf);
     arrive.value = 1;
+    endCues();
     canvas.removeEventListener("pointerdown", onInput, opts);
     canvas.removeEventListener("wheel", onInput, opts);
     offMotion();
@@ -124,6 +155,12 @@ export function startWake(engine: Engine, wake: { drift?: boolean } = {}): () =>
     // camera input, or any other owner stopping the camera (Back / Forward, Stop), lets go of the drift
     if (drifting && (rig.inputEpoch !== epoch || rig.stopEpoch !== stops)) interrupt(false);
     if (drifting && now - t0 >= WAKE_MS) drifting = false;
+    if (cue !== null) {
+      // the drift let go (camera input, Back, Stop, its end): so do the anchors
+      const t = (now - t0) / 1000;
+      if (!drifting || t >= ARRIVAL_END_S) endCues();
+      else { const step = arrivalStepAt(t); if (step > cue) { cue = step; emitArrival(step); } }
+    }
     arrive.value = settle ? Math.min(1, settle.from + ((1 - settle.from) * (now - settle.at)) / (BEAT_SETTLE_S * 1000)) : beatAt((now - t0) / 1000);
     if (!drifting && arrive.value >= 1) { finish(); return; }
     raf = requestAnimationFrame(step);

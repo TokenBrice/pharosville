@@ -21,8 +21,9 @@ import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
 import {
   groundCoverNight, groundCoverPigment, WB_GC_EVERGREEN, WB_GC_FADE, WB_GC_GROUND, WB_GC_INK, WB_GC_NIGHT_Y, WB_GC_PIGMENTS,
   WB_GC_PROGRAM, WB_GC_ROOT_AO, WB_GC_SEASON,
-  WB_GC_STIFFNESS, WB_INK_IN, wbInkIn, WOODBLOCK_FRAG, WOODBLOCK_OBJECT_IDS, WOODBLOCK_VERT,
+  WB_GC_STIFFNESS, WB_INK_IN, wbInkIn, WOODBLOCK_OBJECT_IDS,
 } from "./shaders/woodblock";
+import { WOODBLOCK_FRAG, WOODBLOCK_VERT } from "./shaders/woodblock-programs";
 import { inGarden, POND_CENTER } from "./garden/site";
 import { swayUniforms } from "./sway";
 import {

@@ -27,6 +27,7 @@ import {
   KOI_SCALE, KoiRippleRitual, koiPaths, type KoiLagoon, type KoiPath, type KoiRipple,
 } from "../life/koi";
 import { WB_FINISHED_BEACON } from "./woodblock-palette";
+import { WATERFALL_DRY_FLOW } from "./waterfalls";
 import { WB_INK_GLSL, WB_TONE_GLSL, woodblockGlobals } from "./shaders/woodblock";
 
 /** The lagoon's ink object id (RT1.b): the free reserved slot between ground cover (5) and OBJECT_ID_FIRST (8). */
@@ -44,6 +45,19 @@ export const KOI_PLUNGE_RADIUS = 2.2;
 export const KOI_MOON_CATCH = 2.6;
 /** Where a koi's floor shadow falls below it (m of still water: the sun's offset scale). */
 export const KOI_FLOOR_DEPTH = 0.35;
+/**
+ * P2-B SEASONAL HYDROLOGY: the dry season lowers and clears the lagoon (the shallows widen, the pebbles show, the koi
+ * are less veiled) and calms the garden fall's plunge with the falls' volume (waterfalls.ts waterfallFlow). Rain
+ * dimples: while the live weather rains, small rings print on the still water, a share of KOI_RAIN_CELL cells as heavy
+ * as the rain; the rain clock holds under reduced motion (the dimples stay still prints). Colourless kinari / moon
+ * rings: no light is added, so Law 4's cap and the RT1 ink are untouched.
+ */
+export const KOI_RAIN_CELL = 1.1;
+export const KOI_RAIN_RATE = 0.9;
+/** The share of cells dimpled at rain r (0 none … 1 a downpour): none without rain. */
+export function koiRainDensity(rain: number): number {
+  return rain > 0 && Number.isFinite(rain) ? 0.15 + 0.6 * Math.min(1, rain) : 0;
+}
 /** Disc tessellation: rings from the centre and stations round the shore (the garden bank's own 56 stations). */
 export const KOI_LAGOON_RINGS = 10;
 export const KOI_LAGOON_SEGMENTS = 56;
@@ -108,6 +122,7 @@ uniform float uKoiEight[${KOI_N}];      // 0 an oval, 1 a figure-eight
 uniform vec3 uKoiGround[4], uKoiPatch[4], uKoiIvory, uKoiSumi;
 uniform vec4 uKoiRipple[${KOI_RIPPLE_SLOTS}];   // x, z, birth (swim clock), live
 uniform vec4 uKoiPlunge;                // x, z, live, phase seed
+uniform vec4 uKoiHydro;                 // dry season 0..1, rain dimple density 0..1, rain clock (s), raining
 uniform vec3 uDeep, uJade, uShallow, uPebble, uShore, uMoss, uDusk, uIndigo, uFoam, uMoon, uWbHorizonHaze;
 uniform vec3 uSunDir;
 uniform float uNight, uWbExposure, uWbLadderRef;
@@ -139,13 +154,15 @@ void main() {
   vec2 e2 = (vWorld.xz - uKoiL.xy) / uKoiL.zw;
   float e = length(e2);                 // 0 centre .. 1 shore
   // the analytic bowl: deep cool mineral jade-teal at the centre, warm mossy-pebble shallows
-  float shelf = smoothstep(0.32, 0.9, e);
+  // the dry season: lower, clearer water, the shallows reaching further in
+  float dry = clamp(uKoiHydro.x, 0.0, 1.0);
+  float shelf = smoothstep(0.32 - 0.12 * dry, 0.9, e);
   vec3 col = mix(uDeep, uJade, smoothstep(0.0, 0.55, e));
   col = mix(col, uShallow, shelf);
   float rough = 0.5;
 #ifndef HB_LITE
   float peb = klNoise(vWorld.xz * 1.3) * 0.6 + klNoise(vWorld.xz * 3.1 + 7.0) * 0.4;
-  col = mix(col, uPebble, shelf * 0.45 * smoothstep(0.45, 0.8, peb));
+  col = mix(col, uPebble, shelf * (0.45 + 0.2 * dry) * smoothstep(0.45, 0.8, peb));
   rough = klNoise(vWorld.xz * 0.7 + 3.0);
 #endif
   // a moss course just inside the shore, then the dark mossy shoreline edge
@@ -188,7 +205,7 @@ void main() {
     vec3 finC = mix(mix(ground, uKoiIvory, 0.45), col, 0.4);
     vec3 fish = mix(finC, coatC, 1.0 - smoothstep(-aa, aa, body));
     // just under the surface: the water veils every fish a little, the deeper half more
-    fish = mix(fish, col, 0.12 + 0.1 * float(i - 2 * (i / 2)));
+    fish = mix(fish, col, (0.12 + 0.1 * float(i - 2 * (i / 2))) * (1.0 - 0.4 * dry));
     col = mix(col, fish, 1.0 - smoothstep(-aa, aa, sd));
     // the cut round the silhouette: a thin sumi line, lighter than a keyline
     col = mix(col, uKoiSumi, 0.45 * (1.0 - smoothstep(0.0, aa * 1.2, abs(sd))));
@@ -218,7 +235,19 @@ void main() {
       foam = max(foam, v * (1.0 - smoothstep(0.03, 0.03 + 1.5 * aa, abs(pd - r))));
     }
     float churn = (1.0 - smoothstep(0.3, 0.7, pd)) * smoothstep(0.35, 0.65, klNoise(vWorld.xz * 4.0 + vec2(0.0, uKoiT * 1.7)));
-    col = mix(col, ringC, max(0.7 * foam, 0.8 * churn));
+    // the fall's volume through the year (waterfalls.ts waterfallFlow)
+    float flow = 1.0 - ${f(1 - WATERFALL_DRY_FLOW)} * dry;
+    col = mix(col, ringC, max(0.7 * foam, 0.8 * churn) * flow);
+  }
+  // rain on the still water: one small dimple ring per dimpled cell, inside its cell (no neighbour reads)
+  if (uKoiHydro.w > 0.5 && e < 0.95) {
+    vec2 cell = floor(vWorld.xz / ${f(KOI_RAIN_CELL)});
+    vec2 cc = (cell + 0.5 + 0.3 * (vec2(klHash(cell + 3.1), klHash(cell + 7.7)) - 0.5)) * ${f(KOI_RAIN_CELL)};
+    float on = step(klHash(cell + 11.3), uKoiHydro.y);
+    float age = fract(uKoiHydro.z * ${f(KOI_RAIN_RATE)} + klHash(cell + 19.1));
+    float rr = 0.04 + 0.26 * age;
+    float ring = 1.0 - smoothstep(0.012, 0.012 + 1.5 * aa, abs(length(vWorld.xz - cc) - rr));
+    col = mix(col, ringC, 0.4 * on * (1.0 - age) * ring);
   }
   // the sky's horizon pigment glances off the far water (a bokashi, never a mirror)
   float glance = 1.0 - smoothstep(0.0, 0.7, normalize(cameraPosition - vWorld).y);
@@ -301,6 +330,7 @@ export function createKoiLagoonMaterial(lagoon: KoiLagoon, opts: KoiLagoonOption
       uKoiSurf: { value: new THREE.Vector2(lagoon.y, KOI_LAGOON_LIFT) },
       uKoiRipple: { value: Array.from({ length: KOI_RIPPLE_SLOTS }, () => new THREE.Vector4()) },
       uKoiPlunge: { value: plunge ? new THREE.Vector4(plunge[0], plunge[1], 1, Math.abs(plunge[0] * 0.37 + plunge[1] * 0.73) % 1) : new THREE.Vector4() },
+      uKoiHydro: { value: new THREE.Vector4(0, 0, 0, 0) },
       uKoiPath: { value: paths.map((p) => new THREE.Vector4(p.phase, p.speed, p.scale, p.sway)) },
       uKoiEight: { value: paths.map((p) => p.eight) },
       uKoiGround: { value: KOI_COATS.map(([g]) => color(KOI_PIGMENTS[g])) },
@@ -342,6 +372,7 @@ export class KoiLagoonSurface implements TierPreparationScope {
     uKoiSurf: THREE.IUniform<THREE.Vector2>;
     uKoiRipple: THREE.IUniform<THREE.Vector4[]>;
     uKoiPlunge: THREE.IUniform<THREE.Vector4>;
+    uKoiHydro: THREE.IUniform<THREE.Vector4>;
   };
   private readonly ritual: KoiRippleRitual;
   private preparationLite: boolean | null = null;
@@ -409,6 +440,18 @@ export class KoiLagoonSurface implements TierPreparationScope {
       const r = live[k];
       if (r) slots[k].set(r.x, r.z, r.t0, 1); else slots[k].set(0, 0, 0, 0);
     }
+  }
+
+  /**
+   * P2-B seasonal hydrology: `dry` the dry-season share (0..1), `rain` the live weather's rain (0 none / stale / unread
+   * … 1); the rain clock runs only while it rains and motion is allowed.
+   */
+  setHydrology(dry: number, rain: number, dt: number, moving: boolean): void {
+    const h = this.uniforms.uKoiHydro.value, density = koiRainDensity(rain);
+    h.x = Math.min(1, Math.max(0, Number.isFinite(dry) ? dry : 0));
+    h.y = density;
+    if (density > 0 && moving && dt > 0) h.z += dt;
+    h.w = density > 0 ? 1 : 0;
   }
 
   dispose(): void {

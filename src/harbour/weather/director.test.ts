@@ -234,6 +234,43 @@ describe("returning from a null reading", () => {
   });
 });
 
+describe("honest recovery: only an observed storm peak can be recovered from", () => {
+  it("never celebrates weather reconstructed from residual cloud after an outage", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(4, "DANGER"));
+    // a brief outage: the deck still shows a storm, so the rejoin reconstructs a Warning-ish level from the cloud
+    for (let i = 0; i < 20; i++) d.step(0.1, input(null, null));
+    expect(d.state.cloud).toBeGreaterThan(0.9);
+    run(d, 240, input(0, "CALM"));
+    expect(d.state.band).toBe("CALM");
+    expect(d.state.recovery).toBeNull();
+    expect(d.rainbowRemaining).toBe(0);
+    expect(recoveryLine(d.state.recovery, 240)).toBeNull();
+  });
+
+  it("names no band above the peak a current reading actually reported", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(4, "DANGER"));
+    for (let i = 0; i < 20; i++) d.step(0.1, input(null, null));
+    // the first reading back is a real Alert: the reconstructed Warning shown on rejoin is not what was observed
+    run(d, 120, input(2, "ALERT", { still: true }));
+    run(d, 200, input(0, "CALM", { still: true }));
+    expect(d.state.recovery?.fromBand).toBe("ALERT");
+    expect(d.rainbowRemaining).toBeGreaterThan(0);
+  });
+
+  it("still recovers from an observed storm, and needs a fresh one for the next bow", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(3, "WARNING", { still: true }));
+    run(d, 200, input(0, "CALM", { still: true }));
+    expect(d.state.recovery?.fromBand).toBe("WARNING");
+    // calm since: a Watch wobble is no storm, so nothing new is latched
+    run(d, 400, input(1, "WATCH", { still: true }));
+    run(d, 200, input(0, "CALM", { still: true }));
+    expect(d.state.recovery?.fromBand ?? null).not.toBe("ALERT");
+  });
+});
+
 describe("W03 sunbreaks and W09 squalls", () => {
   it("breaks open as the rain eases and after a recovery, never under Danger's deck", () => {
     const d = new WeatherDirector();

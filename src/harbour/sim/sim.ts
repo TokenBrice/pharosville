@@ -11,7 +11,7 @@
 import { HullStations, HULL_STATION_OFFSETS as SEP_K } from "./hull-clearance";
 import type { HarbourLayout, HullClass } from "../layout/types";
 import { u01 } from "../model/classify";
-import { isTokenizedFund, type HarbourModel } from "../model/types";
+import { isTokenizedFund, type BoatState, type HarbourModel } from "../model/types";
 import { buildSimLayout, nearestNode, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
 import { clearance, hullClearance, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
 import { seedOutings, type OutingSeed } from "./outings";
@@ -99,7 +99,11 @@ const SLIDE_S = 7, SPLASH_PITCH = 0.09, SPLASH_DECAY = 1.8, SPLASH_T = 2.8;
 
 /** A sim event for listeners (audio, moments): the coin, what happened, where (world x, z). */
 export type SimEventKind = "launch" | "tow" | "to-shoals" | "rejoin" | "docking";
-export interface SimEvent { id: string; kind: SimEventKind; x: number; z: number }
+export interface SimEvent {
+  id: string; kind: SimEventKind; x: number; z: number;
+  /** P2-A: a "rejoin" names the state she returns from (the Shoals: a recovery, saluted home by her berth neighbours). */
+  from?: BoatState;
+}
 const EV_KIND: Record<number, SimEventKind | undefined> = { [EV_LAUNCH]: "launch", [EV_TOW]: "tow", [EV_TO_SHOALS]: "to-shoals" };
 
 interface Tow { path: PathRec; tm: LegTiming; t0: number; loa: number; ahead: number; tRel: number; sEnd: number; tEnd: number }
@@ -470,8 +474,8 @@ export class HarbourSim {
     return () => { this.listeners.delete(cb); };
   }
 
-  private emit(id: string, kind: SimEventKind, x: number, z: number): void {
-    if (this.listeners.size) for (const cb of this.listeners) cb({ id, kind, x, z });
+  private emit(id: string, kind: SimEventKind, x: number, z: number, from?: BoatState): void {
+    if (this.listeners.size) for (const cb of this.listeners) cb(from ? { id, kind, x, z, from } : { id, kind, x, z });
   }
   slotOf(i: number): Slot | null { const s = this.pose.slot[i]; return s >= 0 ? this.layout.slots[s] ?? null : null; }
   berthId(i: number): string | null { return this.slotOf(i)?.id ?? null; }
@@ -641,7 +645,7 @@ export class HarbourSim {
         continue;
       }
       if (pb.state === "shoals" || pb.state === "wrecked" || pb.state === "reserve") {
-        if (at) { this.rejoin(i, t, at); this.emit(b.id, "rejoin", at.x, at.z); } else this.placeStatic(i);
+        if (at) { this.rejoin(i, t, at); this.emit(b.id, "rejoin", at.x, at.z, pb.state); } else this.placeStatic(i);
         continue;
       }
       if (replan && at && !r.voyage) this.resyncFrom(i, t, at);

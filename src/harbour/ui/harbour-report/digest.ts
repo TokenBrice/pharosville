@@ -3,10 +3,15 @@ import { z } from "zod";
 import { isCoreBoat, type HarbourModel, type HarbourPayloads } from "../../model/types";
 import { dated, byId, currentSource, input, moverSentence, movers, type ReportSentence, type SupplyChange } from "./report";
 import { psiChange } from "../charts";
+import { money } from "../format";
 import { truthCopy } from "../truth-copy";
 
-export const READING_KEY = "pharosville.reading.v1";
+/** v2: the latest full observation plus a bounded ring of compact visit marks; the whole record ≤ 64 KiB of UTF-8 JSON. */
+export const READING_KEY = "pharosville.reading.v2";
+/** v1 held one full observation; it migrates losslessly into v2's `last` (and its first mark) on the next save. */
+export const LEGACY_READING_KEY = "pharosville.reading.v1";
 export const READING_LIMIT = 64 * 1024;
+export const MARK_LIMIT = 32;
 const time = z.number().finite().nonnegative().max(8.64e15);
 const identity = z.string().min(1).max(256).refine((s) => !!s.trim());
 const id = z.string().min(1).max(256);
@@ -34,23 +39,28 @@ const StoredObservationSchema = z.object({
 }).strict();
 
 /** Intern repeated methods/bucket sets; peg rows reference the supply array by index. */
-export function serializeObservation(r: BrowserObservation): string {
+export function serializeObservation(r: BrowserObservation): string { return JSON.stringify(encodeObservation(r)); }
+function encodeObservation(r: BrowserObservation) {
   const methods = [...new Set([r.psi.method, r.pegMethod, ...r.pegs.map((p) => p.method)])];
   const bucketKeys = [...new Set(r.supply.map((s) => JSON.stringify(s.buckets)))];
   const supplyIds = new Map(r.supply.map((s, i) => [s.id, i]));
-  return JSON.stringify({
+  return {
     v: r.version, t: r.savedAt, s: [r.sourceTimes.stablecoins, r.sourceTimes.stability, r.sourceTimes.pegSummary],
     m: methods, b: bucketKeys.map((key) => JSON.parse(key) as string[]),
     p: [r.psi.score, r.psi.band, r.psi.date, methods.indexOf(r.psi.method), r.psi.dewsUnavailable, r.psi.depegEventsUnavailable],
     g: methods.indexOf(r.pegMethod), e: r.pegs.map((p) => [supplyIds.get(p.id) ?? -1, p.offPeg, methods.indexOf(p.method)]),
     c: r.supply.map((s) => [s.id, s.symbol, s.usd, bucketKeys.indexOf(JSON.stringify(s.buckets))]),
-  });
+  };
 }
 
 export function parseObservation(raw: string | null, nowMs: number): BrowserObservation | null {
   if (raw == null || raw.length > READING_LIMIT || byteSize(raw) > READING_LIMIT) return null;
+  try { return decodeObservation(JSON.parse(raw), nowMs); } catch { return null; }
+}
+
+function decodeObservation(wire: unknown, nowMs: number): BrowserObservation | null {
   try {
-    const stored = StoredObservationSchema.safeParse(JSON.parse(raw));
+    const stored = StoredObservationSchema.safeParse(wire);
     if (!stored.success) return null;
     const w = stored.data;
     const result = ObservationSchema.safeParse({
@@ -96,7 +106,7 @@ export function returnDigest(previous: BrowserObservation | null, current: Brows
   const dates = [input("Previous browser reading (UTC)", dated(previous.savedAt)), ...(["stablecoins", "stability", "pegSummary"] as const).flatMap((k) => [
     input(`${k}: previous source updated (UTC)`, dated(previous.sourceTimes[k])), input(`${k}: current source updated (UTC)`, dated(current.sourceTimes[k])),
   ])];
-  const out: ReportSentence[] = [{ text: `Compared with this browser's reading at ${dated(previous.savedAt)}.`, inputs: dates }];
+  const out: ReportSentence[] = [{ text: `Compared with this browser's reading at ${dated(previous.savedAt)}.`, inputs: dates }, gapSentence(previous, current, dates)];
   const a = previous.psi, b = current.psi;
   const compatiblePsi = a.method === b.method && [a, b].every((p) => p.dewsUnavailable === false && p.depegEventsUnavailable === false);
   const qualifications = [...new Set([a, b].map((p) => truthCopy({ kind: "psi-qualification", dewsUnavailable: p.dewsUnavailable === true, depegEventsUnavailable: p.depegEventsUnavailable === true })).filter(Boolean))];
@@ -114,6 +124,9 @@ export function returnDigest(previous: BrowserObservation | null, current: Brows
   const before = matched.filter((p) => oldPegs.get(p.id)!.offPeg).length, after = matched.filter((p) => p.offPeg).length;
   out.push({ text: compatiblePeg ? `Off-peg coins among ${matched.length} comparable covered coins: ${before} in the saved reading; ${after} in this reading.` : "Off-peg comparison unavailable.",
     inputs: [...dates, input("Previous peg methodology", previous.pegMethod), input("Current peg methodology", current.pegMethod), input("Previous covered peg readings", previous.pegs), input("Current covered peg readings", current.pegs)] });
+  const shoals = compatiblePeg ? shoalsChange(previous, current) : null;
+  if (shoals && (shoals.entered.length || shoals.left.length)) out.push({ text: [shoals.entered.length ? `Off peg now, on peg in the saved reading: ${shoals.entered.join(", ")}.` : "", shoals.left.length ? `On peg now, off peg in the saved reading: ${shoals.left.join(", ")}.` : ""].filter(Boolean).join(" "),
+    inputs: [...dates, input("Newly off peg (comparable covered coins)", shoals.entered), input("Back on peg (comparable covered coins)", shoals.left)] });
   const currentIds = new Set(current.supply.map((r) => r.id)), oldIds = new Set(old.keys());
   const added = current.supply.filter((r) => !oldIds.has(r.id)).map((r) => r.id), removed = previous.supply.filter((r) => !currentIds.has(r.id)).map((r) => r.id);
   const oldPegIds = new Set(oldPegs.keys()), pegIds = new Set(current.pegs.map((r) => r.id));
@@ -126,13 +139,148 @@ export function returnDigest(previous: BrowserObservation | null, current: Brows
   return out;
 }
 
-/** One prior baseline for the visit, including after this visit's single replacement write. */
+// ------------------------------------------------------------------ v2: the multi-visit memory
+
+/** One compact visit mark: when, the PSI (and whether it is comparable), the complete supply total and the Shoals. */
+export interface VisitMark {
+  savedAt: number;
+  psi: { score: number; method: string; complete: boolean; date: number };
+  /** Sum of the coins with a complete supply reading, and how many of how many coins that was. */
+  supply: { usd: number; complete: number; coins: number };
+  pegMethod: string;
+  /** Covered coins observed off peg (on the Shoals) in that reading. */
+  offPeg: string[];
+}
+const MarkSchema = z.tuple([time, z.tuple([ObservationSchema.shape.psi.shape.score, identity, z.boolean(), time]), z.tuple([z.number().finite().nonnegative(), index, index]), identity, z.array(id).max(1000)]);
+const RingSchema = z.object({ v: z.literal(2), last: z.unknown(), marks: z.array(MarkSchema).max(MARK_LIMIT) }).strict();
+export interface ReadingRing { last: BrowserObservation | null; marks: VisitMark[] }
+
+export function visitMark(r: BrowserObservation): VisitMark {
+  const complete = r.supply.filter((x) => x.usd != null);
+  return { savedAt: r.savedAt, psi: { score: r.psi.score, method: r.psi.method, complete: r.psi.dewsUnavailable === false && r.psi.depegEventsUnavailable === false, date: r.psi.date },
+    supply: { usd: complete.reduce((a, x) => a + x.usd!, 0), complete: complete.length, coins: r.supply.length }, pegMethod: r.pegMethod,
+    offPeg: r.pegs.filter((p) => p.offPeg).map((p) => p.id).sort(byId) };
+}
+
+/** Encode the ring, dropping the oldest marks until it fits; null when even the latest observation alone cannot. */
+export function serializeRing(ring: ReadingRing): string | null {
+  let marks = ring.marks.slice(-MARK_LIMIT);
+  for (;;) {
+    const raw = JSON.stringify({ v: 2, last: ring.last ? encodeObservation(ring.last) : null,
+      marks: marks.map((m) => [m.savedAt, [m.psi.score, m.psi.method, m.psi.complete, m.psi.date], [m.supply.usd, m.supply.complete, m.supply.coins], m.pegMethod, m.offPeg]) });
+    if (byteSize(raw) <= READING_LIMIT) return raw;
+    if (!marks.length) return null;
+    marks = marks.slice(1);
+  }
+}
+
+/**
+ * Read v2 (or, losslessly, a v1 single observation as the ring's only visit). Marks must be strictly increasing and
+ * never in the future; an invalid mark list discards the marks but keeps a valid latest observation, and vice versa.
+ */
+export function parseRing(raw: string | null, nowMs: number): ReadingRing | null {
+  if (raw == null || raw.length > READING_LIMIT || byteSize(raw) > READING_LIMIT) return null;
+  let wire: unknown;
+  try { wire = JSON.parse(raw); } catch { return null; }
+  const v1 = decodeObservation(wire, nowMs);
+  if (v1) return { last: v1, marks: [visitMark(v1)] };
+  const ring = RingSchema.safeParse(wire);
+  if (!ring.success) return null;
+  const last = ring.data.last == null ? null : decodeObservation(ring.data.last, nowMs);
+  const marks = ring.data.marks.map(([savedAt, [score, method, complete, date], [usd, complete2, coins], pegMethod, offPeg]): VisitMark =>
+    ({ savedAt, psi: { score, method, complete, date }, supply: { usd, complete: complete2, coins }, pegMethod, offPeg }));
+  const ordered = marks.every((m, i) => m.savedAt <= nowMs && (i === 0 || m.savedAt > marks[i - 1].savedAt) && m.supply.complete <= m.supply.coins && unique(m.offPeg));
+  return { last, marks: ordered && (!last || !marks.length || marks.at(-1)!.savedAt === last.savedAt) ? marks : last ? [visitMark(last)] : [] };
+}
+
+/** Shoals membership among comparable covered coins (same peg methodology on both readings). */
+export function shoalsChange(previous: BrowserObservation, current: BrowserObservation): { entered: string[]; left: string[]; comparable: number; unmatchedPrev: number; unmatchedCur: number } | null {
+  if (previous.pegMethod !== current.pegMethod) return null;
+  const old = new Map(previous.pegs.map((p) => [p.id, p]));
+  const matched = current.pegs.filter((p) => old.get(p.id)?.method === p.method);
+  if (!matched.length) return null;
+  const sym = new Map(current.supply.map((r) => [r.id, r.symbol]));
+  const name = (p: { id: string }) => sym.get(p.id) ?? p.id;
+  return {
+    entered: matched.filter((p) => p.offPeg && !old.get(p.id)!.offPeg).map(name),
+    left: matched.filter((p) => !p.offPeg && old.get(p.id)!.offPeg).map(name),
+    comparable: matched.length,
+    unmatchedPrev: Math.max(0, previous.pegs.length - matched.length),
+    unmatchedCur: Math.max(0, current.pegs.length - matched.length),
+  };
+}
+
+const DAY = 86400e3;
+/** The unobserved interval between the two readings, said plainly: nothing in between was recorded. */
+export function gapSentence(previous: BrowserObservation, current: BrowserObservation, dates: ReportSentence["inputs"] = []): ReportSentence {
+  const days = (current.savedAt - previous.savedAt) / DAY;
+  const span = days >= 1 ? `${days.toFixed(1)} days` : `${Math.max(0, Math.round(days * 24))} hours`;
+  return { text: `${span} between the two readings. This browser recorded nothing in between, so this compares two moments, not the path between them.`,
+    inputs: [...dates, input("Current comparable reading (UTC)", dated(current.savedAt))] };
+}
+
+/** The input to the Sounding Stone: only verified, comparable changes; everything else is null (stillness). */
+export function soundingDelta(previous: BrowserObservation | null, current: BrowserObservation | null) {
+  if (!previous || !current || previous.savedAt > current.savedAt) return { previousAtMs: null, currentAtMs: null, psi: null, supply: null, shoals: null };
+  const a = previous.psi, b = current.psi;
+  const psiOk = a.method === b.method && [a, b].every((p) => p.dewsUnavailable === false && p.depegEventsUnavailable === false);
+  const old = new Map(previous.supply.map((r) => [r.id, r]));
+  let from = 0, to = 0, count = 0;
+  for (const r of current.supply) {
+    const p = old.get(r.id);
+    if (p && p.usd != null && r.usd != null && JSON.stringify(p.buckets) === JSON.stringify(r.buckets)) { from += p.usd; to += r.usd; count++; }
+  }
+  const shoals = shoalsChange(previous, current);
+  return { previousAtMs: previous.savedAt, currentAtMs: current.savedAt, psi: psiOk ? { from: a.score, to: b.score } : null,
+    supply: count ? { from, to, count } : null, shoals };
+}
+
+/** "Fold the watch": the compact Watch Slip, each line honest about what could not be compared. */
+export function watchSlip(previous: BrowserObservation | null, current: BrowserObservation | null, marks: readonly VisitMark[]): string[] {
+  const d = soundingDelta(previous, current);
+  if (d.previousAtMs == null || d.currentAtMs == null) return ["Watch slip: no comparable earlier reading in this browser."];
+  const usd = (n: number) => money(n);
+  const lines = [`Watch slip · ${dated(d.previousAtMs)} → ${dated(d.currentAtMs)}`];
+  lines.push(d.psi ? `PSI ${d.psi.from.toFixed(1)} → ${d.psi.to.toFixed(1)} (${d.psi.to - d.psi.from >= 0 ? "+" : "−"}${Math.abs(d.psi.to - d.psi.from).toFixed(1)})` : "PSI: not comparable");
+  lines.push(d.supply ? `Supply (${d.supply.count} comparable coins) ${usd(d.supply.from)} → ${usd(d.supply.to)}` : "Supply: not comparable");
+  if (d.shoals) {
+    const gap = d.shoals.unmatchedPrev + d.shoals.unmatchedCur;
+    const scope = `${d.shoals.comparable} comparable ${d.shoals.comparable === 1 ? "coin" : "coins"}${gap > 0 ? `; ${gap} uncompared` : ""}`;
+    lines.push(`Shoals (${scope}): ${d.shoals.entered.length} newly off peg${d.shoals.entered.length ? ` (${d.shoals.entered.slice(0, 3).join(", ")})` : ""}, ${d.shoals.left.length} back on peg${d.shoals.left.length ? ` (${d.shoals.left.slice(0, 3).join(", ")})` : ""}`);
+  } else lines.push("Shoals: not comparable");
+  const kept = marks.filter((m) => m.savedAt < d.currentAtMs!);
+  if (kept.length > 1) lines.push(`Remembered visits: ${kept.length}, the earliest ${dated(kept[0].savedAt)}`);
+  return lines;
+}
+
+/**
+ * PSI across the remembered visits and the current reading, only where each is comparable with the latest (same
+ * method, complete inputs); null below three readings (the digest already compares two).
+ */
+export function visitTrail(remembered: readonly VisitMark[], current: BrowserObservation | null): ReportSentence | null {
+  if (!current) return null;
+  const marks = [...remembered.filter((m) => m.savedAt < current.savedAt).slice(-7), visitMark(current)];
+  if (marks.length < 3) return null;
+  const method = marks.at(-1)!.psi.method;
+  const steps = marks.map((m) => m.psi.complete && m.psi.method === method ? `${m.psi.score.toFixed(1)} (${dated(m.savedAt).slice(0, 10)})` : `not comparable (${dated(m.savedAt).slice(0, 10)})`);
+  return { text: `PSI across your last ${marks.length} readings: ${steps.join(" → ")}.`, inputs: marks.map((m) => input(`Reading ${dated(m.savedAt)}`, { psi: m.psi.score, method: m.psi.method, complete: m.psi.complete, offPeg: m.offPeg })) };
+}
+
+/** One prior baseline (and the remembered marks) for the visit, including after this visit's single write. */
 export function createReadingSession(storage: () => ReadingStorage, nowMs: number) {
-  let prior: BrowserObservation | null = null, unavailable = false, saved = false;
+  let ring: ReadingRing = { last: null, marks: [] }, unavailable = false, saved = false, legacy = false;
   const listeners = new Set<() => void>();
-  try { prior = parseObservation(storage().getItem(READING_KEY), nowMs); } catch { unavailable = true; }
-  let state = { prior, unavailable };
-  const publish = () => { state = { prior, unavailable }; for (const fn of listeners) fn(); };
+  try {
+    const disk = storage(), raw = disk.getItem(READING_KEY);
+    if (raw != null) ring = parseRing(raw, nowMs) ?? ring;
+    else {
+      const old = disk.getItem(LEGACY_READING_KEY);
+      legacy = old != null;
+      ring = parseRing(old, nowMs) ?? ring;
+    }
+  } catch { unavailable = true; }
+  let state = { prior: ring.last, marks: ring.marks, unavailable };
+  const publish = () => { state = { prior: ring.last, marks: ring.marks, unavailable }; for (const fn of listeners) fn(); };
   return {
     canSave: () => !saved && !unavailable,
     getSnapshot: () => state,
@@ -141,13 +289,20 @@ export function createReadingSession(storage: () => ReadingStorage, nowMs: numbe
       if (saved || unavailable) return false;
       saved = true;
       if (!ObservationSchema.safeParse(record).success) return false;
-      const serialized = serializeObservation(record);
-      if (!parseObservation(serialized, Date.now())) return false;
-      try { storage().setItem(READING_KEY, serialized); return true; } catch { unavailable = true; publish(); return false; }
+      if (!parseObservation(serializeObservation(record), Date.now())) return false;
+      const marks = [...ring.marks.filter((m) => m.savedAt < record.savedAt), visitMark(record)];
+      const serialized = serializeRing({ last: record, marks });
+      if (!serialized) return false;
+      try {
+        const disk = storage();
+        disk.setItem(READING_KEY, serialized);
+        if (legacy) { try { disk.removeItem(LEGACY_READING_KEY); } catch { /* the v1 copy is harmless once v2 is written */ } }
+        return true;
+      } catch { unavailable = true; publish(); return false; }
     },
     forget() {
-      saved = true; prior = null;
-      try { storage().removeItem(READING_KEY); } catch { unavailable = true; }
+      saved = true; ring = { last: null, marks: [] };
+      try { const disk = storage(); disk.removeItem(READING_KEY); disk.removeItem(LEGACY_READING_KEY); } catch { unavailable = true; }
       publish();
     },
   };

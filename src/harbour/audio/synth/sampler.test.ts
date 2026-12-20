@@ -3,7 +3,7 @@ import { BUTTERWORTH_Q_DB } from "../engine/filters";
 import type { HybridManifestEntry } from "../engine/hybrid-loader";
 import { dbToGain } from "../engine/mix";
 import { midiToHz } from "../music/music-clock";
-import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained } from "./sampler";
+import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained, attackShape } from "./sampler";
 import { velocityGain, VOICE_STOP_FADE_SEC, type SynthVoice } from "./silk-pluck";
 
 class Param {
@@ -139,6 +139,13 @@ describe("sparse multi-sampler", () => {
     }
   });
 
+  it("shapes the attack by velocity: soft notes bloom slower, firm notes speak quicker (no new PCM)", () => {
+    expect(attackShape(0)).toBeCloseTo(1.3, 9);
+    expect(attackShape(0.5)).toBeCloseTo(1, 9);
+    expect(attackShape(1)).toBeCloseTo(0.7, 9);
+    expect(attackShape(Number.NaN)).toBeCloseTo(1, 9);
+  });
+
   it("uses one source for short notes or unusable loops, with a meri scoop and darker filter", () => {
     const { ac, sources, filters, gains, destination } = context();
     const voice = triggerSampledSustained(ac, buffer, root, 1, 62, 1, 1, { destination, orn: "s" })!;
@@ -147,7 +154,7 @@ describe("sparse multi-sampler", () => {
     expect(sources[0].stopAt).toBe(voice.stopAt);
     expect(sources[0].playbackRate.events).toEqual([["set", 2 ** (-40 / 1200), 1], ["exp", 1, 1.18]]);
     expect(filters[0].frequency.value).toBe(4000 * 0.72);
-    expect(gains[0].gain.events[1]).toEqual(["linear", 1, 1.085]);
+    expect(gains[0].gain.events[1]).toEqual(["linear", 1, 1 + 0.085 * attackShape(1)]);
     const short = triggerSampledSustained(ac, buffer, { ...root, loopEndSec: 1 }, 1, 62, 9, 1, { destination })!;
     expect(sources.length).toBe(2);
     expect(short.stopAt).toBeCloseTo(3.42, 9);
@@ -210,9 +217,9 @@ describe("sparse multi-sampler", () => {
     const before = gains.length;
     const one = triggerSampledOneShot(ac, tiny, root, 2, 62, 0.5, 1, { destination, attackSec: 0.05, releaseSec: 0.2 })!;
     expect(one.stopAt).toBeCloseTo(2.08 + 0.02, 9);
-    expect(gains[before].gain.events[1][2]).toBeCloseTo(2.04, 9);
+    expect(gains[before].gain.events[1][2]).toBeCloseTo(2 + 0.05 * attackShape(1), 9);
     const susBefore = gains.length;
     triggerSampledSustained(ac, tiny, { ...root, loopEndSec: 0.08 }, 2, 62, 0.02, 1, { destination, attackSec: 0.05, releaseSec: 0.2 });
-    expect(gains[susBefore].gain.events[1][2]).toBeCloseTo(2.04, 9);
+    expect(gains[susBefore].gain.events[1][2]).toBeCloseTo(2 + 0.05 * attackShape(1), 9);
   });
 });

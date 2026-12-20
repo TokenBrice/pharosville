@@ -46,7 +46,8 @@ import { pinePrototypes } from "./garden/trees";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { isAlarmScarlet } from "./woodblock-palette";
 import { swayUniforms } from "./sway";
-import { WB_INK_IN, WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS, woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock";
+import { WB_INK_IN, WB_VEG_LEAF, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS } from "./shaders/woodblock";
+import { woodblockDefines, WOODBLOCK_VERT, WOODBLOCK_FRAG } from "./shaders/woodblock-programs";
 import { BOTANY_PIGMENTS, DOME_BLEND } from "../../../scripts/harbour/archipelago/botany";
 import { LazyVegetationSystem } from "../systems";
 
@@ -533,7 +534,7 @@ describe("v3 woodblock archipelago flora (archipelago-flora.bin × vegetation.gl
     expect(vert).toContain("in vec4 aVegMeta;");
     expect(vert).toContain("in float _wbleaf;");
     expect(WOODBLOCK_VERT).toContain("world.xyz += hbSway(world.xyz, _sway * 0.01 * aVegMeta.z);");
-    expect(WOODBLOCK_VERT).toContain("vWbObject = 8.0 + mod(floor(aVegMeta.x * 256.0) * 7.0, 243.0);");
+    expect(WOODBLOCK_VERT).toContain("vWbObject = 8.0 + mod(floor(aVegMeta.x * 256.0) * 7.0, 172.0);");
     expect(WOODBLOCK_FRAG).toContain("uniform vec4 uFoliage;");
     expect(WOODBLOCK_FRAG).toContain("albedo *= vWbVeg.y");
   });

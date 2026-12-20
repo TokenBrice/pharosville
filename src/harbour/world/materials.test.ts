@@ -14,7 +14,7 @@ import {
   windowKindOf, WINDOW_KIND, shaderFeatureDefines, shaderFeatureKey,
   getHarbourMaterials, WB_KIT_OBJECT_ID, WB_SOLID_INK, woodblockSolid, woodblockSolidsActive,
 } from "./materials";
-import { WOODBLOCK_OBJECT_IDS, woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
+import { woodblockGlobals, woodblockObjectId } from "./shaders/woodblock";
 import { createFleetMaterials, disableWoodblockFleet, enableWoodblockFleet, type FleetUniforms } from "../fleet/fleet-material";
 import type { EngineContext } from "../engine/types";
 
@@ -370,17 +370,19 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(full.active).toContain("gInk = wbInkTexel(normal, uHbWbInk.x, uHbWbInk.y, 0.0, 0.0, 0.0);");
     // the storm grade before the opaque write, the ink after it
     const opaque = full.active.indexOf("#include <opaque_fragment>");
-    expect(full.active.indexOf("outgoingLight = hbWbAizuri(")).toBeLessThan(opaque);
+    expect(full.active.indexOf("outgoingLight = wbBeroAi(")).toBeGreaterThan(-1);
+    expect(full.active.indexOf("outgoingLight = wbBeroAi(")).toBeLessThan(opaque);
     expect(full.active.indexOf("gInk = wbInkTexel(")).toBeGreaterThan(opaque);
     expect((full.s.uniforms.uHbWbInk!.value as THREE.Vector2).toArray()).toEqual([WB_KIT_OBJECT_ID, WB_SOLID_INK]);
     expect(full.s.uniforms.uHbWbSat).toBe(woodblockGlobals.uAizuriSat);
+    expect(full.s.uniforms.uHbWbExposure).toBe(woodblockGlobals.uWbExposure);
     // Low: the one-attachment RT0 gets colour only
     mats.setLite(true);
     const low = assembleWith(kit);
     expect(low.s.defines).toHaveProperty("HB_LITE");
     expect(low.s.defines).not.toHaveProperty("HB_WB_INK_OUT");
     expect(low.active).not.toContain("gInk");
-    expect(low.active).toContain("outgoingLight = hbWbAizuri(");
+    expect(low.active).toContain("outgoingLight = wbBeroAi(");
     expect(kit.userData.wbMrt).toBe(true);
     // a preparation scope sees the target tier without touching the live program
     const version = kit.version, restore = mats.preparationScope(false);
@@ -409,9 +411,11 @@ describe("unified woodblock MRT for secondary solids (Decision #5)", () => {
     expect(s.defines).toHaveProperty("HB_FLEET");
     expect(active.match(GINK_DECL)).toHaveLength(1);
     expect(active.match(GINK_WRITE)).toHaveLength(1);
-    expect(active).toContain(`gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);`);
+    expect(active).toContain("gInk = wbInkTexel(normal, wbFleetObjectId(hbFleetSlot()), wbInkW, wbThin, 0.0, 0.0);");
+    expect(active.match(/float wbFleetObjectId\(/g)).toHaveLength(1);
     expect(active).not.toContain("uHbWbInk");
     expect(active).not.toContain("hbWbAizuri");
+    expect(active).not.toContain("uHbWbExposure");
     expect(material.customProgramCacheKey()).toContain(mats.kit().customProgramCacheKey());
     // turning the press off never strips the fleet's flag (only the kit family's)
     mats.setWoodblockMrt(false);

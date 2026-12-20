@@ -11,7 +11,11 @@ export const ONE_THIRD_BLOOM_HZ: readonly number[] = [293.66, 440.0, 659.26, 739
 export const ONE_THIRD_SEC = 7.6;
 export const ONE_THIRD_GAIN_SCALE = 0.14;
 
-export interface OneThirdOptions { readonly gain?: number }
+export interface OneThirdOptions {
+  readonly gain?: number;
+  /** Every bloom partial at the centre (reduced motion, auditions): no pan spread drifting across the image. */
+  readonly centred?: boolean;
+}
 
 /**
  * Arm a live one-shot (the silk pluck's `armOneShot` contract, without importing its module): once every source
@@ -80,7 +84,7 @@ export function triggerOneThird(ac: BaseAudioContext, at: number, destination: A
     a.connect(env); b.connect(env); c.connect(over).connect(env);
     if (typeof ac.createStereoPanner === "function") {
       const pan = ac.createStereoPanner();
-      pan.pan.value = pans[i];
+      pan.pan.value = opts.centred ? 0 : pans[i]!;
       env.connect(pan).connect(out);
       nodes.push(pan);
     } else env.connect(out);

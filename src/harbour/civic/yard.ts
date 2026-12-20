@@ -105,6 +105,68 @@ export function gradeTally(boats: ReadonlyArray<{ grade: string | null; state: s
   return t;
 }
 
+/** Grade points for the supply-weighted seal (A 4 … F 0); E reads as F's neighbour. */
+export const GRADE_POINTS: Readonly<Record<string, number>> = { A: 4, B: 3, C: 2, D: 1, E: 0.5, F: 0 };
+export type SealGrade = "A" | "B" | "C" | "D" | "F";
+
+export interface GradeSeal {
+  grade: SealGrade;
+  /** the supply-weighted mean, 0 (F) … 4 (A) */
+  score: number;
+  /** graded supply (USD) the seal is struck from */
+  supplyUsd: number;
+}
+
+/** A score 0..4 → its seal letter (nearest grade). */
+export function sealGrade(score: number): SealGrade {
+  return score >= 3.5 ? "A" : score >= 2.5 ? "B" : score >= 1.5 ? "C" : score >= 0.5 ? "D" : "F";
+}
+
+type GradedBoat = { grade: string | null; state: string; supply: number | null; chainShares?: ReadonlyArray<{ chain: string; usd: number }> };
+const pointsOf = (b: GradedBoat): number | null => {
+  if (b.state === "wrecked" || b.state === "reserve" || !b.grade) return null;
+  const p = GRADE_POINTS[b.grade.charAt(0).toUpperCase()];
+  return p == null ? null : p;
+};
+
+/**
+ * THE SUPPLY-WEIGHTED GRADE SEAL (P2-B): the live fleet's safety grade weighted by each graded coin's complete
+ * reported supply (an unrated coin or one without a complete supply carries no weight; the hull's size is never a
+ * stand-in). null when nothing qualifies: the seal stays unprinted stone.
+ */
+export function supplyWeightedGrade(boats: ReadonlyArray<GradedBoat>): GradeSeal | null {
+  let w = 0, sum = 0;
+  for (const b of boats) {
+    const p = pointsOf(b);
+    if (p == null || !(typeof b.supply === "number" && Number.isFinite(b.supply) && b.supply > 0)) continue;
+    w += b.supply; sum += p * b.supply;
+  }
+  if (!(w > 0)) return null;
+  const score = sum / w;
+  return { grade: sealGrade(score), score, supplyUsd: w };
+}
+
+/**
+ * Per-office steles: each harbour office's chain, its supply-weighted grade over the coins' supply ON that chain
+ * (chainShares usd). `slugs` are the office slugs ("hyperliquid-l1"); a chain with no graded supply maps to null.
+ */
+export function officeGrades(boats: ReadonlyArray<GradedBoat>, slugs: readonly string[]): Map<string, GradeSeal | null> {
+  const acc = new Map<string, { w: number; sum: number }>();
+  for (const slug of slugs) acc.set(slug, { w: 0, sum: 0 });
+  for (const b of boats) {
+    const p = pointsOf(b);
+    if (p == null) continue;
+    for (const c of b.chainShares ?? []) {
+      const a = acc.get(c.chain.trim().toLowerCase().replace(/\s+/g, "-"));
+      if (!a || !(c.usd > 0)) continue;
+      a.w += c.usd; a.sum += p * c.usd;
+    }
+  }
+  const out = new Map<string, GradeSeal | null>();
+  for (const [slug, a] of acc) out.set(slug, a.w > 0 ? { grade: sealGrade(a.sum / a.w), score: a.sum / a.w, supplyUsd: a.w } : null);
+  return out;
+}
+
 export interface ChainMove { name: string; change24hPct?: number | null }
 
 /**

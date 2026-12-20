@@ -11,12 +11,16 @@ import {
   applyDevCueOverrides, applyDevOverrides, deriveTargets, DEV_OVERRIDE_KEYS, TIDE_FULL_SCALE_PCT,
   type AlertCoin, type LampStep, type LandmarkId, type LandmarkReading, type OfficeState, type TideReading, type WorldTargets,
 } from "./bind";
-import { StaleFog } from "./fog";
+import type { StaleFog } from "./fog";
 import { StormCones, type SignalRig } from "./storm-cones";
+import { abortable } from "../engine/transport";
 
 /**
  * READINGS: binds model.readings to the world services every time the model updates, always easing
  * (2–4 s; the fog 10 s), never popping. See bind.ts for the grammar.
+ *
+ * The stale fog amount (service `fog`) is eased here on every layout. v3 prints it as the woodblock composite's sumi
+ * fog (PostChain reads `readings.fog`); only v1/v2 load the legacy sea-smoke pass (fog.ts, its own lazy chunk).
  *
  * Service 'readings' (for the UI): per-landmark freshness (current / stale / unknown + age), the
  * tide reading, the mint/burn flow scope (the Mint and the Burn read it: src/harbour/civic), the fog amount. Registered right after the data system so
@@ -117,7 +121,11 @@ export class ReadingsSystem implements WorldSystem {
   async init(ctx: EngineContext): Promise<void> {
     document.addEventListener("visibilitychange", this.onVisibility);
     this.fx = await acquireFxTextures(ctx);
-    this.fog = new StaleFog(ctx.composer, ctx.camera, this.fx.noise, this.decorativeTime);
+    // v1/v2 only: the legacy sea-smoke pass (v3's woodblock composite carries the stale bank as its sumi fog)
+    if (ctx.services.get("layout")?.version !== 3) {
+      const { StaleFog } = await abortable(import("./fog"), ctx.signal);
+      this.fog = new StaleFog(ctx.composer, ctx.camera, this.fx.noise, this.decorativeTime);
+    }
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read live system state
     const sys = this;
     const svc: ReadingsService = {

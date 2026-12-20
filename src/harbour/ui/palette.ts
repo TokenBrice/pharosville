@@ -57,3 +57,27 @@ export function registerPaletteTokens(): void {
     try { CSS.registerProperty({ name: `--${t}`, syntax: "<color>", inherits: true, initialValue: "transparent" }); } catch { /* see above */ }
   }
 }
+
+/**
+ * The Printer's Proof, a fourth palette by the reader's choice: under `prefers-contrast: more` the root carries
+ * `data-proof` and these inks inline (App.tsx), reprinting whichever palette the clock chose in solid ink: 7:1 and up by
+ * day, 10:1 and up at night on every ground, with 1 px rules (harbour-ui.css) and no sheen or grain. Night stays dark
+ * paper, so the fire still owns the night; the alarm and categorical inks are the clock palette's own.
+ */
+export const PROOF_QUERY = "(prefers-contrast: more)";
+const PROOF_DAY: Record<string, string> = {
+  "--paper": "#fbf8f1", "--ink": "#000000", "--ink-2": "#1a1a1a", "--ink-3": "#2e2e2e", "--brass-ink": "#3d3320", "--rule": "#333333",
+  "--neat": "var(--rule)", "--edge": "var(--rule)", "--sheen-hi": "transparent", "--sheen-lo": "transparent", "--grain": "none",
+};
+const PROOF_NIGHT: Record<string, string> = { ...PROOF_DAY,
+  "--paper": "#0b0f17", "--ink": "#f0ebdf", "--ink-2": "#e8e2d5", "--ink-3": "#e0d9cb", "--brass-ink": "#e6d8b6", "--rule": "#d0c8b4",
+};
+/** The proof's inline inks over this palette. */
+export const proofInks = (palette: Palette | null | undefined): Record<string, string> => (palette === "night" ? PROOF_NIGHT : PROOF_DAY);
+const proofList = () => (typeof matchMedia === "function" ? matchMedia(PROOF_QUERY) : null);
+export const proofWanted = (): boolean => !!proofList()?.matches;
+export function subscribeProof(fn: () => void): () => void {
+  const list = proofList();
+  list?.addEventListener?.("change", fn);
+  return () => list?.removeEventListener?.("change", fn);
+}

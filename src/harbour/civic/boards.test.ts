@@ -61,7 +61,7 @@ afterEach(() => {
 });
 
 describe("civic board atlas budget", () => {
-  it("fits the six civic boards and all 43 shipyard name boards inside the 2048² atlas", () => {
+  it("fits the nine civic boards and all 43 shipyard name boards inside the 2048² atlas", () => {
     installCanvas();
     const [friezeW, friezeH] = anchorSize("registry", "frieze");
     const [gradeW, gradeH] = anchorSize("registry", "grade_board");
@@ -72,6 +72,10 @@ describe("civic board atlas budget", () => {
       [1024, Math.round(1024 * friezeH / friezeW), "registry:frieze"],
       [1024, Math.round(1024 * gradeH / gradeW), "registry:grades"],
       [256, Math.round(256 * flagH / flagW), "registry:flag"],
+      // P2-B the Customs House: the 24 h dial (square) and the double-entry frieze's two pages (8.4 × 1 m)
+      [256, 256, "customs:dial"],
+      [1024, Math.round(1024 / 8.4), "customs:ledger-mint"],
+      [1024, Math.round(1024 / 8.4), "customs:ledger-burn"],
       [512, Math.round(512 * weatherH / weatherW), "storm:weather"],
       [256, Math.round(256 * moverH / moverW), "harbourmaster:up"],
       [256, Math.round(256 * moverH / moverW), "harbourmaster:down"],

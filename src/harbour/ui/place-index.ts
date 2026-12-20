@@ -9,7 +9,7 @@
  * island's harbour mouth, beyond its pier gate, and looks back at the berths and the island behind them.
  */
 import { resolveChainId } from "@shared/lib/chains";
-import { parseSubjectUrl, type SubjectLink } from "@shared/lib/selection-link";
+import { parseSubject, parseSubjectUrl, type SubjectLink } from "@shared/lib/selection-link";
 import { altitudeAt } from "../engine/camera-rig";
 import type { CameraAltitudeKnot, HarbourLayout, IslandV3, Vec2 } from "../layout/types";
 import { archipelagoIslands, chainIslands, civicPlots, placeName, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
@@ -313,6 +313,14 @@ const ID_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 export function parseSubjectAliases(loc: { search: string; hash: string }): SubjectLink {
   const base = parseSubjectUrl(loc);
   const query = new URLSearchParams(loc.search);
+  // Consume the edge's validated alias resolution (functions/index.ts data-pv-sel) when no canonical ?sel= was given
+  if (!query.has("sel") && typeof document !== "undefined") {
+    const edgeRaw = document.getElementById("pv-shared-subject")?.getAttribute("data-pv-sel");
+    const edge = edgeRaw ? parseSubject(edgeRaw) : null;
+    if (edge && (base.alias || query.has("coin") || query.has("ship") || query.has("chain") || query.has("place"))) {
+      return { subject: edge, chart: base.chart, obsolete: false, invalid: false, alias: base.alias ?? (query.has("coin") ? "coin" : query.has("ship") ? "ship" : query.has("chain") ? "chain" : "place") };
+    }
+  }
   if (base.alias) {
     if (base.alias === "chain") {
       const raw = (base.subject?.id ?? query.get("chain") ?? "").trim();

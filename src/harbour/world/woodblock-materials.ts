@@ -19,10 +19,14 @@ import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
 import { prepareWindowGeometry } from "./shaders/window-geometry";
-import { DEWS_AIZURI_SAT, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
+import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
+import { beamLightUniforms } from "../beam/beam-light-glsl";
+import { DEWS_AIZURI_SAT, hexToOklab, oklabToLinear, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
-  createWoodblockSurface, WB_WINDOW_TINT, woodblockGlobals, woodblockObjectId, type EmissiveRole, type WoodblockKind, type WoodblockUniforms,
+  scarletGuard, WB_KIRA, WB_SCARLET_GUARD, WB_WINDOW_TINT, woodblockGlobals, woodblockMood, woodblockObjectId,
+  type EmissiveRole, type WoodblockKind,
 } from "./shaders/woodblock";
+import { createWoodblockSurface, type WoodblockUniforms } from "./shaders/woodblock-programs";
 
 export type MoodKey = keyof typeof WOODBLOCK_MOODS;
 export type MoodWeights = Record<MoodKey, number>;
@@ -114,19 +118,44 @@ export function woodblockValue(night: number, storm = 0): number {
 
 export type LinearMood = Record<keyof WoodblockMoodPalette, THREE.Color>;
 
-/** Linear-light blend of the mood palettes by weight (into `out` when given). */
+/**
+ * P1-A the mood blend's One Scarlet margin: every blended pigment runs through scarletGuard at this HSL saturation
+ * ceiling, a hair under WB_SCARLET_GUARD.maxSaturation, so the 8-bit sRGB print of a guarded blend still clears the
+ * One Warm-Hue rule after rounding. No authored plate pigment comes near it (they are passed through untouched).
+ */
+export const MOOD_BLEND_GUARD_SAT = WB_SCARLET_GUARD.maxSaturation - 0.008;
+
+/** Every plate pigment in OKLab, computed once (blendMood's per-frame mix never re-parses a hex). */
+const MOOD_OKLAB = Object.fromEntries(MOOD_KEYS.map((m) => [m, Object.fromEntries(PALETTE_KEYS.map((k) => [k, hexToOklab(WOODBLOCK_MOODS[m][k])]))])) as
+  Record<MoodKey, Record<keyof WoodblockMoodPalette, [number, number, number]>>;
+const blendLab: [number, number, number] = [0, 0, 0];
+const blendLin: [number, number, number] = [0, 0, 0];
+const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
+
+/**
+ * P1-A the hour plates' blend (into `out` when given): weighted in OKLab, so a dusk → blue-hour → night change walks
+ * through even lightness and hue instead of linear light's darkened, muddy midpoints, then each blended pigment back to
+ * linear light through the One Scarlet guard (scarletGuard at MOOD_BLEND_GUARD_SAT): no in-between hour can print a
+ * pigment the plates themselves may not. A single plate (weight 1) returns its own pigments.
+ */
 export function blendMood(weights: Partial<MoodWeights>, out?: LinearMood): LinearMood {
   const res = out ?? (Object.fromEntries(PALETTE_KEYS.map((k) => [k, new THREE.Color()])) as LinearMood);
-  for (const k of PALETTE_KEYS) res[k].setRGB(0, 0, 0);
-  const c = new THREE.Color();
   let sum = 0;
-  for (const m of MOOD_KEYS) {
-    const wt = weights[m] ?? 0;
-    if (wt <= 0) continue;
-    sum += wt;
-    for (const k of PALETTE_KEYS) res[k].add(c.set(WOODBLOCK_MOODS[m][k]).multiplyScalar(wt));
+  for (const m of MOOD_KEYS) { const wt = weights[m] ?? 0; if (wt > 0) sum += wt; }
+  for (const k of PALETTE_KEYS) {
+    if (sum <= 0) { res[k].setRGB(0, 0, 0); continue; }
+    blendLab[0] = blendLab[1] = blendLab[2] = 0;
+    for (const m of MOOD_KEYS) {
+      const wt = weights[m] ?? 0;
+      if (wt <= 0) continue;
+      const lab = MOOD_OKLAB[m][k];
+      blendLab[0] += lab[0] * wt; blendLab[1] += lab[1] * wt; blendLab[2] += lab[2] * wt;
+    }
+    blendLab[0] /= sum; blendLab[1] /= sum; blendLab[2] /= sum;
+    oklabToLinear(blendLab, blendLin);
+    const g = scarletGuard([clamp01(blendLin[0]), clamp01(blendLin[1]), clamp01(blendLin[2])], MOOD_BLEND_GUARD_SAT);
+    res[k].setRGB(g[0], g[1], g[2]);
   }
-  if (sum > 0) for (const k of PALETTE_KEYS) res[k].multiplyScalar(1 / sum);
   return res;
 }
 
@@ -259,6 +288,10 @@ export class WoodblockMaterials implements TierPreparationScope {
   /** The eased aizuri-e saturation (NaN until the first frame) and the world time it was last eased at. */
   private aizuriSat = NaN;
   private aizuriTime = NaN;
+  /** Whether the motion gate has seen a frame (the first one snaps to the reader's preference, never fades in). */
+  private motionSeen = false;
+  /** The live beam uniforms every program reads (bound once, by reference, on the first update). */
+  private beam: BeamUniforms | null = null;
 
   constructor(world: WorldUniforms, pool?: PoolLike) {
     const black = pool?.uPoolTex ?? { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) };
@@ -291,6 +324,9 @@ export class WoodblockMaterials implements TierPreparationScope {
       ...cloudShadowUniforms,
       ...lampWaveUniforms,
       ...woodblockGlobals,
+      // P1-A the Pharos beam's light (BEAM_LIGHT_GLSL): unlit placeholders until update() binds the live BeamUniforms
+      ...beamLightUniforms(unlitBeam()),
+      uBeamCol: { value: new THREE.Color(0, 0, 0) },
     };
     this.vegUniforms = {
       uSwayWind: world.uWindVec, uSwayTime: world.uTime, uFoliage: world.uFoliage, uSeasonPhase: world.uSeasonPhase, ...swayUniforms,
@@ -325,6 +361,18 @@ export class WoodblockMaterials implements TierPreparationScope {
       this.materialGeneration++;
     }
     return m;
+  }
+
+  /**
+   * P1-A binds the live beam uniforms (BeamSystem / LighthouseSystem write them) BY REFERENCE into the shared map and every
+   * program already built, so the swath's angle never lags a frame behind the shaft. Idempotent.
+   */
+  bindBeam(bu: BeamUniforms): void {
+    if (this.beam === bu) return;
+    this.beam = bu;
+    const live: WoodblockUniforms = { ...beamLightUniforms(bu), uBeamCol: bu.uBeamCol };
+    Object.assign(this.shared, live);
+    for (const m of this.materials.values()) for (const k of Object.keys(live)) if (k in m.uniforms) m.uniforms[k] = live[k]!;
   }
 
   /** Clone-local target defines and a scoped cache key; live material defines/versions stay untouched. */
@@ -432,7 +480,12 @@ export class WoodblockMaterials implements TierPreparationScope {
     const storm = smooth(cover, 0.38, 0.75);
     const stale = ctx.services.get("readings")?.fog ?? 0;
     const night = W.uNight.value;
-    blendMood(moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale }), this.mood);
+    const weights = moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale });
+    blendMood(weights, this.mood);
+    // P1-A publish the hour plate to the press (keyline ink, suyari) and the contact shadows' cool tint
+    Object.assign(woodblockMood.weights, weights);
+    woodblockMood.stale = stale;
+    woodblockMood.uWbCoolShadow.value.copy(this.mood.coolShadow);
     this.shared.uWbValue.value = woodblockValue(night, storm);
     this.shared.uWbDusk.value = duskParchment({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour });
     this.shared.uWbFog.value = Math.max(0.00012, W.uFogDensity.value * 0.55);
@@ -441,8 +494,16 @@ export class WoodblockMaterials implements TierPreparationScope {
     const now = W.uTime.value;
     const step = dt ?? (Number.isFinite(this.aizuriTime) ? Math.min(0.1, now - this.aizuriTime) : 0);
     this.aizuriTime = now;
-    this.aizuriSat = easeAizuriSat(this.aizuriSat, target, step, ctx.services.get("motion")?.reduced ?? false);
+    const reduced = ctx.services.get("motion")?.reduced ?? false;
+    this.aizuriSat = easeAizuriSat(this.aizuriSat, target, step, reduced);
     woodblockGlobals.uAizuriSat.value = this.aizuriSat;
+    // P1-A the motion gate eases (a reduced-motion change fades the kira-zuri twinkle, never snaps it) and the kira clock
+    // advances only by it, so the mica's phase freezes where it stands
+    const motion = woodblockGlobals.uWbMotion;
+    motion.value = this.motionSeen ? easeMotion(motion.value, reduced ? 0 : 1, step) : reduced ? 0 : 1;   // the first frame snaps
+    this.motionSeen = true;
+    woodblockGlobals.uWbKiraT.value = (woodblockGlobals.uWbKiraT.value + Math.max(0, step) * motion.value) % KIRA_CLOCK_WRAP;
+    this.bindBeam(getBeamUniforms(ctx));
     const sun = ctx.services.get("sun");
     const map = sun?.key.shadow.map?.depthTexture ?? null;
     const p = this.shared.uWbShadowP.value as THREE.Vector4;
@@ -463,11 +524,50 @@ export class WoodblockMaterials implements TierPreparationScope {
 
   get programs(): readonly THREE.ShaderMaterial[] { return [...this.materials.values()]; }
 
+  /** Evict and dispose a single dedicated surface material (e.g. TideStone / Nilometer) without leaving stale cache entries. */
+  release(mat: THREE.ShaderMaterial | null | undefined): void {
+    if (!mat) return;
+    for (const [k, v] of this.materials) {
+      if (v === mat) {
+        this.materials.delete(k);
+        this.materialGeneration++;
+        break;
+      }
+    }
+    mat.dispose();
+  }
+
   dispose(): void {
     if (this.materials.size) this.materialGeneration++;
     for (const m of this.materials.values()) m.dispose();
     this.materials.clear();
+    // P1-A the press is gone: its hour plate stops reaching the contact shadows and the post (a v2 harbour keeps grey)
+    Object.assign(woodblockMood.weights, { dawn: 0, noon: 1, dusk: 0, blueHour: 0, night: 0, storm: 0, stale: 0 });
+    woodblockMood.stale = 0;
+    woodblockMood.uWbCoolShadow.value.setRGB(1, 1, 1);
   }
+}
+
+/** Unlit beam uniforms (the getBeamUniforms defaults: the lantern parked below the world, no light). */
+function unlitBeam(): BeamUniforms {
+  return {
+    uBeamPos: { value: new THREE.Vector3(0, -1000, 0) }, uBeamAngle: { value: 0 }, uBeamCol: { value: new THREE.Color(0, 0, 0) },
+    uBeamShape: { value: new THREE.Vector4(520, 0.07, 0.03, 0) }, uBeamFall: { value: new THREE.Vector4(100, 2.3, 0.05, 0) },
+    uBeamLight: { value: new THREE.Color(0, 0, 0) }, uBeamSun: { value: new THREE.Vector4(0, 0, 0, 120) },
+    uPharosFire: { value: new THREE.Vector4(0, 0, 0, 0) }, uPharosAxis: { value: new THREE.Vector4(0, -1000, 0, 0) },
+  };
+}
+
+/**
+ * P1-A time constant (s) of the motion gate (uWbMotion) and the kira clock's wrap (s): a whole number of twinkle periods
+ * (2π / WB_KIRA.rate), so the float stays precise and the wrap never jumps the sparkle's phase.
+ */
+export const MOTION_EASE_S = 0.6;
+export const KIRA_CLOCK_WRAP = ((2 * Math.PI) / WB_KIRA.rate) * 840;
+/** One frame of the motion gate: exponential toward `target` over MOTION_EASE_S (snaps on a non-finite or idle step). */
+export function easeMotion(current: number, target: number, dt: number): number {
+  if (!Number.isFinite(current) || !(dt > 0) || !Number.isFinite(dt)) return Number.isFinite(current) ? current : target;
+  return target + (current - target) * Math.exp(-dt / MOTION_EASE_S);
 }
 
 /** The nearest named ancestor below the cell root: one ink object per authored building/crag/grove. */

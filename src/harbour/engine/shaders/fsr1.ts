@@ -202,6 +202,7 @@ uniform float uOutputLinear;
 // PostChain.syncScreenPass flips uPaperOn here and on the FXAA-pass paper effect together, never a recompile)
 uniform sampler2D uPaper;
 uniform float uPaperOn, uPaperTooth, uPaperNight, uPaperDpr;
+uniform vec3 uPrintTile;
 varying vec2 vUv;
 
 const float FSR_RCAS_LIMIT = 0.1875;
@@ -253,7 +254,7 @@ void main() {
     float rcpL = 1.0 / max(1.0 + 4.0 * w, 1e-4);
     color = clamp((e + w * (b + d + f + h)) * rcpL, 0.0, 1.0);
   }
-  if (uPaperOn > 0.5) color = wbWashi(color, gl_FragCoord.xy);
+  if (uPaperOn > 0.5) color = wbWashi(color, gl_FragCoord.xy * uPrintTile.z + uPrintTile.xy);
   if (uOutputLinear > 0.5) color = fsrSrgbToLinear(color);
   gl_FragColor = vec4(color, 1.0);
 }`;
@@ -335,6 +336,7 @@ export class Fsr1Pass extends Pass {
         uPaperTooth: { value: 1.0 },
         uPaperNight: { value: 0.0 },
         uPaperDpr: { value: 1.0 },
+        uPrintTile: { value: new THREE.Vector3(0, 0, 1) },
       },
       blending: THREE.NoBlending,
       depthWrite: false,
@@ -372,6 +374,13 @@ export class Fsr1Pass extends Pass {
     u.uPaperTooth.value = paper.tooth;
     u.uPaperNight.value = paper.night;
     u.uPaperDpr.value = paper.dpr;
+  }
+
+  /** Tiled Ōban print window in display-buffer pixels: keeps RCAS washi grain continuous across tiles. */
+  setPrintTile(ox: number, oy: number, scale: number): void {
+    (this.rcasMat.uniforms.uPrintTile.value as THREE.Vector3).set(
+      Number.isFinite(ox) ? ox : 0, Number.isFinite(oy) ? oy : 0, Number.isFinite(scale) && scale > 0 ? scale : 1,
+    );
   }
 
   /**
