@@ -31,8 +31,45 @@ const BACKING_REFRESH_S = 0.5;
 export interface Itinerary {
   legs: Array<{ pts: Float32Array; current: boolean }>;
   ports: Array<[number, number]>;
-  /** Backing-line mode (selected tokenized fund → backed core stablecoins): draw full dashed arcs with no behind-boat fade. */
+  /**
+   * Backing-line mode (selected tokenized fund → backed core stablecoins, and P2-A's reverse custody threads: selected
+   * core stablecoin → the Reserve funds backed by her): full arcs with no behind-boat fade, in stitched thread (short
+   * running stitches, no chevrons).
+   */
   backing?: boolean;
+}
+
+/** Points per custody arc (a gentle quadratic bow, as the store's fund → coin backing arcs). */
+export const CUSTODY_ARC_STEPS = 15;
+/**
+ * P2-A reverse custody threads (fundMeta.backedIds, the stablecoins register): from a selected core stablecoin to every
+ * live Reserve Anchorage fund whose backing names her, bowed alternately left and right. Null when none (or she is
+ * not on the water). Pure; `funds` are the funds that name her.
+ */
+export function custodyItinerary(coreId: string, funds: readonly string[], pose: { ids: readonly string[]; position: ArrayLike<number> }, indexOf: (id: string) => number = (id) => pose.ids.indexOf(id)): Itinerary | null {
+  if (!funds.length) return null;
+  const ci = indexOf(coreId);
+  if (ci < 0) return null;
+  const cx0 = pose.position[ci * 3], cz0 = pose.position[ci * 3 + 2];
+  const legs: Itinerary["legs"] = [], ports: Itinerary["ports"] = [];
+  for (const id of funds) {
+    const fi = indexOf(id);
+    if (fi < 0) continue;
+    const fx = pose.position[fi * 3], fz = pose.position[fi * 3 + 2];
+    const dx = fx - cx0, dz = fz - cz0, dist = Math.hypot(dx, dz);
+    if (dist < 0.5) continue;
+    const bow = Math.min(24, dist * 0.12) * (legs.length % 2 === 0 ? -1 : 1);
+    const mx = (cx0 + fx) * 0.5 - (dz / dist) * bow, mz = (cz0 + fz) * 0.5 + (dx / dist) * bow;
+    const pts = new Float32Array((CUSTODY_ARC_STEPS + 1) * 2);
+    for (let k = 0; k <= CUSTODY_ARC_STEPS; k++) {
+      const t = k / CUSTODY_ARC_STEPS, u = 1 - t;
+      pts[k * 2] = u * u * cx0 + 2 * u * t * mx + t * t * fx;
+      pts[k * 2 + 1] = u * u * cz0 + 2 * u * t * mz + t * t * fz;
+    }
+    legs.push({ pts, current: true });
+    ports.push([fx, fz]);
+  }
+  return legs.length ? { legs, ports, backing: true } : null;
 }
 
 /**
@@ -104,6 +141,7 @@ uniform float uDraw;      // drawn up to this arc length (m)
 uniform float uBoatS;     // her place on the current leg (m)
 uniform float uK;         // presence 0..1
 uniform float uDash;
+uniform float uStitch;    // 1: custody thread (backing mode): short running stitches, no chevrons
 varying float vS;
 varying float vKind;
 varying float vSide;
@@ -118,15 +156,15 @@ void main() {
     edge = smoothstep(0.0, 0.1, abs(lz - 0.72) - 0.06) * step(0.4, lz);
   } else {
     bool later = vKind > 0.5;
-    float period = uDash * (later ? 0.62 : 1.0);
-    float gap = abs(fract(vS / period) - 0.5) - (later ? 0.18 : 0.29);
+    float period = uDash * (later ? 0.62 : 1.0) * (1.0 - 0.55 * uStitch);
+    float gap = abs(fract(vS / period) - 0.5) - mix(later ? 0.18 : 0.29, 0.22, uStitch);
     float k = later ? 0.5 : 0.78 * smoothstep(uBoatS - 40.0, uBoatS - 4.0, vS);
-    float px = abs(vSide) * ${RIBBON_PX.toFixed(1)}, side = px / (later ? 1.0 : 1.3);
+    float px = abs(vSide) * ${RIBBON_PX.toFixed(1)}, side = px / (later ? 1.0 : mix(1.3, 0.9, uStitch));
     a = k * (1.0 - smoothstep(-aa, aa, gap * period)) * (1.0 - smoothstep(0.52, 1.0, side));
     // ya-jirushi: arms from the tip (1.5 px ahead) back to 3.5 px a side, 1.1 px thick
     float along = (fract(vS / (5.0 * period)) - 0.5) * 5.0 * period / mpp;
     float arm = abs(along - 1.5 + 0.86 * px) * 0.76;
-    float chev = k * (1.0 - smoothstep(0.3, 1.0, arm)) * (1.0 - smoothstep(3.0, 3.8, px));
+    float chev = k * (1.0 - smoothstep(0.3, 1.0, arm)) * (1.0 - smoothstep(3.0, 3.8, px)) * (1.0 - uStitch);
     edge = chev > a ? smoothstep(0.15, 0.95, arm) : smoothstep(0.32, 0.8, side);
     a = max(a, chev);
   }
@@ -159,7 +197,7 @@ export class RouteLine {
       vertexShader: ROUTE_VERT, fragmentShader: ROUTE_FRAG,
       uniforms: {
         uColor: { value: new THREE.Color(0.83, 0.62, 0.29) }, uDraw: { value: 0 }, uBoatS: { value: 0 },
-        uK: { value: 0 }, uDash: { value: 1 }, uPixel: { value: new THREE.Vector2() }, uPortR: { value: 2.2 },
+        uK: { value: 0 }, uDash: { value: 1 }, uStitch: { value: 0 }, uPixel: { value: new THREE.Vector2() }, uPortR: { value: 2.2 },
         uOceanOn: { value: oc ? 1 : 0 },
         uTime: oc?.uTime ?? { value: 0 },
         uCameraPos: ctx.uniforms?.uCameraPos ?? { value: new THREE.Vector3() },
@@ -206,6 +244,7 @@ export class RouteLine {
     const u = this.mat.uniforms;
     u.uDraw.value = reduced || this.drawT >= DRAW_S ? this.total + 1 : this.total * (this.drawT / DRAW_S) ** 0.7;
     u.uK.value = this.k;
+    u.uStitch.value = this.backing ? 1 : 0;
     u.uBoatS.value = this.backing ? -1e6 : boat ? this.placeOf(boat[0], boat[1]) : 0;
     const cam = this.ctx.camera, h = this.ctx.renderer.domElement.clientHeight || innerHeight;
     const dist = cam.position.distanceTo(this.ctx.rig.target);

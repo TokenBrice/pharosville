@@ -23,6 +23,11 @@ import { PRINT_FULL_PX, PRINT_INK_SAT, PRINT_SOFT_PX } from "./shaders/print";
  * selected or searched hull (add's `hi`) flies her full colours, unhazed. The distress flag is a signal: exempt.
  */
 export const FLAG_BURGEE = 0, FLAG_HOUSE = 1, FLAG_DISTRESS = 2, FLAG_RESERVE = 3;
+/**
+ * P2-A a courtesy pennant: a circuit hull under way to a chain's pier flies that chain's crest pigment (the identity
+ * service's chain colour, flagPigment-capped by the caller) on a tapering pennant with a cream fly; no device.
+ */
+export const FLAG_COURTESY = 4;
 /** 06-F7c a titan's vexillum: a long tapering masthead streamer in her colours, above the house flag (decorative). */
 export const FLAG_STREAMER = 5;
 /** E04: added to a flag's style when its hull is highlighted (hover / selection / search): full colours, no air. */
@@ -203,6 +208,13 @@ void main() {
     edge = min(min(x, hh - abs(ym)), (notch - x) * 0.7);
     cx = 0.34; R = 0.25;
   }
+  bool isCourtesy = style > 3.5 && style < 4.5;
+  if (isCourtesy) {
+    // courtesy pennant: a long triangle tapering to the fly
+    float hh = 0.36 * (1.0 - 0.86 * x);
+    if (abs(ym) > hh) discard;
+    edge = min(x, (hh - abs(ym)) * 1.5);
+  }
   vec3 c;
   vec3 brand = vBrand.rgb;
   if (style > 4.5) {
@@ -234,7 +246,10 @@ void main() {
     } else {
       // the brand field, a touch muted (dyed bunting, not plastic); a pale heading at the hoist
       c = mix(vec3(lum), brand, 0.9) * 0.92;
-      if (style > 0.5) {
+      if (isCourtesy) {
+        // the destination chain's crest, a cream fly
+        c = mix(c, CLOTH * 0.92, smoothstep(0.7 - ax, 0.7 + ax, x) * 0.9);
+      } else if (style > 0.5) {
         // house flag: a cream border band round the field
         float band = 1.0 - smoothstep(0.05 - ax, 0.05 + ax, edge);
         c = mix(c, CLOTH, band * 0.85);
@@ -343,7 +358,7 @@ export class HouseFlags {
   /**
    * A flag hoisted at (x,y,z), `size` m on the fly, streaming toward `downwind` (heading convention:
    * along (sin, cos)), turned up to `face` radians toward `toCam` (heading of the camera from the flag).
-   * `brand` is linear; `style` FLAG_BURGEE | FLAG_HOUSE | FLAG_DISTRESS | FLAG_RESERVE | FLAG_STREAMER; `hi`: her hull is hovered, selected or searched.
+   * `brand` is linear; `style` FLAG_BURGEE | FLAG_HOUSE | FLAG_DISTRESS | FLAG_RESERVE | FLAG_COURTESY | FLAG_STREAMER; `hi`: her hull is hovered, selected or searched.
    */
   add(x: number, y: number, z: number, size: number, downwind: number, toCam: number, slot: number, phase: number, brand: THREE.Color, style: number, hi = false): void {
     if (this.n >= this.mesh.instanceMatrix.count) return;

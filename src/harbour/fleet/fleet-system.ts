@@ -11,22 +11,28 @@ import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import type { OceanService } from "../ocean/ocean-system";
 import { hullSwellCache, pointSwellCache, WAVES } from "../ocean/waves";
 import type { HarbourSim } from "../sim/sim";
-import { EV_TO_SHOALS, EV_TOW, MAX_TUGS, PH_ANCHORED, PH_APPROACHING, PH_CASTING_OFF, PH_DOCKED, PH_MOORED, PH_SAILING } from "../sim/sim";
+import { EV_REJOIN, EV_TO_SHOALS, EV_TOW, MAX_TUGS, PH_ANCHORED, PH_APPROACHING, PH_CASTING_OFF, PH_DOCKED, PH_MOORED, PH_SAILING } from "../sim/sim";
 import { getHarbourMaterials } from "../world/materials";
 import { EmblemAtlas, type EmblemCoin } from "./emblems";
 import { createFleetMaterials, FLEET_DATA_TEXELS, type FleetUniforms } from "./fleet-material";
 import { loadKitFull, loadKitLod, loadWreckKit, type GeometryCapacity, type HullVariant, type Kit, type LoadedFullHull, type WreckItem } from "./hull-kit";
-import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PERCH_ITEMS, topVertex, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
+import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, topVertex, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
+import { daysSinceDeath } from "../model/obituary";
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
 import { RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP } from "./riding-lights";
 import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, GlyphSpacing } from "./atlas-glyph";
-import { FLEET_PAINT_TEXELS } from "./shaders/pose";
+import { FLEET_PAINT_TEXELS, STENCIL_NAV, STENCIL_PAR } from "./shaders/pose";
 import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
-import { FLAG_BURGEE, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
+import { FLAG_BURGEE, FLAG_COURTESY, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
+import { inkPaint, lensEvidence, lensInk, type ChartLens } from "./chart-lens";
+import { bridgeDistance, cortegeDip, courtesyFlying, distressFlying, HALF_MAST, PLIMSOLL_DRAFT_M, plimsollDraft, plimsollLiftCap, reefTarget, SALUTE_DIP, SALUTE_SEC, yardBrace, type DeckPlan } from "./shipcraft";
+import { bridgeGeoms } from "../sim/bridges";
+import { custodyItinerary, RouteLine, type Itinerary } from "./route-line";
+import { chainSlug } from "../identity/pier-marks";
 import { MastSignals } from "./storm-cones-mast";
 import { Bunting } from "./bunting";
 import { coastDistance } from "../sim/obstacles";
@@ -62,6 +68,10 @@ export type PickHit = { kind: "boat"; id: string } | { kind: "landmark"; id: str
 export interface PickingService {
   /** Installed silhouette, including the kit fallback when a named hull is absent. */
   hullVariant(id: string): string | undefined;
+  /** P2-A opt-in woodblock chart lens (chart-lens.ts): re-ink the fleet's cloth by one reading; null = her own colours. */
+  setChartLens?(lens: ChartLens | null): void;
+  /** The chart lens in force (null: none). */
+  readonly chartLens?: ChartLens | null;
   pick(clientX: number, clientY: number): PickHit | null;
   /** Client-pixel position of a boat's masthead / a landmark's top; visible = in front and on screen. */
   screenPosition(kind: "boat" | "landmark", id: string): { x: number; y: number; visible: boolean };
@@ -215,6 +225,10 @@ const TUG_KIT = "usd_fisher_skiff", TUG_LOA = 6;
 const GIVE_WAY_YAW = 0.15;
 /** M8e: how long a titan's house flag takes to break out when she berths (s). */
 const BREAKOUT_SEC = 2.5;
+/** P2-A: homecoming salutes held at once (a refresh rarely recovers more), and their berth neighbours' reach (m). */
+const SALUTES = 8, SALUTE_RADIUS_M = 45;
+/** P2-A easing rates (1/s): canvas reefs slowly, yards brace with the heel, the draft settles over seconds, flags dip calmly. */
+const REEF_RATE = 0.8, DRAFT_RATE = 0.5, DIP_RATE = 1.2;
 const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
 interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number; phi: number }
@@ -294,6 +308,14 @@ interface BoatRec {
   prevHBow?: number;
   /** v3 Atlas glyph swell this frame (atlas-glyph.ts; 1 / unset = her true size, always 1 with the press off). */
   glyph?: number;
+  /** P2-A shipcraft (uFleetData texel 3, eased): yard brace (rad), reefed canvas (0..1, DEWS), Plimsoll draft (m, 7 d supply). */
+  brace?: number;
+  reef?: number;
+  draft?: number;
+  /** P2-A silent cortège / homecoming: how far her at-rest colours are dipped toward half-mast (0..1, eased). */
+  dip?: number;
+  /** P2-A chart lens: her cover / boot-top in the lens's cloth (linear), or null (her own colours). */
+  lensCover?: THREE.Color | null;
 }
 
 export class FleetSystem implements WorldSystem {
@@ -342,7 +364,11 @@ export class FleetSystem implements WorldSystem {
   private wreath: THREE.Mesh | null = null;
   private coveGlow = -1;
   private readonly coveSvc = new CoveService(
-    (m, hi) => this.writeData(m.inst, m.lit ? 1 : 0, 0, hi, 0.6, 0.6, 0.6, m.board >= 0 ? -10 - m.board : -9, 0),
+    // P2-A: texel 1's rgb is WRECK_TINT × the piece's age wash (print.ts), kept through every focus rewrite
+    (m, hi) => {
+      const w = m.wash ?? PATINA_FRESH;
+      this.writeData(m.inst, m.lit ? 1 : 0, 0, hi, WRECK_TINT * w[0], WRECK_TINT * w[1], WRECK_TINT * w[2], m.board >= 0 ? -10 - m.board : -9, 0);
+    },
     // the selected coin's lantern also throws a brighter pool of light on the sand (dusk and night)
     (lamp) => {
       const lights = this.ctx?.services.get("lights");
@@ -377,6 +403,26 @@ export class FleetSystem implements WorldSystem {
   private ring: THREE.Mesh | null = null;
   private ringK = 0;
   private readonly hoverLantern = new HoverLantern();
+  /** P2-A reverse custody threads: core coin → backing funds (on install); its stitched line, made on first need. */
+  private readonly custodyFunds = new Map<string, string[]>();
+  private custody: RouteLine | null = null;
+  private custodyCache: { id: string; coords: Float64Array; it: Itinerary | null } | null = null;
+  private readonly custodyAt: [number, number] = [0, 0];
+  /** P2-A silent cortège: hulls under tow to the cove this frame (x, z); homecoming salutes (id, seconds held after). */
+  private readonly cortegeX = new Float32Array(MAX_TUGS);
+  private readonly cortegeZ = new Float32Array(MAX_TUGS);
+  private cortegeN = 0;
+  private readonly saluteIds: Array<string | null> = Array<string | null>(SALUTES).fill(null);
+  private readonly saluteT = new Float32Array(SALUTES);
+  private readonly saluteX = new Float32Array(SALUTES);
+  private readonly saluteZ = new Float32Array(SALUTES);
+  private readonly saluteIdx = new Int32Array(SALUTES);
+  private saluteN = 0;
+  private shipEvents: (() => void) | null = null;
+  /** P2-A: the bridge decks in plan, beneath which a lighter hull's Plimsoll lift fades out (shipcraft plimsollLiftCap). */
+  private decks: DeckPlan[] = [];
+  /** P2-A courtesy pennants: a pier's crest pigment (linear, flagPigment), by its slot `where`; null = no crest. */
+  private readonly crestPigment = new Map<string, THREE.Color | null>();
   private debug: HTMLDivElement | null = null;
   private debugTimer = 0;
   private audit = { land: 0, hull: 0, worst: "" };
@@ -447,6 +493,7 @@ export class FleetSystem implements WorldSystem {
     if (!layout) { console.warn("[harbour] fleet: no layout"); return; }
     this.layout = layout;
     for (const p of layout.piers) this.piers.set(p.id, p);
+    this.decks = bridgeGeoms(layout);
     try {
       const [kit, atlas] = await Promise.all([
         loadKitLod(ctx.assets, ctx.services.get("preparation")),
@@ -758,6 +805,7 @@ export class FleetSystem implements WorldSystem {
         if (atlas) for (const coin of emblems) byId.get(coin.id)!.slot = atlas.slots.get(coin.id)!;
         this.boats = boats; this.byId = byId;
         this.finishInstall(model, previous, ids, revision);
+        if (this.lens) this.applyLens();
         committed = true; this.updateHeroes();
       } };
     } catch (error) { dispose(); throw error; }
@@ -780,6 +828,15 @@ export class FleetSystem implements WorldSystem {
     }) || taken.length !== this.wreckSlots.length || taken.some((slot, i) => slot !== this.wreckSlots[i]);
     this.model = model; this.liveIds = ids; this.wreckSlots = taken;
     this.modelRevision = revision;
+    // P2-A custody threads: each core coin → the Reserve funds on the water whose backing names her
+    this.custodyFunds.clear(); this.custodyCache = null;
+    for (const b of model.boats) {
+      if (!isTokenizedFund(b) || b.state === "wrecked") continue;
+      for (const id of b.fundMeta?.backedIds ?? []) {
+        const list = this.custodyFunds.get(id);
+        if (list) { if (!list.includes(b.id)) list.push(b.id); } else this.custodyFunds.set(id, [b.id]);
+      }
+    }
     this.needsFullPose = true;
     if (wrecksChanged) {
       this.placeWrecks(model, sim);
@@ -1230,6 +1287,7 @@ export class FleetSystem implements WorldSystem {
     const gy = (x: number, z: number) => (ground ? ground.heightAt(x, z) : 0.5);
     const sea = this.layout?.seaLevel ?? 0;
     const marks: CoveMark[] = [];
+    const now = Date.now();
     for (const p of pieces) {
       const it = items.get(p.item);
       if (!it) continue;
@@ -1244,7 +1302,9 @@ export class FleetSystem implements WorldSystem {
       const inst = this.addInstance(geom);
       this.writePaint(inst, null, "", null);
       const board = p.coin && p.board ? boards.slotOf(p.coin.id) : -1;
-      this.writeData(inst, p.lit ? 1 : 0, 0, 0, 0.6, 0.6, 0.6, board >= 0 ? -10 - board : -9, 0);
+      // P2-A age patina: the wreck's timber by how long she has lain here (register deathDate); posts and furniture fresh
+      const wash = wreck ? wreckPatina(daysSinceDeath(p.coin!.deathDate, now)) : PATINA_FRESH;
+      this.writeData(inst, p.lit ? 1 : 0, 0, 0, WRECK_TINT * wash[0], WRECK_TINT * wash[1], WRECK_TINT * wash[2], board >= 0 ? -10 - board : -9, 0);
       this.stageWreck({ inst, x: p.x, z: p.z, h: p.h, scale: p.scale, heel: 0, y, pitch: 0, phi: 0 }, staging);
       // the lantern centre, through the piece's yaw (glTF +x → heading)
       let lamp: [number, number, number] | null = null;
@@ -1261,7 +1321,7 @@ export class FleetSystem implements WorldSystem {
       if (p.coin) {
         const bb = it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox);
         marks.push({ id: p.coin.id, inst, item: p.item, x: p.x, y, z: p.z, h: p.h, scale: p.scale, top: Math.max(1.5, (bb?.max.y ?? 3) * p.scale),
-          len: it.loa * p.scale, memorial: !wreck, perch, lamp, lit: p.lit, board });
+          len: it.loa * p.scale, memorial: !wreck, perch, lamp, lit: p.lit, board, wash });
       }
       if (p.lit && lamp) staging.lamps.push(lamp);
       yield;
@@ -1384,6 +1444,7 @@ export class FleetSystem implements WorldSystem {
     const t0 = performance.now();
     const model = ctx.services.get("model");
     const pegLive = pegLampsLive(model?.truth); // D11: analytical stern/anchor lamps need current peg + fleet sources
+    const truth = model?.truth, fleetCurrent = truth?.stablecoins?.state === "current";
     // D11: the moment that evidence lapses its lamps go out, ahead of the resume hold below, which keeps drawing the
     // last submitted fleet (lantern glass and riding sprites with it) through a whole path wait. Only on the change.
     if (pegLive !== this.pegLampsShown) {
@@ -1459,6 +1520,7 @@ export class FleetSystem implements WorldSystem {
     const ease = this.ease;
     ease.dt = dt; ease.v = 1 - Math.exp(-dt * 4); ease.heel = 1 - Math.exp(-dt * 1.2); ease.gyaw = 1 - Math.exp(-dt * 2);
     ease.flog = 1 - Math.exp(-dt * 5); ease.row = 1 - Math.exp(-dt * 0.8); ease.brail = 1 - Math.exp(-dt * 0.35);
+    ease.reef = 1 - Math.exp(-dt * REEF_RATE); ease.draft = 1 - Math.exp(-dt * DRAFT_RATE); ease.dip = 1 - Math.exp(-dt * DIP_RATE);
     const windReach = 0.08 * Math.abs(this.uniforms.uWind.value);
     const glow = ctx.uniforms.uWindowGlow.value;
     const glowK = THREE.MathUtils.smoothstep(glow, RIDING_GLOW - 0.12, RIDING_GLOW + 0.2);
@@ -1485,6 +1547,7 @@ export class FleetSystem implements WorldSystem {
       });
     }
     if (sigReadings && sigReadings.version > 0) this.bunting?.sync(sigReadings.maidens, frame.nowMs, dt, reducedMotion, cam.position);
+    if (sim && pose) this.mourners(sim, pose, n, dt);
 
     // v3 Atlas glyph floor (atlas-glyph.ts): with the press on, every live hull swells about her waterline origin as
     // the camera climbs to the Atlas, clamped by her neighbours; her flags, signals, lamps and picking follow
@@ -1522,6 +1585,18 @@ export class FleetSystem implements WorldSystem {
       const shoaled = ph === PH_ANCHORED && sim?.slotOf(i)?.kind === "shoals";
       const loose = pose!.event[i] === EV_TO_SHOALS || shoaled;
       const mo = this.motion(b, h, windFrom, sail, moving, target, gustSvc.at(x, z), windK, live, dt, loose);
+      // P2-A shipcraft (texel 3; shipcraft.ts): canvas reefed by her DEWS band (current stress), yards braced to the
+      // apparent wind, and her Plimsoll draft by 7 d supply momentum; eased, set at once under reduced motion
+      const snap = reconciled || reducedMotion;
+      const reefT = b.wrecked ? 0 : reefTarget(b.source, truth);
+      const reef = b.reef = snap || b.reef === undefined ? reefT : b.reef + (reefT - b.reef) * ease.reef;
+      const braceT = moving && !b.wrecked ? yardBrace(h, windFrom, windK, b.vx, b.vz, sail) : 0;
+      const brace = b.brace = snap || b.brace === undefined ? braceT : b.brace + (braceT - b.brace) * ease.heel;
+      let draftT = b.wrecked || pose!.position[i * 3 + 1] > 0.5 ? 0 : plimsollDraft(b.source, truth);
+      // a lighter hull's lift fades out before a bridge, so it never spends the air-draft safety (shipcraft.ts)
+      const liftCap = draftT > 0 || (b.draft ?? 0) > 0 ? plimsollLiftCap(bridgeDistance(this.decks, x, z), b.loa) : PLIMSOLL_DRAFT_M;
+      draftT = Math.min(draftT, liftCap);
+      const draft = b.draft = Math.min(liftCap, snap || b.draft === undefined ? draftT : b.draft + (draftT - b.draft) * ease.draft);
       // in a storm the sail drawing heels her hard over (the sim's heel follows the model's wind); a passing
       // cat's-paw leans her a little further (07-M4)
       const heelT = pose!.heel[i] * brail * (moving ? 1 + 1.3 * storm : 1) + mo.heel;
@@ -1574,7 +1649,7 @@ export class FleetSystem implements WorldSystem {
       const onWays = pose!.position[i * 3 + 1] > 0.5 && !!ground;
 
       // Keep exact picking / screenPosition bounds, swell cache, velocity and rig history even offscreen.
-      const cy = bob + b.top * 0.4 * glyph;
+      const cy = bob + draft + b.top * 0.4 * glyph;
       this.sphere.center.set(x, cy, z); this.sphere.radius = Math.max(b.loa * 0.55, b.top * 0.55) * glyph;
       b.cx = x; b.cy = cy; b.cz = z; b.r = this.sphere.radius;
       b.visible = poseHull && this.frustum.intersectsSphere(this.sphere);
@@ -1620,7 +1695,7 @@ export class FleetSystem implements WorldSystem {
           // (the eased storm heel re-clamped to the room her own heel leaves under STORM_HEEL_MAX)
           const wbHeel = b.stormHeel || 0, room = wbHeel === 0 ? 0 : Math.max(0, STORM_HEEL_MAX - Math.abs(b.heel));
           this.e.set(b.heel + THREE.MathUtils.clamp(wbHeel, -room, room) + roll, sh - Math.PI / 2, pitch, "YZX");
-          this.v.set(sx, bob, sz);
+          this.v.set(sx, bob + draft, sz);
         }
         this.q.setFromEuler(this.e);
         // v3: a per-coin mast / beam proportion (proportions.ts: only ever trimmed, so the air draft and
@@ -1663,7 +1738,11 @@ export class FleetSystem implements WorldSystem {
       // px (the overview: a dot of brand colour over each hull); a struck rig flies it from the stern staff. It
       // replaces the kit's plain pennant. Aground on the Shoals: she keeps her colours and flies the chequered distress
       // flag above them, so the coin still reads.
-      const distress = shoaled && !b.reserve;
+      // P2-A: the distress ensign goes up at once for an observed active depeg (current peg sources), adrift or aground
+      const distress = distressFlying(b.source, pegLive, pose!.event[i] === EV_TO_SHOALS, shoaled, b.reserve, b.wrecked);
+      // P2-A silent cortège / homecoming: her colours dip toward half-mast as a tow or a recovered coin passes
+      const dipT = !moving && !b.wrecked && !distress ? this.dipAt(x, z, i) : 0;
+      const dip = b.dip = reducedMotion || b.dip === undefined ? dipT : b.dip + (dipT - b.dip) * ease.dip;
       if (this.flags && !moving && !b.wrecked && b.visible && b.dist < tier.flagRange) {
         const pxM = pxPerM / b.dist;
         const base = b.titan ? b.loa * 0.3 : THREE.MathUtils.clamp(b.loa * 0.21, 1.3, 4.6);
@@ -1681,7 +1760,11 @@ export class FleetSystem implements WorldSystem {
         }
         const v = b.variant;
         if (b.struck) { this.lampAt(v.sternCleat.x * 0.92, v.sternCleat.y, 0); this.v.y += 0.5 + size * 0.72; }
-        else { this.lampAt(v.masthead.x, v.masthead.y, v.masthead.z); this.v.y += size * 0.68 + (this.mastSignals?.lift(b.id, b.loa) ?? 0); }
+        else {
+          this.lampAt(v.masthead.x, v.masthead.y, v.masthead.z); this.v.y += size * 0.68 + (this.mastSignals?.lift(b.id, b.loa) ?? 0);
+          // half-mast: down a share of her masthead's height (the distress flag, never dipped, flies alone then)
+          if (dip > 1e-3) this.v.y -= dip * HALF_MAST * v.masthead.y * b.scale * glyph;
+        }
         // E04: her colours in the harbour's pigment and air; the hovered / selected / searched hull flies them full
         const hiFlag = b.hi > 0.05;
         const style = b.reserve ? FLAG_RESERVE : b.titan ? FLAG_HOUSE : FLAG_BURGEE;
@@ -1698,10 +1781,29 @@ export class FleetSystem implements WorldSystem {
             b.hi > 0.05 ? b.brand : b.flagBrand, FLAG_STREAMER, b.hi > 0.05);
         }
         b.flag = 0;
+      } else if (this.flags && moving && !b.wrecked && b.visible && b.dist < tier.flagRange) {
+        // P2-A under way: the distress ensign at her masthead (adrift, or an observed depeg), and on her chain circuit
+        // a courtesy pennant in the crest of the pier she is bound for, at the starboard crosstrees
+        const dest = slots && pose!.slot[i] >= 0 ? slots[pose!.slot[i]] : null;
+        const courtesy = courtesyFlying(b.source, fleetCurrent, moving, pose!.event[i], pose!.outing[i] === 1, dest);
+        const crest = courtesy && dest ? this.crestFor(dest.where) : null;
+        if (distress || crest) {
+          const pxM = pxPerM / b.dist, v = b.variant, toCam = Math.atan2(cam.position.x - x, cam.position.z - z);
+          const size = Math.min(Math.max(THREE.MathUtils.clamp(b.loa * 0.11, 0.8, 2.2), tier.flagMinPx / pxM), b.loa * 0.3);
+          if (distress) {
+            this.lampAt(v.masthead.x, v.masthead.y, v.masthead.z);
+            const dSize = size * 1.2;
+            this.flags.add(this.v.x, this.v.y + dSize * 0.72 + 0.15 + (this.mastSignals?.lift(b.id, b.loa) ?? 0), this.v.z, dSize, flagDownwind, toCam, -1, b.phi * 3 + 0.7, b.brand, FLAG_DISTRESS);
+          }
+          if (crest) {
+            this.lampAt(v.masthead.x, v.masthead.y * 0.8, v.beam * 0.2);
+            this.flags.add(this.v.x, this.v.y, this.v.z, size, flagDownwind, toCam, -1, b.phi * 3 + 1.9, crest, FLAG_COURTESY);
+          }
+        }
       }
       if (poseHull) {
         // (v3: the cover, pennant and boot-top take her colours in the earth pigment, outside the One Scarlet band)
-        const cover = b.reserve ? RESERVE_LINEN : this.woodblock ? b.flagBrand : b.brand;
+        const cover = b.reserve ? RESERVE_LINEN : b.lensCover ?? (this.woodblock ? b.flagBrand : b.brand);
         this.writeData(b.inst, b.wrecked ? 0 : 1 - sail, b.wrecked ? 0 : b.swing, b.hi, cover.r, cover.g, cover.b, b.wrecked ? -2 : b.slot, b.wrecked ? 0 : b.flag, far, b.struck,
           // P0-07: the analytical Shoals bit (the woodblock inversion reads it, not a radius guess: all 20 slots invert)
           shoaled && !b.wrecked);
@@ -1709,6 +1811,10 @@ export class FleetSystem implements WorldSystem {
         // moored, the hash-picked minority) — the same flag as the riding light below, by day too (dimmed by uLamp)
         const lantern = pegLive && (moving || ph === PH_ANCHORED ? b.reading : b.lit) ? 1 : 0;
         if (b.wrecked) this.writeMotion(b.inst, 0, 0, 0, 0); else this.writeMotion(b.inst, mo.fill, mo.shake, lantern, b.row);
+        // P2-A texel 3: brace, reef, the gust's cascade, and the Reserve linen's navToken stencil (fundMeta)
+        const nav = b.reserve && !b.wrecked ? b.source.fundMeta?.navToken : null;
+        if (b.wrecked) this.writeExtra(b.inst, 0, 0, 0, 0);
+        else this.writeExtra(b.inst, brace, reef, mo.gust, nav === true ? STENCIL_NAV : nav === false ? STENCIL_PAR : 0);
       }
 
       // Decorative glints and reflections only. The riding and analytical lamps below survive on Low.
@@ -1911,6 +2017,7 @@ export class FleetSystem implements WorldSystem {
     this.uploadData();
 
     this.updateRing(frame, ctx, pxPerM);
+    this.updateCustody(ctx, dt, reducedMotion);
     this.hoverLantern.update(ctx, this.hover ? this.byId.get(this.hover) : undefined);
     // Clear against the boats this fleet could install (a missing kit variant must not force full posing forever);
     // fleet-frame still reports the actual posed count, so the reveal compares it with readiness honestly.
@@ -1931,7 +2038,7 @@ export class FleetSystem implements WorldSystem {
    * 07-M1 luff head to wind, 06-F2 belly (+ the gust's breath) and flog through a tack, 07-M4 the gust's heel and
    * surge, 06-F3 a galley's oars out while she is under way. Reduced motion (live → 0): no shake; the belly holds.
    */
-  private motion(b: BoatRec, h: number, windFrom: number, sail: number, moving: boolean, target: number, g: number, windK: number, live: number, dt: number, loose: boolean): { fill: number; shake: number; heel: number; surge: number; yaw: number } {
+  private motion(b: BoatRec, h: number, windFrom: number, sail: number, moving: boolean, target: number, g: number, windK: number, live: number, dt: number, loose: boolean): { fill: number; shake: number; heel: number; surge: number; yaw: number; gust: number } {
     const o = this.mo;
     const rel = Math.abs(wrapAngle(windFrom - h)); // 0 head to wind … π running
     const luff = moving ? sail * (1 - THREE.MathUtils.smoothstep(rel, 0.5, 0.78)) : 0;
@@ -1947,12 +2054,14 @@ export class FleetSystem implements WorldSystem {
     o.heel = moving ? sa * Math.abs(sa) * sail * gk * 0.05 : 0;
     o.surge = moving ? 0.25 * gk * sail : -0.35 * gk;
     o.yaw = moving ? 0 : 0.04 * gk * (b.sheer ??= sheerOf(b.id));
+    // P2-A: the cat's-paw running fore to aft through set canvas (the cascade's strength; reduced motion: none)
+    o.gust = moving ? live * Math.min(1, gk) * sail : 0;
     b.row += ((b.variant.oars && moving ? 1 : 0) - b.row) * (ease ? ease.row : 1 - Math.exp(-dt * 0.8));
     return o;
   }
-  private readonly mo = { fill: 0, shake: 0, heel: 0, surge: 0, yaw: 0 };
+  private readonly mo = { fill: 0, shake: 0, heel: 0, surge: 0, yaw: 0, gust: 0 };
   /** This frame's easing factors (1 − e^(−k·dt)), shared by every hull's histories. */
-  private readonly ease = { dt: -1, v: 0, heel: 0, gyaw: 0, flog: 0, row: 0, brail: 0 };
+  private readonly ease = { dt: -1, v: 0, heel: 0, gyaw: 0, flog: 0, row: 0, brail: 0, reef: 0, draft: 0, dip: 0 };
 
   /** 07-M2: how far a galley's canvas is brailed (0..1, eased): she is under way inside a harbour's waters. */
   private brailing(b: BoatRec, moving: boolean, x: number, z: number, dt: number): number {
@@ -1965,6 +2074,100 @@ export class FleetSystem implements WorldSystem {
     return b.brail;
   }
   private harbours: Array<readonly [number, number][]> | null = null;
+
+  /**
+   * P2-A silent cortège and homecoming salute (sim events only, no reading): this frame's hulls under tow to the cove
+   * (EV_TOW behind a tug), and the coins rejoining from the Shoals (their salute held SALUTE_SEC after the rejoin
+   * voyage ends). No allocation: fixed buffers.
+   */
+  private mourners(sim: HarbourSim, pose: NonNullable<HarbourSim["pose"]>, n: number, dt: number): void {
+    if (!this.shipEvents && typeof sim.onEvent === "function") {
+      this.shipEvents = sim.onEvent((ev) => { if (ev.kind === "rejoin" && ev.from === "shoals") this.salute(ev.id); });
+    }
+    this.cortegeN = 0;
+    const T = sim.tugs;
+    if (T) for (let k = 0; k < T.count && this.cortegeN < MAX_TUGS; k++) {
+      const of = T.of[k];
+      if (of < 0 || of >= n || pose.event[of] !== EV_TOW) continue;
+      this.cortegeX[this.cortegeN] = pose.position[of * 3]; this.cortegeZ[this.cortegeN] = pose.position[of * 3 + 2]; this.cortegeN++;
+    }
+    this.saluteN = 0;
+    for (let k = 0; k < SALUTES; k++) {
+      const id = this.saluteIds[k];
+      if (!id) continue;
+      const si = typeof sim.indexOf === "function" ? sim.indexOf(id) : -1;
+      if (si < 0 || si >= n || (pose.event[si] !== EV_REJOIN && (this.saluteT[k] -= dt) <= 0)) { this.saluteIds[k] = null; continue; }
+      const m = this.saluteN++;
+      this.saluteX[m] = pose.position[si * 3]; this.saluteZ[m] = pose.position[si * 3 + 2]; this.saluteIdx[m] = si;
+    }
+  }
+
+  /** A coin recovered from the Shoals is coming home: her berth neighbours dip their colours as she passes. */
+  private salute(id: string): void {
+    let free = -1;
+    for (let k = 0; k < SALUTES; k++) {
+      if (this.saluteIds[k] === id) { free = k; break; }
+      if (free < 0 && !this.saluteIds[k]) free = k;
+    }
+    if (free < 0) free = 0; // all held: the oldest slot gives way
+    this.saluteIds[free] = id; this.saluteT[free] = SALUTE_SEC;
+  }
+
+  /** How far a hull at rest at (x, z) dips her colours (0..1): mourning a passing tow, or saluting a homecoming. */
+  private dipAt(x: number, z: number, i: number): number {
+    let d = 0;
+    for (let k = 0; k < this.cortegeN; k++) d = Math.max(d, cortegeDip(Math.hypot(x - this.cortegeX[k], z - this.cortegeZ[k])));
+    for (let k = 0; k < this.saluteN; k++) {
+      if (this.saluteIdx[k] === i) continue;
+      d = Math.max(d, SALUTE_DIP * cortegeDip(Math.hypot(x - this.saluteX[k], z - this.saluteZ[k]), SALUTE_RADIUS_M));
+    }
+    return d;
+  }
+
+  /** A pier's crest pigment (identity service, flagPigment-capped), by the slot's `where` (its pier id); cached. */
+  private crestFor(where: string): THREE.Color | null {
+    let c = this.crestPigment.get(where);
+    if (c !== undefined) return c;
+    const pier = this.piers.get(where), chains = this.ctx?.services.get("identity")?.chains;
+    if (!chains) return null; // not loaded yet: ask again next frame
+    const crest = pier ? chains[chainSlug(pier.chain)] : undefined;
+    c = crest?.color ? flagPigment(crest.color) : null;
+    this.crestPigment.set(where, c);
+    return c;
+  }
+
+  /**
+   * P2-A reverse custody threads: the selected core coin's stitched thread to every Reserve fund whose backing names
+   * her (the store's line draws the fund → coin direction). Made on first need; one RouteLine; re-read every 0.5 s.
+   */
+  private updateCustody(ctx: EngineContext, dt: number, reduced: boolean): void {
+    const sel = this.selected, funds = sel ? this.custodyFunds.get(sel) : undefined;
+    if (!funds && !this.custody) return;
+    if (!this.custody) this.custody = new RouteLine(ctx, (id) => this.custodyRead(id));
+    const sim = ctx.services.get("sim");
+    const i = sel && funds && sim && typeof sim.indexOf === "function" ? sim.indexOf(sel) : -1;
+    this.custody.show(i >= 0 ? sel : null);
+    if (i >= 0) { this.custodyAt[0] = sim!.pose.position[i * 3]; this.custodyAt[1] = sim!.pose.position[i * 3 + 2]; }
+    this.custody.update(dt, !ctx.rig.gliding, reduced, i >= 0 ? this.custodyAt : null);
+  }
+
+  /** The custody itinerary, rebuilt only when a hull on it has moved more than half a metre. */
+  private custodyRead(id: string): Itinerary | null {
+    const sim = this.ctx?.services.get("sim"), funds = this.custodyFunds.get(id);
+    if (!sim || !funds) return null;
+    const n = funds.length + 1, cache = this.custodyCache;
+    const at = (k: number, axis: 0 | 2) => { const j = sim.indexOf(k === 0 ? id : funds[k - 1]); return j >= 0 ? sim.pose.position[j * 3 + axis] : NaN; };
+    if (cache && cache.id === id && cache.coords.length === n * 2) {
+      let same = true;
+      for (let k = 0; k < n && same; k++) same = Math.abs(cache.coords[k * 2] - at(k, 0)) <= 0.5 && Math.abs(cache.coords[k * 2 + 1] - at(k, 2)) <= 0.5;
+      if (same) return cache.it;
+    }
+    const coords = new Float64Array(n * 2);
+    for (let k = 0; k < n; k++) { coords[k * 2] = at(k, 0); coords[k * 2 + 1] = at(k, 2); }
+    const it = custodyItinerary(id, funds, sim.pose, (k) => sim.indexOf(k));
+    this.custodyCache = { id, coords, it };
+    return it;
+  }
 
   /**
    * D11: every hull's lantern glass dark (uFleetData texel 2 .z, uploaded now) and the submitted analytical riding
@@ -1980,6 +2183,46 @@ export class FleetSystem implements WorldSystem {
   private writeMotion(inst: number, fill: number, shake: number, lit: number, row: number): void {
     const o = (inst * FLEET_DATA_TEXELS + 2) * 4;
     this.writeDatum(o, fill); this.writeDatum(o + 1, shake); this.writeDatum(o + 2, lit); this.writeDatum(o + 3, row);
+  }
+
+  /**
+   * uFleetData texel 3 (P2-A shipcraft, pose.ts / fleet-motion-glsl): yard brace (rad), reefed canvas (0..1, DEWS),
+   * the gust's strength for the fore-to-aft cascade (0..1), and the Reserve linen's navToken stencil (pose.ts STENCIL_*).
+   */
+  private writeExtra(inst: number, brace: number, reef: number, gust: number, stencil: number): void {
+    const o = (inst * FLEET_DATA_TEXELS + 3) * 4;
+    this.writeDatum(o, brace); this.writeDatum(o + 1, reef); this.writeDatum(o + 2, gust); this.writeDatum(o + 3, stencil);
+  }
+
+  // ------------------------------------------------------------------ P2-A chart lenses
+
+  /** The opt-in chart lens (chart-lens.ts) in force, or null. */
+  get chartLens(): ChartLens | null { return this.lens; }
+  /** Re-ink the fleet's cloth by one reading (null: her own colours). Applied now and on each model install, never per frame. */
+  setChartLens(lens: ChartLens | null): void {
+    if (lens === this.lens) return;
+    this.lens = lens;
+    this.applyLens();
+  }
+  private lens: ChartLens | null = null;
+
+  /** Every hull's paint under the lens in force (or her own, the lens cleared): Reserve linen and wrecks are exempt. */
+  private applyLens(): void {
+    if (!this.paint.length || !this.boats.length) return;
+    const lens = this.lens, ev = lens ? lensEvidence(this.model) : null, woodblock = this.woodblock;
+    for (const b of this.boats) {
+      const boat = b.source, dead = b.dead, reserve = b.reserve;
+      const p = this.paintFor(dead || b.titan ? null : boat.id, boat.rig, dead || reserve ? null : boat.brandColor, sailPaintOf(boat, b.titan ? b.variant.id : null, reserve && !dead));
+      const o = b.inst * PAINT_TEXELS * 4;
+      p[11] = this.paint[o + 11]; // her phase (prepareFleet)
+      if (lens && ev && !dead && !reserve) {
+        const ink = lensInk(lens, boat, ev);
+        inkPaint(p, ink, woodblock);
+        (b.lensCover ??= new THREE.Color()).setRGB(ink.cloth3[0], ink.cloth3[1], ink.cloth3[2]);
+      } else b.lensCover = null;
+      this.paint.set(p, o);
+    }
+    this.uniforms.uFleetPaint.value.needsUpdate = true;
   }
 
   /**
@@ -2090,9 +2333,10 @@ export class FleetSystem implements WorldSystem {
     ring.scale.setScalar(Math.max(minRadius, 4, b ? b.loa * 0.66 : w!.len * 0.62));
     const m = ring.material as THREE.ShaderMaterial;
     m.uniforms.uK.value = this.ringK;
-    // One Scarlet: brass unless the selected coin carries an active alarm (depeg, or DEWS Alert+); Law 4 by night
-    const alarm = ringAlarm(b && !b.wrecked ? b.source as Boat | undefined : undefined, this.model?.truth);
-    nightCapped((m.uniforms.uColor.value as THREE.Color).set(alarm ? ALARM_SCARLET_BAND.canonicalHex : SELECTION_RING_BRASS), NIGHT_LUMINANCE_LADDER.selectionRing, ctx.uniforms.uNight.value);
+    // One Scarlet strictly for distress (an observed depeg); DEWS Alert+ the calm ochre warning; else brass; Law 4 by night
+    const src = b && !b.wrecked ? b.source as Boat | undefined : undefined, truth = this.model?.truth;
+    const hex = ringAlarm(src, truth) ? ALARM_SCARLET_BAND.canonicalHex : ringWarning(src, truth) ? SELECTION_RING_WARNING : SELECTION_RING_BRASS;
+    nightCapped((m.uniforms.uColor.value as THREE.Color).set(hex), NIGHT_LUMINANCE_LADDER.selectionRing, ctx.uniforms.uNight.value);
   }
 
   // ------------------------------------------------------------------ picking
@@ -2117,8 +2361,11 @@ export class FleetSystem implements WorldSystem {
       ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1, 0.5);
       return true;
     };
+    const lensOf = () => this.lens;
     return {
       hullVariant: (id) => this.byId.get(id)?.variant.id,
+      setChartLens: (lens) => this.setChartLens(lens),
+      get chartLens() { return lensOf(); },
       pick: (cx, cy) => {
         const ctx = this.ctx;
         if (!ctx || !toNdc(cx, cy)) return null;
@@ -2277,6 +2524,8 @@ export class FleetSystem implements WorldSystem {
     this.mastSignals?.dispose();
     this.bunting?.dispose();
     this.simEvents?.();
+    this.shipEvents?.(); this.shipEvents = null;
+    this.custody?.dispose(); this.custody = null;
     ctx.services.delete("bunting");
     for (const programs of this.resumePrograms) programs.dispose(); this.resumePrograms.length = 0;
     this.material?.dispose(); this.depth?.dispose();
@@ -2316,13 +2565,22 @@ export function nightCapped(c: THREE.Color, ratio: number, night: number): THREE
   return y > cap ? c.multiplyScalar(1 + (cap / y - 1) * Math.min(1, Math.max(0, night))) : c;
 }
 
-/** The kentō ring's brass (H 40°: outside the warm-hue guard); scarlet only on an active alarm (canonical One Scarlet). */
+/** The kentō ring's brass (H 40°: outside the warm-hue guard); scarlet only on an observed active depeg (canonical One Scarlet). */
 export const SELECTION_RING_BRASS = "#e6b85c";
+/**
+ * P2-A warning vs distress: a DEWS Alert / Warning / Danger coin without an observed depeg wears a calm brass-ochre
+ * ring (H 38°: outside the warm-hue guard and the One Scarlet band), with her reefed canvas and masthead storm shapes.
+ */
+export const SELECTION_RING_WARNING = "#C89A4B";
 const RING_SCARLET_OK = isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex);
-const RING_ALARM_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
-/** The ring's scarlet needs current evidence: a depeg its peg sources (pegLampsLive), DEWS Alert+ fleet + stress; else brass. */
-export const ringAlarm = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: Partial<Record<"stablecoins" | "pegSummary" | "stress", { state: string }>> | null | undefined): boolean =>
-  RING_SCARLET_OK && !!src && ((src.activeDepeg && pegLampsLive(truth)) || (RING_ALARM_DEWS.has(src.dews ?? "") && truth?.stablecoins?.state === "current" && truth?.stress?.state === "current"));
+const RING_WARNING_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
+type RingTruth = Partial<Record<"stablecoins" | "pegSummary" | "stress", { state: string }>> | null | undefined;
+/** One Scarlet strictly for distress: an observed active depeg on current peg sources (pegLampsLive); never DEWS alone. */
+export const ringAlarm = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
+  RING_SCARLET_OK && !!src && src.activeDepeg && pegLampsLive(truth);
+/** The ochre warning ring: DEWS Alert+ on current fleet + stress readings, and no observed depeg (that is the alarm). */
+export const ringWarning = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
+  !!src && !ringAlarm(src, truth) && RING_WARNING_DEWS.has(src.dews ?? "") && truth?.stablecoins?.state === "current" && truth?.stress?.state === "current";
 
 /**
  * The selection's woodblock *kentō* registration ring (VIS-UI-06): four corner *kagi* L brackets and a hairline compass
