@@ -19,6 +19,7 @@ import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, i
 import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
 import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
+import { letteringHover } from "../identity/lettering";
 import { yardCoins, yardHullPosition } from "./yard";
 
 /** Landmarks read as areas on the water (polygon / footprint hit), not as buildings. */
@@ -43,6 +44,18 @@ export const HARBOUR_TUG = "harbour-tug";
 export const ATLAS_PICK_M = 400;
 /** Even at Atlas, a ship hit squarely on a hull at least this many px in radius still wins over the place under it. */
 export const SHIP_PRIORITY_PX = 6;
+
+/**
+ * P2-C the Chart Lens (P2-A draws it): which reading the chart foregrounds. "off" is the plain chart; the store hands the
+ * choice to the world picker when one draws lenses (setChartLens), and the lens says nothing a reading does not.
+ */
+export type ChartLens = "off" | "safety" | "tide7d" | "flow24h" | "chain";
+export const CHART_LENSES: ReadonlyArray<{ id: ChartLens; label: string }> = [
+  { id: "off", label: "Off" }, { id: "safety", label: "Safety Grade" }, { id: "tide7d", label: "7d Tide" },
+  { id: "flow24h", label: "24h Flow" }, { id: "chain", label: "Chain Focus" },
+];
+/** P2-C the water lettering's hover cue eases in and out at this rate (1/s); a cut under reduced motion. */
+export const LETTER_HOVER_RATE = 8;
 
 /** What the hover tag can say about a hovered island, harbour or district: its bounds, live vessels and reported share. */
 export interface PlaceHoverInfo {
@@ -678,7 +691,7 @@ export class UIPicking implements PickingService {
   constructor(private readonly ctx: EngineContext) { this.own = new AnalyticPicking(ctx); }
   beginFrame(): void { this.own.beginFrame(); }
   endFrame(): void { this.own.endFrame(); }
-  dispose(): void { this.own.dispose(); }
+  dispose(): void { letteringHover.uHoverK.value = 0; this.own.dispose(); }
 
   choices(clientX: number, clientY: number): PickHit[] {
     // The fleet's exact rendered-hull pick is already a direct hit: no chooser and no analytic all-boat scan.
@@ -718,9 +731,46 @@ export class UIPicking implements PickingService {
 
   private wreckHover: string | null = null;
   private wreckSelected: string | null = null;
+  private letterGoal = 0;
+  private lens: ChartLens = "off";
+
+  /** P2-C the Chart Lens in force, handed to the world picker when it draws one (P2-A); always remembered here. */
+  setChartLens(lens: ChartLens): void {
+    this.lens = lens;
+    (getWorldPicking(this.ctx) as { setChartLens?: (l: ChartLens) => void } | null | undefined)?.setChartLens?.(lens);
+  }
+  get chartLens(): ChartLens { return this.lens; }
+
+  /**
+   * P2-C the ground box (min x, min z, max x, max z) of a hovered place whose name the sea prints: a harbour or a
+   * district (hoverInfo's bounds), or a named water (its zone's polygon); null for a ship, a building or nothing.
+   */
+  letterBox(hit: PickHit | null): [number, number, number, number] | null {
+    if (!hit || (hit.kind !== "harbour" && hit.kind !== "landmark")) return null;
+    const info = this.own.hoverInfo(hit);
+    if (info) return [info.bounds.minX, info.bounds.minZ, info.bounds.maxX, info.bounds.maxZ];
+    if (hit.kind !== "landmark") return null;
+    const zone = seaZones(getLayout(this.ctx)).find((z) => z.id === hit.id || z.id === AREA_ZONE[hit.id]);
+    if (!zone?.polygon.length) return null;
+    let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
+    for (const [x, z] of zone.polygon) { a = Math.min(a, x); b = Math.min(b, z); c = Math.max(c, x); d = Math.max(d, z); }
+    return [a, b, c, d];
+  }
+
+  /** P2-C one frame of the water lettering's hover cue (the store's frame): eased, cut under reduced motion. */
+  stepHover(delta: number, reduced: boolean): void {
+    const k = letteringHover.uHoverK;
+    if (k.value === this.letterGoal) return;
+    k.value = reduced ? this.letterGoal : k.value + (this.letterGoal - k.value) * (1 - Math.exp(-Math.max(0, delta) * LETTER_HOVER_RATE));
+    if (Math.abs(k.value - this.letterGoal) < 1e-3) k.value = this.letterGoal;
+  }
+
   setHover(hit: PickHit | null): void {
     getWorldPicking(this.ctx)?.setHover(hit?.kind === "boat" ? hit.id : null);
     landmarkHover(this.ctx.uniforms).set(hit ? this.own.hoverSphere(hit) : null);
+    const box = this.letterBox(hit);
+    if (box) letteringHover.uHoverBox.value.set(box[0], box[1], box[2], box[3]);
+    this.letterGoal = box ? 1 : 0;
     this.wreckHover = hit?.kind === "wreck" ? hit.id : null;
     getCove(this.ctx)?.focus(this.wreckHover, this.wreckSelected);
   }

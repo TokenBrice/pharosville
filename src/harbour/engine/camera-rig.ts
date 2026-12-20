@@ -57,6 +57,38 @@ export const CHASE_LOOKAHEAD = 0.6;
 export const CHASE_BEARING = rad(150);
 export const CHASE_IDLE_ORBIT = rad(2);
 export const CHASE_DISTANCE: readonly [number, number] = [40, 400];
+/**
+ * P2-C phase-aware chase grammar, eased on the heading spring (never a cut): under sail the three-quarter stern view
+ * with the full look-ahead; casting off, a little more abeam (the quay she leaves stays in frame) and half the
+ * look-ahead; berthed, a touch further astern with none.
+ */
+export type ChasePhase = "sailing" | "casting-off" | "berthed";
+export const CHASE_PHASE_FRAME: Readonly<Record<ChasePhase, { bearing: number; ahead: number }>> = {
+  sailing: { bearing: 0, ahead: 1 },
+  "casting-off": { bearing: rad(-20), ahead: 0.5 },
+  berthed: { bearing: rad(15), ahead: 0 },
+};
+/**
+ * P2-C occlusion shoulder: when stone stands between the eye and the chased hull, the chase eases this far round
+ * (whichever side clears, keeping its side) at CHASE_SHOULDER_OMEGA, checked every CHASE_SHOULDER_CHECK_S; never under
+ * reduced motion.
+ */
+export const CHASE_SHOULDER = rad(14);
+export const CHASE_SHOULDER_OMEGA = 1.2;
+export const CHASE_SHOULDER_CHECK_S = 0.25;
+/**
+ * P2-C Pharos-sightline flights: a long flight (past FLIGHT_SWING_M[0] of ground travel, fully by [1]) spends up to
+ * FLIGHT_SWING_K of its turn along the swoop itself instead of spinning in its first 40 %, so it swings round past the
+ * Pharos at altitude rather than turning early toward empty water.
+ */
+export const FLIGHT_SWING_M: readonly [number, number] = [250, 700];
+export const FLIGHT_SWING_K = 0.6;
+/** The share of a flight's turn done at time share tau (e: the eased path progress) for a flight `sep` m long. */
+export function flightYawShare(tau: number, e: number, sep: number): number {
+  const early = 0.8 * minJerk(tau / 0.4) + 0.2 * e;
+  const w = FLIGHT_SWING_K * THREE.MathUtils.smoothstep(sep, FLIGHT_SWING_M[0], FLIGHT_SWING_M[1]);
+  return early + (minJerk(e) - early) * w;
+}
 /** Waterline rail look-around limits (yaw about the rail heading; pitch, rig convention: negative looks up). */
 export const RAIL_LOOK_YAW = rad(60);
 export const RAIL_PITCH_MIN = rad(-25);
@@ -231,7 +263,11 @@ export function screenGroundOffset(
 }
 
 /** One sample of the chased subject (world metres, m/s; heading: bow along (sin h, 0, cos h)). */
-export interface ChaseSample { x: number; y: number; z: number; vx: number; vz: number; heading: number; berthed: boolean }
+export interface ChaseSample {
+  x: number; y: number; z: number; vx: number; vz: number; heading: number; berthed: boolean;
+  /** P2-C her voyage phase (CHASE_PHASE_FRAME); absent reads as berthed or sailing from `berthed`. */
+  phase?: ChasePhase;
+}
 
 /**
  * A focus subject: the orbit pivot, the pan leash (0.6 × radius) and the zoom-in clamp (0.4 × fitDistance, or
@@ -262,7 +298,7 @@ interface Flight {
   t: number; dur: number; path: ZoomPanPath;
   x0: number; z0: number; ux: number; uz: number; y0: number; y1: number;
   k0: number; k1: number; dCap: number; dKnee: number;
-  yaw0: number; dyaw: number;
+  yaw0: number; dyaw: number; sep: number;
   curved: boolean;
   tilt0: number; tilt1: number; bias0: number; bias1: number;
   pitch0: number; pitch1: number; fov0: number; fov1: number;
@@ -274,6 +310,8 @@ interface Spring { x: number; v: number }
 interface ChaseState {
   source: () => ChaseSample | null;
   px: Spring; pz: Spring; yaw: Spring; y: number; orbit: number;
+  /** P2-C phase framing (bearing offset, look-ahead share) and the occlusion shoulder, each eased. */
+  bearing: Spring; ahead: number; shoulder: Spring; shoulderGoal: number; check: number;
 }
 interface RailBlend { ex: number; ey: number; ez: number; yaw: number; pitch: number; fov: number; t: number; dur: number }
 interface RailState {
@@ -318,7 +356,8 @@ export class CameraRig {
   private liftGoal = 0;
   seaLevel = 0;
   get hasAltitudeCurve(): boolean { return this.knots.length > 0; }
-  get atlasMix(): number { return THREE.MathUtils.smoothstep(this.pitch, 0.45, 0.86); }
+  /** P2-C the Atlas share of the rendered pitch: a C² quintic fade (no stepped pop at either end), exactly 0 / 1 outside. */
+  get atlasMix(): number { return THREE.MathUtils.smootherstep(this.pitch, 0.45, 0.86); }
   /** True on archipelago (v3) rigs: the camera may orbit the full 360°. */
   get freeOrbit(): boolean { return this.free; }
   /** Rendered yaw relative to the layout's base yaw (radians, wrapped to ±π). */
@@ -662,7 +701,7 @@ export class CameraRig {
       t: 0, dur: (opts.ms ?? flightSeconds(path.S) * 1000) / 1000, path,
       x0, z0, ux: sep > 0 ? dx / sep : 0, uz: sep > 0 ? dz / sep : 0, y0, y1: this.goalTarget.y,
       k0, k1, dKnee: knee, dCap: Math.max(knee, this.maxDistance * this.fitScale) * 1.15,
-      yaw0: fromYaw, dyaw, curved,
+      yaw0: fromYaw, dyaw, sep, curved,
       tilt0: c0 ? fromPitch - c0.pitch : 0, tilt1: this.tiltGoal, bias0: c0 ? fromFov - c0.fov : 0, bias1: this.fovBias,
       pitch0: fromPitch, pitch1: this.goalPitch, fov0: fromFov, fov1: this.goalFov,
       lift: null,
@@ -683,7 +722,7 @@ export class CameraRig {
     out.x = f.x0 + f.ux * this.wp.u;
     out.z = f.z0 + f.uz * this.wp.u;
     out.y = f.y0 + (f.y1 - f.y0) * e;
-    out.yaw = wrapAngle(f.yaw0 + f.dyaw * (0.8 * minJerk(tau / 0.4) + 0.2 * e));
+    out.yaw = wrapAngle(f.yaw0 + f.dyaw * flightYawShare(tau, e, f.sep));
     if (f.curved) {
       const c = this.curveAt(d);
       out.pitch = c.pitch + f.tilt0 + (f.tilt1 - f.tilt0) * e;
@@ -933,6 +972,7 @@ export class CameraRig {
       source,
       px: { x: this.target.x, v: 0 }, pz: { x: this.target.z, v: 0 }, yaw: { x: this.yaw, v: 0 },
       y: this.target.y, orbit: 0,
+      bearing: { x: 0, v: 0 }, ahead: 1, shoulder: { x: 0, v: 0 }, shoulderGoal: 0, check: 0,
     };
     this.goalDistance = clamp(this.goalDistance, CHASE_DISTANCE[0], CHASE_DISTANCE[1]);
   }
@@ -943,10 +983,19 @@ export class CameraRig {
     if (!c || delta <= 0) return;
     const s = c.source();
     if (!s) { this.setChaseTarget(null); return; }
-    criticalSpring(c.px, s.x + s.vx * CHASE_LOOKAHEAD, CHASE_OMEGA, delta);
-    criticalSpring(c.pz, s.z + s.vz * CHASE_LOOKAHEAD, CHASE_OMEGA, delta);
+    const frame = CHASE_PHASE_FRAME[s.phase ?? (s.berthed ? "berthed" : "sailing")] ?? CHASE_PHASE_FRAME.sailing;
+    criticalSpring(c.bearing, frame.bearing, CHASE_HEADING_OMEGA, delta);
+    c.ahead += (frame.ahead - c.ahead) * (1 - Math.exp(-delta * CHASE_HEADING_OMEGA));
+    criticalSpring(c.px, s.x + s.vx * CHASE_LOOKAHEAD * c.ahead, CHASE_OMEGA, delta);
+    criticalSpring(c.pz, s.z + s.vz * CHASE_LOOKAHEAD * c.ahead, CHASE_OMEGA, delta);
     if (s.berthed && !this.reducedMotion && this.free) c.orbit += CHASE_IDLE_ORBIT * delta;
-    let want = s.heading + CHASE_BEARING + c.orbit;
+    c.check -= delta;
+    if (c.check <= 0) {
+      c.check = CHASE_SHOULDER_CHECK_S;
+      c.shoulderGoal = this.reducedMotion ? 0 : this.chaseShoulderGoal(s, s.heading + CHASE_BEARING + c.bearing.x + c.orbit, c.shoulderGoal);
+    }
+    criticalSpring(c.shoulder, c.shoulderGoal, CHASE_SHOULDER_OMEGA, delta);
+    let want = s.heading + CHASE_BEARING + c.bearing.x + c.shoulder.x + c.orbit;
     // a bounded (v1/v2) rig chases within its permitted orbit about the base heading
     if (!this.free) want = this.baseYaw + clamp(shortestArc(this.baseYaw, want), -this.yawHalfRange, this.yawHalfRange);
     criticalSpring(c.yaw, c.yaw.x + shortestArc(c.yaw.x, want), CHASE_HEADING_OMEGA, delta);
@@ -956,6 +1005,31 @@ export class CameraRig {
     this.goalYaw = c.yaw.x;
     this.target.x = this.goalTarget.x; this.target.z = this.goalTarget.z; this.target.y = c.y;
     this.yaw = this.goalYaw;
+  }
+
+  /** P2-C the eased occlusion shoulder of the chase (radians; 0 outside CHASE or with a clear sightline). */
+  get chaseShoulder(): number { return this.chase?.shoulder.x ?? 0; }
+
+  /**
+   * P2-C the shoulder the chase wants about its unshouldered bearing `base`: 0 while that eye sees the hull's deck; otherwise the side (±CHASE_SHOULDER, the
+   * current side first) from which it does, else the current goal (no hunting while both sides are blocked).
+   */
+  private chaseShoulderGoal(s: ChaseSample, base: number, current: number): number {
+    const bvh = this.bvh;
+    if (!bvh || !bvh.nodes.length || !this.free) return 0;
+    const blocked = (off: number): boolean => {
+      const yaw = base + off, cp = Math.cos(this.pitch), d = this.distance;
+      const ex = this.target.x + Math.sin(yaw) * cp * d, ey = this.target.y + Math.sin(this.pitch) * d, ez = this.target.z + Math.cos(yaw) * cp * d;
+      const dx = s.x - ex, dy = s.y + 4 - ey, dz = s.z - ez, len = Math.hypot(dx, dy, dz);
+      if (!(len > 1)) return false;
+      const hit = raycastOcclusionBVH(bvh, ex, ey, ez, dx / len, dy / len, dz / len, len - 3);
+      return !!hit && hit.distance < len - 3;
+    };
+    if (!blocked(0)) return 0;
+    const side = current < 0 ? -1 : 1;
+    if (!blocked(side * CHASE_SHOULDER)) return side * CHASE_SHOULDER;
+    if (!blocked(-side * CHASE_SHOULDER)) return -side * CHASE_SHOULDER;
+    return current;
   }
 
   /**

@@ -57,6 +57,7 @@ export function Slip({ helpOpen }: { helpOpen?: boolean }) {
   const watch = useUISlice((s) => s.watch);
   const moment = useMoment(store);
   const linkNotice = useUISlice((s) => s.linkNotice);
+  const resume = useUISlice((s) => s.resumeFollow ?? null);
   const top: SlipMode | "moment" | null = watch ? null : moment ? "moment" : still ? "still" : names ? "names" : null;
   // what the slip last said stays drawn while it fades out
   const [last, setLast] = useState<SlipMode | "moment" | null>(null);
@@ -67,6 +68,14 @@ export function Slip({ helpOpen }: { helpOpen?: boolean }) {
     if (moment && !watch) store.set({ announce: `Day book: ${momentLine(moment)}` });
   }, [store, moment, watch]);
   if (linkNotice) return <div className="hb-slip hb-paper" role="status" aria-live="polite" data-shown="true" data-mode="link">{linkNotice}</div>;
+  // P2-C a pan let go of Follow (the rig's chaseDetachEpoch): offer her back, dismissibly, for a few seconds
+  if (resume && !watch) return (
+    <div className="hb-slip hb-paper" data-shown="true" data-mode="resume">
+      <span className="hb-sc">Follow</span>
+      <button type="button" onClick={() => store.resumeFollowing()}>Resume following {resume.symbol}</button>
+      <button type="button" aria-label="Dismiss" onClick={() => store.dismissResume()}>×</button>
+    </div>
+  );
   if (last === "moment" && shownMoment) {
     const subject = momentSubject(store, shownMoment);
     return (
