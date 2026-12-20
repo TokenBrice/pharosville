@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { CAUSE_META } from "@shared/lib/cause-of-death";
 import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/obituary";
 import { anniversaryToday, worldToday } from "../model/anniversary";
@@ -37,6 +37,17 @@ import { CoinReadings } from "./coin-readings/CoinReadings";
 import { MortalityAtlas } from "./Ledger";
 import { HarbourReports } from "./harbour-report/HarbourReports";
 import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
+import { CompareAction } from "./panel-actions/CompareAction";
+import { AudioRite } from "./harbour-report/AudioRite";
+
+const VesselSpecimen = lazy(() => import("./VesselSpecimen"));
+const TransparentAtlas = lazy(() => import("./TransparentAtlas"));
+/** A closed disclosure whose body (a lazy chunk) is fetched only when it is first opened. */
+function LazySec({ title, children }: { title: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="hb-sec" onToggle={(e) => { if (e.currentTarget.open) setOpen(true); }}><summary className="hb-sec-h hb-sc">{title}</summary>
+    {open && <Suspense fallback={<p className="hb-caption">Cutting the block…</p>}>{children}</Suspense>}</details>;
+}
 import { PharosSeal } from "./PharosSeal";
 
 type Raw = Record<string, unknown>;
@@ -80,6 +91,7 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
       <div className="hb-panel-record">
         <PanelContent hit={hit} titleRef={titleRef} key={key} />
         <PanelOutbound />
+        <CompareAction />
         {guideStop != null && <button type="button" className="hb-textbtn hb-how" onClick={() => store.startGuide(guideStop)}>How to read this</button>}
         <PanelSources hit={hit} />
       </div>
@@ -407,6 +419,8 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
         )}
 
         <CoinReadings id={b.id} model={model} boat={b} />
+        <LazySec title="Specimen plate"><VesselSpecimen b={b} model={model} /></LazySec>
+        <LazySec title="Transparent atlas"><TransparentAtlas b={b} /></LazySec>
         <Scenery>
           <p className="hb-why">{whyHere(b, w)}</p>
           <p className="hb-caption">{HULL_RULE} {SAIL_RULE}</p>
@@ -752,6 +766,10 @@ function WreckPanel({ model, titleRef }: P) {
           <p className="hb-caption">{fam ? <>{fam.name}: each lies {fam.form}. <button type="button" className="hb-textbtn" onClick={() => setFamily(null)}>Show all</button></> : FAMILY_ORDER.map((f) => `${FAMILIES[f].name}: ${FAMILIES[f].form}.`).join(" ")}</p>
         </Sec>
         <p className="hb-caption">{WRECK_RULE} {WREATH_RULE} {ANNIVERSARY_RULE}</p>
+        <AudioRite label="Hear the Unplayed Names" start={async (ctx, caption) => {
+          const rite = await import("../audio/unplayed-names");
+          return rite.performMemorial(ctx, rite.memorialScore(model?.readings.wrecks ?? [], store.getSnapshot().reducedMotion), caption);
+        }} />
         <Sec title={`The wrecks · ${rows.length}`}>
           <div className="hb-sorts" role="group" aria-label="Sort the wrecks">
             {COVE_SORTS.map(([k, label]) => <button key={k} type="button" aria-pressed={sort === k} onClick={() => setSort(k)}>{label}</button>)}

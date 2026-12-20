@@ -98,3 +98,42 @@ describe("the Red Passage's one identity", () => {
     expect(parseSubject("ship.passage")).toEqual({ kind: "ship", id: "passage" });
   });
 });
+
+describe("comparison folio links (?cmp=)", () => {
+  it("reads up to three distinct coins or chains, counting invalid and truncated entries without guessing", async () => {
+    const { parseCompareSearch } = await import("./selection-link");
+    expect(parseCompareSearch("?cmp=usdc-circle,chain.ethereum,ship.tether")).toEqual({
+      subjects: [{ kind: "ship", id: "usdc-circle", bare: true }, { kind: "chain", id: "ethereum" }, { kind: "ship", id: "tether" }], invalid: 0, truncated: 0,
+    });
+    expect(parseCompareSearch("?cmp=coin.USDC-Circle,,bad%20id,usdc-circle,a,b,c")).toEqual({
+      subjects: [{ kind: "ship", id: "usdc-circle" }, { kind: "ship", id: "usdc-circle", bare: true }, { kind: "ship", id: "a", bare: true }], invalid: 1, truncated: 2,
+    });
+    expect(parseCompareSearch("?coin=usdc-circle")).toEqual({ subjects: [], invalid: 0, truncated: 0 });
+  });
+  it("never disturbs sel or the friendly aliases, and rewrites only cmp", async () => {
+    const { withCompareSearch, formatCompare } = await import("./selection-link");
+    expect(parseSubjectUrl(new URL("https://x.org/?cmp=chain.ethereum&coin=usdc-circle"))).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, alias: "coin" });
+    expect(parseSubjectUrl(new URL("https://x.org/?sel=chain.ethereum&cmp=usdc-circle"))).toMatchObject({ subject: { kind: "chain", id: "ethereum" }, invalid: false });
+    expect(canonicalizeSubjectSearch("?cmp=a,b&chain=ethereum")).toBe("?cmp=a%2Cb&sel=chain.ethereum");
+    expect(withCompareSearch("?sel=ship.usdc-circle&t=6", [{ kind: "ship", id: "usdc-circle" }, { kind: "chain", id: "ethereum" }])).toBe("?sel=ship.usdc-circle&t=6&cmp=ship.usdc-circle,chain.ethereum");
+    expect(withCompareSearch("?cmp=a&sel=ship.x", [])).toBe("?sel=ship.x");
+    expect(formatCompare([])).toBeNull();
+  });
+});
+
+describe("restrike links", () => {
+  it("round-trips the pose and proof lens at fixed precision and rejects out-of-range poses", async () => {
+    const { formatRestrike, parseRestrikeSearch, restrikeUrl } = await import("./selection-link");
+    const pose = { target: [12.345, 3.21, -98.76] as [number, number, number], distance: 300.04, pitchDeg: 26.123, yawDeg: 370, fovDeg: 25 };
+    expect(formatRestrike(pose)).toBe("12.3,3.2,-98.8,300,26.12,10,25");
+    const url = new URL(restrikeUrl({ kind: "ship", id: "usdc-circle" }, pose, "aizuri-e"));
+    expect(url.searchParams.get("sel")).toBe("ship.usdc-circle");
+    expect(parseRestrikeSearch(url.search)).toEqual({ pose: { target: [12.3, 3.2, -98.8], distance: 300, pitchDeg: 26.12, yawDeg: 10, fovDeg: 25 }, lens: "aizuri-e" });
+    expect(new URL(restrikeUrl(null, pose, "nishiki-e")).searchParams.has("lens")).toBe(false);
+    for (const bad of ["1,2,3", "1,2,3,0,10,10,25", "1,2,3,100,95,10,25", "1,2,3,100,10,10,300", "a,2,3,100,10,10,25", "1e9,2,3,100,10,10,25"]) {
+      expect(parseRestrikeSearch(`?restrike=${bad}`)).toBeNull();
+    }
+    expect(parseRestrikeSearch("?restrike=1,2,3,100,10,10,25&lens=scarlet")).toEqual({ pose: { target: [1, 2, 3], distance: 100, pitchDeg: 10, yawDeg: 10, fovDeg: 25 }, lens: null });
+    expect(formatRestrike({ ...pose, distance: NaN })).toBeNull();
+  });
+});

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { truthCopy } from "../truth-copy";
 import { reportFixture } from "../../__fixtures__/report";
-import { browserObservation, createReadingSession, parseObservation, READING_KEY, READING_LIMIT, returnDigest, serializeObservation, type BrowserObservation, type ReadingStorage } from "./digest";
+import { browserObservation, createReadingSession, LEGACY_READING_KEY, MARK_LIMIT, parseObservation, parseRing, READING_KEY, READING_LIMIT, returnDigest, serializeObservation, serializeRing, shoalsChange, soundingDelta, visitMark, visitTrail, watchSlip, type BrowserObservation, type ReadingStorage } from "./digest";
 
 const now = Date.UTC(2026, 10, 8, 12);
 function observation(at = now): BrowserObservation {
@@ -23,7 +23,7 @@ describe("one bounded browser observation", () => {
     expect(session.getSnapshot().prior).toEqual(prior);
     expect(session.save(observation(now + 1))).toBe(false);
     expect(disk.setItem).toHaveBeenCalledTimes(1);
-    expect(disk.setItem).toHaveBeenCalledWith(READING_KEY, serializeObservation(current));
+    expect(disk.setItem).toHaveBeenCalledWith(READING_KEY, serializeRing({ last: current, marks: [visitMark(prior), visitMark(current)] }));
     const first = createReadingSession(() => storage(), now);
     expect(lines(first.getSnapshot().prior, current)).toEqual(["Comparison unavailable."]);
     expect(first.save(current)).toBe(true);
@@ -218,5 +218,91 @@ describe("one bounded browser observation", () => {
     expect(record.pegs).toHaveLength(350);
     expect(parseObservation(serialized, now)).toEqual(record);
     expect(bytes).toBeLessThanOrEqual(READING_LIMIT - 8 * 1024);
+  });
+});
+
+describe("the harbour remembers (pharosville.reading.v2)", () => {
+  function keyed(entries: Record<string, string> = {}) {
+    const disk = new Map(Object.entries(entries));
+    return { disk, store: { getItem: vi.fn((k: string) => disk.get(k) ?? null), setItem: vi.fn((k: string, v: string) => { disk.set(k, v); }), removeItem: vi.fn((k: string) => { disk.delete(k); }) } };
+  }
+
+  it("migrates a v1 snapshot losslessly into the v2 ring and retires the v1 key only after v2 is written", () => {
+    const prior = observation(now - 86400e3), current = observation();
+    prior.supply[0].buckets = ["peggedEUR", "peggedUSD"];
+    const { disk, store } = keyed({ [LEGACY_READING_KEY]: serializeObservation(prior) });
+    const session = createReadingSession(() => store, now);
+    expect(session.getSnapshot().prior).toEqual(prior);
+    expect(session.getSnapshot().marks).toEqual([visitMark(prior)]);
+    expect(session.save(current)).toBe(true);
+    expect(disk.has(LEGACY_READING_KEY)).toBe(false);
+    const ring = parseRing(disk.get(READING_KEY)!, now + 1)!;
+    expect(ring.last).toEqual(current);
+    expect(ring.marks).toEqual([visitMark(prior), visitMark(current)]);
+    const next = createReadingSession(() => store, now + 1);
+    expect(next.getSnapshot().prior).toEqual(current);
+    expect(next.getSnapshot().marks).toHaveLength(2);
+  });
+
+  it("keeps the whole record within 64 KiB, dropping the oldest marks first and keeping at most MARK_LIMIT", () => {
+    const last = observation();
+    const marks = Array.from({ length: 80 }, (_, i) => ({ ...visitMark(observation(now - (80 - i) * 3600e3)), offPeg: Array.from({ length: 60 }, (_, j) => `stablecoin-with-a-long-id-${i}-${j}`) }));
+    const raw = serializeRing({ last, marks: [...marks, visitMark(last)] })!;
+    expect(new TextEncoder().encode(raw).byteLength).toBeLessThanOrEqual(READING_LIMIT);
+    const ring = parseRing(raw, now)!;
+    expect(ring.marks.length).toBeLessThanOrEqual(MARK_LIMIT);
+    expect(ring.marks.at(-1)!.savedAt).toBe(last.savedAt);
+    expect(ring.marks.length).toBeLessThan(MARK_LIMIT); // the size bound bit before the count bound
+    expect(ring.last).toEqual(last);
+  });
+
+  it("rejects a disordered or future mark list but keeps the valid latest observation", () => {
+    const last = observation(), early = visitMark(observation(now - 7200e3));
+    const raw = serializeRing({ last, marks: [visitMark(last), early] })!;
+    expect(parseRing(raw, now)).toEqual({ last, marks: [visitMark(last)] });
+    expect(parseRing(serializeRing({ last: null, marks: [{ ...early, savedAt: now + 5 }] })!, now)).toEqual({ last: null, marks: [] });
+    expect(parseRing("{\"v\":2,\"last\":null,\"marks\":[],\"x\":1}", now)).toBeNull();
+  });
+
+  it("forgets both keys", () => {
+    const { disk, store } = keyed({ [LEGACY_READING_KEY]: serializeObservation(observation(now - 1)), [READING_KEY]: "{}" });
+    createReadingSession(() => store, now).forget();
+    expect(disk.size).toBe(0);
+  });
+
+  it("names coins newly on and off the Shoals among comparable peg readings, with exact observation times, never 'while away'", () => {
+    const prior = observation(now - 2 * 86400e3), current = observation();
+    prior.pegs[0].offPeg = true; current.pegs[0].offPeg = false;
+    expect(shoalsChange(prior, current)).toEqual({ entered: [], left: ["USDC"], comparable: 1 });
+    const text = lines(prior, current);
+    expect(text[1]).toBe("2.0 days between the two readings. This browser recorded nothing in between, so this compares two moments, not the path between them.");
+    expect(text).toContain("On peg now, off peg in the saved reading: USDC.");
+    current.pegMethod = "peg-2";
+    expect(shoalsChange(prior, current)).toBeNull();
+    expect(lines(prior, current).join(" ")).not.toContain("off peg in the saved reading");
+  });
+
+  it("folds the watch into an honest slip and feeds the Sounding Stone only verified deltas", () => {
+    const prior = observation(now - 86400e3), current = observation();
+    prior.psi.score = 60; current.psi.score = 62.5; current.supply[0].usd! += 2e9;
+    const d = soundingDelta(prior, current);
+    expect(d).toMatchObject({ previousAtMs: prior.savedAt, currentAtMs: current.savedAt, psi: { from: 60, to: 62.5 }, supply: { count: 2 }, shoals: { entered: [], left: [] } });
+    expect(d.supply!.to - d.supply!.from).toBe(2e9);
+    const slip = watchSlip(prior, current, [visitMark(prior)]);
+    expect(slip[0]).toBe("Watch slip · 2026-11-07 12:00:00 UTC → 2026-11-08 12:00:00 UTC");
+    expect(slip[1]).toBe("PSI 60.0 → 62.5 (+2.5)");
+    expect(slip[2]).toBe("Supply (2 comparable coins) $15.0M → $2.02B");
+    current.psi.dewsUnavailable = true;
+    expect(soundingDelta(prior, current).psi).toBeNull();
+    expect(watchSlip(prior, current, [])[1]).toBe("PSI: not comparable");
+    expect(soundingDelta(null, current)).toEqual({ previousAtMs: null, currentAtMs: null, psi: null, supply: null, shoals: null });
+    expect(watchSlip(null, current, [])).toEqual(["Watch slip: no comparable earlier reading in this browser."]);
+  });
+
+  it("traces PSI across three or more remembered readings, marking incomparable ones", () => {
+    const a = observation(now - 2 * 86400e3), b = observation(now - 86400e3), c = observation();
+    b.psi.dewsUnavailable = true;
+    expect(visitTrail([visitMark(a)], c)).toBeNull();
+    expect(visitTrail([visitMark(a), visitMark(b)], c)!.text).toBe("PSI across your last 3 readings: 91.0 (2026-11-06) → not comparable (2026-11-07) → 91.0 (2026-11-08).");
   });
 });

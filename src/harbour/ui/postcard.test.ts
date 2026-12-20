@@ -6,7 +6,7 @@ import { buildHarbourModel } from "../model/build";
 import { projectedPayloads, TRUTH_NOW, upstreamFixtures } from "../__fixtures__/projection";
 import { TimeOfDay } from "../engine/time-of-day";
 import { createWorldUniforms } from "../engine/uniforms";
-import { composePostcard, headlineFigures, lightMood, marketLine, postcardCaption, postcardReceipt, printPalette, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX, registrationMarks } from "./postcard";
+import { composePostcard, emboss, headlineFigures, OBAN_MAX_PX, plateNumber, lightMood, marketLine, postcardCaption, postcardReceipt, printPalette, printScale, PRINT_INKS, PRINT_MAX_PX, PRINT_MIN_PX, registrationMarks } from "./postcard";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { readingSentence } from "./source-state";
 
@@ -222,5 +222,38 @@ describe("postcard receipt", () => {
     for (const inks of Object.values(PRINT_INKS)) for (const hex of Object.values(inks)) expect(isAlarmScarlet(hex)).toBe(false);
     expect(PRINT_INKS.day).toMatchObject({ paper: "#f4ecda", ink: "#1d2a36", seal: "#1d3b5c" });
     expect(PRINT_INKS.night).toMatchObject({ paper: "#141c2a", ink: "#e8e0cf", seal: "#c8b88a" });
+  });
+});
+
+describe("the Collector's plate", () => {
+  it("numbers the plate from its fleet revision and UTC pull time, last on the caption and printed last in the deckle margin", async () => {
+    const r = receipt();
+    expect(plateNumber(r)).toBe("7-171009");
+    const cap = postcardCaption(r);
+    expect(cap.lines.at(-1)).toBe("Plate No. 7-171009.");
+    expect(cap.plate).toBe(cap.lines.at(-1));
+    expect(cap.lines.at(-2)).toMatch(/^Source: /);
+    const calls: Array<{ text: string; y: number; align: string }> = [];
+    const known: Record<string, unknown> = { measureText: (line: string) => ({ width: line.length * 7 }), textAlign: "start",
+      fillText(this: Record<string, string>, text: string, _x: number, y: number) { calls.push({ text, y, align: this.textAlign }); },
+      createRadialGradient: () => ({ addColorStop() {} }) };
+    const context = new Proxy(known, { get: (t, k: string) => k in t ? t[k] : () => {}, set: (t, k: string, v) => { t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context);
+    const frame = document.createElement("canvas"); frame.width = 1600; frame.height = 1000;
+    const out = await composePostcard(frame, cap);
+    expect(calls.at(-1)).toMatchObject({ text: cap.plate, align: "left" });
+    expect(calls.at(-1)!.y).toBeGreaterThan(Math.max(...calls.slice(0, -1).map((c) => c.y)));
+    expect(out.emboss).toMatchObject({ x: expect.any(Number), y: expect.any(Number), r: expect.any(Number) });
+    expect(out.emboss!.x).toBeLessThan(out.width / 2);
+  });
+
+  it("lets only the Ōban press pass the museum width, and blind-embosses without any ink of its own", async () => {
+    expect(3840 * printScale(3840, OBAN_MAX_PX)).toBe(3840);
+    expect(8000 * printScale(8000, OBAN_MAX_PX)).toBe(OBAN_MAX_PX);
+    const strokes: string[] = [];
+    const ctx = new Proxy({} as Record<string, unknown>, { get: (t, k: string) => k in t ? t[k] : () => {}, set: (t, k: string, v) => { if (k === "strokeStyle") strokes.push(v as string); t[k] = v; return true; } }) as unknown as CanvasRenderingContext2D;
+    emboss(ctx, { x: 50, y: 50, r: 40 }, 0, 0.5, "day");
+    expect(strokes).toEqual(["#ffffff", "#5a4a30"]);
+    for (const hex of strokes) expect(isAlarmScarlet(hex)).toBe(false);
   });
 });
