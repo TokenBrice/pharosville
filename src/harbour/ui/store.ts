@@ -12,7 +12,7 @@ import { isAwaitingReveal, primaryPointer, TOUCH_COMMIT_PX } from "../engine/inp
 import { altitudeAt, glideSeconds, glideTravel, screenGroundOffset, type CameraPreset, type ChaseSample } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
-import { isCoreBoat, isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
+import { isCoreBoat, isTokenizedFund, type Boat, type HarbourModel, type PsiComponentsReading } from "../model/types";
 import { PANEL_LANDMARKS, whereabouts, type Whereabouts } from "./facts";
 import { terrainOccludes } from "./pick-visibility";
 import { UIPicking } from "./picking";
@@ -85,6 +85,8 @@ export interface UIState {
   watchPaused?: boolean;
   /** P2-C a pan let go of Follow: the slip offers to resume her (never under reduced motion). */
   resumeFollow?: { id: string; symbol: string } | null;
+  /** P3-A the reader lowered the Prism of the Pharos (it stands by default while the Pharos's record is open). */
+  prismOff?: boolean;
 }
 
 /** P2-C one subject inside the Reader's Loupe: its name and the reading it carries (empty when none is current). */
@@ -338,6 +340,7 @@ export class HarbourUIStore {
     this.syncKeylines();
     const model = this.readModel();
     if (model !== this.state.model) this.set({ model });
+    this.syncPrism();
     this.restoreReadingSession();
     this.refreshPanelSpace();
     if (frame.nowMs - this.lastTick >= 1000) {
@@ -1078,6 +1081,20 @@ export class HarbourUIStore {
     // orbiting keeps a Follow (only a pan or Escape lets go)
     this.stopWatch();
     this.ctx.rig.orbit(dir * Math.PI / 36);
+  }
+
+  /**
+   * P3-A the Prism of the Pharos: its four rays stand only while the Pharos's record is open over a current, lit PSI
+   * with all its components; anything else (closed, stale, unlit, missing) hands the beam null (0 draws).
+   */
+  private prismFor: PsiComponentsReading | null | undefined = undefined;
+  private syncPrism(): void {
+    const { selected, model, prismOff } = this.state;
+    const psi = model?.readings.psi;
+    const c = !prismOff && selected?.kind === "landmark" && selected.id === "pharos" && model?.truth.stability.state === "current" && psi?.lit ? psi.components ?? null : null;
+    if (c === this.prismFor) return;
+    this.prismFor = c;
+    this.ctx.services.get("beam")?.setPrism?.(c);
   }
 
   /** Hand the hovered / selected ships to the woodblock press's hidden-line keylines (a no-op on v1/v2). */

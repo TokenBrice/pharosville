@@ -12,7 +12,21 @@ import {
   type Boat,
   type BoatState,
   type BuildOptions,
+  type ChainDominantCoin,
+  type ChainHealthBand,
+  type ChainHealthFactorsReading,
+  type ChainRow,
   type CircuitStop,
+  type CoinFlowSignal,
+  type ConditionBand,
+  type DewsDetail,
+  type FlowGauge,
+  type PsiArchiveDay,
+  type PsiComponentsReading,
+  type PsiContributor,
+  type StabilityPayload,
+  type StressPayload,
+  type MintBurnPayload,
   type CoinRow,
   type FundMeta,
   type Harbour,
@@ -62,6 +76,78 @@ export function brandSecondaryOf(id: string): string | null {
   const primary = parts?.[0], secondary = parts?.[1];
   if (!primary || !/^#[0-9a-f]{6}$/i.test(primary)) return null;
   return secondary && /^#[0-9a-f]{6}$/i.test(secondary) ? secondary.toLowerCase() : null;
+}
+
+// ------------------------------------------------------------------ pv5 explainers: sanitised, never defaulted
+
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
+const HEALTH_BANDS: readonly ChainHealthBand[] = ["robust", "healthy", "mixed", "fragile", "concentrated"];
+const PSI_BAND_LIST: readonly ConditionBand[] = ["BEDROCK", "STEADY", "TREMOR", "FRACTURE", "CRISIS", "MELTDOWN"];
+const PSI_PARTS = ["severity", "breadth", "stressBreadth", "trend"] as const;
+
+/** The PSI components, or null unless severity, breadth and trend are finite (stressBreadth may be unreported). */
+export function psiComponentsOf(v: unknown): PsiComponentsReading | null {
+  const c = rec(v);
+  if (!c) return null;
+  const out = Object.fromEntries(PSI_PARTS.map((k) => [k, num(c[k])])) as unknown as PsiComponentsReading;
+  return out.severity == null || out.breadth == null || out.trend == null ? null : out;
+}
+
+function psiContributorsOf(v: unknown): PsiContributor[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((row) => {
+    const r = rec(row), id = str(r?.id);
+    return r && id ? [{ id, symbol: str(r.symbol) ?? id, bps: num(r.bps), mcapUsd: num(r.mcapUsd), ageDays: num(r.ageDays), factor: num(r.factor) }] : [];
+  }).slice(0, 8);
+}
+
+/** The archival roll's days: finite scores on valid dates, oldest first; an unrecorded band stays null. */
+export function psiArchiveOf(stability: StabilityPayload | null): PsiArchiveDay[] {
+  return (stability?.history ?? []).flatMap((h) => {
+    const date = num(h?.date), score = num(h?.score);
+    return date != null && date > 0 && score != null
+      ? [{ date, score, band: oneOf(h.band, PSI_BAND_LIST), components: psiComponentsOf(h.components), methodologyVersion: str(h.methodologyVersion) }] : [];
+  }).sort((a, b) => a.date - b.date).slice(-30);
+}
+
+function chainExplainers(row: ChainRow | undefined): { healthBand: ChainHealthBand | null; healthFactors: ChainHealthFactorsReading | null; dominantStablecoin: ChainDominantCoin | null } {
+  const f = rec(row?.healthFactors), d = rec(row?.dominantStablecoin), id = str(d?.id);
+  const factors = f && { concentration: num(f.concentration), quality: num(f.quality), pegStability: num(f.pegStability), backingDiversity: num(f.backingDiversity), chainEnvironment: num(f.chainEnvironment) };
+  return {
+    healthBand: oneOf(row?.healthBand, HEALTH_BANDS),
+    healthFactors: factors && Object.values(factors).some((x) => x != null) ? factors : null,
+    dominantStablecoin: d && id ? { id, symbol: str(d.symbol) ?? id, share: num(d.share) } : null,
+  };
+}
+
+function dewsDetailOf(row: StressPayload["signals"][string] | undefined): DewsDetail | null {
+  const sig = rec(row?.signals), amp = rec(row?.amplifiers);
+  if (!sig && !amp) return null;
+  const signals = Object.entries(sig ?? {}).flatMap(([key, v]) => {
+    const r = rec(v);
+    return r ? [{ key, value: num(r.value), available: r.available === true && num(r.value) != null }] : [];
+  });
+  return { signals, amplifiers: amp ? { psi: num(amp.psi), contagion: num(amp.contagion) } : null };
+}
+
+function flowSignalOf(row: NonNullable<MintBurnPayload["coins"]>[number] | undefined): CoinFlowSignal | null {
+  if (!row) return null;
+  const out: CoinFlowSignal = {
+    pressureShiftState: oneOf(row.pressureShiftState, ["improving", "stable", "worsening", "nr"] as const),
+    netFlowDirection24h: oneOf(row.netFlowDirection24h, ["minting", "burning", "flat", "inactive"] as const),
+    flowIntensity: num(row.flowIntensity),
+  };
+  return out.pressureShiftState || out.netFlowDirection24h || out.flowIntensity != null ? out : null;
+}
+
+export function flowGaugeOf(v: unknown): FlowGauge | null {
+  const g = rec(v);
+  if (!g) return null;
+  return { score: num(g.score), band: str(g.band), flightToQuality: typeof g.flightToQuality === "boolean" ? g.flightToQuality : null,
+    flightIntensity: num(g.flightIntensity), trackedCoins: num(g.trackedCoins), trackedMcapUsd: num(g.trackedMcapUsd) };
 }
 
 /** Largest-remainder quantization to `step`, every stop keeping at least one step. */
@@ -135,6 +221,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const deadIds = new Set(dead.map((d) => d.id));
 
   const pegById = new Map((peg?.coins ?? []).map((c) => [c.id, c]));
+  const flowById = new Map((payloads.mintBurn?.data?.coins ?? []).map((c) => [c.stablecoinId, c]));
   const gradeById = new Map((grades?.grades ?? []).map((g) => [g.id, g]));
 
   const coreRows: CoinRow[] = [];
@@ -252,6 +339,8 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       state,
       maiden: state !== "wrecked" && isMaiden(a, coinsCurrent, gapShare),
       stormSignal: null,
+      dewsDetail: dewsDetailOf(sig ?? undefined),
+      flowSignal: flowSignalOf(flowById.get(a.id)),
     };
   });
 
@@ -311,6 +400,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       visitors: visitors.get(chain) ?? 0,
       chainsTotalUsd: row && Number.isFinite(Number(row.totalUsd)) ? Number(row.totalUsd) : null,
       healthScore: row?.healthScore ?? null,
+      ...chainExplainers(row),
     };
   });
 
@@ -326,15 +416,17 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
     boats,
     harbours,
     readings: {
-      psi: psiReading(payloads.stability?.data ?? null, truth.stability),
+      psi: { ...psiReading(payloads.stability?.data ?? null, truth.stability),
+        components: psiComponentsOf(payloads.stability?.data?.current?.components), contributors: psiContributorsOf(payloads.stability?.data?.current?.contributors) },
       tide: tideFactsReading(chainsPayload, truth.chains),
       seaState: seaStateReading(liveCore, peg != null, truth.pegSummary),
       weather: weatherReading(liveCore, stress != null, truth.stress),
-      flows: flowsReading(payloads.mintBurn?.data ?? null, truth.mintBurn, liveCoreIds),
+      flows: { ...flowsReading(payloads.mintBurn?.data ?? null, truth.mintBurn, liveCoreIds), gauge: flowGaugeOf(payloads.mintBurn?.data?.gauge) },
       stormCones: stormCones(liveCore, stress != null),
       stormFlags: flags,
       shoals: liveCore.filter((b) => b.activeDepeg).map((b) => ({ id: b.id, bps: b.pegDeviationBps, supply: b.supply })),
       wrecks: wrecks(dead),
+      psiArchive: psiArchiveOf(payloads.stability?.data ?? null),
     },
     truth,
     payloadCount: boats.length,

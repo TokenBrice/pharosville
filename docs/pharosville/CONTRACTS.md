@@ -161,7 +161,7 @@ Coverage includes `src/harbour/audio/controller.test.ts`,
 Only PharosVille consumes these allowlisted routes. The Pages Function projects
 successful JSON to the complete world **and** on-demand panel contract below;
 the upstream analytical schemas are not the standalone response contract.
-`shared/types/pharosville.ts` owns the standalone schemas (contract version 4).
+`shared/types/pharosville.ts` owns the standalone schemas (contract version 5).
 Every `_meta` object is retained intact, including unavailable dependencies.
 Nulls and missing readings are not filled, and no live stablecoin or chain is
 filtered out at the proxy. Safety grades and on-demand panel allowlists filter
@@ -178,19 +178,50 @@ omitted from live water.
 | Endpoint | Retained fields |
 |---|---|
 | `/api/stablecoins` | Every `peggedAssets` row: `id`, `name`, `symbol`, `pegType`, `chains`, `circulating`, `circulatingPrevDay/Week/Month`, each `chainCirculating.*.current`, optional `frozen` |
-| `/api/chains` | Every row's `id`, `name`, `totalUsd`, `healthScore`, `change24hPct`, `change7dPct`, `change30dPct`; top-level `globalChange24hPct`, `globalChange7dPct`, `globalChange30dPct` |
-| `/api/stability-index?detail=true` | `current.score`, `band`, `avg24h`, `computedAt`, `methodologyVersion`, `inputDegradation.dewsUnavailable/depegEventsUnavailable`, root `methodology.version`; components `severity`, `breadth`, `stressBreadth`, `trend`; `history` retains the panel's last 30 finite-score rows sorted by ascending date, each `date`, `score`, and `methodologyVersion` |
+| `/api/chains` | Every row's `id`, `name`, `totalUsd`, `healthScore`, `change24hPct`, `change7dPct`, `change30dPct`; pv5: optional `healthBand`, `healthFactors.concentration/quality/pegStability/backingDiversity/chainEnvironment`, `dominantStablecoin.id/symbol/share`; top-level `globalChange24hPct`, `globalChange7dPct`, `globalChange30dPct` |
+| `/api/stability-index?detail=true` | `current.score`, `band`, `avg24h`, `computedAt`, `methodologyVersion`, `inputDegradation.dewsUnavailable/depegEventsUnavailable`, root `methodology.version`; components `severity`, `breadth`, `stressBreadth`, `trend`; pv5: `current.contributors` capped to the 8 largest by \|`factor`\| (stable, upstream order breaks ties), each `id`, `symbol`, `bps`, `mcapUsd`, `ageDays`, `factor`; `history` retains the panel's last 30 finite-score rows sorted by ascending date, each `date`, `score`, `methodologyVersion` and (pv5) optional `band` and `components.severity/breadth/stressBreadth/trend` |
 | `/api/peg-summary` | Every coin's `id`, `currentDeviationBps`, `activeDepeg`, `pegScore`, and `pegReference.valueUsd/source/contributorCount`; coin `methodologyVersion`; root `methodology.asOf/version` |
-| `/api/stress-signals` | Every signal ID and its `score`, `band`; top-level `updatedAt`, `methodology.version` |
+| `/api/stress-signals` | Every signal ID and its `score`, `band`; pv5: rows banded `WATCH`/`ALERT`/`WARNING`/`DANGER` also keep compact sub-signals `signals.<key>.value/available` and `amplifiers.psi/contagion` (`CALM`/`UNKNOWN` rows stay score + band, keeping the wire lean); top-level `updatedAt`, `methodology.version` |
 | `/api/safety-grades` | Synced runtime-active rows plus any upstream `not-rated` rows carrying a `tokenized-fund*` reason (so newly listed funds route to Reserve Anchorage before the next catalog sync), each `id`, `grade`, optional `ratingStatus`, optional `notRatedReason`; top-level `updatedAt`, `methodologyVersion` |
-| `/api/mint-burn-flows` | Every hourly row's `hourTs`, `netFlowUsd`, `mintVolumeUsd`, `burnVolumeUsd`, `valuation`; `scope.chainIds`; every coin's `stablecoinId`, `mintVolume24hUsd`, `burnVolume24hUsd`, `netFlow24hUsd`, `netFlow7dUsd`, `coverage.status/has24hWindow/historyStartAt/isPartial`, `valuation.window24h.completeness/mintCompleteness/burnCompleteness`, `valuation.netFlow7d` |
+| `/api/mint-burn-flows` | Every hourly row's `hourTs`, `netFlowUsd`, `mintVolumeUsd`, `burnVolumeUsd`, `valuation`; `scope.chainIds`; pv5: `gauge.score/band/flightToQuality/flightIntensity/trackedCoins/trackedMcapUsd`; every coin's `stablecoinId`, `mintVolume24hUsd`, `burnVolume24hUsd`, `netFlow24hUsd`, `netFlow7dUsd`, `coverage.status/has24hWindow/historyStartAt/isPartial`, `valuation.window24h.completeness/mintCompleteness/burnCompleteness`, `valuation.netFlow7d`, and (pv5) `pressureShiftState`, `netFlowDirection24h`, `flowIntensity` |
 
 Publication timestamps (`_meta`, `computedAt`, `methodology.asOf`, `updatedAt`) are kept so
 `npm run smoke:live` can age-check every projected body. Deliberately dropped upstream extras
 include stablecoin `price`; chains' `globalTotalUsd`, `unattributedTotalUsd`, row
-`dominanceShare` and `healthBand`; stress signal `computedAt`; the rest of peg `methodology`; and
-mint/burn `gauge`. These are not available to world/UI consumers; new uses must explicitly extend
-the projector and standalone contract first.
+`dominanceShare` and `topStablecoins`; stress signal `computedAt` and every calm row's detail; the
+rest of peg `methodology`; and the gauge's `intensitySemantics`/`classificationSource`. These are
+not available to world/UI consumers; new uses must explicitly extend the projector and standalone
+contract first.
+
+**pv5 explainers (contract version 5).** Every field pv5 added is optional (`.optional()` /
+`.nullish()`), so pv4-shaped bodies and fixtures still parse; the projector copies a field only when
+upstream sent it and never fills a default. The client's consumed-field guard does not check these
+fields, so `buildHarbourModel` sanitises each one (finite numbers, known bands/states) and leaves an
+unsent or malformed explainer `null` / `[]`, never calm or zero: chain `healthBand` /
+`healthFactors` / `dominantStablecoin`, `readings.psi.components` / `contributors`,
+`readings.psiArchive` (the dated days, band `null` = not recorded), boat `dewsDetail` and
+`flowSignal`, and `readings.flows.gauge`. The panels print live explainers only while their source
+is current (DEWS detail additionally only at `WATCH` and worse; the flight-to-quality pennant only on
+`flightToQuality === true`, in Prussian/amber, never One Scarlet). The Prism of the Pharos
+(`src/harbour/beam/prism.ts`, lazy) draws the four PSI components only while the Pharos record is
+open over a current, lit PSI; the 30-Day Emakimono Sounding Roll and One Revolution of the Middle
+Sea (lazy) print `history[]` as stamped ARCHIVE, never as live state.
+
+### Optional future: the 365-day *Hyakkei* archive (spec only, not built)
+
+The roll is bounded by the 30 history rows the stability projection carries. A 365-day *Hyakkei*
+archive would be a separate, opt-in panel endpoint, never part of the world contract:
+
+- **Storage.** A daily Pages Function cron (or the first successful stability projection of a UTC
+  day) appends `{ date, score, band, components, methodologyVersion }` for that day to a KV key per
+  UTC year (`hyakkei/<epoch>/<yyyy>`), capped at 366 rows (~25 KB), written only from a current,
+  verified projection; a missed day stays absent, never interpolated.
+- **Route.** `/api/hyakkei?from=<yyyy-mm-dd>&days<=365` added to the panel allowlist with its own
+  schema (all fields as in pv5 `history[]`), cached for one producer interval, with a `_meta` that
+  states coverage (`recordedDays` of `requestedDays`) and the oldest/newest recorded day.
+- **Honesty.** Each methodology change is a break the roll marks; rows are labelled ARCHIVE; the
+  feature fetches only when the reader opens the archive, and fails to "archive unavailable", never
+  to the 30-day roll silently pretending to be a year.
 
 Source age requires valid `_meta` or `X-Data-Age`; `Age` only adds CDN residence.
 Warning 110 always marks a stale fallback, independently of source age.
@@ -202,7 +233,7 @@ lists and `*`; a match returns bodyless 304 with the current freshness,
 cache and security headers. The browser reuses its cached body; the feed does
 not send manual validators or treat an exposed 304 as a JSON payload.
 The edge stores full 200 responses even when the requesting browser gets 304.
-Projection epoch `pv4` namespaces normal and last-good internal keys and ETags.
+Projection epoch `pv5` namespaces normal and last-good internal keys and ETags.
 Old-epoch representations are ignored, never re-projected as a new contract.
 The feed uses browser revalidation (`cache: "no-cache"`). A first post-cutover outage
 may have no compatible last-good observation and is reported unavailable.
@@ -234,7 +265,7 @@ DEX rows outside the register are omitted; the fixture-fed budget test caps the 
 at 30 KB gzip. No per-coin DEX endpoint is invented.
 
 The panel proxy shares the world proxy's 8-second upstream deadline, security headers,
-projected-byte ETags, `pv4` cache namespace and 24-hour last-good retention. Upstream 5xx or
+projected-byte ETags, `pv5` cache namespace and 24-hour last-good retention. Upstream 5xx or
 transport failure can serve last-good with `Warning: 110` and `no-store`; 4xx remains 4xx.
 Normal browser/edge and in-memory visit caches never exceed producer cadence; stricter
 upstream HTTP policies survive. Warning-110 bodies are not stored in the visit cache.

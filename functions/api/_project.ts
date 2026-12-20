@@ -15,6 +15,13 @@ function pick(value: ProjectionJson, fields: readonly string[]): ProjectionJson 
   return Object.fromEntries(fields.filter((field) => Object.hasOwn(value, field)).map((field) => [field, value[field]]));
 }
 
+const isObject = (value: ProjectionJson | undefined): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
+const PSI_COMPONENT_FIELDS = ["severity", "breadth", "stressBreadth", "trend"] as const;
+/** pv5: PSI contributors kept on the wire (largest |factor| first; mirrors shared PSI_CONTRIBUTORS_MAX). */
+export const PROJECTED_PSI_CONTRIBUTORS = 8;
+/** pv5: stress rows in these bands keep compact sub-signals + amplifiers; CALM / UNKNOWN rows stay score + band. */
+export const PROJECTED_STRESS_DETAIL_BANDS: readonly string[] = ["WATCH", "ALERT", "WARNING", "DANGER"];
+
 function dictionary(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
   return Object.fromEntries(Object.entries(value).map(([key, row]) => [key, pick(row, fields)]));
@@ -35,7 +42,13 @@ function projectStablecoins(payload: ProjectionJson): ProjectionJson {
 
 function projectChains(payload: ProjectionJson): ProjectionJson {
   if (payload === null || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.chains)) return payload;
-  return { ...pick(payload, ["_meta", "globalChange24hPct", "globalChange7dPct", "globalChange30dPct"]) as JsonObject, chains: payload.chains.map((row) => pick(row, ["id", "name", "totalUsd", "healthScore", "change24hPct", "change7dPct", "change30dPct"])) };
+  return { ...pick(payload, ["_meta", "globalChange24hPct", "globalChange7dPct", "globalChange30dPct"]) as JsonObject, chains: payload.chains.map((row) => {
+    const chain = pick(row, ["id", "name", "totalUsd", "healthScore", "change24hPct", "change7dPct", "change30dPct", "healthBand", "healthFactors", "dominantStablecoin"]);
+    if (!isObject(chain) || !isObject(row)) return chain;
+    if (Object.hasOwn(row, "healthFactors")) chain.healthFactors = pick(row.healthFactors, ["concentration", "quality", "pegStability", "backingDiversity", "chainEnvironment"]);
+    if (Object.hasOwn(row, "dominantStablecoin")) chain.dominantStablecoin = pick(row.dominantStablecoin, ["id", "symbol", "share"]);
+    return chain;
+  }) };
 }
 
 function projectStability(payload: ProjectionJson): ProjectionJson {
@@ -46,13 +59,23 @@ function projectStability(payload: ProjectionJson): ProjectionJson {
   if (current !== null && typeof current === "object" && !Array.isArray(current)) {
     // computedAt is the publication time live smoke age-checks; kept so the projection stays observable.
     const projected = pick(current, ["score", "band", "avg24h", "components", "computedAt", "methodologyVersion"]) as JsonObject;
-    if (Object.hasOwn(current, "components")) projected.components = pick(current.components, ["severity", "breadth", "stressBreadth", "trend"]);
+    if (Object.hasOwn(current, "components")) projected.components = pick(current.components, PSI_COMPONENT_FIELDS);
     if (Object.hasOwn(current, "inputDegradation")) projected.inputDegradation = pick(current.inputDegradation, ["dewsUnavailable", "depegEventsUnavailable"]);
+    // pv5: the largest contributors by |factor| (stable, so upstream order breaks ties and re-projection is a no-op)
+    if (Array.isArray(current.contributors)) {
+      const weight = (row: JsonObject) => (typeof row.factor === "number" && Number.isFinite(row.factor) ? Math.abs(row.factor) : -1);
+      projected.contributors = current.contributors.filter(isObject).sort((a, b) => weight(b) - weight(a))
+        .slice(0, PROJECTED_PSI_CONTRIBUTORS).map((row) => pick(row, ["id", "symbol", "bps", "mcapUsd", "ageDays", "factor"]));
+    }
     out.current = projected;
   }
   // Validate and resolve duplicate dates before the bounded tail, matching the plotted observations.
   const history = payload.history.filter((row): row is JsonObject & { date: number } => row !== null && typeof row === "object" && !Array.isArray(row) && validObservationDate(row.date));
-  out.history = datedObservations(history).filter((row) => Number.isFinite(row.score)).slice(-30).map((row) => pick(row, ["date", "score", "methodologyVersion"]));
+  out.history = datedObservations(history).filter((row) => Number.isFinite(row.score)).slice(-30).map((row) => {
+    const point = pick(row, ["date", "score", "band", "components", "methodologyVersion"]) as JsonObject;
+    if (Object.hasOwn(row, "components")) point.components = pick(row.components, PSI_COMPONENT_FIELDS);
+    return point;
+  });
   return out;
 }
 
@@ -74,7 +97,15 @@ function projectStress(payload: ProjectionJson): ProjectionJson {
   // updatedAt (publication time) stays so live smoke can age-check the projected body.
   const out = pick(payload, ["_meta", "updatedAt"]) as JsonObject;
   if (Object.hasOwn(payload, "methodology")) out.methodology = pick(payload.methodology, ["version"]);
-  return { ...out, signals: dictionary(payload.signals, ["score", "band"]) };
+  if (!isObject(payload.signals)) return { ...out, signals: payload.signals };
+  // pv5: WATCH-and-worse rows keep compact sub-signals and amplifiers; calm rows stay lean (score + band)
+  return { ...out, signals: Object.fromEntries(Object.entries(payload.signals).map(([id, row]) => {
+    const entry = pick(row, ["score", "band"]);
+    if (!isObject(entry) || !isObject(row) || typeof row.band !== "string" || !PROJECTED_STRESS_DETAIL_BANDS.includes(row.band)) return [id, entry];
+    if (isObject(row.signals)) entry.signals = Object.fromEntries(Object.entries(row.signals).filter(([, s]) => isObject(s)).map(([key, s]) => [key, pick(s, ["value", "available"])]));
+    if (Object.hasOwn(row, "amplifiers")) entry.amplifiers = pick(row.amplifiers, ["psi", "contagion"]);
+    return [id, entry];
+  })) };
 }
 
 function projectSafetyGrades(payload: ProjectionJson): ProjectionJson {
@@ -91,12 +122,13 @@ function projectSafetyGrades(payload: ProjectionJson): ProjectionJson {
 
 function projectMintBurn(payload: ProjectionJson): ProjectionJson {
   if (payload === null || typeof payload !== "object" || Array.isArray(payload) || !Array.isArray(payload.hourly)) return payload;
-  const out = pick(payload, ["_meta", "scope", "coins"]) as JsonObject;
+  const out = pick(payload, ["_meta", "gauge", "scope", "coins"]) as JsonObject;
+  if (Object.hasOwn(payload, "gauge")) out.gauge = pick(payload.gauge, ["score", "band", "flightToQuality", "flightIntensity", "trackedCoins", "trackedMcapUsd"]);
   out.hourly = payload.hourly.map((row) => pick(row, ["hourTs", "netFlowUsd", "mintVolumeUsd", "burnVolumeUsd", "valuation"]));
   if (Object.hasOwn(payload, "scope")) out.scope = pick(payload.scope, ["chainIds"]);
   if (Array.isArray(payload.coins)) out.coins = payload.coins.map((row) => {
     if (row === null || typeof row !== "object" || Array.isArray(row)) return row;
-    const coin = pick(row, ["stablecoinId", "mintVolume24hUsd", "burnVolume24hUsd", "netFlow24hUsd", "netFlow7dUsd", "coverage"]) as JsonObject;
+    const coin = pick(row, ["stablecoinId", "mintVolume24hUsd", "burnVolume24hUsd", "netFlow24hUsd", "netFlow7dUsd", "coverage", "pressureShiftState", "netFlowDirection24h", "flowIntensity"]) as JsonObject;
     if (Object.hasOwn(row, "coverage")) coin.coverage = pick(row.coverage, ["status", "has24hWindow", "historyStartAt", "isPartial"]);
     if (Object.hasOwn(row, "valuation")) {
       coin.valuation = pick(row.valuation, ["window24h", "netFlow7d"]);
