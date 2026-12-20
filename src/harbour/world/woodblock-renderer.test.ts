@@ -16,7 +16,16 @@ import {
   aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, DUSK_KEY_HOURS, duskKeyShare, emissiveRoleOf, moodWeights,
   WoodblockMaterials,
 } from "./woodblock-materials";
-import { HarbourMaterials } from "./materials";
+import { HarbourMaterials, WB_SOLID_MRT_INK, WB_SOLID_MRT_PARS, WB_SOLID_MRT_TONE } from "./materials";
+import { CONTACT_COOL, CONTACT_FRAG, ContactShadows } from "./contact-shadows";
+import { getBeamUniforms } from "../beam/uniforms";
+import { WB_BLOOM } from "../engine/post";
+import { easeMotion, KIRA_CLOCK_WRAP, MOTION_EASE_S } from "./woodblock-materials";
+import {
+  fleetObjectId, giltHueFloor, linearOf, WB_BEAM_PRINT, WB_BERO_AI, WB_FLEET_OBJECT_ID_GLSL, WB_FLEET_OBJECT_IDS, WB_KIRA, WB_METAL,
+  WB_METAL_KINDS, woodblockMetalKind, woodblockMood,
+} from "./shaders/woodblock";
+import { NIGHT_LUMINANCE_LADDER } from "./woodblock-palette";
 import { DEWS_AIZURI_SAT, hexToHsl, inWarmHueGuard, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
 import {
   bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
@@ -49,7 +58,7 @@ import {
   EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_POOL_AMBER,
   WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane, windowPaneHash, WOODBLOCK_VERT,
 } from "./shaders/woodblock";
-import { KEYLINE_CREASE, WASHI_CHAIN_GAIN, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
+import { KEYLINE_CREASE, WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
 import {
   detailForQuality, paleNightCeiling, scarletGuard, terrainLambert, WB_FOLIAGE_LIGHT_CAP, WB_LIGHTNING, WB_NIGHT_PALE,
   WB_SCARLET_GUARD, WB_TERRAIN_CRAFT, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS,
@@ -812,10 +821,11 @@ describe("Wave 2 remediation: Law 4 finished calibration, silky washi, fractiona
     expect(poolMax * WB_SOFFIT_LANTERN + 0.06).toBeLessThanOrEqual(0.13);
   });
 
-  it("bakes silky kōzo washi: no coarse octave, faint chains, both channels centred on 0.5, paper bounded to ±5 %", () => {
+  it("bakes silky kōzo washi: no coarse octave, a whisper of mokume, both channels centred on 0.5, paper bounded to ±5 %", () => {
     expect(Math.min(...WASHI_OCTAVES.map(([cells]) => cells))).toBeGreaterThanOrEqual(32);
     expect(WASHI_OCTAVES.reduce((a, [, w]) => a + w, 0)).toBeCloseTo(1, 9);
-    expect(WASHI_CHAIN_GAIN).toBeLessThanOrEqual(0.12);
+    expect(WASHI_GRAIN_RMS).toBeLessThanOrEqual(0.008);
+    expect(Number.isInteger(WASHI_GRAIN.rings) && Number.isInteger(WASHI_GRAIN.slope)).toBe(true);   // seamless tile
     const n = 128, px = bakeWashiPaper(n);
     for (const ch of [0, 1]) {
       let sum = 0;
@@ -1002,10 +1012,13 @@ describe("Wave 3B: shin-hanga terrain craft and the clean keyline crease", () =>
     for (const k of ["arch", "foliage", "emissive"] as const) expect(inBand(WOODBLOCK_KIND_FLAGS[k].ink)).toBe(false);
     const frag = compositeFrag();
     expect(frag).not.toContain("smoothstep(0.42, 0.76");
-    expect(frag.match(/smoothstep\(0\.62, 0\.86, 1\.0 - dot\(nc, wbOctDecode\(r[12]\.rg\)\)\)/g)).toHaveLength(2);
+    expect(frag.match(/smoothstep\(0\.62, 0\.86, 1\.0 - dot\(nc, n[12]\)\)/g)).toHaveLength(2);
+    expect(frag).toContain("vec3 n1 = wbOctDecode(r1.rg);");
+    expect(frag).toContain("vec3 n2 = wbOctDecode(r2.rg);");
     expect(frag).toContain("crease *= mix(1.0, 0.60, max(terrainInk, thin));");
     // silhouettes, object-id edges and the coping-lip depth steps keep their full ink
-    expect(frag).toContain("idEdge = max(idEdge, near1 * step(0.5, abs(floor(r1.b * 255.0 + 0.5) - oid)));");
+    expect(frag).toContain("float o1 = floor(r1.b * 255.0 + 0.5);");
+    expect(frag).toContain("idEdge = max(idEdge, near1 * step(0.5, abs(o1 - oid)) * (1.0 - seam1));");   // seam1 = 0 off Atlas
     expect(frag).toContain("max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85))");
   });
 });
@@ -1754,5 +1767,245 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
     expect(WOODBLOCK_OBJECT_IDS.koiLagoon).toBeLessThan(OBJECT_ID_FIRST);
     const ids = Object.values(WOODBLOCK_OBJECT_IDS);
     expect(new Set(ids).size).toBe(ids.length);
+  });
+});
+
+describe("P1-A museum woodblock press revival: kira-zuri metals, the beam on stone, per-hull ink, one shadow hue", () => {
+  const archFrag = () => {
+    const m = createWoodblockSurface({ kind: "arch", shared: {}, patternAttr: true });
+    try { return m.fragmentShader; } finally { m.dispose(); }
+  };
+
+  it("classifies the kit metals like metal.ts (gilt on the gilt-eligible patterns only) and keeps every metal pigment legal", () => {
+    const lin = (hex: string) => linearOf(hex);
+    expect(woodblockMetalKind(KIT_PATTERNS.metal, lin(WB_METAL.gilt))).toBe(WB_METAL_KINDS.gilt);
+    expect(woodblockMetalKind(KIT_PATTERNS.plain, lin(WB_METAL.gilt))).toBe(WB_METAL_KINDS.gilt);
+    expect(woodblockMetalKind(KIT_PATTERNS.metal, lin(WB_METAL.bronze))).toBe(WB_METAL_KINDS.bronze);
+    expect(woodblockMetalKind(KIT_PATTERNS.metal, lin(WB_METAL.verdigris))).toBe(WB_METAL_KINDS.verdigris);
+    expect(woodblockMetalKind(KIT_PATTERNS.metal, lin(WB_METAL.silver))).toBe(WB_METAL_KINDS.silver);
+    // stone is never metal, and the non-gilt metals stay on the metal pattern
+    expect(woodblockMetalKind(KIT_PATTERNS.ashlar, lin(WB_METAL.gilt))).toBe(WB_METAL_KINDS.none);
+    expect(woodblockMetalKind(KIT_PATTERNS.plain, lin(WB_METAL.bronze))).toBe(WB_METAL_KINDS.none);
+    expect(woodblockMetalKind(KIT_PATTERNS.metal, lin("#e8dcc4"))).toBe(WB_METAL_KINDS.none);
+    const glints = Object.values(WB_KIRA.glint);
+    for (const hex of [WB_METAL.gilt, WB_METAL.bronze, WB_METAL.verdigris, WB_METAL.silver, ...glints, WB_KIRA.moon]) {
+      expect(isAlarmScarlet(hex), hex).toBe(false);
+      expect(inWarmHueGuard(hex), hex).toBe(false);
+    }
+    for (const hex of [WB_METAL.gilt, WB_KIRA.glint.gilt]) expect(hexToHsl(hex).hDeg, hex).toBeGreaterThanOrEqual(36);
+  });
+
+  it("holds gilt at H >= 36° whatever warm light prints it (giltHueFloor, the GLSL wbGiltHue twin)", () => {
+    const hue = (rgb: readonly [number, number, number]) => {
+      const s = new THREE.Color(rgb[0], rgb[1], rgb[2]).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+      return s.h * 360;
+    };
+    for (const rgb of [[0.9, 0.2, 0.02], [0.7, 0.3, 0.05], [1.6, 0.5, 0.1], [0.5, 0.18, 0.12]] as const) {
+      const out = giltHueFloor(rgb);
+      expect(hue(out), `${rgb}`).toBeGreaterThanOrEqual(WB_KIRA.giltHueDeg - 0.05);
+      expect(out[0]).toBe(rgb[0]);
+      expect(out[2]).toBe(rgb[2]);
+    }
+    // a legal gilt, a cool or a green pixel passes untouched
+    for (const rgb of [linearOf(WB_METAL.gilt), [0.2, 0.3, 0.5], [0.2, 0.5, 0.1]] as const) expect(giltHueFloor(rgb)).toEqual([...rgb]);
+    expect(archFrag()).toContain("if (giltK > 0.5) col = wbGiltHue(col);");
+  });
+
+  it("prints the kira-zuri glints under the bloom threshold and the moon sheen under the water-reflection rung", () => {
+    expect(WB_KIRA.bloomCap).toBeLessThan(WB_BLOOM.threshold);
+    expect(WB_KIRA.moonRung).toBe(NIGHT_LUMINANCE_LADDER.waterReflection);
+    const frag = archFrag();
+    expect(frag).toContain(`kira *= min(1.0, max(${WB_KIRA.bloomCap.toFixed(2)} - wbLuma(col), 0.0) / max(wbLuma(kira), 1e-5));`);
+    expect(frag).toMatch(/sheen \*= min\(1\.0, max\(0\.18\d* \* uWbLadderRef - wbLuma\(col\), 0\.0\)/);
+    // the facet catch on Medium / High, the mica cells on High only, fwidth-faded outside the branch
+    expect(frag).toContain("* step(0.25, uWbDetail);");
+    expect(frag).toContain("step(0.75, uWbDetail) * kiraFade;");
+    const branch = frag.slice(frag.indexOf("if (metalK > 0.5) {\n    int ki"), frag.indexOf("if (giltK > 0.5) col = wbGiltHue(col);"));
+    expect(branch).not.toMatch(/fwidth|dFd[xy]/);
+    // a sunlit gilt facet raises RT1 b6 (the gold rim); never by night or in a storm
+    expect(frag).toContain("float giltSun = shadowWash * smoothstep(0.0, 0.3, ndl) * (1.0 - uNight) * clearSky;");
+    expect(frag).toContain("goldK = max(goldK, giltK * step(0.5, giltSun));");
+    // the twinkle rides the motion-gated clock
+    expect(frag).toContain("uWbMotion * (0.5 + 0.5 * sin(uWbKiraT * 1.3");
+    // non-arch programs carry no metal code
+    const terrain = createWoodblockSurface({ kind: "terrain", shared: {} });
+    expect(terrain.fragmentShader.replace(/#ifdef WB_ARCH[\s\S]*?#endif/g, "")).not.toContain("wbMetalKind(");
+    terrain.dispose();
+  });
+
+  it("freezes the twinkle smoothly under reduced motion: the gate eases, the clock stops with it, the first frame snaps", () => {
+    expect(easeMotion(1, 0, MOTION_EASE_S)).toBeCloseTo(Math.exp(-1), 9);
+    expect(easeMotion(0.4, 0, 0)).toBe(0.4);
+    expect(easeMotion(NaN, 1, 0.016)).toBe(1);
+    // the wrap is a whole number of twinkle periods: sin(rate · t) is continuous across it
+    expect(Math.sin(WB_KIRA.rate * KIRA_CLOCK_WRAP)).toBeCloseTo(0, 6);
+    const saved = { m: woodblockGlobals.uWbMotion.value, t: woodblockGlobals.uWbKiraT.value };
+    const motion = { reduced: true };
+    const ctx = {
+      uniforms: createWorldUniforms(), timeOfDay: { hour: 12 },
+      services: new Map<string, unknown>([["motion", motion]]),
+    } as unknown as EngineContext;
+    const mats = new WoodblockMaterials(ctx.uniforms);
+    try {
+      woodblockGlobals.uWbMotion.value = 1;
+      mats.update(ctx, 0.016);
+      expect(woodblockGlobals.uWbMotion.value).toBe(0);   // a reduced-motion reader never sees it fade out at boot
+      const t0 = woodblockGlobals.uWbKiraT.value;
+      mats.update(ctx, 0.5);
+      expect(woodblockGlobals.uWbKiraT.value).toBe(t0);
+      motion.reduced = false;
+      mats.update(ctx, 0.1);
+      const m1 = woodblockGlobals.uWbMotion.value;
+      expect(m1).toBeGreaterThan(0);
+      expect(m1).toBeLessThan(0.3);
+      expect(woodblockGlobals.uWbKiraT.value).toBeGreaterThan(t0);
+      motion.reduced = true;
+      mats.update(ctx, 0.1);
+      expect(woodblockGlobals.uWbMotion.value).toBeLessThan(m1);
+      expect(woodblockGlobals.uWbMotion.value).toBeGreaterThan(0);
+    } finally {
+      mats.dispose();
+      woodblockGlobals.uWbMotion.value = saved.m; woodblockGlobals.uWbKiraT.value = saved.t;
+    }
+  });
+
+  it("binds the live beam uniforms by reference into the shared map and every program, built before or after", () => {
+    const services = new Map<string, unknown>();
+    const ctx = { uniforms: createWorldUniforms(), timeOfDay: { hour: 22 }, services } as unknown as EngineContext;
+    const mats = new WoodblockMaterials(ctx.uniforms);
+    try {
+      const before = mats.surface("arch");
+      expect((mats.shared.uBeamPos!.value as THREE.Vector3).y).toBe(-1000);   // unlit until bound
+      mats.update(ctx, 0.016);
+      const bu = getBeamUniforms(ctx);
+      for (const k of ["uBeamPos", "uBeamAngle", "uBeamCol", "uBeamShape", "uBeamFall", "uBeamLight", "uBeamSun", "uPharosFire", "uPharosAxis"] as const) {
+        expect(mats.shared[k], k).toBe(bu[k]);
+        expect(before.uniforms[k], k).toBe(bu[k]);
+      }
+      const after = mats.surface("terrain");
+      expect(after.uniforms.uBeamAngle).toBe(bu.uBeamAngle);
+      // the emissive glass never declares or reads the beam (the lighthouse lens patch injects BEAM_LIGHT_GLSL itself)
+      const frag = before.fragmentShader;
+      // the preprocessor conditions open at a source position (an #else flips its block's sense)
+      const openAt = (at: number) => {
+        const stack: string[] = [];
+        for (const line of frag.slice(0, at).split("\n").map((l) => l.trim())) {
+          if (/^#if(n?def)?\b/.test(line)) stack.push(line);
+          else if (line.startsWith("#endif")) stack.pop();
+          else if (line.startsWith("#else") || line.startsWith("#elif")) stack[stack.length - 1] = `${stack[stack.length - 1]} #else`;
+        }
+        return stack;
+      };
+      for (const at of [frag.indexOf("vec3 beamL = hbBeamLight("), frag.indexOf("uniform vec3 uBeamCol;"), frag.indexOf("vec3 hbBeamLight(vec3 p, vec3 n)")]) {
+        expect(at).toBeGreaterThan(0);
+        expect(openAt(at)).toContain("#ifndef WB_EMISSIVE");
+      }
+    } finally {
+      mats.dispose();
+    }
+  });
+
+  it("prints the beam in flat plates, under the civic rung, before the bero-ai grade and the snow ceiling; scarlet only for the PSI alarm", () => {
+    expect(WB_BEAM_PRINT.rung).toBe(NIGHT_LUMINANCE_LADDER.civicDataFire);
+    expect(WB_BEAM_PRINT.steps).toBeGreaterThanOrEqual(2);
+    const frag = archFrag();
+    const beam = frag.indexOf("vec3 beamL = hbBeamLight(vWbWorld, n) + hbPharosFire(vWbWorld, n);");
+    expect(beam).toBeGreaterThan(0);
+    expect(beam).toBeLessThan(frag.indexOf("col = wbBeroAi(col, uAizuriSat);"));
+    expect(beam).toBeLessThan(frag.indexOf("float snowCeil = "));
+    expect(frag).toMatch(/float beamCap = 0\.42\d* \* uWbLadderRef;/);
+    expect(frag).toContain("beamAdd *= min(1.0, beamCap / max(wbLuma(beamAdd), 1e-5));");
+    expect(frag).toContain("col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - wbAlarmLight(uBeamCol + uPharosFire.rgb))");
+    // the lighthouse lens patch's anchors stay exact (lighthouse-system.ts string-replaces them)
+    const glass = createWoodblockSurface({ kind: "emissive", shared: {}, emissive: { color: new THREE.Color("#ffd9a0"), role: "lantern" } });
+    expect(glass.fragmentShader).toContain("uniform float uWbIsLantern;");
+    expect(glass.fragmentShader).toContain("col = mix(col, col * 0.35, glow) + e * uWbExposure;");
+    glass.dispose();
+  });
+
+  it("gives every hull its own ink id above the cell hash range (wrecks and hulks fold in too)", () => {
+    expect(OBJECT_ID_LAST).toBeLessThan(WB_FLEET_OBJECT_IDS.first);
+    expect(WB_FLEET_OBJECT_IDS.last).toBeLessThan(WOODBLOCK_OBJECT_IDS.pharos);
+    const ids = new Set<number>();
+    for (let slot = 0; slot < 70; slot++) ids.add(fleetObjectId(slot));
+    expect(ids.size).toBe(70);
+    for (const slot of [-2, -9, -40, 0, 69, 70, 140, 255, 1023]) {
+      const id = fleetObjectId(slot);
+      expect(id, `${slot}`).toBeGreaterThanOrEqual(WB_FLEET_OBJECT_IDS.first);
+      expect(id, `${slot}`).toBeLessThanOrEqual(WB_FLEET_OBJECT_IDS.last);
+      expect(Number.isInteger(id)).toBe(true);
+    }
+    expect(fleetObjectId(70)).toBe(fleetObjectId(0));
+    for (const name of ["Library", "Odeon", "Customs House", "Granary 3", "lighthouse-keep"]) {
+      const id = woodblockObjectId(name);
+      expect(id).toBeGreaterThanOrEqual(OBJECT_ID_FIRST);
+      expect(id).toBeLessThanOrEqual(OBJECT_ID_LAST);
+    }
+    expect(WB_FLEET_OBJECT_ID_GLSL).toContain("floor(mod(floor(slot + 0.5) + 0.5, 70.0))");
+  });
+
+  it("tints the contact shadows toward the hour's cool shadow hue without moving their darkness", () => {
+    expect(CONTACT_FRAG).toContain("uniform vec3 uWbCoolShadow;");
+    expect(CONTACT_FRAG).toContain("gl_FragColor = vec4(vec3(1.0 - vK * a), 1.0);");
+    expect(CONTACT_FRAG).toContain("gl_FragColor.rgb = min(gl_FragColor.rgb * mix(vec3(1.0), coolHue, cool), vec3(1.0));");
+    const contacts = new ContactShadows();
+    expect(contacts.mesh.material.uniforms.uWbCoolShadow).toBe(woodblockMood.uWbCoolShadow);
+    contacts.mesh.material.dispose(); contacts.mesh.geometry.dispose();
+    // luma-neutral for every plate's cool shadow (the hue is luma-normalised and none clamps at 3)
+    const Y = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
+    for (const m of Object.keys(WOODBLOCK_MOODS) as (keyof typeof WOODBLOCK_MOODS)[]) {
+      const cs = linearOf(WOODBLOCK_MOODS[m].coolShadow), y = Y(cs);
+      const hue = cs.map((v) => Math.min(v / y, 3));
+      const mul = hue.map((h) => 1 + (h - 1) * CONTACT_COOL.hue);
+      // never lighter; only the blue-hour's deep indigo touches the ×3 hue clamp (a hair darker, never brighter)
+      expect(Y(mul), m).toBeLessThanOrEqual(1 + 1e-9);
+      expect(Y(mul), m).toBeGreaterThan(0.97);
+    }
+    // WoodblockMaterials publishes the blended cool shadow every frame
+    const ctx = { uniforms: createWorldUniforms(), timeOfDay: { hour: 12 }, services: new Map() } as unknown as EngineContext;
+    const mats = new WoodblockMaterials(ctx.uniforms);
+    try {
+      ctx.uniforms.uNight.value = 1;
+      mats.update(ctx, 0.016);
+      expect(woodblockMood.weights.night).toBeGreaterThan(0.5);
+      const want = new THREE.Color(WOODBLOCK_MOODS.night.coolShadow);
+      expect(woodblockMood.uWbCoolShadow.value.b).toBeGreaterThan(want.b * 0.5);
+    } finally {
+      mats.dispose();
+    }
+    // disposing the press hands the contacts back their neutral grey (a v2 harbour never inherits the plate)
+    expect(woodblockMood.uWbCoolShadow.value.toArray()).toEqual([1, 1, 1]);
+    expect(woodblockMood.weights.noon).toBe(1);
+  });
+
+  it("grades the kit solids on the press's bero-ai curve, judged on the finished luminance", () => {
+    expect(WB_SOLID_MRT_PARS).toContain("vec3 wbBeroAi(vec3 c, float sat) {");
+    expect(WB_SOLID_MRT_PARS).toContain(`smoothstep(${WB_BERO_AI.y[0].toFixed(2)}, ${WB_BERO_AI.y[1].toFixed(2)}, y * uHbWbExposure)`);
+    expect(WB_SOLID_MRT_TONE).toContain("outgoingLight = wbBeroAi(outgoingLight, mix(1.0, uHbWbSat, 0.5));");
+    expect(WB_SOLID_MRT_PARS).not.toContain("hbWbAizuri");
+  });
+
+  describe.skipIf(!GLSLANG)("the P1-A snippets compile under glslangValidator (GLSL ES 3.00)", () => {
+    const PRE = "precision highp float;\nprecision highp int;\nlayout(location = 0) out highp vec4 pc_fragColor;\n";
+    it("contact shadows (three's GLSL1 shims)", () => {
+      expect(compileGlsl("contact.frag", `#version 300 es\n${PRE}#define varying in\n#define gl_FragColor pc_fragColor\n${CONTACT_FRAG}`)).toBe("");
+    });
+    it("the kit solids' MRT grade and ink (Full and Low)", () => {
+      for (const ink of [true, false]) {
+        const src = `#version 300 es\n#define HB_WB_MRT\n${ink ? "#define HB_WB_INK_OUT\n" : ""}${PRE}${WB_SOLID_MRT_PARS}
+void main() {
+  vec3 outgoingLight = vec3(0.4, 0.3, 0.2);
+  vec3 normal = vec3(0.0, 0.0, 1.0);
+${WB_SOLID_MRT_TONE}
+  pc_fragColor = vec4(outgoingLight, 1.0);
+${WB_SOLID_MRT_INK}
+}`;
+        expect(compileGlsl(`solid-${ink ? "full" : "low"}.frag`, src)).toBe("");
+      }
+    });
+    it("the fleet's per-slot ink id", () => {
+      const src = `#version 300 es\n${PRE}${WB_FLEET_OBJECT_ID_GLSL}\nuniform float uSlot;\nvoid main() { pc_fragColor = vec4(wbFleetObjectId(uSlot) / 255.0); }`;
+      expect(compileGlsl("fleet-id.frag", src)).toBe("");
+    });
   });
 });

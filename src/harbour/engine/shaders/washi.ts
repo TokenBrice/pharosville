@@ -7,8 +7,10 @@
  * (PostChain.syncScreenPass flips both together; uniforms only, never a recompile).
  *
  * The tooth is calibrated as an RMS: WASHI_RMS on High at full strength (a daylit midtone), tier-scaled by uPaperTooth
- * (High 1 · Medium 0.7 · Low 0.35) and softened at night. Only the aperiodic fibre (R) channel is printed: the baked
- * laid / chain lines (G) are periodic, so they stay off (zero moiré).
+ * (High 1 · Medium 0.7 · Low 0.35) and softened at night. Both channels are aperiodic: R the fibre, and (P1-A) G the
+ * keyblock's mokume (warped cherry grain, knots and baren pressure arcs; bakeWashiPaper WASHI_GRAIN) read from the SAME
+ * broad fetch at WASHI_GRAIN_RMS (≤ 0.8 %), so the grain costs no texel, fetch or VRAM the paper did not already pay
+ * for, and the quiet-tile check holds. No periodic laid / chain line is baked or printed (zero moiré).
  *
  * P1 remediation *ma*: the fibre's short-period energy moves into broader, gentler washes. The tile is read at
  * WASHI_BROAD.scale CSS px per texel (its 2 px kōzo octave becomes a soft 4 px tooth, cutting the per-pixel Laplacian
@@ -26,6 +28,12 @@ export const WASHI_RMS = 0.02;
 export const WASHI_FIBRE_STD = 0.115;
 /** The fibre gain that lands WASHI_RMS: modulation = gain × (R − 0.5). */
 export const WASHI_GAIN = WASHI_RMS / WASHI_FIBRE_STD;
+/** P1-A the mokume grain's print RMS (relative modulation, High, daylit midtone): a whisper under the fibre. */
+export const WASHI_GRAIN_RMS = 0.008;
+/** Measured standard deviation of the baked grain channel (G − 0.5) of bakeWashiPaper(512) (woodblock-post.test.ts). */
+export const WASHI_GRAIN_STD = 0.125;
+/** The grain gain that lands WASHI_GRAIN_RMS: modulation = gain × (G − 0.5), broad read only. */
+export const WASHI_GRAIN_GAIN = WASHI_GRAIN_RMS / WASHI_GRAIN_STD;
 /** The tooth at full night (share of the day tooth): the velvet night stays deep. */
 export const WASHI_TOOTH_NIGHT = 0.35;
 /** Pigment pooling in the washes (a darkening on the paper's low fibres) and the bound of the whole paper modulation. */
@@ -53,16 +61,18 @@ float wbWashiIgn(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.0671105
 vec3 wbWashi(vec3 c, vec2 fragCoord) {
   vec2 css = fragCoord / max(uPaperDpr, 0.25);
   // broad gentle washes carry the tooth (the tile magnified ${WASHI_BROAD.scale}x), a faint full-rate share keeps the kozo hairs
-  float broad = texture(uPaper, css / ${(WASHI_TILE * WASHI_BROAD.scale).toFixed(1)}).r - 0.5;
+  // (P1-A: the broad read also carries the mokume grain in G; the fine read stays fibre only)
+  vec2 broadRG = texture(uPaper, css / ${(WASHI_TILE * WASHI_BROAD.scale).toFixed(1)}).rg - 0.5;
   float fine = texture(uPaper, css / ${WASHI_TILE.toFixed(1)} + vec2(0.37, 0.61)).r - 0.5;
-  float fibre = ${f3(WASHI_BROAD.broad)} * broad + ${f3(WASHI_BROAD.fine)} * fine;
+  float fibre = ${f3(WASHI_BROAD.broad)} * broadRG.x + ${f3(WASHI_BROAD.fine)} * fine;
   float y = dot(c, vec3(0.2126, 0.7152, 0.0722));
   // tooth in warm midtones (deep shadows stay clean, the bright smooth planes quiet: ma), a trace of pooling in the
   // washes, bounded
   float toothK = uPaperTooth * mix(1.0, ${f3(WASHI_TOOTH_NIGHT)}, uPaperNight);
   float paperLit = smoothstep(0.08, 0.35, y) * (1.0 - ${f3(1 - WASHI_QUIET.keep)} * smoothstep(${f3(WASHI_QUIET.y[0])}, ${f3(WASHI_QUIET.y[1])}, y));
   float wash = smoothstep(0.06, 0.25, y) * (1.0 - smoothstep(0.45, 0.7, y));
-  float paperMod = toothK * (paperLit * ${f3(WASHI_GAIN)} * fibre - wash * ${f3(WASHI_POOL)} * smoothstep(0.05, 0.35, -fibre));
+  float paperMod = toothK * (paperLit * (${f3(WASHI_GAIN)} * fibre + ${f3(WASHI_GRAIN_GAIN)} * broadRG.y)
+    - wash * ${f3(WASHI_POOL)} * smoothstep(0.05, 0.35, -fibre));
   c *= 1.0 + clamp(paperMod, -${f3(WASHI_MOD_MAX)}, ${f3(WASHI_MOD_MAX)});
   float dither = wbWashiIgn(fragCoord) + wbWashiIgn(fragCoord + vec2(5.588, 7.31)) - 1.0;
   return max(c + dither / 255.0, vec3(0.0));

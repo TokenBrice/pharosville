@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { AERIAL_VERT_GLSL, aerialUniforms } from "./aerial";
 import type { WorldUniforms } from "../engine/uniforms";
+import { woodblockMood } from "./shaders/woodblock";
 
 /**
  * E05 contact quads: ONE instanced draw (two triangles per caster) of soft sun-shadow footprints for the casters the
@@ -46,7 +47,15 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
 }`;
 
+/**
+ * P1-A Pass-A/Pass-B unity: a contact shadow takes the hour plate's cool shadow hue (the woodblock ramp's shade band,
+ * wbHue(coolShadow, 0.48)) in proportion to its own depth, reaching the full shade-band hue at `full` share. Luma-neutral:
+ * the hue is luma-normalised, so the darkening law (contactDarkness) is unchanged and the tint never lightens.
+ */
+export const CONTACT_COOL = { hue: 0.48, full: 0.5 } as const;
+
 export const CONTACT_FRAG = /* glsl */ `
+uniform vec3 uWbCoolShadow;
 varying vec2 vN;
 varying vec2 vO;
 varying float vK;
@@ -56,6 +65,9 @@ void main() {
   float d = length(vN - vO * t);
   float a = (1.0 - smoothstep(0.35, 1.0, d)) * (1.0 - 0.45 * t * t);
   gl_FragColor = vec4(vec3(1.0 - vK * a), 1.0);
+  vec3 coolHue = min(uWbCoolShadow / max(dot(uWbCoolShadow, vec3(0.2126, 0.7152, 0.0722)), 1e-3), vec3(3.0));
+  float cool = ${CONTACT_COOL.hue.toFixed(2)} * min(vK * a / ${CONTACT_COOL.full.toFixed(2)}, 1.0);
+  gl_FragColor.rgb = min(gl_FragColor.rgb * mix(vec3(1.0), coolHue, cool), vec3(1.0));
 }`;
 
 /** Water darkening of a hull's sun shadow at full share, by day (§6.2.3 richer under-hull grounding). */
@@ -103,6 +115,7 @@ export class ContactShadows {
         uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uK: { value: new THREE.Vector2() }, uReach: { value: new THREE.Vector2(4, 9) },
         uPull: { value: new THREE.Vector2(1.2, 0.35) },
         uAerial: aerialUniforms.uAerial, uAerialCap: aerialUniforms.uAerialCap, uAerialDensity: { value: 0 },
+        uWbCoolShadow: woodblockMood.uWbCoolShadow,
       },
       transparent: true, depthWrite: false, depthTest: true, side: THREE.DoubleSide,
       blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.DstColorFactor, blendDst: THREE.ZeroFactor,

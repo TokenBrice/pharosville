@@ -25,7 +25,8 @@ import * as THREE from "three";
 import type { QualitySettings, QualityTier } from "../../engine/quality";
 import { CLOUD_SHADOW_GLSL } from "../../sky/cloud-shadow";
 import { LAMP_WAVE_GLSL } from "../../lights/lamp-wave";
-import { WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON } from "../woodblock-palette";
+import { ALARM_SCARLET_BAND, WOODBLOCK_TOKENS, NIGHT_LUMINANCE_LADDER, WB_FINISHED_BEACON, type WOODBLOCK_MOODS } from "../woodblock-palette";
+import { BEAM_LIGHT_GLSL } from "../../beam/beam-light-glsl";
 import { SWAY_VERTEX_DECL } from "../sway";
 import { runupUniforms, WB_SWASH_GLSL } from "../runup";
 import { DRY_SEASON_GLSL, SPRING_TURF_GLSL, STRAW, STRAW_GLSL } from "../ground-year";
@@ -196,6 +197,81 @@ export const WB_POOL_AMBER = "#f2bb68";
 /** Kit pattern ids (scripts/harbour/blender/hulls/hb_lib.py PATTERN) the recovered WB_PATTERN_ATTR carries. */
 export const KIT_PATTERNS = { plain: 0, boards: 1, ashlar: 2, planks_x: 3, rock: 5, strakes: 9, tiles: 7, planks_y: 11, metal: 12, slate: 13 } as const;
 
+/**
+ * P1-A *kira-zuri* metals on hb_wb_arch (KIT_PATTERNS.metal, and the gilt window on plain / tiles / strakes): the kit's
+ * precious trim, classified from the PRE-ramp pigment as metal.ts hbMetalKind does (woodblockMetalKind mirrors it), is
+ * pulled `pull` of the way to a woodblock metal pigment the 4-band ramp prints, never a PBR lobe:
+ *   gilt        antique kindei gold leaf (H 40.7°): the Pharos Helios and finials, acroteria, shields
+ *   bronze      aged warm bronze (H 36.2°, S 0.33): rams, fire bowls, lantern brass
+ *   verdigris   weathered patina (the Pharos Tritons and Pharaohs)
+ *   silver      satin silver / pewter
+ * Every pigment sits outside One Scarlet and inside the One Warm-Hue rule.
+ */
+export const WB_METAL = {
+  gilt: "#d9ab4a", bronze: "#93764a", verdigris: "#5e8a78", silver: "#c4cad0",
+  pull: [0.48, 0.52, 0.35, 0.6] as const,
+} as const;
+/** Metal classes (woodblockMetalKind): 0 none, then gilt, bronze, verdigris, silver. */
+export const WB_METAL_KINDS = { none: 0, gilt: 1, bronze: 2, verdigris: 3, silver: 4 } as const;
+/**
+ * P1-A kira-zuri glints (the mica / leaf catch a printer burnished into the block) on the metals:
+ *   facet       the facet's own specular catch, printed as a flat stepped shape (smoothstep(facet[0], facet[1]) of
+ *               pow(R·L, power)); Medium and High (uWbDetail >= 0.25)
+ *   mica        High only: sparse burnished cells (`cellsPerM` per metre on the face, `share` of them) on tilted facets
+ *               (`tilt`), fwidth-faded with their period
+ *   twinkle     the mica's slow sparkle amplitude at `rate` rad/s, on the motion-gated clock uWbKiraT (frozen under
+ *               reduced motion)
+ *   gain        the glint pigment's strength; bloomCap the finished linear Y no glinting pixel passes (under the press's
+ *               0.90 bloom threshold, WB_BLOOM: a glint never blooms)
+ *   moon        the night moonlight sheen's tint and gain, held at or under NIGHT_LUMINANCE_LADDER.waterReflection (0.18 B)
+ *   giltHueDeg  the gilt's hue floor: a gilt pixel never leans under it (One Scarlet safe at any saturation)
+ */
+export const WB_KIRA = {
+  power: 24, facet: [0.55, 0.8] as const, cellsPerM: 2.5, share: 0.18, tilt: 0.7, micaPower: 48, twinkle: 0.35, rate: 1.3,
+  gain: 0.5, bloomCap: 0.86,
+  glint: { gilt: "#ffe2a0", bronze: "#e9c98e", verdigris: "#cfe3d6", silver: "#e8eef2" },
+  moon: "#9fb6d6", moonGain: 0.4, moonRung: NIGHT_LUMINANCE_LADDER.waterReflection,
+  giltHueDeg: 36.5,
+} as const;
+
+/** CPU twin of wbMetalKind (pre-ramp linear pigment `c`, kit pattern id `pid`): 0 none, 1 gilt, 2 bronze, 3 verdigris, 4 silver. */
+export function woodblockMetalKind(pid: number, c: readonly [number, number, number]): number {
+  const r = Math.max(c[0], 1e-4);
+  const p = Math.floor(pid + 0.5);
+  const pidOk = p === KIT_PATTERNS.plain || p === KIT_PATTERNS.tiles || p === KIT_PATTERNS.strakes || p === KIT_PATTERNS.metal;
+  if (pidOk && c[0] > 0.6 && c[0] < 0.92 && c[1] > 0.5 * r && c[1] < 0.68 * r && c[2] < 0.13 * r) return WB_METAL_KINDS.gilt;
+  if (p === KIT_PATTERNS.metal) {
+    if (c[0] > 0.05 && c[0] > 1.4 * c[1] && c[1] > 1.3 * c[2]) return WB_METAL_KINDS.bronze;
+    if (c[1] > 0.1 && c[1] > c[0] * 1.12 && c[2] > c[0] * 1.02) return WB_METAL_KINDS.verdigris;
+    const mx = Math.max(...c), mn = Math.min(...c);
+    if (c[0] > 0.2 && c[2] >= c[0] * 0.96 && mx - mn < 0.16 * Math.max(mx, 1e-4)) return WB_METAL_KINDS.silver;
+  }
+  return WB_METAL_KINDS.none;
+}
+
+/**
+ * CPU twin of wbGiltHue: a red-led, yellow-side pixel (sRGB hue in [0°, 60°)) whose hue sits under WB_KIRA.giltHueDeg
+ * lifts its green onto that hue line (sRGB, at its own red and blue); any other pixel passes untouched.
+ */
+export function giltHueFloor(rgb: readonly [number, number, number]): [number, number, number] {
+  const scale = Math.max(rgb[0], rgb[1], rgb[2], 1);
+  const g = rgb.map((v) => linToSrgbCh(Math.min(1, Math.max(0, v / scale)))) as [number, number, number];
+  const d = g[0] - g[2];
+  if (g[0] < g[1] || g[2] > g[1] || d < 1e-4) return [rgb[0], rgb[1], rgb[2]];
+  const gMin = g[2] + (WB_KIRA.giltHueDeg / 60) * d;
+  if (g[1] >= gMin) return [rgb[0], rgb[1], rgb[2]];
+  return [rgb[0], srgbToLinCh(gMin) * scale, rgb[2]];
+}
+
+/**
+ * P1-A the Pharos beam as woodblock light on the v3 stone (BEAM_LIGHT_GLSL hbBeamLight + hbPharosFire, the kit's own
+ * light, so stone, sea and shaft agree): the swath prints in `steps` flat bokashi plates (never an airbrush), at the
+ * kit's gain (albedo × light, exposed), held under the civic data-fire rung (0.42 B) as an increment always and as a
+ * whole pixel by night, before the bero-ai storm grade and the Law 4 snow / pale ceilings. Scarlet only for the PSI
+ * alarm's own lamp colour (wbAlarmLight); any other beam light is One-Scarlet guarded.
+ */
+export const WB_BEAM_PRINT = { steps: 3, gain: 1, rung: NIGHT_LUMINANCE_LADDER.civicDataFire } as const;
+
 /** Program names (material.name and customProgramCacheKey prefix). */
 export const WOODBLOCK_PROGRAMS: Record<WoodblockKind, string> = {
   arch: "hb_wb_arch",
@@ -218,7 +294,25 @@ export const WOODBLOCK_OBJECT_IDS = {
   pharos: 254,
 } as const;
 export const OBJECT_ID_FIRST = 8;
-export const OBJECT_ID_LAST = 250;
+/** Named cells hash into [OBJECT_ID_FIRST, OBJECT_ID_LAST]; the fleet's per-slot ids sit above it (WB_FLEET_OBJECT_IDS). */
+export const OBJECT_ID_LAST = 179;
+/**
+ * P1-A per-slot fleet ink ids (RT1.b): each hull prints its own id, so two overlapping ships keyline against each other
+ * instead of merging into one silhouette. Slots fold into [first, last] (70 ids, `fleetObjectId` mirrors the fleet's
+ * GLSL); 250..253 stay free and 254 is the Pharos.
+ */
+export const WB_FLEET_OBJECT_IDS = { first: 180, last: 249 } as const;
+/** CPU twin of the fleet's wbFleetObjectId: a slot (wrecks and hulks are negative) folded into WB_FLEET_OBJECT_IDS. */
+export function fleetObjectId(slot: number): number {
+  const n = WB_FLEET_OBJECT_IDS.last - WB_FLEET_OBJECT_IDS.first + 1;
+  const s = Math.floor(slot + 0.5);
+  return WB_FLEET_OBJECT_IDS.first + (((s % n) + n) % n);
+}
+/** GLSL twin of fleetObjectId (a floored-mod, robust to float division at multiples of the range). */
+export const WB_FLEET_OBJECT_ID_GLSL = /* glsl */ `
+float wbFleetObjectId(float slot) {
+  return ${WB_FLEET_OBJECT_IDS.first.toFixed(1)} + floor(mod(floor(slot + 0.5) + 0.5, ${(WB_FLEET_OBJECT_IDS.last - WB_FLEET_OBJECT_IDS.first + 1).toFixed(1)}));
+}`;
 
 /** Per-kind ink flags packed into RT1.a. */
 export const WOODBLOCK_KIND_FLAGS: Record<WoodblockKind, { ink: number; thin: 0 | 1; gold: 0 | 1 }> = {
@@ -325,8 +419,11 @@ export const WB_SCARLET_GUARD = { minHueDeg: 335, maxHueDeg: 36, maxSaturation: 
 const linToSrgbCh = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
 const srgbToLinCh = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
-/** CPU twin of `wbScarletGuard` (linear RGB): clamps sRGB HSL saturation to `WB_SCARLET_GUARD.maxSaturation` in `[335°, 36°)`. */
-export function scarletGuard(rgb: readonly [number, number, number]): [number, number, number] {
+/**
+ * CPU twin of `wbScarletGuard` (linear RGB): clamps sRGB HSL saturation to `WB_SCARLET_GUARD.maxSaturation` in `[335°, 36°)`
+ * (`maxSaturation` lowers the ceiling for a CPU blend that must clear the rule after 8-bit rounding).
+ */
+export function scarletGuard(rgb: readonly [number, number, number], maxSaturation: number = WB_SCARLET_GUARD.maxSaturation): [number, number, number] {
   const scale = Math.max(rgb[0], rgb[1], rgb[2], 1);
   const g = rgb.map((v) => linToSrgbCh(Math.min(1, Math.max(0, v / scale)))) as [number, number, number];
   const mx = Math.max(g[0], g[1], g[2]), mn = Math.min(g[0], g[1], g[2]);
@@ -334,11 +431,11 @@ export function scarletGuard(rgb: readonly [number, number, number]): [number, n
   if (d < WB_SCARLET_GUARD.minChroma) return [rgb[0], rgb[1], rgb[2]];
   const l = 0.5 * (mx + mn);
   const s = d / Math.max(1 - Math.abs(2 * l - 1), 1e-4);
-  if (s <= WB_SCARLET_GUARD.maxSaturation) return [rgb[0], rgb[1], rgb[2]];
+  if (s <= maxSaturation) return [rgb[0], rgb[1], rgb[2]];
   const h = mx === g[0] ? ((g[1] - g[2]) / d) % 6 : mx === g[1] ? (g[2] - g[0]) / d + 2 : (g[0] - g[1]) / d + 4;
   const hDeg = (h * 60 + 360) % 360;
   if (hDeg < WB_SCARLET_GUARD.minHueDeg && hDeg >= WB_SCARLET_GUARD.maxHueDeg) return [rgb[0], rgb[1], rgb[2]];
-  const k = WB_SCARLET_GUARD.maxSaturation / s;
+  const k = maxSaturation / s;
   return g.map((v) => srgbToLinCh(l + (v - l) * k)) as [number, number, number];
 }
 
@@ -393,6 +490,26 @@ export const woodblockGlobals = {
    * uHaze, so stone, sea and sky meet the horizon in one air.
    */
   uWbHorizonHaze: { value: new THREE.Color("#f2e8d2") } as THREE.IUniform<THREE.Color>,
+  /**
+   * P1-A motion: 1 in full motion, eased to 0 under reduced motion (WoodblockMaterials writes it), and the kira-zuri
+   * clock (s) that only advances by it: the mica twinkle's amplitude fades out and its phase freezes, never snaps.
+   */
+  uWbMotion: { value: 1 } as THREE.IUniform<number>,
+  uWbKiraT: { value: 0 } as THREE.IUniform<number>,
+};
+
+export type WoodblockMoodKey = keyof typeof WOODBLOCK_MOODS;
+/**
+ * P1-A the live hour plate, published by WoodblockMaterials.update (v3) for the programs that are not woodblock
+ * surfaces: the press's keyline ink and cut-washi suyari (woodblock-post.ts) and the contact shadows' cool tint.
+ *   weights        the blended mood weights (sum 1; noon until the press first blends)
+ *   stale          the stale-data fog share (0..1) that went into them
+ *   uWbCoolShadow  the blended cool shadow pigment (linear); neutral white off the press, so v2 keeps grey contacts
+ */
+export const woodblockMood = {
+  weights: { dawn: 0, noon: 1, dusk: 0, blueHour: 0, night: 0, storm: 0, stale: 0 } as Record<WoodblockMoodKey, number>,
+  stale: 0,
+  uWbCoolShadow: { value: new THREE.Color(1, 1, 1) } as THREE.IUniform<THREE.Color>,
 };
 
 /**
@@ -761,6 +878,60 @@ vec3 wbScarletGuard(vec3 c) {
   if (hDeg < ${f(WB_SCARLET_GUARD.minHueDeg)} && hDeg >= ${f(WB_SCARLET_GUARD.maxHueDeg)}) return c;
   vec3 capped = vec3(l) + (g - vec3(l)) * (${f(WB_SCARLET_GUARD.maxSaturation)} / s);
   return mix(capped / 12.92, pow((capped + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), capped));
+}
+`;
+
+/**
+ * P1-A exact sRGB transfer helpers and wbAlarmLight, the ALARM_SCARLET_BAND test on a light's own colour at full value
+ * (the PSI alarm lamp is the one light whose beam may print scarlet on the woodblock surfaces). No derivatives.
+ */
+export const WB_ALARM_LIGHT_GLSL = /* glsl */ `
+vec3 wbToSrgb(vec3 u) { return mix(u * 12.92, 1.055 * pow(max(u, vec3(1e-6)), vec3(1.0 / 2.4)) - 0.055, step(vec3(0.0031308), u)); }
+vec3 wbToLinear(vec3 g) { return mix(g / 12.92, pow((max(g, vec3(0.0)) + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), g)); }
+// 1 when a light's own colour is the One Scarlet (ALARM_SCARLET_BAND at full value): only the PSI alarm lamp
+float wbAlarmLight(vec3 c) {
+  float m = max(c.r, max(c.g, c.b));
+  if (m < 1e-5) return 0.0;
+  vec3 g = wbToSrgb(c / m);
+  float mx = max(g.r, max(g.g, g.b)), mn = min(g.r, min(g.g, g.b)), d = mx - mn, l = 0.5 * (mx + mn);
+  float s = d / max(1.0 - abs(2.0 * l - 1.0), 1e-4);
+  if (d < ${f(ALARM_SCARLET_BAND.minChroma)} || s < ${f(ALARM_SCARLET_BAND.minSaturation)} || l > ${f(ALARM_SCARLET_BAND.maxLightness)}) return 0.0;
+  float h = mx == g.r ? mod((g.g - g.b) / d, 6.0) : (mx == g.g ? (g.b - g.r) / d + 2.0 : (g.r - g.g) / d + 4.0);
+  float hDeg = h * 60.0;
+  return (hDeg >= ${f(ALARM_SCARLET_BAND.minHueDeg)} || hDeg <= ${f(ALARM_SCARLET_BAND.maxHueDeg)}) ? 1.0 : 0.0;
+}
+`;
+
+/**
+ * P1-A hb_wb_arch metals (WOODBLOCK_FRAG only, after WB_ALARM_LIGHT_GLSL): wbMetalKind (woodblockMetalKind mirrors it)
+ * and the gilt hue floor (giltHueFloor mirrors it). No derivatives.
+ */
+export const WB_METAL_GLSL = /* glsl */ `
+const vec3 WB_METAL_PIG[4] = vec3[4](${[WB_METAL.gilt, WB_METAL.bronze, WB_METAL.verdigris, WB_METAL.silver].map((h) => v3(linearOf(h))).join(", ")});
+const float WB_METAL_PULL[4] = float[4](${WB_METAL.pull.map(f).join(", ")});
+const vec3 WB_KIRA_GLINT[4] = vec3[4](${[WB_KIRA.glint.gilt, WB_KIRA.glint.bronze, WB_KIRA.glint.verdigris, WB_KIRA.glint.silver].map((h) => v3(linearOf(h))).join(", ")});
+const vec3 WB_KIRA_MOON = ${v3(linearOf(WB_KIRA.moon))};
+float wbMetalKind(float pid, vec3 c) {
+  float r = max(c.r, 1e-4);
+  bool pidOk = pid < ${f(KIT_PATTERNS.plain + 0.5)} || abs(pid - ${f(KIT_PATTERNS.tiles)}) < 0.5 || abs(pid - ${f(KIT_PATTERNS.strakes)}) < 0.5 || abs(pid - ${f(KIT_PATTERNS.metal)}) < 0.5;
+  if (pidOk && c.r > 0.6 && c.r < 0.92 && c.g > 0.5 * r && c.g < 0.68 * r && c.b < 0.13 * r) return 1.0;
+  if (abs(pid - ${f(KIT_PATTERNS.metal)}) < 0.5) {
+    if (c.r > 0.05 && c.r > 1.4 * c.g && c.g > 1.3 * c.b) return 2.0;
+    if (c.g > 0.1 && c.g > c.r * 1.12 && c.b > c.r * 1.02) return 3.0;
+    float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+    if (c.r > 0.2 && c.b >= c.r * 0.96 && (mx - mn) < 0.16 * max(mx, 1e-4)) return 4.0;
+  }
+  return 0.0;
+}
+// gilt never leans under H ${f(WB_KIRA.giltHueDeg)}°: a red-led, yellow-side pixel lifts its green (sRGB) onto that hue line
+vec3 wbGiltHue(vec3 c) {
+  float scale = max(max(c.r, max(c.g, c.b)), 1.0);
+  vec3 g = wbToSrgb(clamp(c / scale, 0.0, 1.0));
+  float d = g.r - g.b;
+  if (g.r < g.g || g.b > g.g || d < 1e-4) return c;
+  float gMin = g.b + ${f(WB_KIRA.giltHueDeg / 60)} * d;
+  if (g.g >= gMin) return c;
+  return vec3(c.r, wbToLinear(vec3(gMin)).x * scale, c.b);
 }
 `;
 
@@ -1252,6 +1423,8 @@ const vec3 WB_LANTERN_HONEY = ${v3(linearOf(WB_LANTERN_HONEY))};
 #endif
 uniform float uWbLadderRef;
 uniform float uWbDetail;
+// P1-A the motion gate (1 full, 0 reduced) and the kira-zuri clock it drives (frozen under reduced motion)
+uniform float uWbMotion, uWbKiraT;
 // P2-05 yukigesho: the snow lying, 0..1 (woodblockGlobals.uSnowCover, SeasonSystem); read only as a uniform branch
 uniform float uSnowCover;
 const vec3 WB_SNOW_MANTLE = ${v3(linearOf(WB_SNOW.mantle))};
@@ -1320,8 +1493,16 @@ vec3 wbPastelCap(vec3 c, float k) {
   return mix(c, capped, warm * k);
 }
 #endif
-#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)
+#ifndef WB_EMISSIVE
 ${WB_SCARLET_GUARD_GLSL}
+// P1-A the Pharos beam's light on the stone (the Pharos lens glass, an emissive, patches its own copy in); uBeamCol, the
+// PSI lamp's own colour, tells the alarm's scarlet from any other beam light
+${BEAM_LIGHT_GLSL}
+uniform vec3 uBeamCol;
+${WB_ALARM_LIGHT_GLSL}
+#endif
+#ifdef WB_ARCH
+${WB_METAL_GLSL}
 #endif
 // P1-01: the ramp's cool shade band (wbRamp at min(light, ${f(WB_SHADOW_WASH.shadeLight)}), same core and shade pigments): what a cast key
 // shadow or a cloud shadow prints over a lit face, reached through the continuous shadow wash, never a band step
@@ -1388,6 +1569,10 @@ void main() {
   vec3 wp = vWbWorld;
   // P2-05 this fragment's snow-mantle share (0 on the emissive glass; the fleet, sea and sky never read uSnowCover)
   float snowK = 0.0;
+#ifdef WB_ARCH
+  // P1-A kira-zuri metals (WB_METAL_KINDS) from the pre-ramp pigment, the gilt share and the mica cells on the face
+  float metalKind = 0.0, metalK = 0.0, giltK = 0.0;
+#endif
 #ifdef WB_VEG
   float leafK = floor(vWbVeg.x + 0.5);
   float leaf = step(0.5, leafK);
@@ -1578,9 +1763,18 @@ void main() {
   float lum = wbLuma(albedo), warmth = albedo.r / max(albedo.b, 1e-3);
 #ifdef WB_PATTERN_ATTR
   float pid = floor(vWbPattern + 0.5);
+  // P1-A KIT_PATTERNS.metal (and the gilt window on plain / tiles / strakes): classified on the pre-ramp pigment, pulled
+  // toward its woodblock metal (WB_METAL) at the share the kit's metal port pulls it; metals take no stone carving
+  metalKind = wbMetalKind(pid, albedo);
+  metalK = step(0.5, metalKind);
+  giltK = metalK * (1.0 - step(1.5, metalKind));
+  if (metalK > 0.5) {
+    int mi = int(clamp(metalKind - 1.0, 0.0, 3.0));
+    albedo = mix(metalKind > 2.5 && metalKind < 3.5 ? albedo * vec3(0.86, 0.95, 0.92) : albedo, WB_METAL_PIG[mi], WB_METAL_PULL[mi]);
+  }
   // P2-01 KIT_PATTERNS.rock (polygon.glb's pedestal) joins the stone path as Hellenistic polygonal masonry
   float isRock = step(abs(pid - ${f(KIT_PATTERNS.rock)}), 0.25);
-  float isStone = step(abs(pid - ${f(KIT_PATTERNS.ashlar)}), 0.25) + 0.35 * step(abs(pid - ${f(KIT_PATTERNS.plain)}), 0.25) + isRock;
+  float isStone = (step(abs(pid - ${f(KIT_PATTERNS.ashlar)}), 0.25) + 0.35 * step(abs(pid - ${f(KIT_PATTERNS.plain)}), 0.25) + isRock) * (1.0 - metalK);
   float isRoof = step(abs(pid - ${f(KIT_PATTERNS.tiles)}), 0.25) + step(abs(pid - ${f(KIT_PATTERNS.slate)}), 0.25);
   float isTimber = step(abs(pid - ${f(KIT_PATTERNS.boards)}), 0.25) + step(abs(pid - ${f(KIT_PATTERNS.planks_x)}), 0.25)
     + step(abs(pid - ${f(KIT_PATTERNS.planks_y)}), 0.25) + step(abs(pid - ${f(KIT_PATTERNS.strakes)}), 0.25);
@@ -1645,6 +1839,12 @@ void main() {
   // the one micro-pattern this face already prints (ashlar courses, the flagstone plane, roof flutes, mokume): the
   // deep-shadow hatching steps aside under it (Law 4's ma: <= 1 pattern per surface)
   carveK = max(max(min(isStone, 1.0) * wbCarveFade(colFw), paveK), max(min(isRoof, 1.0) * wbCarveFade(fwidth(rib)), min(isTimber, 1.0) * wbCarveFade(gvFw)));
+  // P1-A the kira-zuri mica cells on the face (${f(WB_KIRA.cellsPerM)} per metre), their period fade taken here in uniform control flow;
+  // a metal prints its glints as its one micro-pattern (the deep-shadow hatching steps aside)
+  vec2 kq = fuv * ${f(WB_KIRA.cellsPerM)};
+  float kiraFade = wbCarveFade(fwidth(kq.x) + fwidth(kq.y));
+  vec2 kiraCell = floor(kq);
+  carveK = max(carveK, metalK);
   // P2-05 a crisp bright snow blanket on the roofs (the tile ribs faint through it) and the flat stone tops; the eaves,
   // fascias and walls stay dark below the fwidth-sharp line, so every white roof keeps a dark eaves margin
   if (uSnowCover > 0.002) {
@@ -1755,8 +1955,39 @@ void main() {
   // sun-facing cream-gold rim on eligible crests, eaves and arches (shadowed faces & storms never catch it)
   float crest = smoothstep(0.05, 0.55, n.y + 0.35);
   float goldK = uWbGold * crest;
+#ifdef WB_ARCH
+  // P1-A a sunlit gilt facet carries the RT1 gold bit (b6): the press breaks its keyline open into antique gold leaf
+  float giltSun = shadowWash * smoothstep(0.0, 0.3, ndl) * (1.0 - uNight) * clearSky;
+  goldK = max(goldK, giltK * step(0.5, giltSun));
+#endif
   float rim = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) * smoothstep(0.0, 0.3, ndl) * shadow * goldK * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky;
   col += uWbRim * rim * ${f(WB_RAMP.rim)};
+#ifdef WB_ARCH
+  // P1-A kira-zuri: the metals catch the light as burnished mica / leaf, printed as flat stepped shapes, never a PBR
+  // lobe. By day the facet's own catch (Medium / High) and, on High, sparse mica cells on tilted micro-facets twinkling
+  // on the motion-gated clock (uWbKiraT freezes and uWbMotion fades the twinkle under reduced motion); every glint is held
+  // under the bloom threshold (${f(WB_KIRA.bloomCap)} finished Y). By night a cool moonlight sheen, held at or under the water
+  // reflection rung (${f(WB_KIRA.moonRung)} B). A per-pixel branch: no derivatives inside (kiraFade was taken above)
+  if (metalK > 0.5) {
+    int ki = int(clamp(metalKind - 1.0, 0.0, 3.0));
+    vec3 R = reflect(-V, n);
+    float facet = smoothstep(${f(WB_KIRA.facet[0])}, ${f(WB_KIRA.facet[1])}, pow(max(dot(R, L), 0.0), ${f(WB_KIRA.power)})) * step(0.25, uWbDetail);
+    vec3 kh = vec3(wbHash12(kiraCell + 31.7), wbHash12(kiraCell + 57.3), wbHash12(kiraCell + 11.9));
+    float pick = step(1.0 - ${f(WB_KIRA.share)}, kh.x) * step(0.75, uWbDetail) * kiraFade;
+    float mica = smoothstep(${f(WB_KIRA.facet[0])}, ${f(WB_KIRA.facet[1])}, pow(max(dot(reflect(-V, normalize(n + (kh - 0.5) * ${f(WB_KIRA.tilt)})), L), 0.0), ${f(WB_KIRA.micaPower)}));
+    float twinkle = 1.0 - ${f(WB_KIRA.twinkle)} * uWbMotion * (0.5 + 0.5 * sin(uWbKiraT * ${f(WB_KIRA.rate)} + kh.y * 6.2831853));
+    vec3 kira = WB_KIRA_GLINT[ki] * max(facet, mica * pick * twinkle) * giltSun * ${f(WB_KIRA.gain)};
+    kira *= min(1.0, max(${f(WB_KIRA.bloomCap)} - wbLuma(col), 0.0) / max(wbLuma(kira), 1e-5));
+    // the cool moonlight sheen (the key light is the moon by night): a grazing catch and a soft reflection
+    float moonK = smoothstep(0.3, 0.8, uNight) * smoothstep(0.02, 0.15, L.y);
+    vec3 sheen = WB_KIRA_MOON * mix(albedo, vec3(1.0), 0.4) * (0.25 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) + 0.45 * pow(max(dot(R, L), 0.0), 22.0))
+      * moonK * shadowWash * ${f(WB_KIRA.moonGain)};
+    sheen *= min(1.0, max(${f(WB_KIRA.moonRung)} * uWbLadderRef - wbLuma(col), 0.0) / max(wbLuma(sheen), 1e-5));
+    col += kira + sheen;
+    // the gilt never leans under H ${f(WB_KIRA.giltHueDeg)}° (One Scarlet safe), whatever warm sun plane prints it
+    if (giltK > 0.5) col = wbGiltHue(col);
+  }
+#endif
   // lantern pools: up-facing ground and, under hanging arch lamps, the down-facing coffers; at night bound the pool
   // addition on non-emissive brass/stone/pavilion faces under Law 4 (<= 0.21 B, the housing rung) so no fixture trim
   // or shore pavilion pediment flares past the decorative lamp rung
@@ -1785,6 +2016,25 @@ void main() {
   e *= min(1.0, uWbEmissiveCap * uWbLadderRef / max(el, 1e-4));
   e *= mix(1.0, (${f(WB_WINDOW_PANE.dim)} + ${f(1 - WB_WINDOW_PANE.dim)} * vWbPane.z) * (1.0 - ${f(WB_WINDOW_PANE.lowLamp)} * smoothstep(0.25, 1.0, vWbPane.y)), pane);
   col = mix(col, col * 0.35, glow) + e * uWbExposure;
+#endif
+#ifndef WB_EMISSIVE
+  // P1-A the live PSI beacon sweeps woodblock light over the Pharos, the monuments and the cliffs: the beam's scattered
+  // swath, the day heliograph coin and the fire down its own tower (the kit's hbBeamLight + hbPharosFire, albedo ×
+  // light, exposed), printed in ${WB_BEAM_PRINT.steps} flat bokashi plates. Law 4: the increment never passes the civic rung (${f(WB_BEAM_PRINT.rung)} B) and by
+  // night nor does the lit pixel; the bero-ai grade and the snow / pale ceilings below still hold it. Only the PSI
+  // alarm's own lamp colour may print scarlet: any other beam light is One-Scarlet guarded where it lands
+  float beamRef = wbLuma(uBeamLight) + wbLuma(uBeamSun.rgb) + wbLuma(uPharosFire.rgb) * uPharosFire.w;
+  if (beamRef > 1e-5) {
+    vec3 beamL = hbBeamLight(vWbWorld, n) + hbPharosFire(vWbWorld, n);
+    float bt = clamp(wbLuma(beamL) / beamRef, 0.0, 1.0);
+    float bq = (floor(bt * ${f(WB_BEAM_PRINT.steps)}) + smoothstep(0.35, 0.65, fract(bt * ${f(WB_BEAM_PRINT.steps)}))) / ${f(WB_BEAM_PRINT.steps)};
+    vec3 beamAdd = albedo * beamL * (bq / max(bt, 1e-4)) * ao * uWbExposure * ${f(WB_BEAM_PRINT.gain)};
+    float beamCap = ${f(WB_BEAM_PRINT.rung)} * uWbLadderRef;
+    beamAdd *= min(1.0, beamCap / max(wbLuma(beamAdd), 1e-5));
+    beamAdd = mix(beamAdd, beamAdd * min(1.0, max(beamCap - wbLuma(col), 0.0) / max(wbLuma(beamAdd), 1e-5)), smoothstep(0.2, 0.7, uNight));
+    vec3 beamLit = col + beamAdd;
+    col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - wbAlarmLight(uBeamCol + uPharosFire.rgb)) * smoothstep(0.0, 0.01, wbLuma(beamAdd)));
+  }
 #endif
 #ifdef WB_EMISSIVE
   // P1-06 shelter warmth: a lit shoji or lantern keeps ~70 % of its amber through a DANGER storm (glow-weighted), the
@@ -1910,6 +2160,8 @@ export function createWoodblockSurface(p: WoodblockSurfaceParams): THREE.ShaderM
     uAtlasMix: woodblockGlobals.uAtlasMix,
     uWbLadderRef: woodblockGlobals.uWbLadderRef,
     uWbDetail: woodblockGlobals.uWbDetail,
+    uWbMotion: woodblockGlobals.uWbMotion,
+    uWbKiraT: woodblockGlobals.uWbKiraT,
     uSnowCover: woodblockGlobals.uSnowCover,
     uRunup: runupUniforms.uRunup,
     ...p.shared,

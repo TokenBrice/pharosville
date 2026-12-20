@@ -28,7 +28,7 @@
  *   - Waterline horizon hygiene: a parked hull's widened rig hairlines past WB_RIG_FAR m, seen from a low elevation,
  *     recede (standing rigging struck, spars thinner and fainter) instead of combing the skyline.
  */
-import { linearOf, WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS } from "../../world/shaders/woodblock";
+import { linearOf, WB_FLEET_OBJECT_ID_GLSL, WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, WB_TONE_GLSL } from "../../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
 import { ATLAS_GLYPH_RAMP, ATLAS_SAIL_BROADEN } from "../atlas-glyph";
 import { WB_NIGHT_CLOTH, WOODBLOCK_CLOTH, WOODBLOCK_CLOTH_RAMP } from "../livery";
@@ -135,6 +135,7 @@ uniform vec3 uWbRimWarm, uWbRimCool, uWbShoalsCanvas, uWbShoalsHull;
 uniform vec3 uWbClothSun, uWbClothShade, uWbBattenInk, uWbMonInk, uWbLampAmber;
 uniform float uAtlasMix;
 ${WB_INK_GLSL}
+${WB_FLEET_OBJECT_ID_GLSL}
 ${WB_TONE_GLSL}
 ${WB_SCARLET_GUARD_GLSL}
 `;
@@ -271,7 +272,8 @@ export const WOODBLOCK_FLEET_INK = /* glsl */ `
     float wbDI = length(wbRelI);
     wbInkW *= 1.0 - ${f3(WB_INK_FAR_FADE)} * smoothstep(${f3(WB_INK_FAR[0])}, ${f3(WB_INK_FAR[1])}, wbDI)
       * (1.0 - smoothstep(${f3(WB_RIG_LOW[0])}, ${f3(WB_RIG_LOW[1])}, wbRelI.y / max(wbDI, 1e-3)));
-    gInk = wbInkTexel(normal, ${WOODBLOCK_OBJECT_IDS.fleet.toFixed(1)}, wbInkW, wbThin, 0.0, 0.0);
+    // P1-A each hull its own ink id (WB_FLEET_OBJECT_IDS): overlapping ships keyline against each other
+    gInk = wbInkTexel(normal, wbFleetObjectId(hbFleetSlot()), wbInkW, wbThin, 0.0, 0.0);
   }
 #endif
 `;

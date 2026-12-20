@@ -32,9 +32,12 @@
  */
 import * as THREE from "three";
 import { BlendFunction, Effect, Pass } from "postprocessing";
-import { WB_BEACON_CORE, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
-  WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals, WB_INK_DECODE_GLSL, WB_INK_GLSL,
+  hexToOklab, oklabToLinear, WB_BEACON_CORE, WB_KEYLINE_MOOD_INK, WOODBLOCK_TOKENS,
+} from "../world/woodblock-palette";
+import {
+  beroAi, OBJECT_ID_FIRST, OBJECT_ID_LAST, scarletGuard, WB_SCARLET_GUARD, WOODBLOCK_KIND_FLAGS, WOODBLOCK_OBJECT_IDS, woodblockGlobals,
+  woodblockMood, WB_INK_DECODE_GLSL, WB_INK_GLSL, type WoodblockMoodKey,
 } from "../world/shaders/woodblock";
 import { WASHI_GLSL } from "./shaders/washi";
 import { PREPARATION_DEFINES, type TierPreparationScope } from "./types";
@@ -116,15 +119,27 @@ vec3 wbSoftclip3(vec3 c) {
 export const WASHI_SIZE = 512;
 
 /**
- * Tileable 512² RG8 washi: R = cellulose fibre tooth (fine kōzo harmonics + long fibres), G = laid/chain lines.
- * Deterministic and seamless across every edge so it can be sampled screen-locked with REPEAT wrapping. No coarse
- * macro octave (a 32 px blotch read as camouflage in the cerulean sky): the tooth is WASHI_OCTAVES of 16, 4 and 2 px
- * cells, the chain lines are faint (WASHI_CHAIN_GAIN), and both channels are recentred to a mean of exactly 0.5 so the
- * paper's (paper - 0.5) modulation carries no net darkening. P1-03 prints only R (shaders/washi.ts): the periodic laid
- * lines stay off; the suyari bands still read R for their fibre.
+ * Tileable 512² RG8 washi: R = cellulose fibre tooth (fine kōzo harmonics + long fibres), G = the keyblock's mokume
+ * (P1-A: warped cherry-wood grain and baren pressure arcs, WASHI_GRAIN). Deterministic and seamless across every edge so
+ * it can be sampled screen-locked with REPEAT wrapping. No coarse macro octave (a 32 px blotch read as camouflage in the
+ * cerulean sky): the tooth is WASHI_OCTAVES of 16, 4 and 2 px cells; both channels are recentred to a mean of exactly
+ * 0.5 so the paper's (paper - 0.5) modulation carries no net darkening. G replaced the old periodic laid / chain lines
+ * (which never printed): it has no fixed period anywhere in the tile, prints at WASHI_GRAIN_RMS from the washi's one
+ * broad fetch (shaders/washi.ts), and costs no texel or fetch the paper did not already pay for.
  */
 export const WASHI_OCTAVES: readonly (readonly [cells: number, weight: number])[] = [[32, 0.12], [128, 0.38], [256, 0.5]];
-export const WASHI_CHAIN_GAIN = 0.12;
+/**
+ * P1-A the G channel. Mokume: `rings` growth rings across the tile on a `slope`-cycle lean, their phase warped by two
+ * octaves of the tileable value noise (`warp`: [cells, cycles]) and pulled around `knots` knots (radius `knotR` of the
+ * tile, `knotPull` cycles), each ring's latewood a narrow band (cos^`late`). Baren: `arcs` circular pressure arcs
+ * (radius `arcR` of the tile, `arcW` texels soft, `arcSpan` rad long, ± `arcAmp`). `mix` is the grain's share, `amp` the
+ * channel's swing (kept well inside the 8-bit range: the print gain, not the bake, sets WASHI_GRAIN_RMS).
+ */
+export const WASHI_GRAIN = {
+  rings: 19, slope: 2, warp: [[3, 2.4], [11, 0.55]] as const, late: 3, knots: 4, knotR: 0.06, knotPull: 1.4,
+  arcs: 26, arcR: [0.1, 0.24] as const, arcW: 5, arcSpan: [0.7, 1.7] as const, arcAmp: 0.55, mix: 0.7,
+  amp: 0.5,
+} as const;
 
 export function bakeWashiPaper(size = WASHI_SIZE, seed = 1847): Uint8Array {
   const out = new Uint8Array(size * size * 2);
@@ -152,24 +167,64 @@ export function bakeWashiPaper(size = WASHI_SIZE, seed = 1847): Uint8Array {
       fibre[k] = Math.min(1, fibre[k] + amp * (1 - Math.abs(t / len - 0.5) * 1.6) * 0.5);
     }
   }
-  const chain = size / 8, laid = Math.max(1, size / 128);
-  const R = new Float32Array(size * size), G = new Float32Array(size * size);
+  // P1-A mokume knots and baren arcs, stamped locally (toroidal) so the bake stays one cheap pass over the tile; the
+  // grain's low-frequency warps read a pre-hashed lattice (the same value noise as periodic(), without its per-texel hashes)
+  const G = WASHI_GRAIN, knot = new Float32Array(size * size), baren = new Float32Array(size * size);
+  const lattice = (cells: number, s: number) => {
+    const t = new Float32Array((cells + 1) * (cells + 1));
+    for (let j = 0; j <= cells; j++) for (let i = 0; i <= cells; i++) t[j * (cells + 1) + i] = hash(i % cells, j % cells, s);
+    return (x: number, y: number) => {
+      const fx = (x / size) * cells, fy = (y / size) * cells, x0 = Math.floor(fx), y0 = Math.floor(fy), tx = fx - x0, ty = fy - y0;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty), o = y0 * (cells + 1) + x0;
+      const a = t[o]!, b = t[o + 1]!, c = t[o + cells + 1]!, d = t[o + cells + 2]!;
+      return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+    };
+  };
+  const warpA = lattice(G.warp[0][0], 11), warpB = lattice(G.warp[1][0], 12);
+  const wrap = (v: number) => ((v % size) + size) % size;
+  for (let i = 0; i < G.knots; i++) {
+    const kx = hash(i, 1, 23) * size, ky = hash(i, 2, 23) * size, kr = G.knotR * size * (0.7 + 0.6 * hash(i, 3, 23));
+    const reach = Math.ceil(kr * 3);
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      const d2 = (dx * dx + dy * dy) / (kr * kr);
+      knot[wrap(Math.floor(ky) + dy) * size + wrap(Math.floor(kx) + dx)] += G.knotPull * Math.exp(-d2);
+    }
+  }
+  for (let i = 0; i < G.arcs; i++) {
+    const ax = hash(i, 1, 31) * size, ay = hash(i, 2, 31) * size;
+    const ar = size * (G.arcR[0] + (G.arcR[1] - G.arcR[0]) * hash(i, 3, 31));
+    const a0 = hash(i, 4, 31) * Math.PI * 2, span = G.arcSpan[0] + (G.arcSpan[1] - G.arcSpan[0]) * hash(i, 5, 31);
+    const amp = (hash(i, 6, 31) < 0.5 ? -1 : 1) * (0.5 + 0.5 * hash(i, 7, 31));
+    const reach = Math.ceil(ar + G.arcW * 3), lo2 = Math.max(0, ar - G.arcW * 3) ** 2, hi2 = (ar + G.arcW * 3) ** 2;
+    for (let dy = -reach; dy <= reach; dy++) for (let dx = -reach; dx <= reach; dx++) {
+      const r2 = dx * dx + dy * dy;
+      if (r2 < lo2 || r2 > hi2) continue;
+      const off = (Math.sqrt(r2) - ar) / G.arcW;
+      // the baren's stroke: full mid-arc, easing to nothing at both ends
+      const t = (((Math.atan2(dy, dx) - a0) % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2) / span;
+      if (t >= 1) continue;
+      baren[wrap(Math.floor(ay) + dy) * size + wrap(Math.floor(ax) + dx)] += amp * Math.sin(Math.PI * t) * Math.exp(-off * off);
+    }
+  }
+  const R = new Float32Array(size * size), Gc = new Float32Array(size * size);
   let sumR = 0, sumG = 0;
   for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
     let tooth = 0;
     for (let o = 0; o < WASHI_OCTAVES.length; o++) tooth += WASHI_OCTAVES[o][1] * periodic(x, y, WASHI_OCTAVES[o][0], o + 1);
     const r = tooth * 0.8 + fibre[y * size + x] * 0.35;
-    const ly = 0.5 + 0.5 * Math.cos(((y % laid) / laid) * Math.PI * 2);
-    const cx = Math.max(0, 1 - Math.abs(((x % chain) / chain) - 0.5) * 2 * 24);
-    const g = (0.35 + 0.35 * ly + WASHI_CHAIN_GAIN * cx) * (0.85 + 0.15 * periodic(x, y, 32, 4));
-    R[y * size + x] = r; G[y * size + x] = g;
+    // whole cycles across the tile (rings, slope) and tileable warps: seamless, yet no two rings run the same spacing
+    const phase = (G.rings * y + G.slope * x) / size + G.warp[0][1] * (warpA(x, y) - 0.5) + G.warp[1][1] * (warpB(x, y) - 0.5)
+      + knot[y * size + x]!;
+    const late = (0.5 + 0.5 * Math.cos(phase * Math.PI * 2)) ** G.late;
+    const g = G.amp * (G.mix * late + (1 - G.mix) * G.arcAmp * baren[y * size + x]!);
+    R[y * size + x] = r; Gc[y * size + x] = g;
     sumR += r; sumG += g;
   }
   // recentre both channels on exactly 0.5 (the finish reads paper - 0.5): zero net bias, then quantise
   const n = size * size, offR = 0.5 - sumR / n, offG = 0.5 - sumG / n;
   for (let i = 0; i < n; i++) {
     out[i * 2] = Math.round(Math.min(1, Math.max(0, R[i] + offR)) * 255);
-    out[i * 2 + 1] = Math.round(Math.min(1, Math.max(0, G[i] + offG)) * 255);
+    out[i * 2 + 1] = Math.round(Math.min(1, Math.max(0, Gc[i] + offG)) * 255);
   }
   return out;
 }
@@ -522,6 +577,34 @@ export function kentoPx(stale: number, dpr: number, lite: boolean): number {
   return Math.max(1, Math.round(Number.isFinite(dpr) ? dpr : 1));
 }
 
+/**
+ * P1-A enkin (distance-aware keylines): from dist[0] m to dist[1] m of view depth the keyblock's ink recedes toward the
+ * horizon haze (uWbHorizonHaze) by up to `max` (so it keeps a contrast floor of 1 − max ≥ 0.40 against the haze, never
+ * vanishing). The Pharos (id ${WOODBLOCK_OBJECT_IDS.pharos}) never recedes: the lighthouse is always printed in full ink.
+ */
+export const KEYLINE_RECESSION = { dist: [240, 1100] as const, max: 0.6 } as const;
+/**
+ * P1-A Atlas seams: at Atlas altitude (uAtlasMix) an interior _objectid edge between two ARCHITECTURAL cells
+ * ([OBJECT_ID_FIRST, OBJECT_ID_LAST], neither thin) fades by up to `k` where both normals agree (dot from agree[0] to
+ * agree[1]) and the depth barely steps (relative |Δd| from flat[0] to flat[1]): abutting walls of one block print as one
+ * mass from altitude. Depth silhouettes, normal creases, the fleet (its own id range), the Pharos and thin pixels keep
+ * every line; HiddenKeylinePass is untouched.
+ */
+export const ATLAS_SEAM = { k: 0.85, agree: [0.92, 0.985] as const, flat: [0.002, 0.008] as const } as const;
+/**
+ * P1-A zero-fetch signed curvature (view-normal divergence from the RT1 taps the crease already reads): concave hollows
+ * (−curv from curv[0] to curv[1]) pool a damp `pool` of the keyline ink (fuchi-dori); sunlit convex ridges soften their
+ * creases by `soften` and lift a restrained 1-px karazuri highlight of `rim` toward the paper rim colour (day only,
+ * clamped out by night; never on Low, which has no normals).
+ */
+export const WB_FUCHI = { curv: [0.06, 0.3] as const, pool: 0.22, soften: 0.45, rim: 0.18 } as const;
+/**
+ * P1-A Pass-B glow guard: a pixel whose finished luminance is past y[0] (full at y[1]) is a glow (a lit window, a lamp,
+ * the lantern), not stone: at night (from night[0], full at night[1]), or by day past `day` (an HDR emissive), the
+ * keyblock never slices through it.
+ */
+export const KEYLINE_GLOW_GUARD = { y: [0.75, 0.95] as const, night: [0.35, 0.75] as const, day: [1.05, 1.3] as const } as const;
+
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 in vec2 vUv;
@@ -530,8 +613,8 @@ uniform highp sampler2D uDepth;
 #ifndef HB_LITE
 uniform sampler2D uInk;
 #endif
-uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat, uKento;
-uniform vec3 uInkCol, uRimCol, uGoldCol, uStaleCol, uSunView, uUpView;
+uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat, uKento, uAtlasMix;
+uniform vec3 uInkCol, uRimCol, uGoldCol, uStaleCol, uSunView, uUpView, uWbHorizonHaze;
 // x, y = tan(half fov) × (aspect, 1), z = camera height above the sea (Low's land mask, the stale fog's height strata)
 uniform vec3 uLiteView;
 #ifdef HB_LITE
@@ -580,7 +663,7 @@ void main() {
   // open space on both sides of one axis = a one-pixel thin element (rigging, needles, reeds)
   float both = max(min(rel.x, rel.y), min(rel.z, rel.w));
   float thinCut = smoothstep(0.004, 0.02, both);
-  float inkW = 0.7, thin = 0.0, gold = 0.0, shd = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0;
+  float inkW = 0.7, thin = 0.0, gold = 0.0, shd = 0.0, crease = 0.0, idEdge = 0.0, oid = 0.0, curv = 0.0;
 #ifdef HB_LITE
   // P0-10 depth-curvature interior ink from the same 5 taps (dn = left, right, down, up), no RT1 and no new fetch.
   // Per axis, one-sided slopes of 1/d (relative, in tan units per pixel) and the angle the surface turns between them.
@@ -622,13 +705,25 @@ void main() {
     vec4 r2 = texelFetch(uInk, clamp(pk + ivec2(0, 1), ivec2(0), hi), 0);
     vec4 f1 = wbFlags(r1.a, shd1), f2 = wbFlags(r2.a, shd2);
     float near1 = 1.0 - smoothstep(0.01, 0.03, abs(rel.y)), near2 = 1.0 - smoothstep(0.01, 0.03, abs(rel.w));
+    // P1-A Atlas seams: an architectural cell (never thin) whose neighbour is another architectural cell
+    float seamK = ${ATLAS_SEAM.k.toFixed(2)} * uAtlasMix * (1.0 - thin) * step(${(OBJECT_ID_FIRST - 0.5).toFixed(1)}, oid) * step(oid, ${(OBJECT_ID_LAST + 0.5).toFixed(1)});
     if (f1.x > 0.5) {
-      crease = max(crease, near1 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, wbOctDecode(r1.rg))));
-      idEdge = max(idEdge, near1 * step(0.5, abs(floor(r1.b * 255.0 + 0.5) - oid)));
+      vec3 n1 = wbOctDecode(r1.rg);
+      float o1 = floor(r1.b * 255.0 + 0.5);
+      crease = max(crease, near1 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, n1)));
+      float seam1 = seamK * (1.0 - f1.z) * step(${(OBJECT_ID_FIRST - 0.5).toFixed(1)}, o1) * step(o1, ${(OBJECT_ID_LAST + 0.5).toFixed(1)})
+        * smoothstep(${ATLAS_SEAM.agree[0].toFixed(3)}, ${ATLAS_SEAM.agree[1].toFixed(3)}, dot(nc, n1)) * (1.0 - smoothstep(${ATLAS_SEAM.flat[0].toFixed(3)}, ${ATLAS_SEAM.flat[1].toFixed(3)}, abs(rel.y)));
+      idEdge = max(idEdge, near1 * step(0.5, abs(o1 - oid)) * (1.0 - seam1));
+      curv += near1 * step(abs(o1 - oid), 0.5) * (n1.x - nc.x);
     }
     if (f2.x > 0.5) {
-      crease = max(crease, near2 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, wbOctDecode(r2.rg))));
-      idEdge = max(idEdge, near2 * step(0.5, abs(floor(r2.b * 255.0 + 0.5) - oid)));
+      vec3 n2 = wbOctDecode(r2.rg);
+      float o2 = floor(r2.b * 255.0 + 0.5);
+      crease = max(crease, near2 * smoothstep(${KEYLINE_CREASE.lo.toFixed(2)}, ${KEYLINE_CREASE.hi.toFixed(2)}, 1.0 - dot(nc, n2)));
+      float seam2 = seamK * (1.0 - f2.z) * step(${(OBJECT_ID_FIRST - 0.5).toFixed(1)}, o2) * step(o2, ${(OBJECT_ID_LAST + 0.5).toFixed(1)})
+        * smoothstep(${ATLAS_SEAM.agree[0].toFixed(3)}, ${ATLAS_SEAM.agree[1].toFixed(3)}, dot(nc, n2)) * (1.0 - smoothstep(${ATLAS_SEAM.flat[0].toFixed(3)}, ${ATLAS_SEAM.flat[1].toFixed(3)}, abs(rel.w)));
+      idEdge = max(idEdge, near2 * step(0.5, abs(o2 - oid)) * (1.0 - seam2));
+      curv += near2 * step(abs(o2 - oid), 0.5) * (n2.y - nc.y);
     }
     // terrain (ink weight ${WOODBLOCK_KIND_FLAGS.terrain.ink}) and thin foliage / ground cover: interior facet creases soften further
     float terrainInk = step(${KEYLINE_CREASE.terrainInk[0].toFixed(2)}, inkW) * (1.0 - step(${KEYLINE_CREASE.terrainInk[1].toFixed(2)}, inkW));
@@ -667,7 +762,19 @@ void main() {
 #else
   float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
 #endif
+  // P1-A Pass-B glows (lit windows, lamps, the lantern) are never sliced by the keyblock: night-gated (sunlit stone prints
+  // near the same value by day), or past an HDR emissive's level at any hour
+  float glowY = dot(col, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure;
+  float glowK = smoothstep(${KEYLINE_GLOW_GUARD.y[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.y[1].toFixed(2)}, glowY)
+    * max(smoothstep(${KEYLINE_GLOW_GUARD.night[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.night[1].toFixed(2)}, uNight), smoothstep(${KEYLINE_GLOW_GUARD.day[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.day[1].toFixed(2)}, glowY));
+#ifndef HB_LITE
+  // P1-A signed curvature (view-normal divergence; + convex, − concave): a sunlit convex ridge softens its dark crease
+  float ridge = smoothstep(${WB_FUCHI.curv[0].toFixed(2)}, ${WB_FUCHI.curv[1].toFixed(2)}, curv) * smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight) * (1.0 - shd);
+  float hollow = smoothstep(${WB_FUCHI.curv[0].toFixed(2)}, ${WB_FUCHI.curv[1].toFixed(2)}, -curv);
+  crease *= 1.0 - ${WB_FUCHI.soften.toFixed(2)} * ridge;
+#endif
   float edge = max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
+  edge *= 1.0 - glowK;
 #ifndef HB_LITE
   edge *= mix(1.0, ${KENTO.keyline.toFixed(2)}, step(0.5, uKento));   // the slipped keyblock prints a touch lighter
 #endif
@@ -675,8 +782,20 @@ void main() {
   // lifts; never inside the cast key shadow (b4), never at night
   float goldDay = clearSky * (1.0 - uNight) * (1.0 - shd);
   float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * goldDay * smoothstep(0.55, 0.8, brush);
-  vec3 ink = mix(uInkCol, uGoldCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
+  // P1-A enkin: the hour's keyline ink (uInkCol, blended with the mood) recedes toward the horizon haze with distance,
+  // keeping a ${(1 - KEYLINE_RECESSION.max).toFixed(2)} contrast floor; the Pharos never recedes
+  float recede = ${KEYLINE_RECESSION.max.toFixed(2)} * smoothstep(${KEYLINE_RECESSION.dist[0].toFixed(1)}, ${KEYLINE_RECESSION.dist[1].toFixed(1)}, dc) * (1.0 - step(${(WOODBLOCK_OBJECT_IDS.pharos - 0.5).toFixed(1)}, oid));
+  vec3 inkCol = mix(uInkCol, uWbHorizonHaze, recede);
+  vec3 ink = mix(inkCol, uGoldCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
   col = mix(col, ink, clamp(edge, 0.0, 1.0));
+#ifndef HB_LITE
+  // P1-A fuchi-dori: concave hollows pool a damp wash of the keyline ink; sunlit convex ridges take a restrained 1-px
+  // karazuri lift toward the paper rim (day only: ridge already carries (1 − uNight), and the lift is clamped below the
+  // ink edge and the glows)
+  float wet = (1.0 - clamp(edge, 0.0, 1.0)) * (1.0 - glowK) * inkW * uInkStrength * creaseFade;
+  col = mix(col, inkCol / max(uWbExposure, 1e-3), ${WB_FUCHI.pool.toFixed(2)} * hollow * wet);
+  col = mix(col, uRimCol / max(uWbExposure, 1e-3), ${WB_FUCHI.rim.toFixed(2)} * ridge * wet * (1.0 - smoothstep(0.15, 0.5, uNight)));
+#endif
   // the crisp 1-px antique-gold rim just inside gold-rim silhouettes (2-px far taps that the 1-px ring missed), on the
   // edge that faces the sun on screen (the outward edge direction from the 2-px ring against the sun's view-space xy)
 #ifndef HB_LITE
@@ -721,12 +840,57 @@ void main() {
 
 const linear = (hex: string) => new THREE.Color(hex);
 
+type Lab = [number, number, number];
+const MOOD_KEYS = Object.keys(WB_KEYLINE_MOOD_INK) as WoodblockMoodKey[];
+const toSrgb = (v: number) => (v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+/**
+ * P1-A the One Scarlet guard for a pigment that prints on 8-bit display values: WB_SCARLET_GUARD's ceiling less the HSL
+ * saturation one 8-bit step can add at this lightness (pale creams and deep inks swing most), so a guarded blend still
+ * clears the One Warm-Hue rule after the display rounds it.
+ */
+export function displaySafeGuard(lin: readonly [number, number, number]): [number, number, number] {
+  const c = [Math.min(1, Math.max(0, lin[0])), Math.min(1, Math.max(0, lin[1])), Math.min(1, Math.max(0, lin[2]))] as [number, number, number];
+  const g = c.map(toSrgb), l = 0.5 * (Math.max(...g) + Math.min(...g));
+  const margin = Math.min(0.2, (1.5 / 255) / Math.max(1 - Math.abs(2 * l - 1), 1e-3));
+  return scarletGuard(c, WB_SCARLET_GUARD.maxSaturation - margin);
+}
+const labScratch: Lab = [0, 0, 0];
+const linScratch: Lab = [0, 0, 0];
+/**
+ * P1-A one OKLab blend of a per-mood pigment table by the hour plate's weights (woodblockMood.weights), into linear RGB
+ * through the One Scarlet guard (a blend between two legal pigments can never cross into the alarm band). A zero weight
+ * sum keeps `fallback`.
+ */
+function blendMoodPigment(table: Readonly<Record<WoodblockMoodKey, Lab>>, weights: Readonly<Record<WoodblockMoodKey, number>>, fallback: Lab): Lab {
+  let sum = 0;
+  labScratch[0] = labScratch[1] = labScratch[2] = 0;
+  for (const k of MOOD_KEYS) {
+    const w = Math.max(0, weights[k] ?? 0), lab = table[k];
+    if (!(w > 0)) continue;
+    sum += w; labScratch[0] += lab[0] * w; labScratch[1] += lab[1] * w; labScratch[2] += lab[2] * w;
+  }
+  if (!(sum > 0)) return oklabToLinear(fallback, linScratch) as Lab;
+  labScratch[0] /= sum; labScratch[1] /= sum; labScratch[2] /= sum;
+  const lin = oklabToLinear(labScratch, linScratch);
+  return displaySafeGuard(lin) as Lab;
+}
+const labTable = (hex: Readonly<Record<WoodblockMoodKey, string>>) =>
+  Object.fromEntries(MOOD_KEYS.map((k) => [k, hexToOklab(hex[k])])) as Record<WoodblockMoodKey, Lab>;
+/** P1-A the keyline ink of each hour plate, in OKLab (precomputed once). */
+const KEYLINE_INK_LAB = labTable(WB_KEYLINE_MOOD_INK);
+/** P1-A the keyline ink the hour plate prints (linear RGB, written into `out`): the OKLab blend of WB_KEYLINE_MOOD_INK. */
+export function keylineMoodInk(weights: Readonly<Record<WoodblockMoodKey, number>>, out: THREE.Color): THREE.Color {
+  const c = blendMoodPigment(KEYLINE_INK_LAB, weights, KEYLINE_INK_LAB.noon);
+  return out.setRGB(c[0], c[1], c[2]);
+}
+
 export class WoodblockCompositePass extends Pass implements TierPreparationScope {
   private readonly material: THREE.ShaderMaterial;
   private readonly cam: THREE.PerspectiveCamera;
   private preparationLite: boolean | null = null;
   private readonly sunTmp = new THREE.Vector3();
   private readonly upTmp = new THREE.Vector3();
+  private readonly staleNightCol = linear(WOODBLOCK_TOKENS.staleFogNight);
 
   constructor(private readonly mrt: WoodblockMRTPass, camera: THREE.PerspectiveCamera) {
     super("WoodblockCompositePass");
@@ -741,6 +905,8 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
         uWbExposure: woodblockGlobals.uWbExposure,
         uStale: { value: 0 }, uNight: { value: 0 }, uInkStrength: { value: 1 }, uKento: { value: 0 },
         uAizuriSat: woodblockGlobals.uAizuriSat,
+        uAtlasMix: woodblockGlobals.uAtlasMix,
+        uWbHorizonHaze: woodblockGlobals.uWbHorizonHaze,
         uInkCol: { value: linear(WOODBLOCK_TOKENS.inkKeyline) },
         uRimCol: { value: linear(WOODBLOCK_TOKENS.paperRim) },
         uGoldCol: { value: linear(WB_GOLD_RIM) },
@@ -792,7 +958,8 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
   /**
    * Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour (sea level: Low's land mask and
    * the fog's height strata) and the composer's render DPR, which sizes the kentō slip (kentoPx: whole device pixels from
-   * KENTO.fog stale fog on; never on Low).
+   * KENTO.fog stale fog on; never on Low). P1-A: the keyline ink follows the hour plate (woodblockMood, published by
+   * WoodblockMaterials): the OKLab blend of WB_KEYLINE_MOOD_INK, so dawn prints violet sumi and night Prussian black.
    */
   sync(sunWorld: THREE.Vector3, night: number, stale: number, staleNight: number, seaLevel = 0, dpr = 1): void {
     const u = this.material.uniforms;
@@ -805,7 +972,18 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     u.uNight.value = night;
     u.uStale.value = stale;
     u.uKento.value = kentoPx(stale, dpr, this.lite);
-    (u.uStaleCol.value as THREE.Color).set(WOODBLOCK_TOKENS.staleFogDay).lerp(linear(WOODBLOCK_TOKENS.staleFogNight), staleNight);
+    (u.uStaleCol.value as THREE.Color).set(WOODBLOCK_TOKENS.staleFogDay).lerp(this.staleNightCol, staleNight);
+    if (this.inkMoved()) keylineMoodInk(woodblockMood.weights, u.uInkCol.value as THREE.Color);
+  }
+
+  private readonly inkKey = new Float64Array(MOOD_KEYS.length).fill(NaN);
+  private inkMoved(): boolean {
+    let moved = false;
+    for (let i = 0; i < MOOD_KEYS.length; i++) {
+      const w = woodblockMood.weights[MOOD_KEYS[i]!];
+      if (!(Math.abs(this.inkKey[i]! - w) < 1e-4)) { this.inkKey[i] = w; moved = true; }
+    }
+    return moved;
   }
 
   override render(renderer: THREE.WebGLRenderer, inputBuffer: THREE.WebGLRenderTarget | null, outputBuffer: THREE.WebGLRenderTarget | null): void {
@@ -827,9 +1005,32 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
 export const SUYARI_CREAM = { lit: "#f4e6c4", edge: "#e6d0a2", gold: "#d9b56c" } as const;
 /**
  * P1-04 the night suyari: deep Prussian-indigo cut washi (body, its stepped second tone) and a dim kindei lip held low
- * (luma ≤ 0.10), replacing the old ×0.42 dimming of the day cream (brown cardboard). The finish mixes day → night on uNight.
+ * (luma ≤ 0.10), replacing the old ×0.42 dimming of the day cream (brown cardboard).
  */
 export const SUYARI_NIGHT = { lit: "#24354c", edge: "#172438", gold: "#4f4530" } as const;
+/**
+ * P1-A the suyari of every hour plate (sRGB; lit body, stepped edge tone, gold / kindei lip, the lip always H ≥ 36°):
+ * the finish blends them in OKLab by the live mood weights (woodblockMood), so the Atlas bands turn with the sky
+ * instead of only day ↔ night, then takes the storm's aizuri-e contraction (uAizuriSat) and the stale sumi
+ * (SUYARI_STALE_DESAT × stale) before the One Scarlet guard.
+ */
+export const SUYARI_MOODS: Readonly<Record<WoodblockMoodKey, { readonly lit: string; readonly edge: string; readonly gold: string }>> = {
+  dawn: { lit: "#efe6dd", edge: "#e0cdc0", gold: "#d6b27a" },
+  noon: SUYARI_CREAM,
+  dusk: { lit: "#f4e2bc", edge: "#e5c995", gold: "#d9a955" },
+  blueHour: { lit: "#33476a", edge: "#243552", gold: "#5c5640" },
+  night: SUYARI_NIGHT,
+  storm: { lit: "#9aa7ae", edge: "#7c8b94", gold: "#a49c80" },
+  stale: { lit: "#b4b8b8", edge: "#979c9d", gold: "#a19d90" },
+};
+/** P1-A stale data greys the bands' own pigment by this share (on top of the stale hour plate): never a calm cream. */
+export const SUYARI_STALE_DESAT = 0.35;
+/**
+ * P1-A karazuri: an achromatic blind emboss pressed along each tier's cut edge (no pigment; the paper's own value shifts
+ * by up to `k`), a bevel `px` device pixels wide lit from above (the bottom scroll's upper edge catches the light, the
+ * top scroll's lower edge falls into shade); `night` of it survives the dark (a velvet night keeps only a ghost).
+ */
+export const SUYARI_EMBOSS = { k: 0.07, px: [1.2, 4.0] as const, night: 0.35 } as const;
 /**
  * P1-04 fingered cut-washi lobes: the inner tiers' margins are flat shelves with round-cut ends (pill fingers) every
  * `period` of the frame width (`flat` of it level, `round` for each end), `depth` of the band height deep.
@@ -854,13 +1055,15 @@ export const SUYARI_NOTCH = [0.35, 0.68] as const;
 export const SUYARI_CORNER = { width: 0.1, reach: 0.035 } as const;
 /** P1-03: the washi tooth moved out of the finish into WoodblockPaperEffect (after FXAA); its calibration lives here. */
 export {
-  WASHI_FIBRE_STD, WASHI_GAIN, WASHI_MOD_MAX, WASHI_POOL, WASHI_RMS, WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
+  WASHI_FIBRE_STD, WASHI_GAIN, WASHI_GRAIN_GAIN, WASHI_GRAIN_RMS, WASHI_GRAIN_STD, WASHI_MOD_MAX, WASHI_POOL, WASHI_RMS,
+  WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
 } from "./shaders/washi";
 
 const FINISH_FRAG = /* glsl */ `
 uniform sampler2D uPaper;
 uniform float uDpr, uAtlasMix, uNight;
-uniform vec3 uBandLit, uBandEdge, uBandGold, uBandNightLit, uBandNightEdge, uBandNightGold;
+// P1-A the hour plate's suyari (display-referred sRGB; WoodblockFinishEffect.setNight blends all seven moods)
+uniform vec3 uBandLit, uBandEdge, uBandGold;
 ${WB_SOFTCLIP_GLSL}
 // P1-04 a fingered cut-washi lobe: a flat shelf with round-cut ends every period of the margin (1 on the shelf, 0 between)
 float wbPill(float x, float period, float phase) {
@@ -871,9 +1074,10 @@ float wbPill(float x, float period, float phase) {
 // Static yamato-e suyari-gasumi: crisp woodblock-cut cloud scrolls hugging the top and bottom margins (and gentle
 // side-corner tongues) at Atlas pitch. Lobes part toward the frame edges and withdraw as the camera descends to the
 // Passage. The top band keeps an open sky notch across uv.x ${SUYARI_NOTCH[0].toFixed(2)}..${SUYARI_NOTCH[1].toFixed(2)}, so the sun disc and the twin peaks are never amputated.
-// Returns the band coverage; tone is the stepped second-tone share, lip the gold-leaf lip, etch the inner scroll line.
-float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out float etch) {
-  tone = 0.0; lip = 0.0; etch = 0.0;
+// Returns the band coverage; tone is the stepped second-tone share, lip the gold-leaf lip, etch the inner scroll line,
+// relief the signed karazuri blind emboss along the cut edges (+ lit bevel, − shaded).
+float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out float etch, out float relief) {
+  tone = 0.0; lip = 0.0; etch = 0.0; relief = 0.0;
   if (k <= 0.0) return 0.0;
   float part = 1.0 - k;
   float h = 0.0;
@@ -918,6 +1122,11 @@ float wbSuyari(vec2 uv, float k, float side, out float tone, out float lip, out 
   // fine inner scroll etching: a broken 1-px line curling under the outer lip
   float sy = t1 - 0.45 * (t1 - t2) - 0.004 * sin(uv.x * 37.0 + side);
   etch = (1.0 - smoothstep(0.3 * px, 1.0 * px, abs(y - sy))) * step(0.03, t1) * outer * step(-0.2, sin(uv.x * 19.0 + side * 3.0));
+  // P1-A karazuri: the cut edges are pressed into the paper, no ink: a bevel just inside the outer and second tiers' edges,
+  // lit from above (the bottom scroll faces up, the top scroll down)
+  float bevel = max(outer * smoothstep(t1 - ${SUYARI_EMBOSS.px[1].toFixed(1)} * px, t1 - ${SUYARI_EMBOSS.px[0].toFixed(1)} * px, y),
+    0.6 * mid * smoothstep(t2 - ${SUYARI_EMBOSS.px[1].toFixed(1)} * px, t2 - ${SUYARI_EMBOSS.px[0].toFixed(1)} * px, y) * step(0.004, t1 - t2));
+  relief = (side > 0.5 ? -1.0 : 1.0) * bevel;
   return outer;
 }
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
@@ -928,18 +1137,21 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   // the bands' own washi fibre (fetched in uniform control flow)
   float fibre = texture(uPaper, gl_FragCoord.xy / max(uDpr, 0.25) / ${WASHI_SIZE.toFixed(1)}).r - 0.5;
   float k = smoothstep(0.2, 0.55, uAtlasMix);
-  float toneB, lipB, etchB, toneT, lipT, etchT;
-  float bandB = wbSuyari(uv, k, 0.0, toneB, lipB, etchB), bandT = wbSuyari(uv, k, 1.0, toneT, lipT, etchT);
+  float toneB, lipB, etchB, reliefB, toneT, lipT, etchT, reliefT;
+  float bandB = wbSuyari(uv, k, 0.0, toneB, lipB, etchB, reliefB), bandT = wbSuyari(uv, k, 1.0, toneT, lipT, etchT, reliefT);
   float band = max(bandB, bandT);
   if (band > 0.0) {
     bool bottom = bandB >= bandT;
     float tone = bottom ? toneB : toneT, lip = bottom ? lipB : lipT, etch = bottom ? etchB : etchT;
-    // stepped 2-tone cut washi (warm parchment by day, Prussian indigo by night), its fibre, the gold-leaf / kindei lip
-    // and the etched scroll line
-    vec3 lit = mix(uBandLit, uBandNightLit, uNight), edgeCol = mix(uBandEdge, uBandNightEdge, uNight);
+    float relief = bottom ? reliefB : reliefT;
+    // stepped 2-tone cut washi in the hour plate's pigment (parchment by day, Prussian indigo by night, rose at dawn,
+    // slate in a storm), its fibre, the gold-leaf / kindei lip and the etched scroll line
+    vec3 lit = uBandLit, edgeCol = uBandEdge;
     vec3 cream = mix(lit, edgeCol, tone) * (0.96 + 0.08 * fibre);
-    cream = mix(cream, mix(uBandGold, uBandNightGold, uNight) * (0.92 + 0.16 * fibre), lip * 0.85);
+    cream = mix(cream, uBandGold * (0.92 + 0.16 * fibre), lip * 0.85);
     cream = mix(cream, edgeCol * 0.78, etch * 0.7);
+    // P1-A the karazuri blind emboss: achromatic (one gain on every channel), weaker by night
+    cream *= 1.0 + ${SUYARI_EMBOSS.k.toFixed(3)} * relief * mix(1.0, ${SUYARI_EMBOSS.night.toFixed(2)}, uNight);
     c = mix(c, cream, band * ${SUYARI_OPACITY.toFixed(2)});
   }
   outputColor = vec4(c, inputColor.a);
@@ -947,6 +1159,23 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
 `;
 
 const srgbVec = (hex: string) => { const c = new THREE.Color(hex); c.convertLinearToSRGB(); return new THREE.Vector3(c.r, c.g, c.b); };
+const SUYARI_LAB = {
+  lit: labTable(Object.fromEntries(MOOD_KEYS.map((k) => [k, SUYARI_MOODS[k].lit])) as Record<WoodblockMoodKey, string>),
+  edge: labTable(Object.fromEntries(MOOD_KEYS.map((k) => [k, SUYARI_MOODS[k].edge])) as Record<WoodblockMoodKey, string>),
+  gold: labTable(Object.fromEntries(MOOD_KEYS.map((k) => [k, SUYARI_MOODS[k].gold])) as Record<WoodblockMoodKey, string>),
+} as const;
+/**
+ * P1-A one suyari pigment for the hour (linear RGB): the OKLab mood blend, the storm's aizuri-e (beroAi at `sat`), the
+ * stale sumi (toward its own luminance by SUYARI_STALE_DESAT × stale), then the One Scarlet guard.
+ */
+export function suyariPigment(
+  part: "lit" | "edge" | "gold", weights: Readonly<Record<WoodblockMoodKey, number>>, sat: number, stale: number,
+): [number, number, number] {
+  const m = blendMoodPigment(SUYARI_LAB[part], weights, SUYARI_LAB[part].noon);
+  const a = beroAi([m[0], m[1], m[2]], sat);
+  const y = 0.2126 * a[0] + 0.7152 * a[1] + 0.0722 * a[2], d = SUYARI_STALE_DESAT * Math.min(1, Math.max(0, stale));
+  return displaySafeGuard([a[0] + (y - a[0]) * d, a[1] + (y - a[1]) * d, a[2] + (y - a[2]) * d]);
+}
 
 export class WoodblockFinishEffect extends Effect {
   constructor(paper: THREE.Texture) {
@@ -960,9 +1189,6 @@ export class WoodblockFinishEffect extends Effect {
         ["uBandLit", new THREE.Uniform(srgbVec(SUYARI_CREAM.lit))],
         ["uBandEdge", new THREE.Uniform(srgbVec(SUYARI_CREAM.edge))],
         ["uBandGold", new THREE.Uniform(srgbVec(SUYARI_CREAM.gold))],
-        ["uBandNightLit", new THREE.Uniform(srgbVec(SUYARI_NIGHT.lit))],
-        ["uBandNightEdge", new THREE.Uniform(srgbVec(SUYARI_NIGHT.edge))],
-        ["uBandNightGold", new THREE.Uniform(srgbVec(SUYARI_NIGHT.gold))],
       ]),
     });
     // P0-05: linear in (no pre-encode: the softclip sees scene light), display out (the shader encodes after the
@@ -973,7 +1199,29 @@ export class WoodblockFinishEffect extends Effect {
   }
 
   setDpr(v: number): void { this.uniforms.get("uDpr")!.value = v; }
-  setNight(v: number): void { this.uniforms.get("uNight")!.value = v; }
+  /**
+   * Per frame (PostChain): night, and (P1-A) the suyari pigments for the hour plate: all seven blended moods
+   * (woodblockMood.weights), the storm's aizuri-e (uAizuriSat) and the stale sumi (woodblockMood.stale). Recomputed only
+   * when one of them moved.
+   */
+  setNight(v: number): void {
+    this.uniforms.get("uNight")!.value = v;
+    this.syncMood();
+  }
+
+  private readonly moodKey = new Float64Array(MOOD_KEYS.length + 2).fill(NaN);
+  private syncMood(): void {
+    const w = woodblockMood.weights, sat = woodblockGlobals.uAizuriSat.value, stale = woodblockMood.stale, key = this.moodKey;
+    let moved = false;
+    for (let i = 0; i < MOOD_KEYS.length; i++) if (!(Math.abs(key[i]! - w[MOOD_KEYS[i]!]) < 1e-4)) { key[i] = w[MOOD_KEYS[i]!]; moved = true; }
+    if (!(Math.abs(key[MOOD_KEYS.length]! - sat) < 1e-4)) { key[MOOD_KEYS.length] = sat; moved = true; }
+    if (!(Math.abs(key[MOOD_KEYS.length + 1]! - stale) < 1e-4)) { key[MOOD_KEYS.length + 1] = stale; moved = true; }
+    if (!moved) return;
+    for (const [part, name] of [["lit", "uBandLit"], ["edge", "uBandEdge"], ["gold", "uBandGold"]] as const) {
+      const c = suyariPigment(part, w, sat, stale);
+      (this.uniforms.get(name)!.value as THREE.Vector3).set(toSrgb(c[0]), toSrgb(c[1]), toSrgb(c[2]));
+    }
+  }
   get paper(): THREE.Texture { return this.uniforms.get("uPaper")!.value as THREE.Texture; }
 }
 
