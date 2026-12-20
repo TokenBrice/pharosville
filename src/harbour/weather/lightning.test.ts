@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, type LightningFrame } from "./lightning";
+import {
+  BOLT_FRAG, BOLT_FRAG_WOODBLOCK, BOLT_VERT, boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, WOODBLOCK_FISSURE,
+  type LightningFrame,
+} from "./lightning";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
 import { RAIN_FLASH_LIFT } from "./precip";
 
@@ -55,6 +59,23 @@ describe("Decision #8: one synchronized strike on the woodblock press", () => {
   it("leaves the mesh as the only bolt: the dome paints no fissure, only the deck glow on the same flash", () => {
     expect(WOODBLOCK_SKY_FRAG).not.toMatch(/float bolt\b|float jag\b/);
     expect(WOODBLOCK_SKY_FRAG).toMatch(/0\.25 \* exp\(-abs\(da\) \* 6\.0\) \+ 0\.3 \* back\) \* uWeather\.z/);
+  });
+
+  it("cuts the v3 bolt as a woodblock fissure: a razor core and flat stepped halo / corona, never a Gaussian glow", () => {
+    expect(BOLT_FRAG_WOODBLOCK).not.toMatch(/exp\(/);
+    expect(BOLT_FRAG_WOODBLOCK).toContain("float aa = max(fwidth(vAcross), 1e-3);");
+    // the derivative is taken before the discard (uniform control flow)
+    expect(BOLT_FRAG_WOODBLOCK.indexOf("fwidth(vAcross)")).toBeLessThan(BOLT_FRAG_WOODBLOCK.indexOf("discard"));
+    expect(WOODBLOCK_FISSURE.core).toBeLessThan(WOODBLOCK_FISSURE.halo);
+    expect(WOODBLOCK_FISSURE.halo).toBeLessThan(WOODBLOCK_FISSURE.corona);
+    expect(WOODBLOCK_FISSURE.coronaK).toBeLessThan(WOODBLOCK_FISSURE.haloK);
+    // the peak is the same capped uBoltK × the core's 3.4: WOODBLOCK_BOLT_K_MAX still bounds it
+    expect(BOLT_FRAG_WOODBLOCK).toContain("core * 3.4");
+    expect(BOLT_FRAG).toContain("exp(-a * a * 95.0)");   // v2 untouched
+    const wb = new Lightning(true), v2 = new Lightning();
+    expect((wb.mesh.material as THREE.ShaderMaterial).fragmentShader).toBe(BOLT_FRAG_WOODBLOCK);
+    expect((v2.mesh.material as THREE.ShaderMaterial).fragmentShader).toBe(BOLT_FRAG);
+    wb.dispose(); v2.dispose();
   });
 
   it("caps the bolt's HDR on v3 only", () => {
@@ -140,5 +161,16 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
     expect(flashes(series, 1 / 60)).toEqual([]);
     expect(last).toBeLessThan(1e-6);
     l.dispose(); r.dispose();
+  });
+});
+
+describe.skipIf(!GLSLANG)("the bolt compiles under glslangValidator (GLSL ES 3.00, three's GLSL1 shims)", () => {
+  const VERT = "#version 300 es\n#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\n"
+    + "uniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\n";
+  const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nprecision highp int;\n";
+  it("BOLT_VERT, BOLT_FRAG and BOLT_FRAG_WOODBLOCK", () => {
+    expect(compileGlsl("bolt.vert", VERT + BOLT_VERT)).toBe("");
+    expect(compileGlsl("bolt.frag", FRAG + BOLT_FRAG)).toBe("");
+    expect(compileGlsl("bolt-wb.frag", FRAG + BOLT_FRAG_WOODBLOCK)).toBe("");
   });
 });

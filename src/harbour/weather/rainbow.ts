@@ -125,6 +125,11 @@ export class Rainbow {
   readonly mesh: THREE.Mesh;
   /** The bow's crown this frame (the audio's F♯6 pans to it); `visible` false while no bow or veil is shown. */
   readonly apex: RainbowApex = { x: 0, y: 0, azimuth: 0, elevation: 0, visible: false };
+  /**
+   * v3: the bow as the woodblock sea mirrors its feet: the centre's world direction, its radius (deg), the bow's
+   * strength after the moonbow's quarter and the clearing veil's share (0 while no bow shows) and the moonbow's silver.
+   */
+  readonly water = { dir: new THREE.Vector3(0, 0, -1), radius: 18, k: 0, silver: 0 };
   private readonly mat: THREE.ShaderMaterial;
   private readonly fwd = new THREE.Vector3();
   private readonly tip = new THREE.Vector3();
@@ -163,6 +168,7 @@ export class Rainbow {
    */
   update(strength: number, camera: THREE.PerspectiveCamera, sunDir: THREE.Vector3, sunCol: THREE.Color, distance: number, horizon: number, moonbow = 0, clear = 0): void {
     this.mesh.visible = this.apex.visible = strength > 0.003;
+    this.water.k = 0;
     if (!this.mesh.visible) return;
     const u = this.mat.uniforms;
     // W07: by night the bow hangs opposite the moon (the key light), silver and at about a quarter strength (the shader)
@@ -191,6 +197,11 @@ export class Rainbow {
     const el = THREE.MathUtils.degToRad(crown - radius);
     u.uBowDir.value.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).normalize();
     u.uRadius.value = radius;
+    const w = this.water;
+    w.dir.copy(u.uBowDir.value);
+    w.radius = radius;
+    w.silver = moonbow;
+    w.k = strength * (1 - 0.75 * moonbow) * (1 - u.uClear.value);
     // the crown: straight up the bow from its centre, on the same azimuth
     const a = this.apex, ce = THREE.MathUtils.degToRad(crown);
     a.azimuth = az; a.elevation = ce;

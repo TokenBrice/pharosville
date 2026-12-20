@@ -33,6 +33,7 @@ import { duskParchment } from "../world/woodblock-materials";
 import { WB_CREST_PHASE_GLSL, WB_NIGHT_REFLECTION_CAP } from "./shaders/surface";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { SWELL_PHASE_GLSL } from "./waves";
+import { GUST_GLSL } from "../weather/gust";
 
 export const MAX_SAIL_REFLECTIONS = 160;
 /** Ink of the dark ovals between the sail-coloured ones (Prussian ink). */
@@ -50,7 +51,7 @@ export const REFLECTION_SEGMENTS: readonly [number, number] = [4, 24];
  * The ocean uniforms the streak reads: its vertex displacement (OceanService.shared + the Kelvin wake height) and the
  * v3 sea's Shoals disc (uWbShoals: centre xz, radius; radius 0 until bound), which the night mask reads.
  */
-export const SAIL_REFLECTION_SEA_UNIFORMS = ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uWakeLive", "uLiveBounds", "uRibbonsOn", "uWbShoals"] as const;
+export const SAIL_REFLECTION_SEA_UNIFORMS = ["uSea", "uSdf", "uSdfBounds", "uSceneCenter", "uMainlandFade", "uWakeLive", "uLiveBounds", "uRibbonsOn", "uWbShoals", "uGust"] as const;
 export type SailReflectionSeaUniforms = Partial<Record<(typeof SAIL_REFLECTION_SEA_UNIFORMS)[number], THREE.IUniform>>;
 /** The printed stack ends this many mast heights from the hull (the rest of the mirror is left to the sea). */
 export const REFLECTION_PRINT_MASTS = 1.72;
@@ -58,6 +59,11 @@ export const REFLECTION_PRINT_MASTS = 1.72;
 export const REFLECTION_OVALS: readonly [number, number] = [7, 10];
 /** How far a bar row breathes along the stack (share of a row) and shears across it (share of the hull width) on the crest. */
 export const REFLECTION_CREST_SWAY: readonly [number, number] = [0.12, 0.05];
+/**
+ * Inside a gust's cat's-paw (the sea's own uGust, bound with the sea: frozen under reduced motion) the mirrored bars
+ * lean and sway across by up to this share of the hull width, in lockstep with the wind that ruffles the water.
+ */
+export const REFLECTION_GUST_SWAY = 0.06;
 
 export interface SailReflectionInput {
   x: number;
@@ -269,8 +275,10 @@ in vec4 vSet;
 uniform vec3 uInk, uDusk, uNightInk, uLamp;
 uniform float uWbExposure, uStrength, uNight, uAtlasMix, uTime, uDuskK, uWbLadderRef;
 uniform vec4 uWbShoals;
+uniform vec4 uGust;
 ${SWELL_PHASE_GLSL}
 ${WB_CREST_PHASE_GLSL}
+${GUST_GLSL}
 float wbHash(vec2 p) { return fract(sin(dot(p, vec2(41.37, 289.11))) * 43758.5453); }
 void main() {
   // the sea's one crest clock at this point of the mirror: the bars breathe and shear on it, in place
@@ -286,6 +294,8 @@ void main() {
   float t = (k + 0.5) / n;                         // the row's centre: one clean bar per row
   float taper = mix(0.5, 0.22, t);                 // widest under the hull, thinning toward the viewer
   float jitter = (wbHash(vec2(k, vSet.y)) - 0.5) * 0.05 * t + ${REFLECTION_CREST_SWAY[1].toFixed(2)} * t * sin(crest + 2.3 * k);
+  // the gusts' cat's-paws: the bars lean and sway on the same wind that ruffles the water round them
+  jitter += ${REFLECTION_GUST_SWAY.toFixed(3)} * t * hbGust(vXz, uGust.w, uGust.xy) * uGust.z * (0.6 + 0.4 * sin(crest + 1.3 * k));
   // a crisp woodblock bar (superellipse): square-shouldered, its ends cut soft
   vec2 b = abs(vec2((u - jitter) / taper, f * 2.2));
   b *= b;
@@ -372,6 +382,8 @@ export class SailReflectionSystem implements TierPreparationScope {
         uLiveBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
         uRibbonsOn: { value: 0 },
         uWbShoals: { value: new THREE.Vector4(0, 0, 0, 0) },
+        // the sea's gust (bindSea); still air until bound
+        uGust: { value: new THREE.Vector4(0.6, 0.8, 0, 0) },
       },
       defines: {},
       transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending, toneMapped: false, fog: false,

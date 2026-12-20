@@ -132,7 +132,7 @@ export function buildBolt(seed: number, th: number, top: number, R0?: () => numb
   return out;
 }
 
-const VERT = /* glsl */ `
+export const BOLT_VERT = /* glsl */ `
 attribute vec3 aBolt;        // th (deg), e (deg), across (-1..1)
 uniform vec3 uCam;
 uniform float uFwdAz, uR;
@@ -148,7 +148,7 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(h.x, y, h.y, 1.0);
 }`;
 
-const FRAG = /* glsl */ `
+export const BOLT_FRAG = /* glsl */ `
 uniform vec3 uBoltCol;
 uniform float uBoltK;
 uniform float uTopE;
@@ -167,6 +167,35 @@ void main() {
   vec3 ionAura = mix(uBoltCol, vec3(0.58, 0.70, 1.0), 0.45);
   vec3 col = mix(ionAura, hotCore, clamp(core * 1.25, 0.0, 1.0));
   gl_FragColor = vec4(col * k, 1.0);
+}`;
+
+/**
+ * v3 woodblock fissure: the bolt cut like a print, never a Gaussian glow. A razor paper-white core (|across| <
+ * `core`), ONE flat ion-indigo halo step (`halo`, at `haloK`) and, where the bolt tears out of the thunderhead, one
+ * flat corona step (`corona`, at `coronaK`); every edge antialiased over one pixel (fwidth). The peak stays under
+ * WOODBLOCK_BOLT_K_MAX (boltIntensity), the strike's rate floors and reduced-motion suppression are the class's own.
+ */
+export const WOODBLOCK_FISSURE = { core: 0.1, halo: 0.34, haloK: 0.3, corona: 0.68, coronaK: 0.2 } as const;
+const fx = (v: number) => v.toFixed(3);
+export const BOLT_FRAG_WOODBLOCK = /* glsl */ `
+uniform vec3 uBoltCol;
+uniform float uBoltK;
+uniform float uTopE;
+varying float vAcross;
+varying float vE;
+float wbCut(float a, float edge, float aa) { return 1.0 - smoothstep(edge - aa, edge + aa, a); }
+void main() {
+  float a = abs(vAcross);
+  float aa = max(fwidth(vAcross), 1e-3);
+  float core = wbCut(a, ${fx(WOODBLOCK_FISSURE.core)}, aa);
+  float halo = wbCut(a, ${fx(WOODBLOCK_FISSURE.halo)}, aa) * ${fx(WOODBLOCK_FISSURE.haloK)};
+  // the cloud mouth: one flat corona step where the bolt tears out of the dark thunderhead belly
+  float cloudMouth = smoothstep(uTopE * 0.62, uTopE * 0.7, vE);
+  float corona = wbCut(a, ${fx(WOODBLOCK_FISSURE.corona)}, aa) * ${fx(WOODBLOCK_FISSURE.coronaK)} * cloudMouth;
+  float k = (core * 3.4 + max(halo, corona) * (1.0 - core)) * uBoltK * smoothstep(-0.12, 0.25, vE);
+  if (k < 0.002) discard;
+  vec3 ionAura = mix(uBoltCol, vec3(0.58, 0.70, 1.0), 0.45);
+  gl_FragColor = vec4(mix(ionAura, vec3(0.96, 0.98, 1.0), core) * k, 1.0);
 }`;
 
 export interface LightningFrame {
@@ -218,13 +247,14 @@ export class Lightning {
   /** The last strike back-lit the Pharos (v3 DEWS DANGER). */
   backlit = false;
 
-  constructor() {
+  /** `woodblock`: the v3 press's carved fissure (BOLT_FRAG_WOODBLOCK) instead of the Gaussian glow. */
+  constructor(woodblock = false) {
     this.attr = new THREE.BufferAttribute(new Float32Array(MAX_SEG * 6 * 3), 3);
     this.attr.setUsage(THREE.DynamicDrawUsage);
     this.geo.setAttribute("aBolt", this.attr);
     this.geo.setDrawRange(0, 0);
     this.mat = new THREE.ShaderMaterial({
-      name: "hb_weather_bolt", vertexShader: VERT, fragmentShader: FRAG,
+      name: "hb_weather_bolt", vertexShader: BOLT_VERT, fragmentShader: woodblock ? BOLT_FRAG_WOODBLOCK : BOLT_FRAG,
       uniforms: {
         uCam: { value: new THREE.Vector3() }, uFwdAz: { value: 0 }, uR: { value: 1500 },
         uBoltCol: { value: new THREE.Color(0.78, 0.84, 1.0) }, uBoltK: { value: 0 }, uTopE: { value: 3.0 },

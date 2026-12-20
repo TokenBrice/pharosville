@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { Effect, EffectAttribute, BlendFunction } from "postprocessing";
 import { NIGHT_LUMINANCE_LADDER } from "../../world/woodblock-palette";
+import { SPOKES_GLSL } from "../spokes";
 
 export const BEAM_FRAG = /* glsl */ `
 uniform mat4 uCamWorld;
@@ -148,6 +149,18 @@ export const SHAFT_BOUND_FADE = 0.8;
 export const SHAFT_SKY_BLEND = 0.75;
 
 /**
+ * v3 Alexandrian Shadow Spokes: the fire's 360° spill round the lantern (a sphere of `radiusM`, falling off over
+ * `fallM`), carved by the baked tholos visibility map (beam/spokes.ts) into razor-crisp spokes through the sea mist,
+ * the rain veil and the stale fog the shaft already thickens in. The spill is brightest round the mirror's bearing
+ * (`lobe`: the loom sweeps with the beam, so the lit sector turns and reveals the spokes in turn; reduced motion holds
+ * the sweep, so they hold still) and is integrated in `steps` jittered samples. It adds to the shaft's optical depth
+ * before the Law 4 cap, so the whole stays under SHAFT_RUNG × B. The analytical PSI shaft itself is never occluded.
+ */
+export const SPOKE_FAN = { radiusM: 90, fallM: 30, lobe: 0.65, steps: 10, gain: 0.01 } as const;
+/** v3: the shaft's optical depth is printed in three gentle bokashi steps (mixed this far toward the stepped value). */
+export const SHAFT_BOKASHI = { steps: 3, mix: 0.4 } as const;
+
+/**
  * v3 woodblock press:
  *  - smooth radial edge-zeroing on tholosGlow well inside the max(Rn*3.5, 11.0) cutoff sphere, so no hard "glass bubble"
  *    circular aura edge ever appears behind the Pharos lantern at night or Waterline zoom;
@@ -161,15 +174,55 @@ export const SHAFT_SKY_BLEND = 0.75;
 export const BEAM_FRAG_WOODBLOCK = [
   [
     "uniform float R0, TANA;",
-    "uniform float R0, TANA;\nuniform float uWbExposure, uWbLadderRef;\nuniform vec3 uWbHorizonHaze;",
+    `uniform float R0, TANA;\nuniform float uWbExposure, uWbLadderRef;\nuniform vec3 uWbHorizonHaze;
+uniform sampler2D uSpokes;
+uniform float uSpokesOn, uFanK;
+uniform vec3 uLantern;
+${SPOKES_GLSL}`,
   ],
   [
     "float tholosGlow = exp(-dot(q, q) / 145.0) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.26;",
     "float tholosR2 = dot(q, q); float tholosGlow = exp(-tholosR2 / 56.0) * (1.0 - smoothstep(28.0, 104.0, tholosR2)) * smoothstep(-3.0, 6.0, s) * (1.0 - smoothstep(10.0, 26.0, s)) * 0.22;",
   ],
   [
-    "  return acc * viewK;",
-    `  return acc * viewK * (1.0 - smoothstep(${SHAFT_BOUND_FADE.toFixed(2)} * boundR, boundR, dist));`,
+    "  return acc * viewK;\n}",
+    `  return acc * viewK * (1.0 - smoothstep(${SHAFT_BOUND_FADE.toFixed(2)} * boundR, boundR, dist));
+}
+// Alexandrian Shadow Spokes: the fire's 360° spill round the lantern, carved by the tholos columns (hbSpokeVis), the
+// loom brightest round the mirror's bearing; the sea mist and the rain veil break it like the shaft
+float spokeFan(vec3 ro, vec3 rd, float tMax, float jitter) {
+  vec3 w0 = uLantern - ro;
+  float tc = dot(w0, rd);
+  float dist = length(ro + rd * tc - uLantern);
+  float R = ${SPOKE_FAN.radiusM.toFixed(1)};
+  if (uFanK <= 0.0 || dist >= R) return 0.0;
+  float chord = sqrt(R * R - dist * dist);
+  float t0 = max(tc - chord, 0.0), t1 = min(tc + chord, tMax);
+  if (t1 <= t0) return 0.0;
+  float dt = (t1 - t0) / ${SPOKE_FAN.steps.toFixed(1)};
+  vec2 bdir = normalize(uAx0.xz + vec2(1e-5, 0.0));
+  float rainMist = smoothstep(0.25, 0.90, uPrecip);
+  float acc = 0.0;
+  for (int i = 0; i < ${SPOKE_FAN.steps}; i++) {
+    vec3 rel = ro + rd * (t0 + (float(i) + jitter) * dt) - uLantern;
+    float r = length(rel);
+    float fall = exp(-r / ${SPOKE_FAN.fallM.toFixed(1)}) * smoothstep(3.0, 9.0, r) * (1.0 - smoothstep(${(0.7 * SPOKE_FAN.radiusM).toFixed(1)}, R, r));
+    float lobe = ${(1 - SPOKE_FAN.lobe).toFixed(2)} + ${SPOKE_FAN.lobe.toFixed(2)} * pow(max(dot(rel.xz / max(length(rel.xz), 1e-3), bdir), 0.0), 3.0);
+    float mist = (0.6 + 0.8 * bmVNoise((rel.xz + vec2(uTime * 0.8, uTime * 0.3)) / 18.0 + rel.y * 0.05)) * (1.0 + 0.6 * rainMist);
+    acc += fall * lobe * mist * hbSpokeVis(rel);
+  }
+  return acc * dt * uFanK;
+}`,
+  ],
+  [
+    "  vec2 acc = shaft(ro, rd, tMax, uAx0, jitter);",
+    "  vec2 acc = shaft(ro, rd, tMax, uAx0, jitter);\n  acc.x += spokeFan(ro, rd, tMax, jitter);",
+  ],
+  [
+    "  float a = 1.0 - exp(-acc.x * 0.74);",
+    `  float a = 1.0 - exp(-acc.x * 0.74);
+  // three gentle bokashi steps: the optical depth printed as stepped planes, softly (never posterised)
+  a = mix(a, (floor(a * ${SHAFT_BOKASHI.steps.toFixed(1)}) + smoothstep(0.35, 0.65, fract(a * ${SHAFT_BOKASHI.steps.toFixed(1)}))) / ${SHAFT_BOKASHI.steps.toFixed(1)}, ${SHAFT_BOKASHI.mix.toFixed(2)});`,
   ],
   [
     `  if (tMax > uSkyT) {

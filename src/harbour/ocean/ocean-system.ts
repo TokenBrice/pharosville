@@ -34,6 +34,9 @@ import { DAWN_HORIZON_ROSE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/w
 import type { SailReflectionInput, SailReflectionSystem } from "./sail-reflections";
 import type { SkyShared } from "../sky/sky-system";
 import type { SHOALS_PIGMENTS } from "./shaders/surface";
+import { shadowSpokeUniforms } from "../beam/spokes";
+import { reachForScore } from "../readings/bind";
+import type { HarbourModel } from "../model/types";
 
 export type SeaState = 0 | 1 | 2 | 3;
 
@@ -133,6 +136,30 @@ export function archMirrorParams(layout: Pick<HarbourLayout, "bridges" | "lights
  */
 export function psiArcOn(psi: { lit: boolean; score: number | null; reach: number; stale?: boolean } | null | undefined): 0 | 1 {
   return psi && psi.lit && psi.stale !== true && psi.score != null && Number.isFinite(psi.score) && psi.reach > 0 ? 1 : 0;
+}
+
+/**
+ * The woodblock sea's honest sea-state gate: 1 only while the realized-depeg reading is current and drawn (the fleet
+ * and the peg summary current, a step present, not stale, not withheld as uncertain), so the broad cream breakers (an
+ * analytical swell accent) never print over an unknown or withheld sea. Pure (tests).
+ */
+export function seaReadingKnown(model: Pick<HarbourModel, "truth" | "readings"> | null | undefined): 0 | 1 {
+  if (!model) return 0;
+  const sea = model.readings.seaState;
+  return model.truth.stablecoins.state === "current" && model.truth.pegSummary.state === "current"
+    && sea.step != null && sea.stale !== true && sea.uncertain !== true ? 1 : 0;
+}
+
+/**
+ * Yesterday's reach (m from the lantern): the PSI 24 h average on the live beam's own scale (240 + 420 ×
+ * reachForScore, the same map the score's reach uses, so a steady score lies exactly on its own hairline); null
+ * (the hairline hidden) while the reading is unlit, stale or not current, or the average is unknown. Pure (tests).
+ */
+export const PSI_REACH_M = { base: 240, span: 420 } as const;
+export function psiAvgReachM(model: Pick<HarbourModel, "truth" | "readings"> | null | undefined): number | null {
+  const p = model?.readings.psi;
+  if (!model || !p || model.truth.stability.state !== "current" || !p.lit || p.stale || p.avg24h == null || !Number.isFinite(p.avg24h)) return null;
+  return PSI_REACH_M.base + PSI_REACH_M.span * reachForScore(p.avg24h);
 }
 
 /**
@@ -537,7 +564,7 @@ export class OceanSystem implements WorldSystem {
         this.seedDebugMovers(layout);
       }
       if (q.has("debugSea")) this.material.uniforms.uDebug.value = Number(q.get("debugSea"));
-      if (q.has("sea")) this.setSeaState(Number(q.get("sea")) as SeaState);
+      if (q.has("sea")) { this.setSeaState(Number(q.get("sea")) as SeaState); this.seaPinned = true; }
     }
     this.seaU.value.copy(this.seaGoal);
 
@@ -711,6 +738,16 @@ export class OceanSystem implements WorldSystem {
       uWbArchRail: { value: arch.rail },
       // the Koi Lagoon's hole (setKoiLagoon): seeded from the Stroll Garden's hole, the same ellipse the lagoon disc uses
       uWbKoiHole: { value: koiHoleUniform(lagoonFrom(layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes?.[0] ?? [])) },
+      // v3 Scope 2 (updateWoodblock): the strike's mirror, the sea-state reading's honesty, yesterday's reach, the
+      // recovery bow's feet, and the Alexandrian shadow spokes the beam bakes (module uniforms: shared by reference)
+      uLightning: { value: 0 },
+      uWbFlashAz: { value: 0 },
+      uWbSeaKnown: { value: 0 },
+      uPsiAvgR: { value: new THREE.Vector2(0, 0) },
+      uWbBow: { value: new THREE.Vector4(0, 0, -1, 18) },
+      uWbBowK: { value: new THREE.Vector2(0, 0) },
+      uSpokes: shadowSpokeUniforms.uSpokes,
+      uSpokesOn: shadowSpokeUniforms.uSpokesOn,
     };
   }
 
@@ -994,6 +1031,19 @@ export class OceanSystem implements WorldSystem {
     // the engraved PSI arc follows the live reading every frame (unknown, stale, banked: off; recovered: back on)
     u.uPsiOn.value = psiArcOn(ctx.services.get("readings")?.psi);
     u.uWbRigDist.value = ctx.rig?.distance ?? 1e4;
+    // the strike's mirror (never under reduced motion), the honest sea-state gate (a dev ?sea= pin counts as drawn),
+    // yesterday's reach and the recovery bow's feet
+    const wx = ctx.services.get("weather"), model = ctx.services.get("model");
+    u.uLightning.value = ensureMotionService(ctx).reduced ? 0 : ctx.uniforms.uLightning.value;
+    u.uWbFlashAz.value = wx?.flash.azimuth ?? 0;
+    u.uWbSeaKnown.value = this.seaPinned ? 1 : seaReadingKnown(model);
+    const avgR = psiAvgReachM(model);
+    (u.uPsiAvgR.value as THREE.Vector2).set(avgR ?? 0, avgR == null ? 0 : 1);
+    const bow = wx?.bow;
+    if (bow && bow.k > 0.003) {
+      (u.uWbBow.value as THREE.Vector4).set(bow.dir.x, bow.dir.y, bow.dir.z, bow.radius);
+      (u.uWbBowK.value as THREE.Vector2).set(bow.k, bow.silver);
+    } else (u.uWbBowK.value as THREE.Vector2).set(0, 0);
     // dawn's rose-pearl solar ribbon vs dusk's liquid gold, by the dawn plate's weight on the one light clock
     const dawn = dawnRibbonShare({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
     if (dawn !== this.ribbonDawn) {
@@ -1008,6 +1058,8 @@ export class OceanSystem implements WorldSystem {
   }
 
   private readonly nightCream = new THREE.Color();
+  /** Dev ?sea= pins the sea state: the woodblock sea treats it as a drawn reading. */
+  private seaPinned = false;
   private ribbonDawn = 0;
 
   dispose(ctx: EngineContext): void {

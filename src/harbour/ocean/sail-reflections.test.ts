@@ -10,6 +10,7 @@ const sea = () => ({
   uSea: { value: new THREE.Vector4(1, 0, 0, 0) }, uSdf: { value: new THREE.Texture() }, uSdfBounds: { value: new THREE.Vector4(0, 0, 100, 100) },
   uSceneCenter: { value: new THREE.Vector2(50, 50) }, uMainlandFade: { value: 0 }, uWakeLive: { value: new THREE.Texture() },
   uLiveBounds: { value: new THREE.Vector4(0, 0, 100, 100) }, uRibbonsOn: { value: 1 }, uWbShoals: { value: new THREE.Vector4(-235, -180, 44, 0) },
+  uGust: { value: new THREE.Vector4(0.6, 0.8, 0.35, 12) },
 });
 
 describe("sail reflections ride the swell (D4-02 sea state)", () => {
