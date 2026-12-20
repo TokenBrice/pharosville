@@ -1,15 +1,17 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ShipChooser } from "./ShipChooser";
 import { ChartLabels } from "./ChartLabels";
 import { CornerMark } from "./CornerMark";
 import { useStore, useUISlice } from "./hooks";
-import { HoverTag } from "./HoverTag";
+import { HoverTag, tagText } from "./HoverTag";
+import { getLayout, sameHit, type PickHit } from "./services";
+import type { HarbourUIStore } from "./store";
 import { Postcard } from "./Postcard";
 import { preloadDetails } from "./details";
 import { DetailFallback } from "./DetailFallback";
 import { SectionErrorBoundary } from "@/components/section-error-boundary";
 import { OverlayFailure } from "./OverlayFailure";
-import { PALETTE_FADE } from "./palette";
+import { PALETTE_FADE, proofInks, proofWanted, subscribeProof } from "./palette";
 import { Slip, Whisper } from "./Slip";
 import { PortolanStrip } from "./PortolanStrip";
 import { NauticalInstruments } from "./NauticalInstruments";
@@ -29,6 +31,30 @@ const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "u
 const typing = (t: EventTarget | null, key = "") => t instanceof HTMLElement && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName)
   || (t.tagName === "INPUT" && !(/^(?:range|checkbox|radio)$/.test((t as HTMLInputElement).type) && (key === "m" || key === "M"))));
 const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="dialog"], [role="radiogroup"], .hb-sound-wrap, .hb-panel, .hb-ledger, .hb-search, .hb-help');
+let reclaim = false;
+/**
+ * `.` / `,`: step the hover tag to the next / previous pickable object on screen (ships in view, harbours, landmarks),
+ * in reading order, and announce the tag's own fact. (Shift+Arrows already orbit, so they are not reused here.) The
+ * pointer takes the hover back on its next move.
+ */
+function stepHover(store: HarbourUIStore, dir: 1 | -1): void {
+  const s = store.getSnapshot();
+  const hits: PickHit[] = [...store.hullsInView().map((id): PickHit => ({ kind: "boat", id })),
+    ...(s.model?.harbours ?? []).map((h): PickHit => ({ kind: "harbour", id: h.chain })),
+    ...(getLayout(store.ctx)?.landmarks ?? []).map((l): PickHit => ({ kind: "landmark", id: l.id }))];
+  const pts = hits.flatMap((hit) => {
+    const p = store.picking.screenPosition(hit);
+    return p?.visible && p.x >= 0 && p.y >= 0 && p.x <= innerWidth && p.y <= innerHeight ? [{ hit, x: p.x, y: p.y }] : [];
+  }).sort((a, b) => a.x - b.x || a.y - b.y);
+  if (!pts.length) { store.set({ announce: "Nothing in view." }); return; }
+  const at = pts.findIndex((p) => sameHit(p.hit, s.hover));
+  const { hit } = pts[at < 0 ? (dir > 0 ? 0 : pts.length - 1) : (at + dir + pts.length) % pts.length];
+  store.hoverLedger(hit);
+  if (!reclaim) { reclaim = true; addEventListener("pointermove", () => { reclaim = false; store.hoverLedger(null); }, { once: true }); }
+  const t = tagText(store, s.model, hit);
+  store.set({ announce: t.name ? `${t.name}${t.fact ? `: ${t.fact}` : ""}.` : "" });
+}
+
 /**
  * The overlay. `onLightPreview` receives the Sun–Moon Astrolabe's decorative hour (null = the live clock); without it
  * the astrolabe pins the engine's decorative clock itself (NauticalInstruments.applyLightPreview).
@@ -52,6 +78,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   const capturing = useUISlice((s) => s.capturing);
   const palette = useUISlice((s) => s.palette);
   const ledgerOpen = useUISlice((s) => s.ledgerOpen);
+  const proof = useSyncExternalStore(subscribeProof, proofWanted, () => false);
   // Keep mounted after first use so each panel retains its existing close/presence semantics; a retry mints a fresh
   // lazy identity because React caches a rejected loader on the old one (detail-chunk failures recover without reload).
   const [DetailPanels, setDetailPanels] = useState(() => lazy(preloadDetails));
@@ -145,6 +172,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       if (s.shipChoices?.length || typing(e.target, e.key)) return;
       if ((PAN_KEYS[e.key] || e.key === "Home" || e.key === "End") && ownsNavigation(e.target)) return;
       if (e.key.length === 1 && !shortcuts) return;
+      if ((e.key === "." || e.key === ",") && !s.watch) { e.preventDefault(); stepHover(store, e.key === "." ? 1 : -1); return; }
       if (PAN_KEYS[e.key]) {
         e.preventDefault();
         if (!s.watch) store.keyPan(PAN_KEYS[e.key], true);
@@ -165,7 +193,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   }, [store, closeSearch, closePanel, closeLedger, closeHelp, helpOpen, shortcuts, action]);
 
   return (
-    <ActionContext.Provider value={action}><div ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} style={PALETTE_FADE}>
+    <ActionContext.Provider value={action}><div ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} data-proof={proof || undefined} style={proof ? { ...PALETTE_FADE, ...proofInks(palette) } : PALETTE_FADE}>
       <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); if (isAwaitingReveal()) return; store.set({ ledgerOpen: true }); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
       <ChartLabels overlays={overlays} tagBox={tagBox} />
       <HoverTag overlayRef={tagBox} />

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { StoreContext } from "./hooks";
 import { Search } from "./Search";
 import { accessFixture } from "./access-test-support";
+import { parseSearch } from "./search";
 
 let fixture: ReturnType<typeof accessFixture>;
 afterEach(() => { cleanup(); fixture?.dispose(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -51,4 +52,31 @@ it("offers Close and Escape, and follows visual viewport offsets without changin
   expect(Number.parseFloat(dialog.style.maxHeight)).toBe(0);
   fireEvent.click(screen.getByRole("button", { name: "Close search" }));
   fireEvent.keyDown(input, { key: "Escape" }); expect(close).toHaveBeenCalledTimes(2);
+});
+
+it("reads structured filter tokens and leaves everything else as free text", () => {
+  const coin = { activeDepeg: true, dews: "WARNING", grade: "B+", pegType: "peggedEUR", rig: "eur", chainShares: [{ chain: "Solana", usd: 5 }, { chain: "Ethereum", usd: 0 }] };
+  const ok = (q: string) => parseSearch(q).test?.(coin);
+  expect(parseSearch("eur grade:b").text).toBe("eur");
+  expect(parseSearch("grade:z offpeg").tokens).toEqual(["offpeg"]);
+  expect(parseSearch("usdc").test).toBeNull();
+  expect([ok("offpeg"), ok("alert"), ok("grade:b"), ok("peg:eur"), ok("chain:sol")]).toEqual([true, true, true, true, true]);
+  expect([ok("grade:a"), ok("peg:usd"), ok("chain:eth"), ok("offpeg chain:eth")]).toEqual([false, false, false, false]);
+  expect(ok("peg:gold")).toBe(false);
+  expect(parseSearch("peg:gold").test?.({ ...coin, pegType: "peggedGOLD", rig: "gold" })).toBe(true);
+});
+
+it("narrows the live vessels by token and scrolls the active option into view", () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const { input } = setup();
+  const offPeg = fixture.model.boats.filter((b) => b.activeDepeg).length;
+  fireEvent.change(input, { target: { value: "offpeg" } });
+  expect(screen.getByRole("status").textContent).toBe(offPeg ? `${Math.min(offPeg, 12)} matches for offpeg.` : "No matches for offpeg.");
+  fireEvent.change(input, { target: { value: "chain:zzz" } });
+  expect(screen.getByRole("status").textContent).toBe("No matches for chain:zzz.");
+  fireEvent.change(input, { target: { value: "access" } });
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  delete (Element.prototype as Partial<Element>).scrollIntoView;
 });

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FAMILIES, FAMILY_ORDER } from "../model/obituary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
+import { coinNet, type CoinFlow } from "./flow-copy";
 import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
-import { bps, causeName, money, supplyFigure, pegName, share, titleCase } from "./format";
+import { bps, causeName, money, pctChange, supplyFigure, pegName, share, titleCase } from "./format";
 import { Freshness, Logo, stamped } from "./bits";
 import { observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
 import { truthCopy } from "./truth-copy";
@@ -304,6 +305,23 @@ const readBtn = (store: ReturnType<typeof useStore>, hit: PickHit, text: string,
   <button type="button" onClick={() => store.readLedger(hit)} aria-label={`${aria}: Read record`}>{text}</button>
 );
 
+/** An explicit marker, never a coerced zero. */
+const unavailable = <V,>(v: V | null | undefined, f: (v: V) => string) => v == null ? <em>Unavailable</em> : f(v);
+const weekChange = (b: Boat) => b.supply != null && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
+const COIN_SOURCES = ["stablecoins", "pegSummary", "stress", "safetyGrades", "mintBurn"] as const;
+
+/**
+ * Current, dated readings fold into one quiet printed foot (each full sentence stays in the DOM for assistive
+ * technology, unprinted); a stale, unknown or unavailable reading always prints in full.
+ */
+function CompactFreshness({ model, sources }: { model: HarbourModel | null; sources: readonly EndpointKey[] }) {
+  const quiet = sources.filter((s) => { const t = sourceTruth(model, s); return t.state === "current" && t.sourceUpdatedAtMs != null; });
+  return <>
+    {quiet.length > 0 && <div className="hb-foot" aria-hidden="true"><span className="hb-dot" data-state="current" /><span>{quiet.map((s) => READING_NAMES[s]).join(", ")}: current.</span></div>}
+    {sources.map((s) => <div key={s} className={quiet.includes(s) ? "hb-sr" : undefined}><Freshness model={model} source={s} /></div>)}
+  </>;
+}
+
 function Coins({ model }: { model: HarbourModel | null }) {
   const store = useStore();
   const gradeTruth = sourceTruth(model, "safetyGrades");
@@ -312,16 +330,23 @@ function Coins({ model }: { model: HarbourModel | null }) {
   const core = useMemo(() => (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked"), [model]);
   const rows = useMemo(() => core.filter((b) => matchesCoinFilters(b, filters)), [core, filters]);
   const update = (patch: Partial<typeof filters>) => store.updateLedger({ filters: { ...filters, ...patch } });
+  const feed = getFeed(store.ctx)?.payloads.mintBurn;
+  const nets = useMemo(() => {
+    const at = feed?.meta?.updatedAt ?? null;
+    return new Map(((feed?.data?.coins ?? []) as Array<CoinFlow & { stablecoinId: string }>).map((c) => [c.stablecoinId, coinNet(c, 1, at)]));
+  }, [feed]);
   const cols = useMemo<Col<Boat>[]>(() => [
     { key: "symbol", label: "Coin", get: (b) => b.symbol, cell: (b) => <>{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)} <em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></> },
     { key: "supply", label: filters.chain ? "Chain supply" : "Supply", num: true, get: (b) => filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? null : b.supply, cell: (b) => filters.chain ? money(b.chainShares.find((c) => c.chain === filters.chain)?.usd) : supplyFigure(b) },
+    { key: "w", priority: 2, label: "7d %", num: true, get: (b) => weekChange(b), cell: (b) => unavailable(weekChange(b), pctChange) },
+    { key: "net", priority: 2, label: "24h Net", num: true, get: (b) => nets.get(b.id) ?? null, cell: (b) => unavailable(nets.get(b.id), (v) => money(v, { signed: true })) },
     { key: "peg", priority: 3, label: "Peg", get: (b) => pegName(b.pegType) },
     { key: "dev", wrap: true, label: "Deviation", num: true, get: (b) => b.pegDeviationBps, cell: (b) => <span className={b.activeDepeg ? "hb-down" : ""}>{b.pegDeviationBps == null ? truthCopy({ kind: "absent-row", reading: "peg" }) : bps(b.pegDeviationBps)}</span> },
     { key: "home", priority: 3, label: "Home", get: (b) => b.chainShares[0]?.chain ?? "No chain allocation reported." },
     { key: "state", priority: 2, label: "State", get: (b) => STATE_WORD[b.state] },
     { key: "grade", wrap: true, priority: 2, label: "Grade", get: (b) => truthCopy({ kind: "grade", grade: b.grade, truth: gradeTruth }), cell: (b) => <>{truthCopy({ kind: "grade", grade: b.grade, truth: gradeTruth })}{gradeTruth.state !== "current" && b.grade && <em> Last received grade: {b.grade}.</em>}</> },
     locateCol(store, (b) => b.symbol, (b) => b.symbol, (b) => ({ kind: "boat", id: b.id })),
-  ], [store, gradeTruth, filters.chain]);
+  ], [store, gradeTruth, filters.chain, nets]);
   if (!model?.hasFleet) return <p className="hb-empty">Awaiting data: the register has not arrived yet.</p>;
   return <>
     {filters.chain && <h3 className="hb-sec-h hb-sc">Coins with supply on {filters.chain}</h3>}
@@ -331,7 +356,7 @@ function Coins({ model }: { model: HarbourModel | null }) {
       <label>Chain <select className="hb-control" value={filters.chain} onChange={(e) => update({ chain: e.target.value })}><option value="">All chains</option>{[...new Set(core.flatMap((b) => b.chainShares.filter((c) => c.usd > 0).map((c) => c.chain)))].sort().map((c) => <option key={c}>{c}</option>)}</select></label>
       <button type="button" className="hb-textbtn" onClick={() => { store.updateLedger({ filters: clearCoinFilters() }); store.updateLedgerView("Coins", { query: "", scroll: 0 }); }}>Clear filters</button>
     </div>
-    {(["stablecoins", "pegSummary", "stress", "safetyGrades", "mintBurn"] as const).map((source) => <Freshness key={source} model={model} source={source} />)}<SortTable rows={rows} total={core.length} hitOf={boatHitOf} cols={cols} rowKey={boatRowKey} caption="Supply and holdings: Supply source; deviation: Peg readings; early warning: Stress readings; grade: Safety grades; flows: Flow readings. Every core stablecoin is one boat. Read record keeps the view; Locate finds it in the harbour." initial={{ key: "supply", dir: -1 }} filterOf={coinFilterOf} noun="coins" /></>;
+    <CompactFreshness model={model} sources={COIN_SOURCES} /><SortTable rows={rows} total={core.length} hitOf={boatHitOf} cols={cols} rowKey={boatRowKey} caption="Supply and holdings: Supply source; deviation: Peg readings; early warning: Stress readings; grade: Safety grades; flows: Flow readings. Every core stablecoin is one boat. Read record keeps the view; Locate finds it in the harbour." initial={{ key: "supply", dir: -1 }} filterOf={coinFilterOf} noun="coins" /></>;
 }
 
 function Funds({ model }: { model: HarbourModel | null }) {
@@ -387,14 +412,28 @@ function PreLaunch({ coins }: { coins: YardCoin[] }) {
 function Chains({ model }: { model: HarbourModel | null }) {
   const store = useStore();
   type H = HarbourModel["harbours"][number];
+  const chainRows = getFeed(store.ctx)?.payloads.chains?.data?.chains;
+  const byName = useMemo(() => new Map((chainRows ?? []).map((c) => [c.name, c])), [chainRows]);
+  const tops = useMemo(() => {
+    const out = new Map<string, { symbol: string; usd: number }>();
+    for (const b of (model?.boats ?? []).filter(isCoreBoat)) for (const c of b.chainShares) if (c.usd > (out.get(c.chain)?.usd ?? 0)) out.set(c.chain, { symbol: b.symbol, usd: c.usd });
+    return out;
+  }, [model]);
+  const top = (h: H) => { const t = tops.get(h.chain); return t && h.supplyUsd > 0 ? { symbol: t.symbol, share: t.usd / h.supplyUsd } : null; };
+  const change = (h: H, k: "change7dPct" | "change30dPct") => byName.get(h.chain)?.[k] ?? null;
   const cols = useMemo<Col<H>[]>(() => [
     { key: "chain", label: "Chain", get: (h) => h.chain, cell: (h) => readBtn(store, { kind: "harbour", id: h.chain }, h.chain, h.chain) },
     { key: "supply", label: "Supply", num: true, get: (h) => h.supplyUsd, cell: (h) => money(h.supplyUsd) },
     { key: "share", wrap: true, label: "Share", num: true, get: (h) => h.share, cell: (h) => `${share(h.share)} of reported chain-attributed supply` },
+    { key: "w", priority: 2, label: "7d %", num: true, get: (h) => change(h, "change7dPct"), cell: (h) => unavailable(change(h, "change7dPct"), pctChange) },
+    { key: "m", priority: 3, label: "30d %", num: true, get: (h) => change(h, "change30dPct"), cell: (h) => unavailable(change(h, "change30dPct"), pctChange) },
+    { key: "health", priority: 2, label: "Health", num: true, get: (h) => h.healthScore, cell: (h) => unavailable(h.healthScore, (v) => String(Math.round(v))) },
+    { key: "top", priority: 3, label: "Top Coin %", num: true, get: (h) => top(h)?.share ?? null, cell: (h) => unavailable(top(h), (t) => `${t.symbol} ${share(t.share)}`) },
     { key: "visitors", priority: 2, label: "Boats calling", num: true, get: (h) => h.visitors },
     { key: "where", priority: 3, label: "Berths", get: (h) => (h.piered ? "own pier" : "Far Ports") },
     locateCol(store, (h) => h.chain, (h) => h.chain, (h) => ({ kind: "harbour", id: h.chain })),
-  ], [store]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- top and change read tops and byName
+  ], [store, tops, byName]);
   if (!model?.hasFleet) return <p className="hb-empty">Awaiting data.</p>;
   return <><Freshness model={model} source="stablecoins" /><Freshness model={model} source="chains" /><p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p><SortTable rows={model.harbours} hitOf={chainHitOf} cols={cols} rowKey={chainRowKey} caption={FAR_PORTS_LINE} initial={{ key: "supply", dir: -1 }} filterOf={chainFilterOf} noun="chains" /></>;
 }
@@ -411,5 +450,33 @@ function Wrecks({ model }: { model: HarbourModel | null }) {
     { key: "peak", label: "Peak", num: true, get: (w) => w.peakMcap, cell: (w) => money(w.peakMcap) },
     locateCol(store, (w) => w.name, (w) => w.symbol, (w) => wreckHit(store, w.id)),
   ], [store]);
-  return <SortTable hitOf={hitOf} rows={model?.readings.wrecks ?? []} cols={cols} rowKey={(w) => w.id} caption="The grey hulks of Wreck Cove." initial={{ key: "date", dir: -1 }} filterOf={wreckFilterOf} noun="wrecks" />;
+  return <><MortalityAtlas wrecks={model?.readings.wrecks ?? []} /><SortTable hitOf={hitOf} rows={model?.readings.wrecks ?? []} cols={cols} rowKey={(w) => w.id} caption="The grey hulks of Wreck Cove." initial={{ key: "date", dir: -1 }} filterOf={wreckFilterOf} noun="wrecks" /></>;
+}
+
+/**
+ * The Mortality Atlas: an engraved year × cause-family grid of the bundled register of the dead, each cell shaded by
+ * its count, with its table twin. Recorded peaks are summed only where recorded: an unrecorded peak is not zero.
+ */
+export function MortalityAtlas({ wrecks }: { wrecks: HarbourModel["readings"]["wrecks"] }) {
+  // every year from the first death to the last, so a year without a death reads as an empty cell, not a gap
+  const dated = wrecks.map((w) => Number(w.deathDate.slice(0, 4))).filter(Number.isInteger);
+  if (!dated.length) return null;
+  const first = Math.min(...dated), years = Array.from({ length: Math.max(...dated) - first + 1 }, (_, i) => String(first + i));
+  const grid = FAMILY_ORDER.map((f) => years.map((y) => wrecks.filter((w) => w.family === f && w.deathDate.startsWith(y)).length));
+  const max = Math.max(1, ...grid.flat()), cw = 222 / years.length, every = Math.ceil(years.length / 9);
+  const peaks = (ws: typeof wrecks) => ws.filter((w) => w.peakMcap != null && w.peakMcap > 0).map((w) => w.peakMcap!);
+  return <figure style={{ margin: "8px 0" }}>
+    <svg viewBox="0 0 300 84" style={{ display: "block", width: "100%" }} role="img" aria-label={`Wrecks by year of death and cause: ${wrecks.length} from ${years[0]} to ${years[years.length - 1]}, darker cells hold more. Values in the table that follows.`}>
+      {years.map((y, j) => j % every ? null : <text key={y} x={78 + (j + 0.5) * cw} y="8" fontSize="7" textAnchor="middle" fill="currentColor">{`’${y.slice(2)}`}</text>)}
+      {FAMILY_ORDER.map((f, i) => <g key={f}>
+        <text x="74" y={20 + i * 12} fontSize="7" textAnchor="end" fill="currentColor">{FAMILIES[f].name}</text>
+        {grid[i].map((n, j) => <rect key={j} x={78 + j * cw + 0.5} y={12 + i * 12} width={cw - 1} height="11" fill={n ? "currentColor" : "none"} fillOpacity={0.12 + 0.68 * n / max} stroke="currentColor" strokeWidth="0.4" strokeDasharray={n ? undefined : "1 1.5"}><title>{`${FAMILIES[f].name}, ${years[j]}: ${n}`}</title></rect>)}
+      </g>)}
+    </svg>
+    <figcaption className="hb-caption">Peak market cap recorded for {peaks(wrecks).length} of {wrecks.length} wrecks; an unrecorded peak is not zero.</figcaption>
+    <details><summary>View values</summary><table className="hb-table"><caption>Wrecks by cause and year of death</caption>
+      <thead><tr><th scope="col"><span className="hb-sc">Cause</span></th><th scope="col" className="r"><span className="hb-sc">Wrecks</span></th><th scope="col"><span className="hb-sc">By year</span></th><th scope="col" className="r"><span className="hb-sc">Recorded peak</span></th></tr></thead>
+      <tbody>{FAMILY_ORDER.map((f, i) => { const ws = wrecks.filter((w) => w.family === f), p = peaks(ws); return <tr key={f}><th scope="row">{FAMILIES[f].name}</th><td className="r">{ws.length}</td><td className="hb-wrap">{years.flatMap((y, j) => grid[i][j] ? [`${y}: ${grid[i][j]}`] : []).join(" · ") || "None"}</td><td className="r hb-wrap">{p.length ? `${money(p.reduce((a, b) => a + b, 0))} (${p.length} of ${ws.length} recorded)` : "Not recorded"}</td></tr>; })}</tbody>
+    </table></details>
+  </figure>;
 }

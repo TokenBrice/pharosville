@@ -59,3 +59,31 @@ export function searchCoins<T extends Searchable>(query: string, coins: readonly
     .sort((x, y) => y[0] - x[0] || bySupply(x[1], y[1]))
     .slice(0, limit).map(([, c]) => c);
 }
+
+/** The vessel facts a structured token reads (a Boat satisfies it). */
+export interface TokenSubject {
+  activeDepeg: boolean; dews: string | null; grade: string | null; pegType: string; rig: string;
+  chainShares: ReadonlyArray<{ chain: string; usd: number }>;
+}
+type Test = (b: TokenSubject) => boolean;
+const ALERT_BANDS = new Set(["ALERT", "WARNING", "DANGER"]);
+const WORDS: Record<string, Test> = { offpeg: (b) => b.activeDepeg, alert: (b) => !!b.dews && ALERT_BANDS.has(b.dews) };
+const KEYED: Record<string, (v: string) => Test | null> = {
+  grade: (v) => /^[a-f]$/.test(v) ? (b) => b.grade?.[0]?.toLowerCase() === v : null,
+  peg: (v) => (b) => b.pegType.replace(/^pegged/i, "").toLowerCase() === v || b.rig === v,
+  chain: (v) => (b) => b.chainShares.some((c) => c.usd > 0 && c.chain.toLowerCase().startsWith(v)),
+};
+
+/**
+ * Structured filter tokens over the loaded register: `offpeg`, `alert`, `grade:a`…`grade:f`, `peg:usd|eur|gold…` and
+ * `chain:eth|sol|base…` (a chain-name prefix). Everything else stays free text.
+ */
+export function parseSearch(query: string): { text: string; tokens: string[]; test: Test | null } {
+  const tokens: string[] = [], tests: Test[] = [], text: string[] = [];
+  for (const word of query.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
+    const [key, value] = word.split(":", 2);
+    const test = value === undefined ? WORDS[word] : value ? KEYED[key]?.(value) : null;
+    if (test) { tokens.push(word); tests.push(test); } else text.push(word);
+  }
+  return { text: text.join(" "), tokens, test: tests.length ? (b) => tests.every((t) => t(b)) : null };
+}

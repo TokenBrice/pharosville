@@ -181,3 +181,36 @@ it("keeps old sparse flow observations outside both totals and the plotted daily
   expect(model.readings.flows.net24hUsd).toBe(1);
   expect(flowObservations(model.readings.flows.hourly).filter((r) => r.hour)).toHaveLength(1);
 });
+
+describe("engraved charts (P1-D)", () => {
+  it("rules decade strata, the installed band's level, and a dashed tick at each methodology change", () => {
+    const { container } = render(<Sparkline observations={[row(day, 41), row(day + 86400, 58), row(day + 2 * 86400, 60, "v2")]} now={62} nowAt={day + 3 * 86400} bandInk="#6f9a4a" />);
+    const lines = [...container.querySelectorAll("svg line")];
+    expect(lines.filter((l) => l.getAttribute("stroke") === "#6f9a4a")).toHaveLength(1);
+    expect(lines.filter((l) => l.getAttribute("opacity") === "0.3")).toHaveLength(2); // 50 and 60 between 41 and 62
+    const ticks = lines.filter((l) => l.querySelector("title"));
+    expect(ticks.map((l) => l.textContent)).toEqual(["Methodology changed: v1 to v2"]);
+    expect(screen.getByText(/Dashed ticks mark 1 methodology change; scores across a change are not comparable\./)).toBeTruthy();
+  });
+
+  it("scrubs hours by keyboard with one roving tab stop, reading mint, burn and net together and naming zero, missing and partial hours", () => {
+    const hourly = [hour(day, 0), hour(day + 2 * 3600, null, "partial"), hour(day + 3 * 3600, 10)];
+    const { container } = render(<TideBars hourly={hourly} />);
+    const cols = [...container.querySelectorAll<SVGGElement>("svg g")];
+    expect(cols.map((g) => g.getAttribute("tabindex"))).toEqual(["-1", "-1", "-1", "0"]);
+    const note = () => container.querySelector(".hb-axis-note")!;
+    expect(note().getAttribute("aria-live")).toBe("polite");
+    fireEvent.keyDown(cols[3], { key: "Home" });
+    expect(document.activeElement).toBe(cols[0]);
+    expect(note().textContent).toBe("2026-11-07 00:00:00 UTC · $20 minted. $10 burned. Zero net flow.");
+    fireEvent.keyDown(cols[0], { key: "ArrowRight" });
+    expect(note().textContent).toContain("Missing hourly observation.");
+    expect(cols[1].getAttribute("tabindex")).toBe("0");
+    fireEvent.keyDown(cols[1], { key: "ArrowRight" });
+    expect(note().textContent).toContain("At least $20 minted. At least $10 burned. Net unavailable");
+    fireEvent.keyDown(cols[2], { key: "End" });
+    expect(note().textContent).toContain("+$10 net minted.");
+    fireEvent.keyDown(cols[3], { key: "ArrowRight" });
+    expect(document.activeElement).toBe(cols[3]);
+  });
+});
