@@ -58,6 +58,15 @@ export interface HarbourEvent {
   text: string;
   /** Dev-injected (`?moment=`), never a real reading. */
   dev?: boolean;
+  /**
+   * The detector variable this event confirmed (e.g. `peg:usdx`) and the value it confirmed ("1"): the moments
+   * scheduler re-reads it right before staging (eventStillHolds), so a stale or reversed change never plays. Absent on
+   * a flow hour (a closed hour's final record, not a state).
+   */
+  stateKey?: string;
+  stateValue?: string;
+  /** flow-hour only: which gross side(s) passed the big-hour threshold ("both" = the Customs' opposing fires). */
+  sides?: "mint" | "burn" | "both";
 }
 
 // ------------------------------------------------------------------ snapshot: what one model build observed
@@ -203,12 +212,20 @@ interface VarState {
   pendingCount: number;
   pendingSinceMs: number;
 }
-interface EndpointState { poll: number | null; method: string | null; vars: Map<string, VarState> }
+interface EndpointState {
+  poll: number | null;
+  method: string | null;
+  vars: Map<string, VarState>;
+  /** False once the endpoint's latest poll was not accepted (stale): nothing it confirmed may be staged meanwhile. */
+  current?: boolean;
+}
 
 export interface EventState {
   endpoints: Partial<Record<EndpointKey, EndpointState>>;
   /** The latest closed flow hour already judged (each hour is judged once). */
   flowHourTs: number | null;
+  /** Whether the latest mint/burn poll was accepted (a queued flow hour waits on it; undefined = never polled). */
+  flowCurrent?: boolean;
 }
 
 export interface DetectOptions { confirmPolls?: number | undefined }
@@ -222,6 +239,7 @@ const VAR_ENDPOINTS: EndpointKey[] = ["stablecoins", "pegSummary", "safetyGrades
 export function detectEvents(prev: EventState | null, next: EventSnapshot, opts: DetectOptions = {}): { state: EventState; events: HarbourEvent[] } {
   const need = Math.max(1, opts.confirmPolls ?? CONFIRM_POLLS);
   const state: EventState = { endpoints: { ...(prev?.endpoints ?? {}) }, flowHourTs: prev?.flowHourTs ?? null };
+  if (prev?.flowCurrent != null) state.flowCurrent = prev.flowCurrent;
   const events: HarbourEvent[] = [];
   for (const key of VAR_ENDPOINTS) {
     const obs = next.endpoints[key];
@@ -230,7 +248,7 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
     if (!obs || obs.poll == null || (was && was.poll === obs.poll)) continue;
     if (!obs.current) {
       // a new poll that is not accepted (stale) breaks every run in progress, and confirms nothing
-      if (was) state.endpoints[key] = { ...was, poll: obs.poll, vars: new Map([...was.vars].map(([k, v]) => [k, { ...v, pending: null, pendingCount: 0 }])) };
+      if (was) state.endpoints[key] = { ...was, poll: obs.poll, current: false, vars: new Map([...was.vars].map(([k, v]) => [k, { ...v, pending: null, pendingCount: 0 }])) };
       continue;
     }
     const vars = varsOf(next, key);
@@ -238,7 +256,7 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
       // baseline: first accepted reading, or a new methodology — silent
       const fresh = new Map<string, VarState>();
       for (const [k, o] of vars) fresh.set(k, settled(o));
-      state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: fresh };
+      state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: fresh, current: true };
       continue;
     }
     const out = new Map<string, VarState>();
@@ -263,10 +281,11 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
     }
     // a variable this poll did not observe (a coverage gap) keeps its confirmed state, but its run is broken
     for (const [k, v] of was.vars) if (!vars.has(k)) out.set(k, { ...v, pending: null, pendingCount: 0 });
-    state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: out };
+    state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: out, current: true };
   }
   // flow hour: judged once per new closed hour, on a current mint/burn reading; the first one seen is the baseline
   const mb = next.endpoints.mintBurn, fh = next.flowHour;
+  if (mb && mb.poll != null) state.flowCurrent = mb.current;
   if (mb?.current && fh && fh.complete) {
     if (state.flowHourTs != null && fh.hourTs > state.flowHourTs) {
       const ev = flowHourEvent(fh, next.atMs);
@@ -279,6 +298,24 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
 
 const settled = (o: Obs): VarState => ({ confirmed: o.value, aux: o.aux, method: o.method, pending: null, pendingCount: 0, pendingSinceMs: 0 });
 
+/**
+ * Re-validation right before staging (the Market Liturgy's honesty gate): does the change this event confirmed still
+ * hold on the detector's latest accepted reading? False when its endpoint's latest poll was stale, when the variable
+ * has since been confirmed back (reversed) or a reversal is already pending, or (a flow hour) when the latest mint/burn
+ * poll was not accepted. Dev-injected events (`?moment=`) carry no reading and always hold; an event without a
+ * detector key (built before keys existed) has nothing to re-read and holds.
+ */
+export function eventStillHolds(state: EventState | null, e: HarbourEvent): boolean {
+  if (e.dev) return true;
+  if (!state) return false;
+  if (e.kind === "flow-hour") return state.flowCurrent !== false;
+  if (!e.stateKey || e.stateValue == null) return true;
+  const ep = state.endpoints[e.endpoint];
+  if (!ep || ep.current === false) return false;
+  const v = ep.vars.get(e.stateKey);
+  return !!v && v.confirmed === e.stateValue && v.pending == null;
+}
+
 const absBps = (v: number | null) => (v == null ? "—" : `${Math.abs(Math.round(v))}`);
 
 function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: number): HarbourEvent | null {
@@ -287,7 +324,7 @@ function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: numbe
   const sym = coin?.symbol ?? id;
   const base = { atMs: s.atMs, firstSeenMs: since, coinId: id, symbol: id ? sym : null };
   const mk = (kind: EventKind, endpoint: EndpointKey, field: string, from: string | null, to: string | null, text: string): HarbourEvent =>
-    ({ id: `${kind}:${id ?? ""}:${s.atMs}`, kind, endpoint, field, from, to, text, ...base });
+    ({ id: `${kind}:${id ?? ""}:${s.atMs}`, kind, endpoint, field, from, to, text, ...base, stateKey: k, stateValue: o.value });
   switch (fam) {
     case "peg":
       return o.value === "1"
@@ -331,6 +368,7 @@ function flowHourEvent(fh: NonNullable<EventSnapshot["flowHour"]>, atMs: number)
   const vol = side === "mint" ? fh.mintUsd : fh.burnUsd, mean = side === "mint" ? fh.meanMintUsd : fh.meanBurnUsd;
   return {
     id: `flow-hour:${fh.hourTs}:${atMs}`, kind: "flow-hour", atMs, firstSeenMs: atMs, endpoint: "mintBurn", coinId: null, symbol: null,
+    sides: mint && burn ? "both" : mint ? "mint" : "burn",
     field: side === "mint" ? "minted in an hour" : "burned in an hour",
     from: `${money(mean)} mean`, to: `${money(vol)} (${(vol / Math.max(1, mean)).toFixed(1)}×)`,
     text: side === "mint" ? "A big hour at the Mint" : "A big hour at the Burn",

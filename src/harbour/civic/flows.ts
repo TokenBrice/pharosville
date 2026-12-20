@@ -127,3 +127,16 @@ export function workLevels(c: CivicFlows): { mint: number; burn: number } {
     burn: c.burn.activity * (1 + 0.45 * Math.max(-d, 0)) * (1 - 0.35 * Math.max(d, 0)),
   };
 }
+
+/**
+ * The Customs House's day in double entry (the 24 h dial and the podium frieze): each side's gross, its share of the
+ * day's turnover and the net. null when the flows are banked (stale / unavailable / not a whole day) or not fully
+ * valued, or nothing moved: the dial parks at neutral and the ledger stays unentered (never a guessed figure).
+ */
+export function flowLedger(c: CivicFlows, valued: boolean): { mintShare: number; mint: { gross: number; share: number; net: number | null }; burn: { gross: number; share: number; net: number | null } } | null {
+  if (c.banked || !valued) return null;
+  const m = c.mint.volume24hUsd, b = c.burn.volume24hUsd;
+  if (m == null || b == null || !(m + b > 0)) return null;
+  const share = m / (m + b);
+  return { mintShare: share, mint: { gross: m, share, net: c.net24hUsd }, burn: { gross: b, share: 1 - share, net: c.net24hUsd } };
+}

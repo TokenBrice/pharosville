@@ -183,3 +183,45 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     expect(posOf(g, 1).distanceTo(home.sagi)).toBeLessThan(1e-6);
   });
 });
+
+describe("P2-B the dusk roost wave (birds settle as the lamps kindle)", () => {
+  const near = V(-15, 2.2, 30), far = V(300, 2.8, -40);
+  const cast: BirdSlot[] = [{ role: "chidori", at: near }, { role: "chidori", at: far }, { role: "tobi", at: V(60, 140, 70) }];
+  const scaleOf = (g: Gulls, i: number) => { const e = g.mesh.instanceMatrix.array as Float32Array; return Math.hypot(e[i * 16], e[i * 16 + 1], e[i * 16 + 2]); };
+  const run = (g: Gulls, seconds: number, moving = true) => { for (let k = 0; k < seconds * 30; k++) g.update(1 / 30, moving, 1, 0.3); };
+
+  it("the plovers whose shore has kindled go to roost while the ones ahead of the round still wheel", () => {
+    const g = new Gulls({ circles: [V(0, 20, 0)], perches: [V(5, 3, 5)], cast }, mats, 3);
+    // the round has reached the near shore (and the kite's home), not yet the far one
+    g.settleAt = (x) => (x < 100 ? 1 : 0);
+    run(g, 8);
+    expect(scaleOf(g, 0)).toBe(0);
+    expect(scaleOf(g, 1)).toBeCloseTo(BIRD_ROLES.chidori.scale, 2);
+    expect(scaleOf(g, 2)).toBe(0);
+    // and the round moves on: the far plovers follow
+    g.settleAt = () => 1;
+    run(g, 8);
+    expect(scaleOf(g, 1)).toBe(0);
+  });
+
+  it("without a cue the night clock alone decides (nothing is invented ahead of the lamps)", () => {
+    const g = new Gulls({ circles: [V(0, 20, 0)], perches: [V(5, 3, 5)], cast }, mats, 3);
+    g.settleAt = null;
+    run(g, 8);
+    expect(scaleOf(g, 0)).toBeCloseTo(BIRD_ROLES.chidori.scale, 2);
+    g.settleAt = () => 0;
+    run(g, 2);
+    expect(scaleOf(g, 1)).toBeCloseTo(BIRD_ROLES.chidori.scale, 2);
+  });
+
+  it("is static under reduced motion: the flocks are already hidden, every wing still", () => {
+    const g = new Gulls({ circles: [V(0, 20, 0)], perches: [V(5, 3, 5)], cast }, mats, 3);
+    g.settleAt = () => 0.2;
+    run(g, 1, false);
+    const a = Float32Array.from(g.mesh.instanceMatrix.array as Float32Array);
+    g.settleAt = () => 1;
+    run(g, 1, false);
+    expect(Array.from(g.mesh.instanceMatrix.array as Float32Array)).toEqual(Array.from(a));
+    expect(scaleOf(g, 0)).toBe(0);
+  });
+});

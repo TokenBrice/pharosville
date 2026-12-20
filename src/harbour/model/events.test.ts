@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "./build";
-import { dayBookLine, detectEvents, eventSnapshot, FLOW_HOUR_MEAN_X, FLOW_HOUR_MIN_USD, isBigFlowHour, type EventState, type HarbourEvent } from "./events";
+import { dayBookLine, detectEvents, eventSnapshot, eventStillHolds, FLOW_HOUR_MEAN_X, FLOW_HOUR_MIN_USD, isBigFlowHour, type EventState, type HarbourEvent } from "./events";
 import type { HarbourPayloads } from "./types";
 
 const T0 = 1_790_000_000_000;
@@ -220,5 +220,60 @@ describe("big flow hour", () => {
     // An incomplete first reading is not recorded as the baseline either.
     const firstPartial = run([{ w: partial }, { w: complete }, { w: complete }]);
     expect(firstPartial.flat()).toEqual([]);
+  });
+});
+
+/** Run polls and keep the detector state after each one. */
+function states(polls: Array<{ w: World; stale?: string[] }>): { events: HarbourEvent[][]; states: EventState[] } {
+  let st: EventState | null = null;
+  let at = T0;
+  const events: HarbourEvent[][] = [], out: EventState[] = [];
+  for (const p of polls) {
+    at += 5 * MIN;
+    const pl = payloads(p.w, at, p.stale);
+    const model = buildHarbourModel(pl, at + 1000, { dead: [] });
+    const r = detectEvents(st, eventSnapshot(model, pl, at + 1000));
+    st = r.state;
+    events.push(r.events);
+    out.push(r.state);
+  }
+  return { events, states: out };
+}
+
+describe("eventStillHolds — re-validation right before staging", () => {
+  it("a confirmed depeg carries its detector key and holds while the reading stands", () => {
+    const r = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: depegged }]);
+    const e = r.events[2][0];
+    expect(e).toMatchObject({ kind: "depeg", stateKey: "peg:usdx", stateValue: "1" });
+    expect(eventStillHolds(r.states[2], e)).toBe(true);
+    expect(eventStillHolds(r.states[3], e)).toBe(true);
+  });
+
+  it("a reversal (pending or confirmed) and a stale poll both void it", () => {
+    const pend = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: world() }]);
+    expect(eventStillHolds(pend.states[3], pend.events[2][0])).toBe(false);
+    const back = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: world() }, { w: world() }]);
+    expect(eventStillHolds(back.states[4], back.events[2][0])).toBe(false);
+    const stale = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: depegged, stale: ["pegSummary"] }]);
+    expect(eventStillHolds(stale.states[3], stale.events[2][0])).toBe(false);
+  });
+
+  it("no detector state voids a real event; a dev-injected one always holds", () => {
+    const e: HarbourEvent = { id: "x", kind: "launch", atMs: T0, firstSeenMs: T0, endpoint: "stablecoins", coinId: "c", symbol: "C", field: "f", from: null, to: null, text: "t", stateKey: "live:c", stateValue: "1" };
+    expect(eventStillHolds(null, e)).toBe(false);
+    expect(eventStillHolds(null, { ...e, dev: true })).toBe(true);
+  });
+
+  it("a flow hour names its sides and waits on an accepted mint/burn poll", () => {
+    const hours = (n: number, last: { mint: number; burn: number }) =>
+      Array.from({ length: n }, (_, i) => (i === n - 1 ? { hourTs: 1000 + i * 3600, ...last } : { hourTs: 1000 + i * 3600, mint: 10e6, burn: 10e6 }));
+    const both = states([{ w: world({ hourly: hours(24, { mint: 10e6, burn: 10e6 }) }) }, { w: world({ hourly: hours(25, { mint: 400e6, burn: 300e6 }) }) },
+      { w: world({ hourly: hours(25, { mint: 400e6, burn: 300e6 }) }), stale: ["mintBurn"] }]);
+    const fh = both.events[1][0];
+    expect(fh).toMatchObject({ kind: "flow-hour", sides: "both" });
+    expect(eventStillHolds(both.states[1], fh)).toBe(true);
+    expect(eventStillHolds(both.states[2], fh)).toBe(false);
+    const one = states([{ w: world({ hourly: hours(24, { mint: 10e6, burn: 10e6 }) }) }, { w: world({ hourly: hours(25, { mint: 10e6, burn: 400e6 }) }) }]);
+    expect(one.events[1][0].sides).toBe("burn");
   });
 });

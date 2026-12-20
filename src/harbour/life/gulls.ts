@@ -424,6 +424,18 @@ export class Gulls {
   }
 
   private night = 0;
+  private moving = true;
+  /**
+   * The dusk roost wave (P2-B, the Kindling): 0..1 whether the lamps at (x, z) have caught (lamp-wave lampKindledAt),
+   * or null (no round known: the night clock alone). A bird whose ground has kindled settles as the night would have it.
+   */
+  settleAt: ((x: number, z: number) => number) | null = null;
+  /** The roost pull at a point: the night, or its lamps having kindled, whichever is the more settled. */
+  private roostAt(p: THREE.Vector3): number {
+    // reduced motion holds every bird where it is: no wave walks through a still world
+    const k = this.settleAt && this.moving ? this.settleAt(p.x, p.z) : 0;
+    return k > this.night ? k : this.night;
+  }
   private ships: GullShips | null = null;
   private masts: MastheadService | null = null;
   /** seconds to the next look for a hull casting off */
@@ -475,6 +487,7 @@ export class Gulls {
    */
   update(dt: number, moving: boolean, visibleShare: number, night = 0, swallows = 0): void {
     this.night = night;
+    this.moving = moving;
     if (moving) this.uniforms.uLifeT.value += dt;
     const w = this.wing.array as Float32Array;
     const e = this.mesh.instanceMatrix.array as Float32Array;
@@ -527,7 +540,8 @@ export class Gulls {
   /** One cast bird (P3-02): its role's presence, flight and wing record, scale and body stretch. */
   private stepCast(g: Gull, i: number, dt: number, T: number, moving: boolean, w: Float32Array, e: Float32Array): void {
     const spec = BIRD_ROLES[g.role!];
-    const roost = this.night > 0.6;
+    // the kite and the plovers go to roost with the night, or as the lamps round their home kindle (the roost wave)
+    const roost = this.roostAt(g.home ?? g.pos) > 0.6;
     // presence: the egret always (standing), the kite and plovers by day, the geese only on their passage; reduced
     // motion hides the flocks at once and holds the rest
     const want = !g.visible ? 0 : g.role === "sagi" ? 1 : g.role === "kari" ? (this.geeseT >= 0 ? 1 : 0)
@@ -702,7 +716,7 @@ export class Gulls {
         if (mi >= 0 && this.masts) {
           g.mast = mi; g.mastId = this.masts.ids[mi] ?? "";
           this.transit(g, new THREE.Vector3(this.masts.xyz[mi * 3], this.masts.xyz[mi * 3 + 1] + 0.12, this.masts.xyz[mi * 3 + 2]), "perch");
-        } else if (roll < 0.45 + 0.45 * this.night && this.perchAt(g)) this.transit(g, this.sites.perches[g.perch], "perch");
+        } else if (roll < 0.45 + 0.45 * this.roostAt(g.pos) && this.perchAt(g)) this.transit(g, this.sites.perches[g.perch], "perch");
         else if (roll < 0.75) { const from = g.pos.clone(); this.startCircle(g, false); const to = new THREE.Vector3(g.cx + Math.cos(g.ang) * g.r, g.cy, g.cz + Math.sin(g.ang) * g.r); g.pos.copy(from); this.transit(g, to, "circle"); }
         else g.t = 10 + g.r01() * 20;
       }
@@ -732,7 +746,7 @@ export class Gulls {
       g.fold += (0 - g.fold) * Math.min(1, dt * 5);
       g.roll *= 1 - Math.min(1, dt * 1.5);
       if (u >= 1) {
-        if (g.next === "perch") { g.mode = "perch"; g.t = (25 + g.r01() * 70) * (1 + 3 * this.night); }
+        if (g.next === "perch") { g.mode = "perch"; g.t = (25 + g.r01() * 70) * (1 + 3 * this.roostAt(g.pos)); }
         else { g.mode = "circle"; g.ang = Math.atan2(g.pos.z - g.cz, g.pos.x - g.cx); }
       }
     } else {

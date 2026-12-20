@@ -275,3 +275,66 @@ export function fillStaffage(out: WorkerSlot[], stations: ReadonlyArray<readonly
     if (st) { w.x = st[0]; w.y = st[1]; w.z = st[2]; w.h = st[3]; w.gait = w.hammer = 0; w.tempo = 1; }
   });
 }
+
+/**
+ * THE INHABITED OUTER QUAYS (P2-B): the same instanced figures on the seven outer-port monument plazas, standing on the
+ * paved rim beside the corner lanterns (port-monuments.ts OUTER_LANTERNS), front corners first. How many stand at a
+ * port is its berthed boats (docked or moored at that chain's pier), capped per port: 0 when the port is empty or the
+ * fleet is unavailable / not current. Still figures (no motion channel): nothing to freeze under reduced motion.
+ */
+export const QUAY_PER_PORT = 4;
+export const QUAY_CAP: Record<"high" | "medium" | "low", number> = { high: 4, medium: 3, low: 2 };
+/** Rim offsets of a figure from the plaza's half-footprint (x out along the rim edge, z back from the corner). */
+const QUAY_RIM_OUT = 0.45, QUAY_RIM_BACK = 1.2;
+
+export interface QuayPort { chain: string; stations: Array<[number, number, number, number]> }
+
+/** Each outer port's stations (world x, y, z, heading), front corners first, facing out over the water. */
+export function outerQuayStations(anchors: ReadonlyArray<{ chain: string; position: readonly number[]; yawRad: number; footprint: readonly number[] }>): QuayPort[] {
+  return anchors.map((a) => {
+    const c = Math.cos(a.yawRad), s = Math.sin(a.yawRad), [px, py, pz] = a.position;
+    const hx = a.footprint[0] / 2 + QUAY_RIM_OUT, hz = a.footprint[1] / 2 - QUAY_RIM_BACK;
+    const stations: Array<[number, number, number, number]> = [];
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]] as const) {
+      const lx = sx * hx, lz = sz * hz;
+      // three.js Y rotation (as the lanterns): x' = x·cos + z·sin, z' = −x·sin + z·cos; facing out past its corner
+      stations.push([px + lx * c + lz * s, py, pz - lx * s + lz * c, a.yawRad + sx * Math.PI * 0.5 - sx * sz * 0.35]);
+    }
+    return { chain: a.chain, stations };
+  });
+}
+
+/**
+ * Boats berthed (docked or moored, phases 0 and 4) per chain, from the sim's pose and its slots' piers. `pierChain`:
+ * pier id → chain name. Writes into `out` (cleared first).
+ */
+export function berthedByChain(
+  pose: { count: number; phase: ArrayLike<number> } | null | undefined,
+  slotOf: (i: number) => { where: string } | null,
+  pierChain: ReadonlyMap<string, string>,
+  out: Map<string, number> = new Map(),
+): Map<string, number> {
+  out.clear();
+  if (!pose) return out;
+  for (let i = 0; i < pose.count; i++) {
+    const ph = pose.phase[i];
+    if (ph !== 0 && ph !== 4) continue;
+    const chain = pierChain.get(slotOf(i)?.where ?? "");
+    if (chain) out.set(chain, (out.get(chain) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** Fill the quay slots: per port, min(berthed, cap) figures at its stations; the rest hidden. */
+export function fillQuays(out: WorkerSlot[], ports: readonly QuayPort[], berthed: ReadonlyMap<string, number> | null, cap: number): void {
+  let k = 0;
+  for (const port of ports) {
+    const n = Math.min(berthed?.get(port.chain) ?? 0, cap, QUAY_PER_PORT, port.stations.length);
+    for (let j = 0; j < QUAY_PER_PORT && k < out.length; j++, k++) {
+      const w = out[k], st = port.stations[j];
+      w.visible = j < n && !!st;
+      if (st) { w.x = st[0]; w.y = st[1]; w.z = st[2]; w.h = st[3]; w.gait = w.hammer = 0; w.tempo = 1; }
+    }
+  }
+  for (; k < out.length; k++) out[k].visible = false;
+}

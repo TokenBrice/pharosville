@@ -216,3 +216,26 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
     });
   }
 });
+
+describe("P2-B seasonal hydrology on the falls", () => {
+  it("runs full in the wet months and thins toward WATERFALL_DRY_FLOW at the height of the dry season", async () => {
+    const { waterfallFlow, WATERFALL_DRY_FLOW, hydrologyUniforms } = await import("./waterfalls");
+    expect(waterfallFlow(0)).toBe(1);
+    expect(waterfallFlow(1)).toBeCloseTo(WATERFALL_DRY_FLOW, 9);
+    expect(waterfallFlow(0.5)).toBeCloseTo(1 - (1 - WATERFALL_DRY_FLOW) / 2, 9);
+    expect(waterfallFlow(Number.NaN)).toBe(1);
+    expect(waterfallFlow(7)).toBeCloseTo(WATERFALL_DRY_FLOW, 9);
+    // every sheet binds the one module uniform (the life system writes it; archipelago-system's update is untouched)
+    const w = new Waterfalls(falls);
+    for (const m of w.materials) expect(m.uniforms.uFlow).toBe(hydrologyUniforms.uFlow);
+    w.dispose();
+  });
+
+  it("only thins the water and calms the plunge: no light is added, and the Law 4 cap still runs last", () => {
+    const main = mainOf(WATERFALL_RIBBON_FRAG);
+    expect(main).toMatch(/float gapW = [^;]*\* mix\(3\.0, 1\.0, \(uFlow - /);
+    expect(main).toMatch(/\* \(1\.0 - 0\.4 \* uNight\) \* uFlow\);/);
+    expect(main.indexOf("uFlow")).toBeLessThan(main.indexOf("float capY"));
+    expect(main.lastIndexOf("uFlow")).toBeLessThan(main.indexOf("float capY"));
+  });
+});

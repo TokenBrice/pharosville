@@ -18,3 +18,21 @@ export function worldToday(): Date {
   }
   return new Date();
 }
+
+/**
+ * A wreck remembered this month (data-bound, never a faked day): its recorded death date carries only a month
+ * ("YYYY-MM"), today falls in that month of a later year. The cove floats an UNPRINTED washi strip for it (no lit
+ * tōrō: a lit lantern would claim the exact day the record does not hold). A full date never counts here: its own
+ * day is the anniversary (anniversaryToday).
+ */
+export function monthRemembranceToday(deathDate: string | null | undefined, today: Date): boolean {
+  const m = /^(\d{4})-(\d{2})$/.exec(deathDate ?? "");
+  if (!m) return false;
+  return Number(m[1]) < today.getFullYear() && Number(m[2]) === today.getMonth() + 1;
+}
+
+/** Whole years since the recorded death year (the almanac's "n years"), or null without a parseable year. */
+export function yearsSince(deathDate: string | null | undefined, today: Date): number | null {
+  const m = /^(\d{4})-\d{2}/.exec(deathDate ?? "");
+  return m ? today.getFullYear() - Number(m[1]) : null;
+}

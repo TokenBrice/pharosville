@@ -42,6 +42,20 @@ export const WATERFALL_PLUNGE_REACH = 0.62;
 export const WATERFALL_GAP = 0.08;
 /** Mist-slate the falls drain toward under a storm (and the moonlit silver they settle into at night). */
 export const WATERFALL_STORM_SLATE = "#5d7480";
+/**
+ * P2-B SEASONAL HYDROLOGY: the falls' volume through the year (the meadow's own dry season, ground-year.ts drySeasonAt):
+ * 1 in the wet months, down to WATERFALL_DRY_FLOW at the height of the dry season, when the strands thin, the gaps of
+ * wet rock between them widen and the plunge churns less. A calendar fact (no reading needed); no light is added, so
+ * Law 4's cap and the RT1 ink are untouched.
+ */
+export const WATERFALL_DRY_FLOW = 0.45;
+/** The falls' volume (WATERFALL_DRY_FLOW … 1) for a dry-season share (0 wet … 1 the height of the dry season). */
+export function waterfallFlow(dry: number): number {
+  const d = Math.min(1, Math.max(0, Number.isFinite(dry) ? dry : 0));
+  return 1 - (1 - WATERFALL_DRY_FLOW) * d;
+}
+/** Module-level (like lamp-wave's): every fall's sheet binds it; the life system writes it from the season's phase. */
+export const hydrologyUniforms = { uFlow: { value: 1 } };
 export const WATERFALL_MOON_SILVER = "#9fb3bb";
 
 /** CPU twin of the sheet's night ceiling: WATERFALL_NIGHT_RUNG × B at full night, opening as night² falls away. */
@@ -151,6 +165,7 @@ layout(location = 1) out vec4 gInk;
 in vec2 vUv;
 in vec3 vViewN;
 uniform float uTime, uSeed, uWbExposure, uNight, uStorm, uWbLadderRef;
+uniform float uFlow;          // seasonal volume: 1 wet … ${WATERFALL_DRY_FLOW.toFixed(2)} at the height of the dry season
 uniform float uPlungeRings;   // 1 the sheet prints its plunge rings, 0 the Koi Lagoon prints them (never both)
 uniform vec2 uSize;   // the sheet's lip width and fall length (m)
 uniform vec3 uWater, uStreak, uShade, uSlate, uMoon;
@@ -187,7 +202,8 @@ void main() {
   float laneCentre = 1.0 - smoothstep(0.18, 0.32, abs(fract(fx * 4.0) - 0.5));
   vec3 col = mix(uWater, uStreak, streak * laneCentre * (1.0 - 0.4 * uNight));
   // the narrow dark wet-rock gaps between strands (closing toward the plunge, where the spray joins them)
-  float gapW = ${WATERFALL_GAP.toFixed(2)} * (1.0 - 0.6 * vUv.y);
+  // the dry season thins the strands: the wet rock between them widens as the volume falls
+  float gapW = ${WATERFALL_GAP.toFixed(2)} * (1.0 - 0.6 * vUv.y) * mix(3.0, 1.0, (uFlow - ${WATERFALL_DRY_FLOW.toFixed(2)}) / ${(1 - WATERFALL_DRY_FLOW).toFixed(2)});
   float gap = 1.0 - smoothstep(gapW - aaS, gapW + aaS, min(fx, 1.0 - fx));
   col = mix(col, uShade * 0.42, 0.85 * gap);
   // shaded flank of the sheet
@@ -195,7 +211,7 @@ void main() {
   // one ink-cut highlight line at the lip, then aeration whitening toward the plunge (not the lip)
   float lip = 1.0 - smoothstep(0.012, 0.012 + aaY, abs(vUv.y - 0.035));
   col = mix(col, uStreak, 0.8 * lip);
-  col = mix(col, uStreak, 0.5 * smoothstep(0.72, 1.0, vUv.y) * (0.6 + 0.4 * h11(line + 17.0)));
+  col = mix(col, uStreak, 0.5 * smoothstep(0.72, 1.0, vUv.y) * (0.6 + 0.4 * h11(line + 17.0)) * mix(0.6, 1.0, uFlow));
   // crisp concentric plunge-pool foam rings at the foot, born <= ${WATERFALL_PLUNGE_RATE.toFixed(1)} / s, spreading and fading
   float reach = ${WATERFALL_PLUNGE_REACH.toFixed(2)} * uSize.x;
   float f0 = fract(uTime * ${WATERFALL_PLUNGE_RATE.toFixed(2)} + h11(23.0));
@@ -207,7 +223,7 @@ void main() {
   }
   foam *= uPlungeRings;
   float churn = 1.0 - smoothstep(0.1 * reach, 0.24 * reach, pd);
-  col = mix(col, uStreak, max(0.75 * foam, 0.65 * churn) * (1.0 - 0.4 * uNight));
+  col = mix(col, uStreak, max(0.75 * foam, 0.65 * churn) * (1.0 - 0.4 * uNight) * uFlow);
   // Law 4 night: the jade-and-ivory sheet settles into moonlit silver at its own value, dimmed ${WATERFALL_NIGHT_VALUE.toFixed(2)}x
   col = mix(col, uMoon * (wbLuma(col) / wbLuma(uMoon)), 0.55 * uNight);
   col *= mix(1.0, ${WATERFALL_NIGHT_VALUE.toFixed(2)}, uNight);
@@ -278,6 +294,7 @@ export class Waterfalls implements TierPreparationScope {
           uSeed: { value: waterfallSeed(a.id) },
           uSize: { value: new THREE.Vector2(a.widthM, Math.hypot(f.run.length(), f.drop)) },
           uPlungeRings: rings,
+          uFlow: hydrologyUniforms.uFlow,
         },
         side: THREE.DoubleSide, fog: false, toneMapped: false,
       });

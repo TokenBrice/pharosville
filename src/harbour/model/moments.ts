@@ -8,7 +8,10 @@
  *     changes are never staged (Day book only);
  *   - one moment may wait in the queue (the highest priority seen); everything else, and a queued moment that
  *     waited longer than QUEUE_MAX_WAIT_MS, goes to the Day book unstaged;
- *   - reduced motion: nothing is staged, the Day book still records everything.
+ *   - reduced motion: nothing is staged, the Day book still records everything;
+ *   - re-validation (`opts.holds`, the hub's eventStillHolds): every candidate, the queued one included, is re-read
+ *     against the detector's latest accepted reading right before it may stage; a stale or reversed change goes to the
+ *     Day book unstaged, and a ceremony already on stage whose change no longer holds ends at once (the world at rest).
  * Every confirmed event reaches the Day book whatever happens here; this only decides the ceremony.
  */
 import type { EventKind, HarbourEvent } from "./events";
@@ -55,14 +58,21 @@ function better(a: HarbourEvent, b: HarbourEvent): boolean {
  * One step: the incoming confirmed events at `nowMs` (may be empty: a tick) → the moment to stage now (or null)
  * and the events that will not be staged. Pure: `prev` is not mutated.
  */
-export function stepMoments(prev: MomentState, nowMs: number, incoming: readonly HarbourEvent[], opts: { reduced: boolean }): { state: MomentState; staged: StagedMoment | null; unstaged: HarbourEvent[] } {
+export interface MomentOptions {
+  reduced: boolean;
+  /** Does the event's change still hold on the latest accepted reading? (absent: every event holds) */
+  holds?: ((e: HarbourEvent) => boolean) | undefined;
+}
+
+export function stepMoments(prev: MomentState, nowMs: number, incoming: readonly HarbourEvent[], opts: MomentOptions): { state: MomentState; staged: StagedMoment | null; unstaged: HarbourEvent[] } {
   const starts = prev.starts.filter((t) => nowMs - t < HOUR_MS);
-  const current = !opts.reduced && prev.current && nowMs < prev.current.endMs ? prev.current : null;
+  const holds = opts.holds;
+  const current = !opts.reduced && prev.current && nowMs < prev.current.endMs && (!holds || holds(prev.current.event)) ? prev.current : null;
   const unstaged: HarbourEvent[] = [];
   let best: HarbourEvent | null = null;
   const cands = prev.queued ? [prev.queued, ...incoming] : [...incoming];
   for (const e of cands) {
-    if (!stageable(e) || opts.reduced || nowMs - e.atMs > QUEUE_MAX_WAIT_MS) { unstaged.push(e); continue; }
+    if (!stageable(e) || opts.reduced || nowMs - e.atMs > QUEUE_MAX_WAIT_MS || (holds && !holds(e))) { unstaged.push(e); continue; }
     if (!best) best = e;
     else if (better(e, best)) { unstaged.push(best); best = e; }
     else unstaged.push(e);
