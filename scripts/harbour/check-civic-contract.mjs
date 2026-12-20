@@ -103,6 +103,8 @@ const PHAROS = {
   meshes: { tower: "hb_opaque", tower_windows: "hb_window", statue: "hb_opaque", fire_core: "hb_fire", mirror_disc: "hb_mirror", mirror_frame: "hb_opaque" },
   anchors: { lantern: [0, 88.2, 0], mirror: [0, 87.4, 0], fire_emitter: [0, 87.55, 0], smoke_emitter: [0, 96.35, 0] },
   maxTriangles: 8179 + 14000, // v1 + PLAN section 7's E18 allowance
+  // P3-B the Tide-Stone (world/tide-stone.ts): the seaward tablet the runtime carves the 30-day PSI record into, by UV
+  tideStone: { name: "tide_stone", material: "hb_opaque", attributes: ["TEXCOORD_0"], maxTriangles: 60 },
 };
 
 function checkPharos() {
@@ -122,6 +124,16 @@ function checkPharos() {
   const tris = (gltf.meshes ?? []).flatMap((m) => m.primitives)
     .reduce((sum, p) => sum + gltf.accessors[p.indices ?? p.attributes.POSITION].count / 3, 0);
   if (tris > PHAROS.maxTriangles) fail("lighthouse", `${tris} triangles > ${PHAROS.maxTriangles} (E18 ceiling)`);
+  const ts = PHAROS.tideStone, tsNode = byName.get(ts.name);
+  const tsPrims = tsNode?.mesh !== undefined ? gltf.meshes[tsNode.mesh].primitives : [];
+  if (!tsPrims.length) fail("lighthouse", `missing mesh node: ${ts.name}`);
+  else {
+    if (tsPrims.some((p) => gltf.materials?.[p.material]?.name !== ts.material)) fail("lighthouse", `${ts.name} must use ${ts.material}`);
+    const noAttr = ts.attributes.filter((a) => tsPrims.some((p) => p.attributes[a] === undefined));
+    if (noAttr.length) fail("lighthouse", `${ts.name} lacks attributes: ${noAttr.join(", ")}`);
+    const tsTris = tsPrims.reduce((sum, p) => sum + gltf.accessors[p.indices ?? p.attributes.POSITION].count / 3, 0);
+    if (tsTris > ts.maxTriangles) fail("lighthouse", `${ts.name}: ${tsTris} triangles > ${ts.maxTriangles}`);
+  }
 }
 
 checkCivic();

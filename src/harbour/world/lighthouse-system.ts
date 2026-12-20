@@ -14,6 +14,7 @@ import { getLightsStore } from "../lights/lights-service";
 import { LAMP_WAVE_SPREAD, lampGlow, lampWaveUniforms } from "../lights/lamp-wave";
 import { WOODBLOCK_OBJECT_IDS } from "./shaders/woodblock";
 import type { WoodblockMaterials } from "./woodblock-materials";
+import type { TideStone } from "./tide-stone";
 
 export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
 /** P0-06: the courtyard braziers' coal glow: amber (H 36.7°), outside the One Scarlet (was #FF7424, H 20°, an alarm-band orange). */
@@ -54,6 +55,11 @@ export interface LighthouseService {
    * sweep-facing day flash 0..1 (the reading binder drives it; unknown/stale PSI fades the glass dark).
    */
   setLens?(color: THREE.ColorRepresentation, litLevel: number, dayAlert: number, dayFlash: number): void;
+  /**
+   * P3-B the Tide-Stone's DOM twin (tide-stone.ts tideStoneSummary): what the seaward tablet carves right now (the 30-day
+   * PSI record, its methodology breaks and the days this browser watched), or why it is blank.
+   */
+  tideStoneText?(): string;
 }
 
 
@@ -141,6 +147,13 @@ export class LighthouseSystem implements WorldSystem {
   private emberT = 0;
   /** v3 woodblock press: sparks and the mirror's sun glint follow the readings' PSI honestly (lit === true only). */
   private woodblock = false;
+  /**
+   * P3-B the Tide-Stone (tide-stone.ts; woodblock only: v1/v2 keep the plain dressed tablet). It loads lazily from the
+   * port-monuments chunk the archipelago has already loaded at v3 init (port-monuments.ts re-exports it): never in the
+   * harbour-app chunk, never a chunk of its own.
+   */
+  private tideStone: TideStone | null = null;
+  private disposed = false;
 
   async init(ctx: EngineContext): Promise<void> {
     // the fire's light joins the scene before the first frame, so no material recompiles when the tower lands
@@ -235,6 +248,7 @@ export class LighthouseSystem implements WorldSystem {
     // legacyColors keeps the Blender kit pattern ids (pharos_v3.py PT: ashlar, plain, boards, tiles…) in _wbpattern
     // before COLOR_0.a becomes clean AO, so the tower carves genuine dressed ashlar courses (recoverPatternIds)
     const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    let tide: Promise<void> | null = null;
     if (wbMats) {
       const skip = new Set<THREE.Material | null>([this.ember, this.mirrorMat, this.courtyardEmberMat]);
       root.traverse((o) => {
@@ -245,9 +259,15 @@ export class LighthouseSystem implements WorldSystem {
       // The turning mirror (and its hb_opaque frame) stays shadowless across the woodblock swap: the tower keeps casting.
       this.mirror?.traverse((o) => { o.castShadow = false; });
       this.bindLensGlass(wbMats, root, this.bu);
+      // the Tide-Stone loads alongside the fx textures, so its program is bound before the first frame
+      const tablet = node("tide_stone");
+      if (tablet) tide = import("./port-monuments").then((m) => { if (!this.disposed) this.tideStone = m.TideStone.attach(wbMats, tablet); }, (e) => {
+        console.warn("[harbour] Tide-Stone unavailable: the tablet stays plain", e);
+      });
     }
 
     this.fx = await acquireFxTextures(ctx);
+    await tide;
     // v3 woodblock press: the smoke prints as stepped ink-wash wisps (v2 keeps its plume program)
     this.woodblock = ctx.services.get("layout")?.version === 3;
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
@@ -285,6 +305,7 @@ export class LighthouseSystem implements WorldSystem {
         s.lensAlert = THREE.MathUtils.clamp(Number.isFinite(dayAlert) ? dayAlert : 0, 0, 1);
         s.lensFlash = THREE.MathUtils.clamp(Number.isFinite(dayFlash) ? dayFlash : 0, 0, 1);
       },
+      tideStoneText: () => sys.get().tideStone?.text() ?? "Tide-Stone: a plain dressed tablet (carved in the woodblock harbour only).",
     };
   }
 
@@ -359,6 +380,7 @@ export class LighthouseSystem implements WorldSystem {
     // honest PSI (v3): the boot level starts at 1 and eases, so an unknown / untried / stale reading must not spark,
     // glint or light the lens core on it; only a reading that says lit does (banked smoke and the ember bed stay as they are)
     const psiLit = ctx.services.get("readings")?.psi?.lit === true;
+    this.tideStone?.update(frame.delta, ctx.services.get("model"), ctx.services.get("feed")?.payloads?.stability?.data, reduced);
     if (this.lensMat) {
       const nightK = THREE.MathUtils.clamp(Number.isFinite(night) ? night : 0, 0, 1);
       const day = 1 - nightK;
@@ -429,6 +451,7 @@ export class LighthouseSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    this.disposed = true;
     const lights = ctx.services.get("lights");
     if (lights) {
       if (this.vigil >= 0) lights.remove(this.vigil);
@@ -446,6 +469,9 @@ export class LighthouseSystem implements WorldSystem {
     this.lensGlass?.geometry.dispose();
     this.lensGlass = null;
     this.lensMat = null;
+    // the Tide-Stone owns its record texture and its patched program (a WoodblockMaterials cache entry no other mesh shares)
+    this.tideStone?.dispose();
+    this.tideStone = null;
     this.courtyardEmberMat?.dispose();
     this.courtyardEmberMat = null;
     this.fx?.release();

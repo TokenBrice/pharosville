@@ -26,7 +26,7 @@ import { setWoodblockLivery } from "../fleet/livery";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import type { WoodblockMaterials } from "./woodblock-materials";
 import type { Waterfalls } from "./waterfalls";
-import type { PortMonuments } from "./port-monuments";
+import type { PortMonumentLive, PortMonuments } from "./port-monuments";
 import { setWoodblockCivicFire } from "../civic/fx";
 import { lagoonFrom } from "../life/koi";
 
@@ -71,6 +71,8 @@ export class ArchipelagoSystem implements WorldSystem {
   private materials: WoodblockMaterials | null = null;
   private waterfalls: Waterfalls | null = null;
   private portMonuments: PortMonuments | null = null;
+  /** P3-B the monuments' live inputs (chains rows + truth, wind, sun, Pharos), one object refilled every frame. */
+  private readonly monumentLive: PortMonumentLive = { chains: null, chainsCurrent: false, windTo: null, sunDir: null, pharos: null };
   private offQuality: (() => void) | null = null;
   private clock: MotionClock | null = null;
   private occlusionSet = false;
@@ -214,8 +216,16 @@ export class ArchipelagoSystem implements WorldSystem {
     if (!this.active) return;
     // the woodblock materials update after the sun rig (IslandSystem.update): it binds the key light's live shadow map
     if (this.portMonuments) {
-      const wind = ctx.services.get("life")?.wind ?? 0.35;
-      this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced);
+      const life = ctx.services.get("life");
+      const wind = life?.wind ?? 0.35;
+      // P3-B the Nilometers and kinetic monuments read the live chains truth (a stale or missing one keeps them dry / at rest)
+      const live = this.monumentLive;
+      live.chainsCurrent = ctx.services.get("model")?.truth?.chains?.state === "current";
+      live.chains = ctx.services.get("feed")?.payloads?.chains?.data?.chains ?? null;
+      live.windTo = life?.windTo ?? null;
+      live.sunDir = ctx.uniforms.uSunDir?.value ?? null;
+      live.pharos = ctx.services.get("lighthouse")?.position ?? null;
+      this.portMonuments.update(frame.delta, wind, ensureMotionService(ctx).reduced, live);
     }
     if (!this.waterfalls) return;
     this.clock ??= new MotionClock(ensureMotionService(ctx));

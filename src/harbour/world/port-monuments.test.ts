@@ -10,9 +10,11 @@ import { WB_PATTERN_ATTR, WoodblockMaterials } from "./woodblock-materials";
 import { KINDS, LightsStore } from "../lights/lights-service";
 import { NIGHT_LUMINANCE_LADDER } from "./woodblock-palette";
 import {
+  KINETIC, KINETIC_PIVOTS, NILOMETER_DRY, NILOMETER_GAUGE, NILOMETER_PROGRAM,
   OUTER_LANTERNS, PORT_MONUMENT_MAX_BYTES, PORT_MONUMENT_MAX_TRIANGLES, PORT_MONUMENT_SLUGS, PORT_MONUMENT_SPECS, PortMonuments,
-  WINDMILL_SAIL_NODES, firstFleetFramed, outerLanternFogScale, outerLanternPositions, portMonumentUrl, windmillSpinRate,
-  type PortMonumentAnchorV3, type PortMonumentContext, type PortMonumentSlug,
+  WINDMILL_SAIL_NODES, astrolabeRate, chainRowFor, firstFleetFramed, headingOf, nilometerNode, nilometerReading, nilometerSummary,
+  outerLanternFogScale, outerLanternPositions, portcullisLift, portMonumentUrl, turnToward, windmillSpinRate,
+  type PortMonumentAnchorV3, type PortMonumentContext, type PortMonumentLive, type PortMonumentSlug,
 } from "./port-monuments";
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -429,5 +431,240 @@ describe("P1-13 outer-port lantern constellation", () => {
     expect(alive(store)).toHaveLength(28);
     pm.dispose();
     expect(alive(store)).toHaveLength(0);
+  });
+});
+
+describe("P3-B the Nilometers and the kinetic monuments (GLBs)", () => {
+  /** World-space vertices of a mesh under an identity monument root (meshopt may quantize behind a node transform). */
+  function worldVerts(m: THREE.Mesh): THREE.Vector3[] {
+    const pos = m.geometry.getAttribute("position");
+    const out: THREE.Vector3[] = [];
+    for (let i = 0; i < pos.count; i++) out.push(new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld));
+    return out;
+  }
+
+  it.each(PORT_MONUMENT_SLUGS)("%s carries a graduated Nilometer shaft: hb_opaque, v 0..1 foot -> head, inside the plaza, under 5.5 m", (slug) => {
+    const root = gltfs.get(slug)!.scene;
+    root.updateMatrixWorld(true);
+    const shaft = root.getObjectByName(nilometerNode(slug)) as THREE.Mesh;
+    expect(shaft?.isMesh).toBe(true);
+    expect((shaft.material as THREE.Material).name).toBe("hb_opaque");
+    // the only textured mesh of the monument (its UVs are the gauge, nothing else carries TEXCOORD_0)
+    expect(meshes(root).filter((m) => m.geometry.getAttribute("uv")).map((m) => m.name)).toEqual([shaft.name]);
+    const uv = shaft.geometry.getAttribute("uv");
+    const vs = worldVerts(shaft);
+    const y0 = Math.min(...vs.map((v) => v.y)), y1 = Math.max(...vs.map((v) => v.y));
+    expect(y1 - y0).toBeGreaterThan(1.5);
+    for (let i = 0; i < uv.count; i++) {
+      expect(uv.getX(i)).toBeGreaterThanOrEqual(-1e-4);
+      expect(uv.getX(i)).toBeLessThanOrEqual(1 + 1e-4);
+      expect(uv.getY(i)).toBeCloseTo((vs[i].y - y0) / (y1 - y0), 2);
+    }
+    const tris = (shaft.geometry.index?.count ?? uv.count) / 3;
+    expect(tris).toBeLessThanOrEqual(80);
+    const [W, D] = PORT_MONUMENT_SPECS[slug].footprint;
+    const box = new THREE.Box3().setFromObject(shaft, true);
+    expect(box.max.y).toBeLessThanOrEqual(5.5);
+    expect(box.min.y).toBeGreaterThanOrEqual(-0.01);
+    expect(Math.max(-box.min.x, box.max.x)).toBeLessThanOrEqual(W / 2);
+    expect(Math.max(-box.min.z, box.max.z)).toBeLessThanOrEqual(D / 2);
+  });
+
+  it.each(Object.entries(KINETIC_PIVOTS))("%s's kinetic pivot is a bare empty carrying its part, sweeping inside the plaza", (slug, pivots) => {
+    const root = gltfs.get(slug as PortMonumentSlug)!.scene.clone(true);
+    const spec = PORT_MONUMENT_SPECS[slug as PortMonumentSlug];
+    for (const p of pivots!) {
+      const pivot = root.getObjectByName(p.node)!;
+      expect(pivot, p.node).toBeDefined();
+      expect((pivot as THREE.Mesh).isMesh).toBeFalsy();
+      for (const r of [pivot.rotation.x, pivot.rotation.y, pivot.rotation.z]) expect(Math.abs(r)).toBe(0);
+      expect(pivot.scale.toArray()).toEqual([1, 1, 1]);
+      const parts = meshes(pivot);
+      expect(parts.length, p.node).toBe(1);
+      expect(parts[0].name.startsWith(`${p.node}_`)).toBe(true);
+      const lift = p.drive === "health";
+      const y0 = pivot.position.y;
+      root.updateMatrixWorld(true);
+      const hub = pivot.getWorldPosition(new THREE.Vector3());
+      const poses = lift ? [0, KINETIC.lift / 2, KINETIC.lift] : [0, 0.7, 1.6, 2.9, -2.2, Math.PI];
+      for (const v of poses) {
+        if (lift) pivot.position.y = y0 + v; else pivot.rotation.y = v;
+        root.updateMatrixWorld(true);
+        const box = new THREE.Box3().setFromObject(root, true);
+        expect(Math.max(-box.min.x, box.max.x)).toBeLessThanOrEqual(spec.footprint[0] / 2 + 0.02);
+        expect(Math.max(-box.min.z, box.max.z)).toBeLessThanOrEqual(spec.footprint[1] / 2 + 0.02);
+        expect(box.max.y).toBeLessThanOrEqual(spec.height + 0.02);
+        if (!lift) expect(pivot.getWorldPosition(new THREE.Vector3()).distanceTo(hub)).toBeLessThan(1e-6);
+      }
+    }
+  });
+});
+
+describe("P3-B Nilometer readings and kinetic laws", () => {
+  it("only a current chains truth with a finite 7-day change wets the shaft (dry otherwise, never a slack week)", () => {
+    expect(nilometerReading({ change7dPct: 0.01 }, false)).toBe(NILOMETER_DRY);
+    expect(nilometerReading(null, true)).toBe(NILOMETER_DRY);
+    expect(nilometerReading({ change7dPct: Number.NaN }, true)).toBe(NILOMETER_DRY);
+    expect(nilometerReading({ change7dPct: null }, true)).toBe(NILOMETER_DRY);
+    expect(NILOMETER_DRY).toMatchObject({ valid: false, level: NILOMETER_GAUGE.datum, dir: 0 });
+    expect(nilometerReading({ change7dPct: 0.00005 }, true)).toMatchObject({ valid: true, level: NILOMETER_GAUGE.datum, dir: 0 });
+    expect(nilometerReading({ change7dPct: 0.02 }, true)).toMatchObject({ valid: true, dir: 1, level: NILOMETER_GAUGE.datum + NILOMETER_GAUGE.span });
+    expect(nilometerReading({ change7dPct: 0.5 }, true).level).toBeCloseTo(0.95, 12);
+    const fall = nilometerReading({ change7dPct: -0.005 }, true);
+    expect(fall.dir).toBe(-1);
+    expect(fall.level).toBeCloseTo(0.5 - 0.45 * Math.sqrt(0.25), 12);
+    // health stands alone: a stale truth keeps it unknown
+    expect(nilometerReading({ healthScore: 80, change7dPct: null }, true)).toMatchObject({ valid: false, health: 80 });
+    expect(nilometerReading({ healthScore: 80, change7dPct: 0.01 }, false).health).toBeNull();
+    expect(nilometerReading({ healthScore: 140, change7dPct: 0 }, true).health).toBe(100);
+  });
+
+  it("finds a port's chain by its slug id or the layout chain name", () => {
+    const rows = [{ id: "ethereum", name: "Ethereum" }, { id: "hyperliquid-l1", name: "Hyperliquid L1" }, { id: "tron", name: "TRON" }];
+    expect(chainRowFor(rows, "hyperliquid", "Hyperliquid L1")).toBe(rows[1]);
+    expect(chainRowFor(rows, "tron", "Tron")).toBe(rows[2]);
+    expect(chainRowFor(rows, "base", "Base")).toBeNull();
+    expect(chainRowFor(null, "base", "Base")).toBeNull();
+  });
+
+  it("the portcullis follows health (then the tide), resting at half height on an unknown; the astrolabe stops on one", () => {
+    expect(portcullisLift({ ...NILOMETER_DRY, health: 100 })).toBe(KINETIC.lift);
+    expect(portcullisLift({ ...NILOMETER_DRY, health: 25 })).toBeCloseTo(0.55, 12);
+    expect(portcullisLift(NILOMETER_DRY)).toBe(KINETIC.lift / 2);
+    expect(portcullisLift(nilometerReading({ change7dPct: 0.02 }, true))).toBeCloseTo(KINETIC.lift, 12);
+    expect(portcullisLift(nilometerReading({ change7dPct: -0.02 }, true))).toBeCloseTo(0, 12);
+    const r = nilometerReading({ change7dPct: 0.1 }, true);
+    expect(astrolabeRate(r, 1, false)).toBeCloseTo(KINETIC.spinBase + KINETIC.spinWind + KINETIC.spinActivity, 12);
+    expect(astrolabeRate(nilometerReading({ change7dPct: 0 }, true), Number.NaN, false)).toBe(KINETIC.spinBase);
+    expect(astrolabeRate(r, 1, true)).toBe(0);
+    expect(astrolabeRate(NILOMETER_DRY, 1, false)).toBe(0);
+  });
+
+  it("turns along the shorter arc, capped, and reads headings in the layout convention", () => {
+    expect(headingOf(0, 1)).toBe(0);
+    expect(headingOf(1, 0)).toBeCloseTo(Math.PI / 2, 12);
+    expect(headingOf(0, 0)).toBeNull();
+    expect(headingOf(Number.NaN, 1)).toBeNull();
+    expect(turnToward(0, 0.05, 0.1)).toBeCloseTo(0.05, 12);
+    expect(turnToward(0, 1, 0.1)).toBeCloseTo(0.1, 12);
+    expect(turnToward(3, -3, 0.1)).toBeCloseTo(3.1, 12);            // across ±π, not the long way round
+    expect(turnToward(3.1, -3.1, 0.2)).toBeCloseTo(-3.1, 12);
+  });
+
+  it("the Nilometer DOM twin says what the gauge shows, or why it is dry", () => {
+    expect(nilometerSummary("tron", nilometerReading({ change7dPct: 0.012, healthScore: 80 }, true)))
+      .toBe("Tron Nilometer: 7-day supply +1.20 %, water above the brass datum (rising). Portcullis 80 % raised (health 80).");
+    expect(nilometerSummary("tron", nilometerReading({ change7dPct: -0.02 }, true))).toContain("Portcullis 0 % raised (health unknown: supply tide).");
+    expect(nilometerSummary("base", nilometerReading({ change7dPct: -0.003 }, true))).toBe("Base Nilometer: 7-day supply -0.30 %, water below the datum over dry salt (falling).");
+    expect(nilometerSummary("bsc", nilometerReading({ change7dPct: 0 }, true))).toBe("BSC Nilometer: 7-day supply 0.00 %, water at the datum (slack).");
+    expect(nilometerSummary("hyperliquid", NILOMETER_DRY)).toBe("Hyperliquid L1 Nilometer dry: 7-day supply stale or unavailable.");
+  });
+});
+
+describe("P3-B PortMonuments runtime: Nilometer programs and kinetic pivots", () => {
+  const wrapped = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+  const liveOf = (over: Partial<PortMonumentLive> = {}): PortMonumentLive => ({
+    chains: [], chainsCurrent: true, windTo: null, sunDir: null, pharos: null, ...over,
+  });
+
+  it("each Nilometer prints on its own patched woodblock program, eased to its chain's live reading; a stale truth dries it", async () => {
+    const { ctx } = fakeCtx();
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    const pm = new PortMonuments();
+    await pm.startLazyLoad(ctx, ANCHORS, mats);
+    const progs = PORT_MONUMENT_SLUGS.map((s) => (pm.monument(s)!.getObjectByName(nilometerNode(s)) as THREE.Mesh).material as THREE.ShaderMaterial);
+    expect(new Set(progs).size).toBe(7);
+    for (const [i, slug] of PORT_MONUMENT_SLUGS.entries()) {
+      expect(progs[i]).toBeInstanceOf(THREE.ShaderMaterial);
+      expect(progs[i].name).toBe(NILOMETER_PROGRAM);
+      expect(progs[i].fragmentShader).toContain("hbNilometer(albedo, vWbUv, niloGroove)");
+      expect(progs[i].uniforms.uNiloValid.value).toBe(0);
+      // the rest of the monument keeps the shared hb_wb_arch program
+      expect(((pm.monument(slug)!.getObjectByName(slug) as THREE.Mesh).material as THREE.Material).name).not.toBe(NILOMETER_PROGRAM);
+    }
+    const rows = [{ id: "tron", name: "Tron", healthScore: 80, change7dPct: 0.02 }, { id: "hl", name: "Hyperliquid L1", change7dPct: -0.005 }];
+    const live = liveOf({ chains: rows });
+    const tron = progs[0].uniforms, hl = progs[6].uniforms, sol = progs[1].uniforms;
+    pm.update(0.05, 0.3, false, live);
+    expect(tron.uNiloValid.value).toBeGreaterThan(0);
+    expect(tron.uNiloValid.value).toBeLessThan(1);
+    for (let i = 0; i < 200; i++) pm.update(0.1, 0.3, false, live);
+    expect(tron.uNiloValid.value).toBe(1);
+    expect(tron.uNiloLevel.value).toBeCloseTo(0.95, 3);
+    expect(tron.uNiloDir.value).toBe(1);
+    expect(hl.uNiloLevel.value).toBeCloseTo(0.275, 3);
+    expect(hl.uNiloDir.value).toBe(-1);
+    expect(sol.uNiloValid.value).toBe(0);
+    expect(pm.readout("tron")).toBe("Tron Nilometer: 7-day supply +2.00 %, water above the brass datum (rising). Portcullis 80 % raised (health 80).");
+    expect(pm.readout("solana")).toBe("Solana Nilometer dry: 7-day supply stale or unavailable.");
+    // the chains truth goes stale: every gauge dries (reduced motion: at once), the portcullis rests at half height
+    live.chainsCurrent = false;
+    pm.update(0.016, 0.3, true, live);
+    for (const p of progs) expect(p.uniforms.uNiloValid.value).toBe(0);
+    expect(pm.readout("tron")).toBe("Tron Nilometer dry: 7-day supply stale or unavailable. Portcullis 50 % raised (health unknown: half height).");
+    const disposed = progs.map((p) => { const f = vi.fn(); p.addEventListener("dispose", f); return f; });
+    pm.dispose();
+    for (const f of disposed) expect(f).toHaveBeenCalledOnce();
+    expect(pm.readout("tron")).toBeNull();
+    mats.dispose();
+  });
+
+  it("drives the pivots: eased, held under reduced motion and on a stale reading, the turning parts shadowless", async () => {
+    const { ctx } = fakeCtx();
+    const pm = new PortMonuments();
+    const anchors = (["tron", "arbitrum", "hyperliquid", "base", "polygon"] as const).map((s, i) => anchor(s, i + 1));
+    await pm.startLazyLoad(ctx, anchors, null);
+    const pivot = (slug: PortMonumentSlug) => pm.monument(slug)!.getObjectByName(KINETIC_PIVOTS[slug]![0].node)!;
+    const yaw = (slug: PortMonumentSlug) => anchors.find((a) => a.slug === slug)!.yawRad;
+    const gate = pivot("tron"), astro = pivot("arbitrum"), dome = pivot("hyperliquid"), vane = pivot("base"), needle = pivot("polygon");
+    const gateY0 = gltfs.get("tron")!.scene.getObjectByName("cothon_portcullis")!.position.y;
+    // at load: the portcullis at half height (unknown), everything else at rest
+    expect(gate.position.y).toBeCloseTo(gateY0 + KINETIC.lift / 2, 9);
+    for (const p of [astro, dome, vane, needle]) expect(p.rotation.y).toBe(0);
+    for (const p of [astro, vane, needle]) p.traverse((o) => { if ((o as THREE.Mesh).isMesh) expect(o.castShadow).toBe(false); });
+    for (const p of [gate, dome]) p.traverse((o) => { if ((o as THREE.Mesh).isMesh) expect(o.castShadow).toBe(true); });
+
+    const rows = [
+      { id: "tron", name: "Tron", healthScore: 100, change7dPct: 0.01 },
+      { id: "arbitrum", name: "Arbitrum", change7dPct: 0.05 },
+      { id: "hyperliquid", name: "Hyperliquid L1", change7dPct: 0 },
+    ];
+    const sun = new THREE.Vector3(0.5, 0.7, 0.2);
+    const live = liveOf({ chains: rows, windTo: [1, 0], sunDir: sun, pharos: { x: -300, z: 120 } });
+    pm.update(0.1, 0.5, false, live);
+    expect(gate.position.y).toBeGreaterThan(gateY0 + KINETIC.lift / 2);
+    expect(gate.position.y).toBeLessThan(gateY0 + KINETIC.lift);
+    for (let i = 0; i < 400; i++) pm.update(0.1, 0.5, false, live);
+    expect(gate.position.y).toBeCloseTo(gateY0 + KINETIC.lift, 6);
+    expect(astro.rotation.y).not.toBe(0);
+    const domeHub = dome.getWorldPosition(new THREE.Vector3());
+    expect(wrapped(dome.rotation.y, headingOf(-300 - domeHub.x, 120 - domeHub.z)! - yaw("hyperliquid"))).toBeLessThan(1e-6);
+    expect(wrapped(vane.rotation.y, -Math.PI / 2 - yaw("base"))).toBeLessThan(1e-6);        // into the wind (it blows toward +x)
+    expect(wrapped(needle.rotation.y, headingOf(-sun.x, -sun.z)! - yaw("polygon"))).toBeLessThan(1e-6);   // the gnomon's shadow
+
+    // reduced motion: nothing turns, the pointer rests on its meridian, the portcullis snaps to its reading
+    const held = [astro.rotation.y, dome.rotation.y, vane.rotation.y];
+    live.windTo = [0, 1];
+    live.pharos = { x: 500, z: -500 };
+    rows[0] = { ...rows[0], healthScore: 0 };
+    live.chains = [...rows];
+    pm.update(0.1, 0.5, true, live);
+    pm.update(0.1, 0.5, true, live);
+    expect([astro.rotation.y, dome.rotation.y, vane.rotation.y]).toEqual(held);
+    expect(needle.rotation.y).toBe(0);
+    expect(gate.position.y).toBeCloseTo(gateY0, 9);
+
+    // a stale chains truth: the astrolabe winds down and stops, the dome holds, the portcullis eases to half height
+    live.chainsCurrent = false;
+    for (let i = 0; i < 400; i++) pm.update(0.1, 0.5, false, live);
+    const stopped = astro.rotation.y, domeHeld = dome.rotation.y;
+    pm.update(0.1, 0.5, false, live);
+    expect(astro.rotation.y).toBe(stopped);
+    expect(dome.rotation.y).toBe(domeHeld);
+    expect(wrapped(domeHeld, held[1])).toBeLessThan(1e-9);
+    expect(gate.position.y).toBeCloseTo(gateY0 + KINETIC.lift / 2, 6);
+    // the vane is wind, not chain data: it keeps heading into the live wind
+    expect(wrapped(vane.rotation.y, Math.PI - yaw("base"))).toBeLessThan(1e-6);
+    pm.dispose();
   });
 });

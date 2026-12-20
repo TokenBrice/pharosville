@@ -501,6 +501,8 @@ class Kit:
         s.S, s.W, s.E = MB(seed), MB(seed + 1), MB(seed + 2)
         s.rng = random.Random(seed)
         s.sails = []   # [(pivot name, hub world position, MB)]
+        s.N = MB(seed + 3)   # P3-B the Nilometer's graduated gauge shaft (node nilometer_<slug>)
+        s.kinetic = []   # P3-B [(pivot name, pivot world position, child mesh name, MB)]
 
 
 # ------------------------------------------------------------------ 1. tron: Carthage Cothon Gate [22, 16] 28 m
@@ -802,16 +804,7 @@ def build_arbitrum(k):
     ngon(S, 8, cx, cy, 27.6, 27.9, 1.75, 1.75, C['marble'], PT['plain'])
     lathe(S, 8, cx, cy, [(1.3, 27.9), (0.0, 28.8)], C['gilt'], PT['metal'], smooth=False)
     rod(S, (cx, cy, 28.6), (cx, cy, 32.0), 0.12, C['gilt'], 6, cap=True, smooth=False, pat=PT['metal'])
-    zc = 30.2   # the gilded astrolabe: two crossed rings and an orb
-    for plane in ('x', 'y'):
-        pts = []
-        for j in range(12):
-            t = TAU * j / 12
-            off = Vector((math.cos(t) * 0.9, 0, math.sin(t) * 0.9)) if plane == 'x' else Vector((0, math.cos(t) * 0.9, math.sin(t) * 0.9))
-            pts.append(Vector((cx, cy, zc)) + off)
-        for j in range(12):
-            rod(S, pts[j], pts[(j + 1) % 12], 0.05, C['gilt'], 3, smooth=False, pat=PT['metal'])
-    lathe(S, 8, cx, cy, [(0.0, zc - 0.28), (0.26, zc - 0.12), (0.26, zc + 0.12), (0.0, zc + 0.28)], C['gilt'], PT['metal'])
+    # the gilded astrolabe turns on its own pivot (P3-B canopus_astrolabe: build_astrolabe); the finial spine stays
     # P4-06 a dentil course of marble teeth on the Bengara frieze, under the cornice slab (sea face and both flanks)
     dentils(S, (-7.05, -6.35), (7.05, -6.35), 9.92, 10.2, 16, (0, -1, 0), depth=0.2, col=C['marble_lit'], under=True)
     for sx in (-1, 1):
@@ -1020,18 +1013,7 @@ def build_hyperliquid(k):
     for p in ring_pts(8, 0, cy, 16.9, 4.3):
         rod(S, p, (p.x, p.y, 20.4), 0.16, C['jade_dark'], 4, smooth=False)
     ngon(S, 8, 0, cy, 20.4, 20.8, 4.45, 4.6, C['jade_dark'], PT['plain'])
-    prof = [(4.3 * math.cos(t), 20.8 + 3.95 * math.sin(t)) for t in (0.0, 0.35, 0.7, 1.02, 1.3, 1.5)]
-    prof[-1] = (0.62, prof[-1][1])
-    lathe(S, 16, 0, cy, prof, C['jade'], PT['metal'], smooth=True)
-    for j in range(8):
-        ang = -math.pi / 2 + math.pi / 16 + TAU * j / 8
-        d = Vector((math.cos(ang), math.sin(ang), 0))
-        pts = [Vector((0, cy, z)) + d * (a + 0.07) for a, z in prof]
-        for i in range(len(pts) - 1):
-            rod(S, pts[i], pts[i + 1], 0.1, C['bronze'], 4, smooth=False, pat=PT['metal'])
-    zt = prof[-1][1]
-    ngon(S, 8, 0, cy, zt - 0.05, zt + 0.7, 0.62, 0.55, C['bronze'], PT['metal'])
-    rod(S, (0, cy, zt + 0.6), (0, cy, 26.0), 0.09, C['gilt'], 6, cap=True, smooth=False, pat=PT['metal'])
+    # the ribbed patinated-bronze dome with its observing slit turns on its own pivot (P3-B ortygia_dome: build_dome)
     # P4-06 limestone dentils under the drum cornice on its five seaward faces
     for j in (-2, -1, 0, 1, 2):
         th = -math.pi / 2 + j * TAU / 8
@@ -1044,6 +1026,155 @@ def build_hyperliquid(k):
     for x in (-7.9, -3.6, 3.6, 7.9):
         tripod(k, x, -7.4, 6.0, h=1.9, bowl=0.38)
 
+
+# ------------------------------------------------------------------ P3-B the Nilometers and the kinetic monuments
+# Each port's Alexandrian Nilometer: an ashlar socle, a bronze foot band, the graduated gauge shaft (node nilometer_<slug>,
+# hb_opaque, TEXCOORD_0: v 0..1 from the band's top to the cap, u 0..1 left -> right across each face seen from outside;
+# Blender V is authored 1 - v because the glTF exporter flips V)
+# under a limestone cap and a bronze pyramidion, seated on the seaward corner / landing (Blender metres: x, y, the
+# surface it stands on, the pyramidion tip; every tip <= 5.5 m). port-monuments.ts wets the shaft by the chain's live 7d
+# supply change (uNiloLevel / uNiloValid / uNiloDir), dry blank stone when that reading is stale or missing.
+NILO = {
+    'tron': (8.6, -6.6, 1.0, 5.4),        # the gate stair's landing, seaward of the east pylon's pilasters
+    'solana': (-6.8, -3.9, 2.4, 5.4),     # the sea terrace between the west mill and its tripod
+    'base': (-5.6, -7.6, 2.0, 5.4),       # the sea terrace under the balustrade, west of the loggia
+    'arbitrum': (7.0, -4.4, 2.4, 5.4),    # the upper marble tier, beside the east end of the colonnade
+    'bsc': (13.1, -6.75, 2.0, 5.4),       # between the east stoa's last two Minoan columns
+    'polygon': (6.9, -6.9, 0.0, 5.4),     # the plaza's seaward corner, clear of the octagonal drum
+    'hyperliquid': (8.7, -7.9, 0.0, 5.0), # under the cantilevered sea deck's east bay (its soffit at 5.2 m)
+}
+NILO_SOCLE, NILO_BAND, NILO_SHAFT, NILO_CAP = 0.5, 0.36, 0.31, 0.42   # half widths
+NILO_TRIS = 80                          # the whole Nilometer (socle, band, shaft, cap, pyramidion) stays under this
+
+
+def nilometer(k, slug):
+    x, y, z0, top = NILO[slug]
+    S, N = k.S, k.N
+    zs, ze = z0 + 0.3 + 0.14, top - 0.5            # the shaft: band top -> cap foot
+    box(S, x - NILO_SOCLE, y - NILO_SOCLE, z0, x + NILO_SOCLE, y + NILO_SOCLE, z0 + 0.3, C['lime_mid'], PT['ashlar'])
+    box(S, x - NILO_BAND, y - NILO_BAND, z0 + 0.3, x + NILO_BAND, y + NILO_BAND, zs, C['bronze'], PT['metal'])
+    for n in (Vector((0, -1, 0)), Vector((1, 0, 0)), Vector((0, 1, 0)), Vector((-1, 0, 0))):
+        t = UP.cross(n)                             # left -> right seen from outside
+        c = Vector((x, y, 0)) + n * NILO_SHAFT
+        q = [c - t * NILO_SHAFT + UP * zs, c + t * NILO_SHAFT + UP * zs, c + t * NILO_SHAFT + UP * ze, c - t * NILO_SHAFT + UP * ze]
+        N.face([N.vert(p) for p in q], C['lime_lit'], PT['plain'], uv=[(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)], jitter=0.0)
+    box(S, x - NILO_CAP, y - NILO_CAP, ze, x + NILO_CAP, y + NILO_CAP, ze + 0.16, C['lime_lit'], PT['plain'], skip=())
+    pyramid(S, x, y, ze + 0.16, top, 0.3, 0.3, C['bronze'], PT['metal'])
+
+
+# The kinetic monuments (Solana's proven pattern): an EMPTY pivot (meshopt never rewrites an empty's transform) carrying
+# one hb_opaque child mesh authored about it. port-monuments.ts KINETIC_PIVOTS mirrors this table: 'lift' raises the
+# pivot along glTF +Y by 0..lift m, 'spin' turns rotation.y (glTF +Y = Blender +Z) about the pivot's vertical axis.
+PORTCULLIS = dict(y=-4.2, z=1.05, half=2.5, h=7.4, lift=2.2)
+KINETIC = {
+    'tron': [('cothon_portcullis', 'cothon_portcullis_grill', 'lift')],
+    'arbitrum': [('canopus_astrolabe', 'canopus_astrolabe_rings', 'spin')],
+    'hyperliquid': [('ortygia_dome', 'ortygia_dome_shell', 'spin')],
+    'base': [('thera_vane', 'thera_vane_arrow', 'spin')],
+    'polygon': [('samothrace_pointer', 'samothrace_pointer_needle', 'spin')],
+}
+
+
+def build_portcullis(k):
+    """Tron: the Cothon gate's bronze-and-timber portcullis in the pylons' passage, seaward of the vault (six bronze bars
+    with spiked feet, three cedar rails); it rises 0..2.2 m with the chain's health (port-monuments.ts)."""
+    M = MB(1201)
+    y, z0, hw, h = PORTCULLIS['y'], PORTCULLIS['z'], PORTCULLIS['half'], PORTCULLIS['h']
+    for i in range(6):
+        x = -hw + 0.25 + (2 * hw - 0.5) * i / 5
+        box2(M, x - 0.07, y - 0.07, z0 + 0.25, x + 0.07, y + 0.07, z0 + h, C['bronze'], PT['metal'])
+        base = [Vector((x + sx * 0.07, y + sy * 0.07, z0 + 0.25)) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        tip = Vector((x, y, z0))
+        for j in range(4):
+            a, b = base[j], base[(j + 1) % 4]
+            poly(M, [a, b, tip], C['bronze_dark'], PT['metal'], out=(a + b) / 2 - Vector((x, y, z0 + 0.25)))
+    for zr in (z0 + 1.2, z0 + 3.9, z0 + h - 0.3):
+        box2(M, -hw, y - 0.11, zr - 0.13, hw, y + 0.11, zr + 0.13, C['cedar_dark'], PT['boards'])
+    k.kinetic.append(('cothon_portcullis', Vector((0.0, y, z0)), 'cothon_portcullis_grill', M))
+
+
+def build_astrolabe(k):
+    """Arbitrum: the gilded armillary at the belvedere crown (meridian + colure rings, the orb) with a bronze equatorial
+    ring and a bronze ecliptic band tilted 23.4 deg, turning about the finial spine."""
+    M = MB(1202)
+    cx, cy, zc = 0.0, 0.8, 30.2
+    c = Vector((cx, cy, zc))
+    eps = math.radians(23.4)
+    rings = (((1, 0, 0), (0, 0, 1), C['gilt']), ((0, 1, 0), (0, 0, 1), C['gilt']),
+             ((1, 0, 0), (0, 1, 0), C['bronze']), ((1, 0, 0), (0, math.cos(eps), math.sin(eps)), C['bronze']))
+    for u, v, col in rings:
+        u, v = Vector(u), Vector(v)
+        r = 0.9 if col is C['gilt'] else 0.78
+        pts = [c + (u * math.cos(TAU * j / 12) + v * math.sin(TAU * j / 12)) * r for j in range(12)]
+        for j in range(12):
+            rod(M, pts[j], pts[(j + 1) % 12], 0.05, col, 3, smooth=False, pat=PT['metal'])
+    lathe(M, 8, cx, cy, [(0.0, zc - 0.28), (0.26, zc - 0.12), (0.26, zc + 0.12), (0.0, zc + 0.28)], C['gilt'], PT['metal'])
+    k.kinetic.append(('canopus_astrolabe', c, 'canopus_astrolabe_rings', M))
+
+
+def build_dome(k):
+    """Hyperliquid: the ribbed patinated-bronze observatory dome, its crown and finial, with a dark observing slit
+    (bronze shutter rails) cut up its seaward face; the whole shell turns about the drum's axis."""
+    M = MB(1203)
+    cy = 1.6
+    prof = [(4.3 * math.cos(t), 20.8 + 3.95 * math.sin(t)) for t in (0.0, 0.35, 0.7, 1.02, 1.3, 1.5)]
+    prof[-1] = (0.62, prof[-1][1])
+    lathe(M, 16, 0, cy, prof, C['jade'], PT['metal'], smooth=True)
+    for j in range(8):
+        ang = -math.pi / 2 + math.pi / 16 + TAU * j / 8
+        d = Vector((math.cos(ang), math.sin(ang), 0))
+        pts = [Vector((0, cy, z)) + d * (a + 0.07) for a, z in prof]
+        for i in range(len(pts) - 1):
+            rod(M, pts[i], pts[i + 1], 0.1, C['bronze'], 4, smooth=False, pat=PT['metal'])
+    zt = prof[-1][1]
+    ngon(M, 8, 0, cy, zt - 0.05, zt + 0.7, 0.62, 0.55, C['bronze'], PT['metal'])
+    rod(M, (0, cy, zt + 0.6), (0, cy, 26.0), 0.09, C['gilt'], 6, cap=True, smooth=False, pat=PT['metal'])
+    hw = 0.32   # the observing slit on the seaward (-y) face, between the two seaward ribs, up to the crown's shoulder
+    P = lambda j, s: Vector((s * hw, cy - math.sqrt(max(prof[j][0] ** 2 - hw * hw, 0.0)) - 0.04, prof[j][1]))
+    for j in range(4):
+        poly(M, [P(j, -1), P(j, 1), P(j + 1, 1), P(j + 1, -1)], C['void'], PT['plain'], out=(0, -1, 0.4), jitter=0.0)
+        for s in (-1, 1):
+            rod(M, P(j, s), P(j + 1, s), 0.06, C['bronze_dark'], 3, smooth=False, pat=PT['metal'])
+    k.kinetic.append(('ortygia_dome', Vector((0.0, cy, 20.8)), 'ortygia_dome_shell', M))
+
+
+def build_vane(k):
+    """Base: a Cycladic bronze wind-vane on the tholos finial: a compass ring, an arrow (pointing into the wind: at rest
+    seaward, Blender -y) with a gilt head and a fan tail, turning about the finial rod below its gilt tip (30 m)."""
+    M = MB(1204)
+    cx, cy, z = 0.0, 4.6, 29.3
+    c = Vector((cx, cy, z))
+    ring = [c + Vector((math.cos(TAU * j / 8), math.sin(TAU * j / 8), 0)) * 0.42 for j in range(8)]
+    for j in range(8):
+        rod(M, ring[j], ring[(j + 1) % 8], 0.035, C['bronze'], 3, smooth=False, pat=PT['metal'])
+    ngon(M, 6, cx, cy, z - 0.12, z + 0.12, 0.14, 0.14, C['bronze_dark'], PT['metal'], top=True, bot=True)
+    rod(M, c + Vector((0, 1.0, 0)), c + Vector((0, -0.95, 0)), 0.04, C['bronze'], 4, smooth=False, pat=PT['metal'])
+    head = [c + Vector((-0.17, -0.9, 0)), c + Vector((0, -1.2, 0)), c + Vector((0.17, -0.9, 0))]
+    tail = [c + Vector((0, 0.72, -0.02)), c + Vector((0, 1.12, -0.2)), c + Vector((0, 1.12, 0.26)), c + Vector((0, 0.72, 0.06))]
+    for pts, col in ((head, C['gilt']), (tail, C['bronze'])):
+        n = newell([Vector(p) for p in pts])
+        poly(M, pts, col, PT['metal'], out=n, jitter=0.0)
+        poly(M, [p - n.normalized() * 0.012 for p in pts], col, PT['metal'], out=-n, jitter=0.0)
+    k.kinetic.append(('thera_vane', c, 'thera_vane_arrow', M))
+
+
+def build_pointer(k):
+    """Polygon: the bronze meridian pointer riding inside the inlaid meridian ring round the obelisk (the gnomon): a
+    needle from the plinth to a diamond tip at the ring (at rest on the seaward meridian line, Blender -y) and a stub
+    counterweight; it follows the sun's azimuth like the obelisk's shadow."""
+    M = MB(1205)
+    z0 = 5.0
+    box2(M, -0.07, -3.72, z0 + 0.03, 0.07, -2.85, z0 + 0.11, C['bronze'], PT['metal'], skip=('-z',))
+    pts = [Vector((-0.11, -3.72, z0 + 0.07)), Vector((0, -3.9, z0 + 0.07)), Vector((0.11, -3.72, z0 + 0.07)), Vector((0, -3.55, z0 + 0.07))]
+    poly(M, pts, C['gilt'], PT['metal'], out=UP, jitter=0.0)
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        poly(M, [a, b, b - UP * 0.05, a - UP * 0.05], C['bronze_dark'], PT['metal'], out=(a + b) / 2 - Vector((0, -3.72, a.z)), jitter=0.0)
+    box2(M, -0.12, 2.85, z0 + 0.03, 0.12, 3.15, z0 + 0.15, C['bronze_dark'], PT['metal'], skip=('-z',))
+    k.kinetic.append(('samothrace_pointer', Vector((0.0, 0.0, z0)), 'samothrace_pointer_needle', M))
+
+
+KINETIC_BUILD = dict(tron=build_portcullis, arbitrum=build_astrolabe, hyperliquid=build_dome, base=build_vane,
+                     polygon=build_pointer)
 
 BUILD = dict(tron=build_tron, solana=build_solana, base=build_base, arbitrum=build_arbitrum, bsc=build_bsc,
              polygon=build_polygon, hyperliquid=build_hyperliquid)
@@ -1078,6 +1209,9 @@ def build(slug):
     export_materials()
     k = Kit(sum(map(ord, slug)))
     BUILD[slug](k)
+    nilometer(k, slug)
+    if slug in KINETIC_BUILD:
+        KINETIC_BUILD[slug](k)
     root = empty(f'monument_{slug}')
     chain, arche, fp, h = SPEC[slug]
     root['runtime'] = f'port monument {slug} ({arche}): origin = plaza centre, front = glTF +Z, footprint {fp}, {h} m'
@@ -1086,6 +1220,12 @@ def build(slug):
         to_object(k.W, f'{slug}_windows', 'hb_window', parent=root)
     if k.E.f:
         to_object(k.E, f'{slug}_lamps', 'hb_emissive', parent=root)
+    to_object(k.N, f'nilometer_{slug}', 'hb_opaque', parent=root)
+    for name, hub, child, M in k.kinetic:
+        piv = empty(name, tuple(hub), parent=root)
+        piv['runtime'] = f'kinetic pivot ({dict((p, m) for p, _, m in KINETIC[slug])[name]}): port-monuments.ts KINETIC_PIVOTS'
+        w = to_object(M, child, 'hb_opaque', parent=piv, origin=tuple(hub))
+        w.location = (0, 0, 0)     # pivot-local, like the windmill wheels
     for name, hub, i in k.sails:
         piv = empty(name, tuple(hub), parent=root)
         piv['runtime'] = 'windmill hub: rotate rotation.z (glTF local +Z = the seaward shaft axis)'
@@ -1129,7 +1269,63 @@ def contract(slug, root):
         assert len(MILL_X) == 3 and MILL_X[1] - MILL_X[0] > 2 * SAIL_R + 0.2, 'neighbouring wheels collide'
     tris = tri_count(meshes)
     assert tris <= TRI_CEILING, f'{slug}: {tris} triangles > {TRI_CEILING}'
-    return dict(tris=tris, bbox=dict(min=[round(x, 3) for x in lo], max=[round(x, 3) for x in hi]), sails=sails)
+    nilo = nilometer_contract(slug, objs, W, D)
+    kinetic = kinetic_contract(slug, objs, W, D, H)
+    return dict(tris=tris, bbox=dict(min=[round(x, 3) for x in lo], max=[round(x, 3) for x in hi]), sails=sails,
+                nilometer=nilo, kinetic=kinetic)
+
+
+def nilometer_contract(slug, objs, W, D):
+    """P3-B: nilometer_<slug> is one hb_opaque gauge shaft with TEXCOORD_0 (glTF v 0..1 base -> top along +z, i.e.
+    Blender V = 1 - v; u 0..1 across each face), seated inside the footprint at z 0..5.5 m; the whole Nilometer adds
+    <= NILO_TRIS triangles."""
+    o = objs.get(f'nilometer_{slug}')
+    assert o is not None and o.type == 'MESH' and o.data.materials[0].name == 'hb_opaque', f'{slug}: nilometer_{slug} (hb_opaque)'
+    assert o.parent is not None and o.parent.name == f'monument_{slug}', f'nilometer_{slug} hangs off the monument root'
+    me = o.data
+    uv = me.uv_layers.get('UVMap')
+    assert uv is not None, f'nilometer_{slug} carries no TEXCOORD_0'
+    ws = [o.matrix_world @ v.co for v in me.vertices]
+    z0, z1 = min(p.z for p in ws), max(p.z for p in ws)
+    x, y, zb, top = NILO[slug]
+    assert all(abs(p.x) <= W / 2 and abs(p.y) <= D / 2 for p in ws), f'nilometer_{slug} leaves the footprint'
+    assert 0.0 <= zb < z0 < z1 < top <= 5.5, f'nilometer_{slug} z {z0:.2f}..{z1:.2f} (tip {top})'
+    for poly_ in me.polygons:
+        for li in poly_.loop_indices:
+            p, (u, v) = o.matrix_world @ me.vertices[me.loops[li].vertex_index].co, uv.data[li].uv
+            assert 0.0 <= u <= 1.0 and abs((1 - v) - (p.z - z0) / (z1 - z0)) < 1e-4, f'nilometer_{slug} uv ({u}, {v}) at z {p.z:.2f}'
+    me.calc_loop_triangles()
+    shaft = len(me.loop_triangles)
+    # the static parts (socle, band, cap, pyramidion) live in the monument mesh: 10 + 10 + 12 + 4 triangles
+    assert shaft + 36 <= NILO_TRIS, f'nilometer_{slug}: {shaft + 36} triangles > {NILO_TRIS}'
+    return dict(shaft_tris=shaft, tris=shaft + 36, z=[round(z0, 3), round(z1, 3)], seat=[x, y, zb, top])
+
+
+def kinetic_contract(slug, objs, W, D, H):
+    """P3-B: every kinetic pivot is an EMPTY carrying no authored rotation, with its one hb_opaque child mesh; the
+    child's swept volume (any turn about the pivot's vertical axis for 'spin', the full 0..lift rise for 'lift') stays
+    inside the footprint and under the monument height."""
+    out = {}
+    for name, child, motion in KINETIC.get(slug, []):
+        p = objs.get(name)
+        assert p is not None and p.type == 'EMPTY', f'{slug}: kinetic pivot {name}'
+        assert tuple(p.rotation_euler) == (0.0, 0.0, 0.0) and tuple(p.scale) == (1.0, 1.0, 1.0), f'{name} carries a transform'
+        w = objs.get(child)
+        assert w is not None and w.type == 'MESH' and w.parent == p and w.data.materials[0].name == 'hb_opaque', f'{child}'
+        hub = p.matrix_world.translation
+        ws = [w.matrix_world @ v.co for v in w.data.vertices]
+        if motion == 'spin':
+            rmax = max(math.hypot(q.x - hub.x, q.y - hub.y) for q in ws)
+            assert abs(hub.x) + rmax <= W / 2 + 1e-3 and abs(hub.y) + rmax <= D / 2 + 1e-3, f'{name} sweeps off the plaza'
+            assert max(q.z for q in ws) <= H + 1e-3 and min(q.z for q in ws) >= 0.0, f'{name} sweep z'
+            out[name] = dict(motion=motion, hub=[round(hub.x, 3), round(hub.z, 3), round(-hub.y, 3)], sweep_r=round(rmax, 3))
+        else:
+            lift = PORTCULLIS['lift']
+            assert all(abs(q.x) <= W / 2 and abs(q.y) <= D / 2 for q in ws), f'{name} leaves the footprint'
+            assert min(q.z for q in ws) >= 0.0 and max(q.z for q in ws) + lift <= H, f'{name} rise leaves the envelope'
+            out[name] = dict(motion=motion, hub=[round(hub.x, 3), round(hub.z, 3), round(-hub.y, 3)], lift=lift,
+                             top=round(max(q.z for q in ws) + lift, 3))
+    return out
 
 
 def glb_json(path):
@@ -1147,7 +1343,15 @@ def verify_glb(slug, path):
     need = {f'monument_{slug}', slug} | {slug + s for s in NEED[slug]}
     if slug == 'solana':
         need |= {f'windmill_sail_{i}' for i in range(3)} | {f'windmill_sail_{i}_wheel' for i in range(3)}
+    need |= {f'nilometer_{slug}'} | {n for piv, child, _ in KINETIC.get(slug, []) for n in (piv, child)}
     assert need <= names, f'{slug}: GLB lacks nodes {sorted(need - names)}'
+    by = {n.get('name'): n for n in g['nodes']}
+    for piv, _, _ in KINETIC.get(slug, []):
+        assert 'rotation' not in by[piv] and 'scale' not in by[piv] and 'mesh' not in by[piv], f'{piv} pivot rewritten: {by[piv]}'
+    nm = g['meshes'][by[f'nilometer_{slug}']['mesh']]
+    assert all('TEXCOORD_0' in pr['attributes'] for pr in nm['primitives']), f'nilometer_{slug} lost TEXCOORD_0'
+    assert sum('TEXCOORD_0' in pr['attributes'] for m in g['meshes'] for pr in m['primitives']) == len(nm['primitives']), \
+        f'{slug}: only the nilometer carries TEXCOORD_0'
     assert 'EXT_meshopt_compression' in g.get('extensionsUsed', []), f'{slug}: not meshopt-compressed'
     tris = sum(g['accessors'][p['indices']]['count'] // 3 for m in g['meshes'] for p in m['primitives'])
     assert tris <= TRI_CEILING
@@ -1190,7 +1394,7 @@ def export(slug, root):
     bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
                               export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
                               export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
-                              export_materials='EXPORT', export_normals=True, export_texcoords=False,
+                              export_materials='EXPORT', export_normals=True, export_texcoords=True,
                               export_image_format='NONE', export_animations=False)
     out = os.path.join(PUB, f'{slug}.glb')
     r = subprocess.run(['node', 'scripts/harbour/meshopt.mjs', raw, out, 'high'], capture_output=True, text=True,

@@ -18,6 +18,14 @@
  *   are registered with the shared LightsService at init (or on the first update() once the store exists), need no
  *   GLB (so they light before the lazy load), carry the 0.18 B outer-port rung, a pool, NO PointLight, dim with the
  *   stale-data sea fog, and are NEVER keyed to supply/market data. dispose() removes all of them.
+ * - P3-B the Alexandrian Nilometers: every port's graduated gauge shaft (`nilometer_<slug>`, TEXCOORD_0 v 0..1 foot ->
+ *   head) prints its chain's live 7-day supply change on its own patched hb_wb_arch program (hb_wb_nilometer, one draw
+ *   per port): the water stands above the brass-gilt datum on a rising week, below it over a pale dry salt band on a
+ *   falling one; a stale or missing chain reading carves nothing (the dry blank shaft, never a slack week).
+ * - P3-B the kinetic monuments (KINETIC_PIVOTS, empties like Solana's hubs): Tron's portcullis rises with chain health
+ *   (half height when unknown), Arbitrum's astrolabe turns with wind and supply activity, Hyperliquid's dome tracks the
+ *   Pharos, Base's vane heads into the live wind, Polygon's pointer follows the sun's shadow. Eased, allocation-free,
+ *   still under reduced motion (the pointer rests on its meridian) and still on a stale reading.
  */
 import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
@@ -25,6 +33,17 @@ import type { EngineContext } from "../engine/types";
 import { isAbort } from "../engine/failure";
 import type { PortMonumentAnchorV3 } from "../layout/types";
 import type { LightsService } from "../lights/lights-service";
+import { tideFromFraction } from "../readings/bind";
+import { linearOf } from "./shaders/woodblock";
+import { glslVec3 as v3, patchWoodblockArch } from "./tide-stone";
+import type { WoodblockSurfaceOptions } from "./woodblock-materials";
+
+/**
+ * P3-B the Pharos's Tide-Stone runtime ships in THIS lazy chunk: the archipelago already loads it during the v3 init
+ * (ArchipelagoSystem.prepareResources), so LighthouseSystem borrows tide-stone.ts from here instead of growing the
+ * harbour-app chunk or adding a chunk of its own.
+ */
+export { TideStone } from "./tide-stone";
 
 export type { PortMonumentAnchorV3 };
 
@@ -111,7 +130,204 @@ export function firstFleetFramed(perf: Pick<Performance, "getEntriesByName"> | u
 /** The slice of WoodblockMaterials the monuments use. */
 export interface PortMonumentMaterials {
   apply(root: THREE.Object3D, opts?: { legacyColors?: boolean }): number;
+  /** WoodblockMaterials.surface: each Nilometer's own (patched) hb_wb_arch program. Absent: the shaft keeps the shared one. */
+  surface?(kind: "arch", opts: WoodblockSurfaceOptions): THREE.ShaderMaterial;
 }
+
+// ------------------------------------------------------------------ P3-B the Nilometers
+
+/** A port's Nilometer gauge-shaft node (build_ports.py nilometer()). */
+export function nilometerNode(slug: string): string { return `nilometer_${slug}`; }
+export const NILOMETER_PROGRAM = "hb_wb_nilometer";
+/**
+ * The gauge's pigments (sRGB): the wet slate-teal patina, the brass of the datum, the pale dry salt, the sumi of the
+ * carved scale. None is alarm scarlet; the warm ones sit at H >= 36° (the One Scarlet warm-hue guard). Albedo only: no
+ * light, no emissive, so the outer-port night rung (Law 4) holds them.
+ */
+export const NILOMETER_INKS = { wet: "#4D6F6E", brass: "#B08D4A", salt: "#E4DCC6", ink: "#2B2A2E" } as const;
+/**
+ * The gauge: the datum's height on the shaft (v; a slack week), the excursion a full-scale week (readings/bind.ts
+ * TIDE_FULL_SCALE_PCT, signed-sqrt) reaches either side of it, and the easing time constant (s).
+ */
+export const NILOMETER_GAUGE = { datum: 0.5, span: 0.45, ease: 1.2 } as const;
+
+/** The chains endpoint row fields the monuments read (model/types.ts ChainRow satisfies it). */
+export interface PortChainRow {
+  id?: string | undefined;
+  name?: string | undefined;
+  healthScore?: number | null | undefined;
+  change7dPct?: number | null | undefined;
+}
+
+/** What a port's Nilometer (and Tron's portcullis) answer to. */
+export interface NilometerReading {
+  /** The chains truth is current and the 7-day change is a finite number. */
+  readonly valid: boolean;
+  /** The 7-day supply change, a FRACTION (0.012 = +1.2 %); null when unknown. */
+  readonly change7d: number | null;
+  /** The water's height on the shaft, v 0..1 (the datum when invalid or slack). */
+  readonly level: number;
+  /** -1 falling, 0 slack / unknown, +1 rising. */
+  readonly dir: -1 | 0 | 1;
+  /** Chain health 0..100 while the chains truth is current; null otherwise. */
+  readonly health: number | null;
+}
+
+export const NILOMETER_DRY: NilometerReading = { valid: false, change7d: null, level: NILOMETER_GAUGE.datum, dir: 0, health: null };
+
+/** The chains row of a port: its id is the slug, or its name is the layout chain name ("Hyperliquid L1"). */
+export function chainRowFor(rows: readonly PortChainRow[] | null | undefined, slug: string, chain: string): PortChainRow | null {
+  if (!Array.isArray(rows)) return null;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r && (r.id === slug || r.name === chain)) return r;
+  }
+  return null;
+}
+
+/**
+ * A chain's Nilometer reading: only a CURRENT chains truth with a finite 7-day change wets the shaft (readings/bind.ts
+ * tideFromFraction: slack below 0.01 %, signed-sqrt to full scale at ±2 %); anything else is the dry blank gauge.
+ */
+export function nilometerReading(row: PortChainRow | null | undefined, current: boolean): NilometerReading {
+  const h = row?.healthScore;
+  const health = current && typeof h === "number" && Number.isFinite(h) ? Math.min(100, Math.max(0, h)) : null;
+  const ch = row?.change7dPct;
+  if (!current || typeof ch !== "number" || !Number.isFinite(ch)) return health == null ? NILOMETER_DRY : { ...NILOMETER_DRY, health };
+  const t = tideFromFraction(ch);
+  return { valid: true, change7d: ch, level: NILOMETER_GAUGE.datum + NILOMETER_GAUGE.span * t.level, dir: t.level > 0 ? 1 : t.level < 0 ? -1 : 0, health };
+}
+
+const nWet = linearOf(NILOMETER_INKS.wet), nBrass = linearOf(NILOMETER_INKS.brass);
+const nSalt = linearOf(NILOMETER_INKS.salt), nInk = linearOf(NILOMETER_INKS.ink);
+
+/**
+ * The Nilometer's GLSL (tide-stone.ts patchWoodblockArch): uniforms + hbNilometer() and the albedo-stage call. The wet
+ * slate-teal patina under the water, the pale salt band a falling week leaves between the water and the datum, the
+ * carved scale (tenths on the left third, the datum across the face, the waterline; dropped once a tenth is shorter than
+ * ~3 px) and the brass datum of a rising week; groove = the carved ink share (RT1). Every fwidth is taken before any
+ * data-driven mix (uniform control flow). Shipped compact (no comments; D = NILOMETER_GAUGE.datum) for the bundle budget.
+ */
+export const NILOMETER_GLSL = {
+  decl: /* glsl */ `
+uniform float uNiloLevel,uNiloValid,uNiloDir;
+vec3 hbNilometer(vec3 a,vec2 uv,out float g){
+vec2 t=clamp(uv,0.0,1.0);
+float py=max(fwidth(t.y),1e-4),on=clamp(uNiloValid,0.0,1.0),lv=clamp(uNiloLevel,0.0,1.0),D=0.5;
+float near=1.0-smoothstep(0.012,0.03,py),lw=max(py*0.9,0.004),bl=1.0-smoothstep(lv-py,lv+py,t.y);
+a=mix(a,mix(a*0.6,${v3(nWet)},0.62),on*bl*0.88);
+a=mix(a,${v3(nSalt)},on*clamp(-uNiloDir,0.0,1.0)*(1.0-bl)*(1.0-smoothstep(D-py,D+py,t.y))*0.75);
+float tk=(1.0-smoothstep(lw,lw+py,abs(fract(t.y*10.0+0.5)-0.5)*0.1))*(1.0-step(0.34,t.x))*step(0.05,t.y)*step(t.y,0.95);
+float dm=1.0-smoothstep(1.6*lw,1.6*lw+py,abs(t.y-D));
+float wl=1.0-smoothstep(lw,lw+py,abs(t.y-lv));
+g=on*near*max(max(tk,dm),wl);
+a=mix(a,${v3(nInk)},g*0.85);
+float bw=max(1.2*py,0.012);
+return mix(a,${v3(nBrass)},on*clamp(uNiloDir,0.0,1.0)*(1.0-smoothstep(bw,bw+py,abs(t.y-D)))*0.9);
+}
+`,
+  albedo: /* glsl */ `  float niloGroove = 0.0;
+  albedo = hbNilometer(albedo, vWbUv, niloGroove);`,
+  groove: "niloGroove",
+} as const;
+
+/** The DOM twin of a port's Nilometer (and Tron's portcullis): exactly what the gauge shows, or why it is dry. */
+export function nilometerSummary(slug: PortMonumentSlug, r: NilometerReading): string {
+  const pct = (r.change7d ?? 0) * 100;
+  let t = `${PORT_MONUMENT_SPECS[slug].chain} Nilometer${r.valid
+    ? `: 7-day supply ${pct > 0 ? "+" : ""}${pct.toFixed(2)} %, water ${r.dir > 0 ? "above the brass datum (rising)" : r.dir < 0 ? "below the datum over dry salt (falling)" : "at the datum (slack)"}.`
+    : " dry: 7-day supply stale or unavailable."}`;
+  if (slug === "tron") t += ` Portcullis ${Math.round(portcullisLift(r) / KINETIC.lift * 100)} % raised (${r.health != null ? `health ${Math.round(r.health)}` : r.valid ? "health unknown: supply tide" : "health unknown: half height"}).`;
+  return t;
+}
+
+// ------------------------------------------------------------------ P3-B the kinetic monuments
+
+/** What drives a kinetic pivot: "health" lifts it (local +Y), every other drive spins rotation.y (rest = facing local +Z). */
+export type KineticDrive = "health" | "activity" | "pharos" | "wind" | "sun";
+export interface KineticPivot { readonly node: string; readonly drive: KineticDrive }
+/** build_ports.py KINETIC mirror (each pivot an EMPTY carrying one hb_opaque part, `<node>_<part>`). */
+export const KINETIC_PIVOTS: Readonly<Partial<Record<PortMonumentSlug, readonly KineticPivot[]>>> = {
+  tron: [{ node: "cothon_portcullis", drive: "health" }],
+  arbitrum: [{ node: "canopus_astrolabe", drive: "activity" }],
+  hyperliquid: [{ node: "ortygia_dome", drive: "pharos" }],
+  base: [{ node: "thera_vane", drive: "wind" }],
+  polygon: [{ node: "samothrace_pointer", drive: "sun" }],
+};
+/**
+ * The kinetic laws: the portcullis's full `lift` (m) and its easing (s); the astrolabe's rate (rad/s) = `spinBase` +
+ * `spinWind` · wind + `spinActivity` · min(1, |7d change| / `activityFull`), eased over `spinEase` s; the turn-rate caps
+ * (rad/s) of the dome (plus `domeBias` rad toward the supply tide's side), the vane and the pointer.
+ */
+export const KINETIC = {
+  lift: 2.2, liftEase: 1.5, spinBase: 0.08, spinWind: 0.12, spinActivity: 0.3, activityFull: 0.05, spinEase: 2,
+  domeTurn: 0.12, domeBias: 0.6, vaneTurn: 0.8, pointerTurn: 0.3,
+} as const;
+
+/** Tron's portcullis height (m): chain health, else the supply tide, else half height (an honest unknown, never shut). */
+export function portcullisLift(r: NilometerReading): number {
+  if (r.health != null) return KINETIC.lift * r.health / 100;
+  if (r.valid) return KINETIC.lift * (0.5 + 0.5 * (r.level - NILOMETER_GAUGE.datum) / NILOMETER_GAUGE.span);
+  return KINETIC.lift / 2;
+}
+
+/** Arbitrum's astrolabe rate (rad/s): still (0) on an invalid reading or under reduced motion. */
+export function astrolabeRate(r: NilometerReading, wind: number, reduced: boolean): number {
+  if (reduced || !r.valid || r.change7d == null) return 0;
+  const w = Number.isFinite(wind) ? Math.min(1, Math.max(0, wind)) : 0;
+  return KINETIC.spinBase + KINETIC.spinWind * w + KINETIC.spinActivity * Math.min(1, Math.abs(r.change7d) / KINETIC.activityFull);
+}
+
+/** The world heading (layout convention: (sin h, cos h)) of a horizontal direction; null when it has no length. */
+export function headingOf(x: number, z: number): number | null {
+  return Number.isFinite(x) && Number.isFinite(z) && x * x + z * z > 1e-8 ? Math.atan2(x, z) : null;
+}
+
+/** `from` turned toward `to` along the shorter arc by at most `max` rad (both wrapped to (-π, π]). */
+export function turnToward(from: number, to: number, max: number): number {
+  const d = Math.atan2(Math.sin(to - from), Math.cos(to - from));
+  const next = Math.abs(d) <= max ? to : from + Math.sign(d) * max;
+  return Math.atan2(Math.sin(next), Math.cos(next));
+}
+
+/** The live inputs ArchipelagoSystem hands the monuments every frame (one reused object: no per-frame allocation). */
+export interface PortMonumentLive {
+  /** /api/chains rows (feed payload), or null. */
+  chains: readonly PortChainRow[] | null;
+  /** model.truth.chains.state === "current". */
+  chainsCurrent: boolean;
+  /** life.windTo: the downwind unit vector (x, z), or null. */
+  windTo: readonly [number, number] | null;
+  /** uSunDir: the direction TO the sun (world), or null. */
+  sunDir: { readonly x: number; readonly y: number; readonly z: number } | null;
+  /** The Pharos foot (world), or null. */
+  pharos: { readonly x: number; readonly z: number } | null;
+}
+
+interface PortState {
+  readonly slug: PortMonumentSlug;
+  readonly yaw: number;
+  reading: NilometerReading;
+  readonly uniforms: { uNiloLevel: { value: number }; uNiloValid: { value: number }; uNiloDir: { value: number } };
+  material: THREE.ShaderMaterial | null;
+  readonly kinetic: KineticState[];
+}
+interface KineticState {
+  readonly spec: KineticPivot;
+  readonly node: THREE.Object3D;
+  /** The pivot's authored local height (lift) and its world foot (the dome's Pharos bearing). */
+  readonly baseY: number;
+  readonly wx: number;
+  readonly wz: number;
+  /** lift (m) or angle (rad), and the astrolabe's eased rate. */
+  value: number;
+  rate: number;
+}
+
+const ease = (u: { value: number }, target: number, k: number): void => {
+  u.value += (target - u.value) * k;
+  if (Math.abs(target - u.value) < 1e-4) u.value = target;
+};
 
 /** The slice of EngineContext the monuments use (EngineContext satisfies it). */
 export interface PortMonumentContext {
@@ -147,6 +363,10 @@ export class PortMonuments {
   private readonly lanternIds: number[] = [];
   private lanternStore: LightsService | null = null;
   private lanternScale = 1;
+  /** P3-B per-port Nilometer + kinetic state (index loop each frame: no iterator allocation). */
+  private readonly ports: PortState[] = [];
+  private rowsSeen: readonly PortChainRow[] | null = null;
+  private currentSeen = false;
 
   constructor(opts: PortMonumentsOptions = {}) {
     this.group.name = "port-monuments";
@@ -200,6 +420,11 @@ export class PortMonuments {
   /** Slugs whose monuments are published in the scene. */
   get loaded(): readonly string[] { return [...this.roots.keys()]; }
   monument(slug: string): THREE.Object3D | undefined { return this.roots.get(slug); }
+  /** P3-B the DOM twin of a loaded port's Nilometer (and Tron's portcullis); null before the port is published. */
+  readout(slug: string): string | null {
+    const p = this.ports.find((q) => q.slug === slug);
+    return p ? nilometerSummary(p.slug, p.reading) : null;
+  }
 
   private due(): boolean {
     return this.armed || this.ctx?.assets.decorationsReady === true
@@ -247,6 +472,9 @@ export class PortMonuments {
     }
     const moving = new Set<THREE.Object3D>();
     for (const s of sails) s.traverse((o) => moving.add(o));
+    const port = this.portState(anchor, root, materials);
+    // P3-B the continuously turning astrolabe, vane and pointer throw no shadow (the slow dome and portcullis keep theirs)
+    for (const k of port?.kinetic ?? []) if (k.spec.drive === "activity" || k.spec.drive === "wind" || k.spec.drive === "sun") k.node.traverse((o) => moving.add(o));
     root.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -261,6 +489,10 @@ export class PortMonuments {
     root.position.set(anchor.position[0], anchor.position[1], anchor.position[2]);
     root.rotation.set(0, anchor.yawRad, 0);
     root.updateMatrixWorld(true);
+    if (port) for (let i = 0; i < port.kinetic.length; i++) {
+      const k = port.kinetic[i], w = k.node.getWorldPosition(new THREE.Vector3());
+      port.kinetic[i] = { ...k, wx: w.x, wz: w.z };
+    }
     const preparation = ctx.services?.get("preparation");
     if (preparation) {
       try {
@@ -274,19 +506,127 @@ export class PortMonuments {
     this.group.add(root);
     this.roots.set(anchor.slug, root);
     this.sailNodes.push(...sails);
+    if (port) this.ports.push(port);
+  }
+
+  /**
+   * P3-B a loaded port's Nilometer program and kinetic pivots. The Nilometer gets its own hb_wb_arch program (same
+   * pigment, object id and pattern ids as the woodblock swap gave it) patched into hb_wb_nilometer; without woodblock
+   * materials it keeps the plain dressed stone. Null for a slug outside the seven.
+   */
+  private portState(anchor: PortMonumentAnchorV3, root: THREE.Object3D, materials: PortMonumentMaterials | null): PortState | null {
+    const slug = anchor.slug as PortMonumentSlug;
+    if (!PORT_MONUMENT_SPECS[slug]) return null;
+    const uniforms = { uNiloLevel: { value: NILOMETER_GAUGE.datum }, uNiloValid: { value: 0 }, uNiloDir: { value: 0 } };
+    let material: THREE.ShaderMaterial | null = null;
+    const shaft = root.getObjectByName(nilometerNode(slug)) as THREE.Mesh | undefined;
+    const cur = shaft?.isMesh && !Array.isArray(shaft.material) ? (shaft.material as THREE.ShaderMaterial) : null;
+    if (shaft && cur?.uniforms?.uWbBase && cur.defines && "WB_ARCH" in cur.defines && materials?.surface) {
+      material = materials.surface("arch", {
+        key: `nilometer-${slug}`, base: cur.uniforms.uWbBase.value as THREE.Color,
+        objectId: cur.uniforms.uWbObjectId?.value as number | undefined, patternAttr: "WB_PATTERN_ATTR" in cur.defines, side: cur.side,
+      });
+      patchWoodblockArch(material, { name: NILOMETER_PROGRAM, ...NILOMETER_GLSL });
+      Object.assign(material.uniforms, uniforms);
+      shaft.material = material;
+    }
+    const kinetic: KineticState[] = [];
+    for (const spec of KINETIC_PIVOTS[slug] ?? []) {
+      const node = root.getObjectByName(spec.node);
+      if (!node) continue;
+      const lift = spec.drive === "health" ? KINETIC.lift / 2 : 0;
+      kinetic.push({ spec, node, baseY: node.position.y, wx: 0, wz: 0, value: lift, rate: 0 });
+      node.position.y += lift;
+    }
+    const reading = nilometerReading(chainRowFor(this.rowsSeen, slug, PORT_MONUMENT_SPECS[slug].chain), this.currentSeen);
+    return { slug, yaw: anchor.yawRad, reading, uniforms, material, kinetic };
+  }
+
+  /** P3-B re-reads every port's chain only when the rows or the truth changed (allocation-free otherwise). */
+  private readChains(live: PortMonumentLive): void {
+    if (live.chains === this.rowsSeen && live.chainsCurrent === this.currentSeen) return;
+    this.rowsSeen = live.chains;
+    this.currentSeen = live.chainsCurrent;
+    for (let i = 0; i < this.ports.length; i++) {
+      const p = this.ports[i];
+      p.reading = nilometerReading(chainRowFor(live.chains, p.slug, PORT_MONUMENT_SPECS[p.slug].chain), live.chainsCurrent);
+    }
+  }
+
+  /** P3-B eases the gauges and drives the pivots (`dt` already clamped; 0 = no time passed). */
+  private animatePorts(dt: number, wind: number, reduced: boolean, live: PortMonumentLive | null): void {
+    const kG = reduced ? 1 : 1 - Math.exp(-dt / NILOMETER_GAUGE.ease);
+    const kL = reduced ? 1 : 1 - Math.exp(-dt / KINETIC.liftEase);
+    const kS = 1 - Math.exp(-dt / KINETIC.spinEase);
+    for (let i = 0; i < this.ports.length; i++) {
+      const p = this.ports[i], r = p.reading, u = p.uniforms;
+      if (kG > 0) {
+        ease(u.uNiloValid, r.valid ? 1 : 0, kG);
+        ease(u.uNiloLevel, r.level, kG);
+        ease(u.uNiloDir, r.dir, kG);
+      }
+      for (let j = 0; j < p.kinetic.length; j++) {
+        const k = p.kinetic[j];
+        switch (k.spec.drive) {
+          case "health": {
+            const target = portcullisLift(r);
+            k.value += (target - k.value) * kL;
+            if (Math.abs(target - k.value) < 1e-4) k.value = target;
+            k.node.position.y = k.baseY + k.value;
+            break;
+          }
+          case "activity": {
+            if (reduced) { k.rate = 0; break; }
+            k.rate += (astrolabeRate(r, wind, false) - k.rate) * kS;
+            if (k.rate < 1e-4 && !r.valid) k.rate = 0;
+            k.value = (k.value + k.rate * dt) % TAU;
+            k.node.rotation.y = k.value;
+            break;
+          }
+          case "pharos": {
+            const h = !reduced && r.valid && live?.pharos ? headingOf(live.pharos.x - k.wx, live.pharos.z - k.wz) : null;
+            if (h == null) break;
+            const bias = KINETIC.domeBias * (r.level - NILOMETER_GAUGE.datum) / NILOMETER_GAUGE.span;
+            k.value = turnToward(k.value, h - p.yaw + bias, KINETIC.domeTurn * dt);
+            k.node.rotation.y = k.value;
+            break;
+          }
+          case "wind": {
+            const h = !reduced && live?.windTo ? headingOf(-live.windTo[0], -live.windTo[1]) : null;
+            if (h == null) break;
+            k.value = turnToward(k.value, h - p.yaw, KINETIC.vaneTurn * dt);
+            k.node.rotation.y = k.value;
+            break;
+          }
+          case "sun": {
+            if (reduced) { k.value = 0; k.node.rotation.y = 0; break; }
+            const s = live?.sunDir;
+            const h = s && s.y > -0.05 ? headingOf(-s.x, -s.z) : null;
+            if (h == null) break;
+            k.value = turnToward(k.value, h - p.yaw, KINETIC.pointerTurn * dt);
+            k.node.rotation.y = k.value;
+            break;
+          }
+        }
+      }
+    }
   }
 
   /**
    * Per frame: starts the lazy load once the first fleet frame is in, then turns Solana's hubs about their local Z at
-   * windmillSpinRate(windSpeed) rad/s (no motion at all under reducedMotion).
+   * windmillSpinRate(windSpeed) rad/s (no motion at all under reducedMotion), eases the Nilometers toward their chains'
+   * live readings and drives the kinetic pivots (P3-B; `live` absent: every gauge dry, every pivot at rest or held).
    */
-  update(dt: number, windSpeed: number, reducedMotion: boolean): void {
+  update(dt: number, windSpeed: number, reducedMotion: boolean, live: PortMonumentLive | null = null): void {
     if (this.state === "disposed") return;
     this.registerLanterns();
     this.fogLanterns();
     if (this.state === "waiting" && this.due()) void this.startLazyLoad();
-    if (reducedMotion || !(dt > 0) || !Number.isFinite(dt) || this.sailNodes.length === 0) return;
-    const step = windmillSpinRate(windSpeed) * Math.min(dt, 0.1);
+    const t = dt > 0 && Number.isFinite(dt) ? Math.min(dt, 0.1) : 0;
+    if (live) this.readChains(live);
+    if (this.ports.length) this.animatePorts(t, windSpeed, reducedMotion, live);
+    if (reducedMotion || t === 0 || this.sailNodes.length === 0) return;
+    const step = windmillSpinRate(windSpeed) * t;
     for (const s of this.sailNodes) s.rotation.z = (s.rotation.z + step) % TAU;
   }
 
@@ -302,6 +642,10 @@ export class PortMonuments {
     this.group.clear();
     this.roots.clear();
     this.sailNodes.length = 0;
+    // the Nilometer programs are WoodblockMaterials cache entries no other mesh shares: free their GPU programs now
+    for (const p of this.ports) p.material?.dispose();
+    this.ports.length = 0;
+    this.rowsSeen = null;
     this.ctx = null;
     this.materials = null;
     this.anchors = [];
