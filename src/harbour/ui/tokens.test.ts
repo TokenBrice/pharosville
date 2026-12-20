@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isAlarmScarlet } from "../world/woodblock-palette";
 import { decl, parseRules, readCss, rule, ruleRaw, uiCss } from "./__fixtures__/css";
+import { PALETTE_TOKENS, proofInks, type Palette } from "./palette";
 
 /**
  * The Pilot's Chart contract (O8-I2): the overlay CSS sets every colour and every type size through tokens, and
@@ -21,6 +22,8 @@ const paletteBlocks = parseRules(ui).flatMap((r) => {
 });
 const NIGHT = paletteBlocks.find((p) => p.name === "night")!.own;
 const PALETTES: Array<[string, Map<string, string>]> = [["day", DAY], ...paletteBlocks.map((p): [string, Map<string, string>] => [p.name, p.resolved])];
+/** The Printer's Proof (palette.ts, prefers-contrast: more): inline inks over the clock's palette. */
+const proofOver = (palette: Palette, base: Map<string, string>) => new Map([...base, ...Object.entries(proofInks(palette))]);
 const LITERAL = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?)\(/i;
 /** Inks that belong to an object, not to the paper (initials and shading on a coin's colour, fallbacks, the veil). */
 const FIXED = new Set(["--on-fill", "--shade", "--fill-chain", "--fill-yard", "--fill-wreck", "--veil"]);
@@ -118,5 +121,22 @@ describe("Pilot's Chart tokens", () => {
     expect(bg).not.toMatch(/var\(--wash/);
     expect(contrast(DAY.get("--brass-ink")!, over(DAY.get("--wash-2")!, DAY.get("--paper")!))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(NIGHT.get("--brass-ink")!, NIGHT.get("--paper")!)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("prints the Printer's Proof in solid ink over every palette: 10:1 and up at night, 7:1 by day, inside One Scarlet, no sheen or grain", () => {
+    for (const [name, base] of PALETTES) {
+      const set = proofOver(name as Palette, base), floor = name === "night" ? 10 : 7;
+      expect([...Object.keys(proofInks(name as Palette))].filter((k) => !DAY.has(k)), name).toEqual([]);
+      expect(PALETTE_TOKENS.filter((t) => set.get(`--${t}`) === undefined), name).toEqual([]);
+      for (const ground of ["--paper", "--paper-2", "--paper-3"]) {
+        for (const ink of ["--ink", "--ink-2", "--ink-3", "--brass-ink"]) expect(contrast(set.get(ink)!, set.get(ground)!), `${name} proof: ${ink} on ${ground}`).toBeGreaterThanOrEqual(floor);
+        for (const ink of TEXT_INKS) expect(contrast(set.get(ink)!, set.get(ground)!), `${name} proof: ${ink} on ${ground}`).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(isAlarmScarlet(set.get("--down")!)).toBe(true);
+      expect([set.get("--sheen-hi"), set.get("--sheen-lo"), set.get("--grain"), set.get("--neat")]).toEqual(["transparent", "transparent", "none", "var(--rule)"]);
+    }
+    // night proof stays dark paper: the fire owns the night
+    expect(contrast(proofOver("night", PALETTES.find(([n]) => n === "night")![1]).get("--paper")!, "#000000")).toBeLessThan(1.5);
+    expect(decl("[data-proof] .hb-neat::before", "border-width")).toBe("1px");
   });
 });

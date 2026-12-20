@@ -366,3 +366,25 @@ describe("ship chooser and help motion control", () => {
     motion.dispose();
   });
 });
+
+describe("spatial hover stepping (P1-D)", () => {
+  it("steps the hover across on-screen objects in reading order with . and , and announces the tag's own fact", () => {
+    expect(Object.values(ACTIONS).flatMap((a) => a.keys as readonly string[]).filter((k) => k === "." || k === ",")).toEqual([]);
+    setup();
+    const boat = f.model.boats[0]!.id, chain = f.model.harbours[0]!.chain;
+    vi.spyOn(f.store, "hullsInView").mockReturnValue([boat]);
+    vi.spyOn(f.store.picking, "screenPosition").mockImplementation((hit) => hit.kind === "boat" ? { x: 300, y: 200, visible: true }
+      : hit.kind === "harbour" && hit.id === chain ? { x: 100, y: 200, visible: true } : { x: -5, y: 0, visible: true });
+    fireEvent.keyDown(window, { key: "." });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "harbour", id: chain });
+    expect(f.store.getSnapshot().announce).toMatch(new RegExp(`Harbour: .+\\.$`));
+    fireEvent.keyDown(window, { key: "." });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "boat", id: boat });
+    expect(f.store.getSnapshot().announce.startsWith(`${f.model.boats[0]!.symbol}: `)).toBe(true);
+    fireEvent.keyDown(window, { key: "," });
+    expect(f.store.getSnapshot().hover).toEqual({ kind: "harbour", id: chain });
+    // the pointer takes the hover back on its next move
+    fireEvent.pointerMove(window);
+    expect(f.store.getSnapshot().hover).toBeNull();
+  });
+});

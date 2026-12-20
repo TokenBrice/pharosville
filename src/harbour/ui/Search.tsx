@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { isTokenizedFund, type HarbourModel } from "../model/types";
+import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import { chainLogo, Logo } from "./bits";
 import { PANEL_LANDMARKS } from "./facts";
 import { money, supplyFigure } from "./format";
 import { touchFirst, usePresence, useStore, useUISlice } from "./hooks";
-import { searchCoins, type Searchable } from "./search";
+import { parseSearch, searchCoins, type Searchable } from "./search";
 import { placeName, plotFor, seaZones, ZONE_PANEL } from "./places";
 import { getLayout, type PickHit } from "./services";
 import { PHASE_NAME, yardCoins } from "./yard";
@@ -19,7 +19,7 @@ const COMPACT = "(max-width: 960px)";
 /** The bottom corners (Ports, the instruments row): a 14 px inset and a 38 px row at most; the card stops 12 px above. */
 const BOTTOM_CORNERS = 52;
 
-interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string }
+interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string; boat?: Boat }
 
 /** '/' search: a compact chart-paper field over coins, harbours and landmarks; ↑/↓ choose, Enter sails there. */
 export function Search({ onClose }: { onClose: () => void }) {
@@ -37,7 +37,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   const input = useRef<HTMLInputElement>(null);
   const items = useMemo<Item[]>(() => {
     const out: Item[] = (model?.boats ?? []).map((b) => ({
-      id: b.id, symbol: b.symbol, name: b.name, supply: b.supply, hit: { kind: "boat", id: b.id }, logo: b.logo, color: b.brandColor, note: supplyFigure(b),
+      id: b.id, symbol: b.symbol, name: b.name, supply: b.supply, hit: { kind: "boat", id: b.id }, logo: b.logo, color: b.brandColor, note: supplyFigure(b), boat: b,
       ...(isTokenizedFund(b) ? { tag: "Fund" } : {}),
     }));
     const byId = new Map((model?.boats ?? []).map((b) => [b.id, b]));
@@ -101,9 +101,18 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   }, [model, store]);
   const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight, compact: false }));
   const browsing = !q.trim();
-  const results = useMemo(() => (browsing ? destinations : searchCoins(q, items, 7)), [browsing, destinations, q, items]);
+  const parsed = useMemo(() => parseSearch(q), [q]);
+  const results = useMemo(() => {
+    if (browsing) return destinations;
+    const { test, text } = parsed;
+    if (!test) return searchCoins(q, items, 7);
+    // tokens narrow the live vessels (in supply order); any free text then ranks within them
+    const vessels = items.filter((i) => i.boat && test(i.boat));
+    return text ? searchCoins(text, vessels, 12) : vessels.slice(0, 12);
+  }, [browsing, destinations, q, items, parsed]);
   const activeIndex = Math.max(0, Math.min(active, results.length - 1));
   useEffect(() => { if (shown) input.current?.focus(); }, [shown]);
+  useEffect(() => { document.getElementById(`hb-sr-${activeIndex}`)?.scrollIntoView?.({ block: "nearest" }); }, [activeIndex, results]);
   useEffect(() => {
     const v = window.visualViewport;
     // the visual viewport (a pinch, an on-screen keyboard) bounds the card; so do the bottom corners, while they show in it
@@ -146,7 +155,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
         />
         <button type="button" className="hb-control" onClick={onClose}>Close search</button>
       </div>
-      <div className="hb-sr" role="status">{browsing ? `${results.length} archipelago destinations.` : results.length ? `${results.length} matches.` : "No matches."}</div>
+      <div className="hb-sr" role="status">{browsing ? `${results.length} archipelago destinations.` : `${results.length ? `${results.length} matches` : "No matches"}${parsed.tokens.length ? ` for ${parsed.tokens.join(", ")}` : ""}.`}</div>
       {browsing && results.length > 0 && <div className="hb-search-caption hb-sc" aria-hidden="true">Archipelago destinations</div>}
       {results.length > 0 && (
         <ul className="hb-results" id="hb-search-results" role="listbox" aria-label={browsing ? "Archipelago destinations" : "Matches"} data-browse={browsing || undefined}>
@@ -162,7 +171,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
         </ul>
       )}
       {q.trim() && results.length === 0 && <div className="hb-search-hint">Nothing in the harbour answers to “{q.trim()}”.</div>}
-      {!q.trim() && <div className="hb-search-hint">{touchFirst() ? "A ticker, a chain or a place · tap a match to sail there" : "A ticker, a chain or a place · Enter sails there · Esc closes"}</div>}
+      {!q.trim() && <div className="hb-search-hint">{touchFirst() ? "A ticker, a chain or a place · tap a match to sail there" : "A ticker, a chain or a place · filters: offpeg, alert, grade:a, peg:eur, chain:sol · Enter sails there · Esc closes"}</div>}
     </div>
   );
 }

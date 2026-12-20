@@ -34,6 +34,7 @@ import { DecorativeCalendar } from "./DecorativeCalendar";
 import { usePanelSpace } from "./panel-space";
 import { guideStopFor } from "./Guide";
 import { CoinReadings } from "./coin-readings/CoinReadings";
+import { MortalityAtlas } from "./Ledger";
 import { HarbourReports } from "./harbour-report/HarbourReports";
 import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
 import { PharosSeal } from "./PharosSeal";
@@ -62,11 +63,14 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
   const origin = useUISlice((s) => s.ledgerOrigin);
   const guideStop = hit ? guideStopFor(hit) : null;
   const key = hit ? `${hit.kind}:${hit.id}` : "";
+  const [peek, setPeek] = useState(false);
   useEffect(() => { if (selected && mounted) titleRef.current?.focus({ preventScroll: true }); }, [key, selected, mounted]);
   if (!mounted || !hit) return null;
   return (
-    <aside ref={panel} inert={selected == null} className="hb-panel hb-paper hb-neat hb-fade" data-shown={shown && selected != null} aria-labelledby="hb-panel-title" role="complementary">
+    <aside ref={panel} inert={selected == null} className="hb-panel hb-paper hb-neat hb-fade" data-shown={shown && selected != null} data-peek={peek || undefined} aria-labelledby="hb-panel-title" role="complementary">
       <PanelActions />
+      {/* below 900 px the record docks to its head, so the harbour shows above it (harbour-ui.css .hb-peek) */}
+      <button type="button" className="hb-copy hb-peek" style={{ top: 52, right: 12 }} aria-pressed={peek} onClick={() => setPeek(!peek)}>Peek harbour</button>
       <button type="button" className="hb-close" aria-label="Close panel (Esc)" onClick={onClose}>
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
       </button>
@@ -294,7 +298,7 @@ function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
           <p className="hb-caption">Select a stablecoin to inspect it. Dashed arcs trace each backing link to a stablecoin in the harbour.</p>
         </Sec>
         <Sec title="Supply by chain"><ChainSplit boat={b} /></Sec>
-        <CoinReadings id={b.id} model={model} mode="fund" />
+        <CoinReadings id={b.id} model={model} boat={b} mode="fund" />
         <Scenery>
           <p className="hb-why">{whyHere(b, w)}</p>
           <p className="hb-caption">{RESERVE_RULE}</p>
@@ -349,6 +353,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
         {!b.activeDepeg && pegReading}
         <Sec title="Supply by chain">
           <ChainSplit boat={b} onChain={(chain) => selectPlace(store, { kind: "harbour", id: chain })} />
+          <Dependence b={b} model={model} />
         </Sec>
 
         <CircuitSec b={b} w={w} />
@@ -400,7 +405,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
           </Sec>
         )}
 
-        <CoinReadings id={b.id} model={model} />
+        <CoinReadings id={b.id} model={model} boat={b} />
         <Scenery>
           <p className="hb-why">{whyHere(b, w)}</p>
           <p className="hb-caption">{HULL_RULE} {SAIL_RULE}</p>
@@ -408,6 +413,21 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
       </div>
     </>
   );
+}
+
+/**
+ * Two-way dependence: for each reported chain, its share of this coin's chain-attributed supply and this coin's share
+ * of that chain's tracked supply (the harbour's sum over core coins, not the chain's whole economy).
+ */
+function Dependence({ b, model }: { b: Boat; model: HarbourModel | null }) {
+  const rows = b.chainShares.filter((c) => c.usd > 0).slice(0, 8);
+  if (!rows.length) return null;
+  const chainUsd = (chain: string) => model?.harbours.find((h) => h.chain === chain)?.supplyUsd ?? 0;
+  return <table className="hb-table">
+    <caption>Dependence both ways. “Of that chain” divides by the chain’s tracked stablecoin supply.</caption>
+    <thead><tr><th scope="col"><span className="hb-sc">Chain</span></th><th scope="col" className="r"><span className="hb-sc">Of this coin</span></th><th scope="col" className="r"><span className="hb-sc">Of that chain</span></th></tr></thead>
+    <tbody>{rows.map((c) => <tr key={c.chain}><th scope="row">{c.chain}</th><td className="r">{share(c.share)}</td><td className="r">{chainUsd(c.chain) > 0 ? share(c.usd / chainUsd(c.chain)) : <em>Unavailable</em>}</td></tr>)}</tbody>
+  </table>;
 }
 
 /**
@@ -534,7 +554,7 @@ function PharosPanel({ model, titleRef }: P) {
             <div className="hb-big hb-num">{p.score.toFixed(1)}<small><span className="hb-band" style={{ "--band": PSI_INK[p.band ?? ""] } as React.CSSProperties}>{titleCase(p.band ?? "")}</span></small></div>
 
             <Sec title="PSI observations">
-              <Sparkline observations={hist} now={sourceTruth(model, "stability").state === "current" ? p.score : null} nowAt={p?.computedAt ?? null} />
+              <Sparkline observations={hist} now={sourceTruth(model, "stability").state === "current" ? p.score : null} nowAt={p?.computedAt ?? null} bandInk={p.band ? PSI_INK[p.band] : null} />
               <dl className="hb-dl" style={{ marginTop: 8 }}>
                 <dt>24 h average</dt><dd>{p.avg24h != null ? p.avg24h.toFixed(1) : "Average unavailable."}</dd>
                 {hist.length > 1 && <><dt>Observation range</dt><dd>{psiRange(hist)}</dd><dt>Change over the period</dt><dd>{psiChange(hist)}</dd></>}
@@ -727,6 +747,7 @@ function WreckPanel({ model, titleRef }: P) {
               </button>
             ))}
           </div>
+          <MortalityAtlas wrecks={model?.readings.wrecks ?? []} />
           <p className="hb-caption">{fam ? <>{fam.name}: each lies {fam.form}. <button type="button" className="hb-textbtn" onClick={() => setFamily(null)}>Show all</button></> : FAMILY_ORDER.map((f) => `${FAMILIES[f].name}: ${FAMILIES[f].form}.`).join(" ")}</p>
         </Sec>
         <p className="hb-caption">{WRECK_RULE} {WREATH_RULE} {ANNIVERSARY_RULE}</p>
@@ -885,6 +906,13 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
             {office && <p className="hb-caption">{office}.</p>}
             {model && <p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p>}
             {/* the health score is a chain comparison too: it reads the foot above the 24 h · 7 d · 30 d, printed once */}
+            <Sec title="Concentration">
+              {visitors.length && h.supplyUsd > 0 ? <dl className="hb-dl">
+                <dt>Largest coin</dt><dd>{visitors[0].b.symbol} {share(visitors[0].usd / h.supplyUsd)}</dd>
+                <dt>Herfindahl index</dt><dd>{Math.round(visitors.reduce((sum, { usd }) => sum + (usd / h.supplyUsd) ** 2, 0) * 10000)}<em> / 10,000</em></dd>
+              </dl> : <p className="hb-caption">Concentration unavailable.</p>}
+              <p className="hb-caption">Shares of the chain’s tracked supply: the sum of core stablecoins reported on {chain}, not its whole economy.</p>
+            </Sec>
             <Sec title="Chain health">{h.healthScore != null ? <dl className="hb-dl"><dt>Health score</dt><dd>{Math.round(h.healthScore)}</dd></dl> : <p className="hb-caption">Chain health unavailable.</p>}</Sec>
             {/* the ribbon and its legend name the five largest holders; the list below carries on from the sixth, never
                 repeating them */}

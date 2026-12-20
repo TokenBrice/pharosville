@@ -5,17 +5,20 @@ import { fetchPanelReading, type PanelReading } from "../../data/panel-fetch";
 import { stamped } from "../bits";
 import { useReadingNow } from "../source-state";
 import { truthCopy, type ReadingName } from "../truth-copy";
-import { DepegHistory } from "./DepegHistory";
-import { Backing } from "./Backing";
-import { Liquidity } from "./Liquidity";
+import type { ReadingBody as ReadingBodyType } from "./ReadingBody";
 
-export function ReadingContent({ id, endpoint, reading, retry }: { id: string; endpoint: PanelEndpointKey; reading: ReadingName; retry: () => void }) {
+/** One load per visit; a failed load is forgotten, so Try again fetches the chunk afresh. */
+let body: Promise<typeof ReadingBodyType> | null = null;
+const loadBody = () => (body ??= import("./ReadingBody").then((m) => m.ReadingBody, (error: unknown) => { body = null; throw error; }));
+
+export function ReadingContent({ id, endpoint, reading, retry, supply = null, active = false }: { id: string; endpoint: PanelEndpointKey; reading: ReadingName; retry: () => void; supply?: number | null; active?: boolean }) {
   const [result, setResult] = useState<PanelReading<typeof endpoint> | null>(null);
+  const [Body, setBody] = useState<typeof ReadingBodyType | null>(null);
   const now = useReadingNow();
   useEffect(() => {
     const controller = new AbortController();
-    void fetchPanelReading(endpoint, id, controller.signal).then((value) => {
-      if (!controller.signal.aborted) setResult(value);
+    void Promise.all([fetchPanelReading(endpoint, id, controller.signal), loadBody()]).then(([value, view]) => {
+      if (!controller.signal.aborted) { setBody(() => view); setResult(value); }
     }, () => {
       if (!controller.signal.aborted) setResult({ state: "unavailable", reason: "network", sourceUpdatedAtMs: null, data: null });
     });
@@ -37,9 +40,7 @@ export function ReadingContent({ id, endpoint, reading, retry }: { id: string; e
     {failed && <button type="button" className="hb-textbtn hb-control" onClick={retry}>Try again <span className="hb-sr">· {reading}</span></button>}
     {result.data && <>
       {state !== "current" && result.reason !== "no-observation" && <p className="hb-caption">{truthCopy({ kind: "retained-heading" })}</p>}
-      {endpoint === "depegEvents" && <DepegHistory data={(result as PanelReading<"depegEvents">).data!} />}
-      {endpoint === "stablecoinReserves" && <Backing data={(result as PanelReading<"stablecoinReserves">).data!} unverified={result.reason === "unverified-source" || result.sourceUpdatedAtMs == null} />}
-      {endpoint === "dexLiquidity" && <Liquidity data={(result as PanelReading<"dexLiquidity">).data!} id={id} />}
+      {Body && <Body endpoint={endpoint} result={result} id={id} supply={supply} active={active} />}
     </>}
   </>;
 }

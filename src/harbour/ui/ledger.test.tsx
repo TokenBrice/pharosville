@@ -151,3 +151,67 @@ describe("narrow overlay subscriptions", () => {
     expect(commits).toBeGreaterThan(initial);
   });
 });
+
+describe("two-way dependence and the Mortality Atlas (P1-D)", () => {
+  const header = (name: string) => screen.getByRole("columnheader", { name });
+  const cellOf = (row: HTMLElement, name: string) => row.children[[...header(name).parentElement!.children].indexOf(header(name))] as HTMLElement;
+
+  it("adds sortable 7d %, 30d %, Health and Top Coin % to Chains, marking what is missing instead of a zero", () => {
+    f.model.harbours = [{ ...f.model.harbours[0], healthScore: 81.6 }, { ...f.model.harbours[0], chain: "Solana", supplyUsd: 5e8, healthScore: null }];
+    mount(); fireEvent.click(screen.getByRole("tab", { name: /Chains/ }));
+    for (const name of ["7d %", "30d %", "Health", "Top Coin %"]) expect(within(header(name)).getByRole("button")).toBeTruthy();
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(cellOf(rows[0], "Health").textContent).toBe("82");
+    expect(rows.slice(1).every((r) => cellOf(r, "Health").textContent === "Unavailable")).toBe(true);
+    expect(cellOf(rows[0], "Top Coin %").textContent).toBe("USDC 100%");
+    expect(cellOf(rows[1], "Top Coin %").textContent).toBe("Unavailable"); // no core coin reports supply there
+    fireEvent.click(within(header("Health")).getByRole("button"));
+    expect(header("Health").getAttribute("aria-sort")).toBe("descending");
+    expect(cellOf(screen.getAllByRole("row").at(-1)!, "Health").textContent).toBe("Unavailable");
+  });
+
+  it("adds 7d % and 24h Net to Coins with explicit unavailable markers", () => {
+    f.model.boats = [{ ...f.model.boats[0], supplyPrevWeek: 1e9 / 1.1 }, { ...f.model.boats[0], id: "second", symbol: "SEC", supply: 5e8, supplyPrevWeek: null }];
+    mount(); fireEvent.click(screen.getByRole("tab", { name: /Coins/ }));
+    const rows = screen.getAllByRole("row").slice(1);
+    expect(cellOf(rows[0], "7d %").textContent).toBe("+10.0%");
+    expect(rows.slice(1).every((r) => cellOf(r, "7d %").textContent === "Unavailable")).toBe(true);
+    expect(cellOf(rows[1], "24h Net").textContent).toBe("Unavailable"); // no flow reading for this coin, never a coerced $0
+  });
+
+  it("grids the dead by year and cause family, with an accessible twin and the recorded-peak caveat", () => {
+    f.model.readings.wrecks = [
+      { id: "a", name: "A", symbol: "A", deathDate: "2018-03", cause: "x", family: "spiral", peakMcap: 2e9 },
+      { id: "b", name: "B", symbol: "B", deathDate: "2018-09", cause: "x", family: "spiral", peakMcap: null },
+      { id: "c", name: "C", symbol: "C", deathDate: "2021-01", cause: "x", family: "exploit", peakMcap: 5e7 },
+    ] as typeof f.model.readings.wrecks;
+    mount(); fireEvent.click(screen.getByRole("tab", { name: /Wrecks/ }));
+    const atlas = screen.getByRole("img", { name: /^Wrecks by year of death and cause: 3 from 2018 to 2021/ });
+    expect(atlas.querySelectorAll("rect")).toHaveLength(6 * 4); // every year 2018–2021, empty years kept
+    expect(screen.getByText("Peak market cap recorded for 2 of 3 wrecks; an unrecorded peak is not zero.")).toBeTruthy();
+    const twin = screen.getByRole("table", { name: "Wrecks by cause and year of death" });
+    const spiral = within(twin).getByRole("rowheader", { name: "Death spiral" }).closest("tr")!;
+    expect(spiral.textContent).toContain("2018: 2");
+    expect(spiral.textContent).toContain("(1 of 2 recorded)");
+  });
+});
+
+describe("coin ↔ chain dependence in the folio (P1-D)", () => {
+  it("reads each chain both ways on the vessel and the chain's concentration on its harbour, naming the denominator", () => {
+    const b = f.model.boats[0];
+    f.model.harbours = [{ ...f.model.harbours[0], supplyUsd: 4e9 }];
+    const ui = render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
+    act(() => f.store.select({ kind: "boat", id: b.id }));
+    const both = screen.getByRole("table", { name: /Dependence both ways/ });
+    expect(within(both).getByRole("rowheader", { name: "Ethereum" }).closest("tr")!.textContent).toBe("Ethereum100%25%");
+    act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
+    expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe(`${b.symbol} 25%`);
+    expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("625 / 10,000");
+    expect(screen.getByText(/the sum of core stablecoins reported on Ethereum, not its whole economy/)).toBeTruthy();
+    const peek = screen.getByRole("button", { name: "Peek harbour" });
+    expect(peek.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(peek);
+    expect(document.querySelector(".hb-panel")!.hasAttribute("data-peek")).toBe(true);
+    ui.unmount();
+  });
+});
