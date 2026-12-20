@@ -13,16 +13,16 @@ import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicMan
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, flowLedger, flowValued, workLevels, type CivicFlows, type FlowSide } from "./flows";
-import { AcropolisInstruments, instrumentSites, scopeSubject, scopeTargets, type InstrumentInputs, type ScopeTargets } from "./instruments";
+import type { AcropolisInstruments, InstrumentInputs, ScopeTargets } from "./instruments";
 import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
-import { Shipyard } from "./shipyard";
+import type { Shipyard } from "./shipyard";
 import {
   berthedByChain, fillQuays, fillStaffage, outerQuayStations, QUAY_CAP, QUAY_PER_PORT, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers,
   type QuayPort, type WorkerSlot,
 } from "./workers";
 import { gradeTally, launchedIds, officeGrades, supplyWeightedGrade, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
-import { paintCrestFlag, paintFlowDial, paintFrieze, paintGradeBoard, paintLedgerPage, paintRegisterFlag, paintWeatherBoard, type StelePrint } from "./paint";
+import type { StelePrint } from "./paint";
 
 /**
  * CIVIC: the P6 utility quarter (D19–D21). Loads public/harbour/civic/<kind>.glb at every layout.civic plot
@@ -146,6 +146,8 @@ export class CivicSystem implements WorldSystem {
   private ctxSim: { slotOf(i: number): { where: string } | null } | null = null;
   /** P2-B the Acropolis instruments (bell, vane, glass) and the glass's subjects */
   private instruments: AcropolisInstruments | null = null;
+  private scopeSubjectFn: (typeof import("./instruments"))["scopeSubject"] | null = null;
+  private paintMod: typeof import("./paint") | null = null;
   private scopeAt: ScopeTargets = { shoals: null, pharos: null, slipway: null, cove: null, customs: null };
   private readonly instrIn: InstrumentInputs = { book: null, bookVersion: -1, wind: null, target: null };
   private readonly instrWind = { dx: 0, dz: 0, amp: 0 };
@@ -311,11 +313,15 @@ export class CivicSystem implements WorldSystem {
     this.pierChain = new Map((layout.piers ?? []).map((p) => [p.id, p.chain]));
     this.officeSlugs = plots.filter((p) => p.kind.startsWith("harbour-office:")).map((p) => p.kind.slice("harbour-office:".length));
 
-    // the dormant Acropolis's instruments (each draws nothing when its anchor is absent): one draw
-    this.instruments = new AcropolisInstruments(instrumentSites(byKind));
+    // the dormant Acropolis's instruments & board painters: lazy-chunked outside harbour-app
+    const [instrMod, paintMod] = await Promise.all([import("./instruments"), import("./paint")]);
+    if (this.disposed) return;
+    this.scopeSubjectFn = instrMod.scopeSubject;
+    this.paintMod = paintMod;
+    this.instruments = new instrMod.AcropolisInstruments(instrMod.instrumentSites(byKind));
     this.group.add(this.instruments.mesh);
     const customs = byKind("customs");
-    this.scopeAt = scopeTargets(layout, shoalsDisc(layout), customs ? customs.plot.position : null);
+    this.scopeAt = instrMod.scopeTargets(layout, shoalsDisc(layout), customs ? customs.plot.position : null);
 
     // the painted boards and flags (one atlas, one draw)
     this.boards = new CivicBoards(2048, ctx.renderer, ctx.services.get("preparation"), ctx.signal);
@@ -347,6 +353,7 @@ export class CivicSystem implements WorldSystem {
       this.book = PRELAUNCH_COINS;
       const lp = (layout.zones as { slipway?: { launchPath?: number[][] } }).slipway?.launchPath?.[0];
       if (!this.boards) return;
+      const { Shipyard } = await import("./shipyard");
       const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null);
       if (this.disposed) { yard.dispose(); return; }
       try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
@@ -439,7 +446,7 @@ export class CivicSystem implements WorldSystem {
     const level = readings?.cones ?? null;
     if (`${level}` !== this.signalKey && this.boards && this.weather) {
       this.signalKey = `${level}`;
-      this.boards.paint(this.weather, (c, s) => paintWeatherBoard(c, s, level));
+      this.boards.paint(this.weather, (c, s) => this.paintMod?.paintWeatherBoard(c, s, level));
     }
     this.paintGrades();
     this.paintMovers(ctx, windTo);
@@ -492,14 +499,15 @@ export class CivicSystem implements WorldSystem {
       boards.paint(slot, fn);
       return slot;
     };
+    const pm = this.paintMod!;
     const reg = byKind("registry");
     if (reg) {
       const fr = anchor<Wall>(reg, "frieze"), gb = anchor<Wall>(reg, "grade_board"), fl = anchor<Hoist>(reg, "register_flag");
-      if (fr) wall(reg, fr, "registry:frieze", 1024, paintFrieze);
-      if (gb) this.grades = wall(reg, gb, "registry:grades", 1024, (c, s) => paintGradeBoard(c, s, null));
+      if (fr) wall(reg, fr, "registry:frieze", 1024, pm.paintFrieze);
+      if (gb) this.grades = wall(reg, gb, "registry:grades", 1024, (c, s) => pm.paintGradeBoard(c, s, null));
       const slot = fl ? boards.alloc(256, Math.round(256 * fl.size[1] / fl.size[0])) : null;
       if (fl && slot) {
-        boards.paint(slot, paintRegisterFlag);
+        boards.paint(slot, pm.paintRegisterFlag);
         this.registryFlag = { slot, hoist: toWorld(reg.root, fl.hoist), size: fl.size };
       }
     }
@@ -508,18 +516,18 @@ export class CivicSystem implements WorldSystem {
     const cu = byKind("customs");
     const clock = cu ? anchor<number[]>(cu, "clock") : null;
     if (cu && Array.isArray(clock) && clock.length >= 3) {
-      this.dial = wall(cu, { centre: [clock[0], clock[1], clock[2]], normal: [0, 0, 1], size: [CUSTOMS_DIAL_M, CUSTOMS_DIAL_M] }, "customs:dial", 256, (c, s) => paintFlowDial(c, s, null));
+      this.dial = wall(cu, { centre: [clock[0], clock[1], clock[2]], normal: [0, 0, 1], size: [CUSTOMS_DIAL_M, CUSTOMS_DIAL_M] }, "customs:dial", 256, (c, s) => pm.paintFlowDial(c, s, null));
     }
     const podium = cu ? anchor<number>(cu, "podium_y") : null;
     if (cu && typeof podium === "number") {
       const page = (x: number, key: string, side: "mint" | "burn") =>
-        wall(cu, { centre: [x, podium * 0.5, CUSTOMS_PODIUM_FACE_Z], normal: [0, 0, 1], size: [CUSTOMS_PAGE_M[0], Math.min(CUSTOMS_PAGE_M[1], podium * 0.7)] }, key, 1024, (c, s) => paintLedgerPage(c, s, side, null));
+        wall(cu, { centre: [x, podium * 0.5, CUSTOMS_PODIUM_FACE_Z], normal: [0, 0, 1], size: [CUSTOMS_PAGE_M[0], Math.min(CUSTOMS_PAGE_M[1], podium * 0.7)] }, key, 1024, (c, s) => pm.paintLedgerPage(c, s, side, null));
       const mint = page(-CUSTOMS_PAGE_X, "customs:ledger-mint", "mint"), burn = page(CUSTOMS_PAGE_X, "customs:ledger-burn", "burn");
       if (mint && burn) this.ledger = { mint, burn };
     }
     const st = byKind("stormstation");
     const wb = st ? anchor<Wall>(st, "weather_board") : null;
-    if (st && wb) this.weather = wall(st, wb, "storm:weather", 512, (c, s) => paintWeatherBoard(c, s, null));
+    if (st && wb) this.weather = wall(st, wb, "storm:weather", 512, (c, s) => pm.paintWeatherBoard(c, s, null));
     const hm = byKind("harbourmaster");
     const mu = hm ? anchor<Hoist>(hm, "mover_up") : null, md = hm ? anchor<Hoist>(hm, "mover_down") : null;
     if (hm && mu && md) {
@@ -550,7 +558,7 @@ export class CivicSystem implements WorldSystem {
     const key = `${this.model.truth.stablecoins.state}:${this.model.truth.safetyGrades.state}:${tally ? [...tally].join(",") : "none"}:${seal?.grade ?? "-"}:${steles.map((x) => x.grade ?? "-").join("")}`;
     if (key === this.gradeKey) return;
     this.gradeKey = key;
-    this.boards.paint(this.grades, (c, s) => paintGradeBoard(c, s, tally, seal, steles));
+    this.boards.paint(this.grades, (c, s) => this.paintMod?.paintGradeBoard(c, s, tally, seal, steles));
   }
 
   /** The movers hoist (and the register flag) fly downwind; the flags follow /api/chains' 24 h change. */
@@ -573,8 +581,8 @@ export class CivicSystem implements WorldSystem {
       if (key !== this.moversKey) {
         this.moversKey = key;
         const { img, chains } = this.crests;
-        if (m.up) boards.paint(mv.up, (c, s) => paintCrestFlag(c, s, img, chains[m.up!.slug].flag, "#2F8A45"));
-        if (m.down) boards.paint(mv.down, (c, s) => paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#B23A30"));
+        if (m.up) boards.paint(mv.up, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.up!.slug].flag, "#2F8A45"));
+        if (m.down) boards.paint(mv.down, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#B23A30"));
         boards.place("harbourmaster:up", mv.up, flagPlace(mv.hoist.up, this.flagWind, mv.size[0], mv.size[1]), !!m.up);
         boards.place("harbourmaster:down", mv.down, flagPlace(mv.hoist.down, this.flagWind, mv.size[0], mv.size[1]), !!m.down);
         return;
@@ -594,10 +602,10 @@ export class CivicSystem implements WorldSystem {
     const key = led ? `${led.mint.gross.toPrecision(3)}:${led.burn.gross.toPrecision(3)}:${led.mint.net?.toPrecision(3) ?? "-"}` : "banked";
     if (key === this.flowKey) return;
     this.flowKey = key;
-    if (this.dial) this.boards.paint(this.dial, (c, s) => paintFlowDial(c, s, led?.mintShare ?? null));
+    if (this.dial) this.boards.paint(this.dial, (c, s) => this.paintMod?.paintFlowDial(c, s, led?.mintShare ?? null));
     if (this.ledger) {
-      this.boards.paint(this.ledger.mint, (c, s) => paintLedgerPage(c, s, "mint", led?.mint ?? null));
-      this.boards.paint(this.ledger.burn, (c, s) => paintLedgerPage(c, s, "burn", led?.burn ?? null));
+      this.boards.paint(this.ledger.mint, (c, s) => this.paintMod?.paintLedgerPage(c, s, "mint", led?.mint ?? null));
+      this.boards.paint(this.ledger.burn, (c, s) => this.paintMod?.paintLedgerPage(c, s, "burn", led?.burn ?? null));
     }
   }
 
@@ -611,7 +619,7 @@ export class CivicSystem implements WorldSystem {
       this.depeg = !!model && model.truth.stablecoins.state === "current" && model.truth.pegSummary.state === "current" && model.boats.some((b) => b.activeDepeg);
     }
     const ev = ctx.services.get("events"), gust = ctx.services.get("gust");
-    const subject = scopeSubject({ current: ev?.current?.event.kind ?? null, depeg: this.depeg, psiLit: ctx.services.get("readings")?.psi?.lit === true });
+    const subject = this.scopeSubjectFn ? this.scopeSubjectFn({ current: ev?.current?.event.kind ?? null, depeg: this.depeg, psiLit: ctx.services.get("readings")?.psi?.lit === true }) : "pharos";
     const w = this.instrWind;
     if (gust) { w.dx = gust.dirX; w.dz = gust.dirZ; w.amp = gust.amp; } else { w.dx = windTo[0]; w.dz = windTo[1]; w.amp = wind; }
     const input = this.instrIn;

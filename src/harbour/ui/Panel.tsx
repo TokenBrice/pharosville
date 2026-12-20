@@ -30,7 +30,7 @@ import * as THREE from "three";
 import type { HarbourUIStore } from "./store";
 import { DEV_OVERRIDE_KEYS } from "../readings/bind";
 import { DayBook } from "./DayBook";
-import { DecorativeCalendar } from "./DecorativeCalendar";
+const DecorativeCalendar = lazy(() => import("./DecorativeCalendar").then((m) => ({ default: m.DecorativeCalendar })));
 import { usePanelSpace } from "./panel-space";
 import { guideStopFor } from "./Guide";
 import { CoinReadings } from "./coin-readings/CoinReadings";
@@ -1232,7 +1232,7 @@ function KeepersLogPanel({ model, titleRef }: P) {
             </tbody>
           </table>
         </Sec>
-        <DecorativeCalendar />
+        <Suspense fallback={null}><DecorativeCalendar /></Suspense>
         <Scenery>
         <p className="hb-why">The keeper records each source’s state and last observed time. When the register itself goes stale, fog rolls in and every boat finishes its leg and holds: nothing pretends to be live.</p>
         </Scenery>

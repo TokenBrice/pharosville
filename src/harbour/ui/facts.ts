@@ -341,15 +341,20 @@ export const OFFICE_RULE = "Office works begin at +8% over 30 days and remain un
 export const FLOW_RULE = "Mint and Burn activity uses 60% of the 24-hour mean and 40% of the latest completed hour, on a compressed scale. Direction is unavailable when net valuation is withheld.";
 export const HULL_RULE = "Hull supply classes begin at $1M, $10M, $100M, $1B and $10B. The ten named Titans keep their own silhouettes across supply classes.";
 export const PRINT_RULE = "Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.";
-export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies as a monumental great hulk whatever its cause, sized by that peak.";
+export const WRECK_RULE = "Wreck form follows the recorded cause family; size follows peak-cap rank. A coin whose peak cap reached $1B or more lies monumentally in her own cause's silhouette (or as a monumental great hulk when killed by decree or unknown cause), sized by that peak.";
 
 /**
- * D11 truth in copy: the silhouette Wreck Cove actually draws for a dead coin. A $1B+ peak (wreck-forms HERO_CAP) lies
- * as the monumental great hulk whatever its cause, so the copy names the great hulk and the threshold, never the
- * cause family's own form (the cause itself is printed apart, as the cause of death); below it, the family's form.
+ * D11 + P2-A truth in copy: the silhouette Wreck Cove actually draws for a dead coin. A $1B+ peak (wreck-forms
+ * HERO_CAP) lies monumentally in her own cause family's silhouette (capsized, burned, broken, mast stump, rib cage;
+ * decree or unknown cause keeps the monumental great hulk); below $1B, the family's ordinary form stands.
  */
 export function wreckFormLine(family: CauseFamily, peakMcap: number | null | undefined): string {
-  if (isHero(peakMcap)) return `a monumental great hulk, the form of every coin whose peak cap reached $${HERO_CAP / 1e9}B or more, whatever its cause`;
+  if (isHero(peakMcap)) {
+    if (family === "decree") {
+      return `a monumental great hulk, scaled for a recorded peak of $${HERO_CAP / 1e9}B or more`;
+    }
+    return `monumentally as ${FAMILIES[family].form}, scaled for a recorded peak of $${HERO_CAP / 1e9}B or more`;
+  }
   return FAMILIES[family].form;
 }
 export const WREATH_RULE = "A fresh wreath marks the newest recorded death within 90 days; month-only dates count from month end.";

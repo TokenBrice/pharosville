@@ -43,10 +43,24 @@ export function DayBook({ open = true }: { open?: boolean }) {
   const book = ev.book;
   const shown = book.slice(0, visible);
   if (focused && !shown.some((e) => e.id === focused.id)) shown.push(focused);
+  const life = store.ctx.services.get("life");
+  const almanac = life?.almanac;
+  const toro = life?.toroPlan;
   return (
     <section className="hb-sec"><h3 className="hb-sec-h hb-sc"><span>Day book · since you arrived at <span className="hb-num">{clock(ev.arrivedAtMs)}</span></span></h3>
       <div className="hb-sr" aria-live="polite"><span key={notice.version}>{notice.text}</span></div>
       {open && <SoundingStone />}
+      {almanac && almanac.lines.length > 0 && (
+        <details className="hb-sec">
+          <summary className="hb-sec-h hb-sc">Watch almanac · {almanac.dateKey}</summary>
+          <ul className="hb-list">
+            {almanac.lines.map((line, idx) => <li key={idx}>{line}</li>)}
+            {toro && toro.washi.length > 0 && (
+              <li>Wreck Cove unprinted washi strips: {toro.washi.length} month-only {toro.washi.length === 1 ? "remembrance" : "remembrances"} (no exact day recorded).</li>
+            )}
+          </ul>
+        </details>
+      )}
       {book.length ? (
         <ol className="hb-list hb-daybook">
           {shown.map((e) => {

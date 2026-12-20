@@ -737,7 +737,8 @@ export class UIPicking implements PickingService {
   /** P2-C the Chart Lens in force, handed to the world picker when it draws one (P2-A); always remembered here. */
   setChartLens(lens: ChartLens): void {
     this.lens = lens;
-    (getWorldPicking(this.ctx) as { setChartLens?: (l: ChartLens) => void } | null | undefined)?.setChartLens?.(lens);
+    const mapped = lens === "safety" ? "grade" : lens === "tide7d" ? "tide" : lens === "flow24h" ? "flow" : lens === "chain" ? "chain" : null;
+    (getWorldPicking(this.ctx) as { setChartLens?: (l: "grade" | "tide" | "flow" | "chain" | null) => void } | null | undefined)?.setChartLens?.(mapped);
   }
   get chartLens(): ChartLens { return this.lens; }
 

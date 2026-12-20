@@ -619,7 +619,12 @@ export const KEYLINE_GLOW_GUARD = { y: [0.16, 0.26] as const, highY: [0.75, 0.95
 export const LOUPE = { ink: 0.25, ringPx: 1.5, ringNight: 0.35 } as const;
 export const SURI_STAGES = [0.25, 0.55, 0.85] as const;
 export type ProofLens = "full" | "sumi" | "aizuri";
-export const PROOF_LENS_CODE: Readonly<Record<ProofLens, number>> = { full: 0, sumi: 1, aizuri: 2 };
+export type ProofLensInput = ProofLens | "nishiki-e" | "sumi-zuri" | "aizuri-e";
+export const PROOF_LENS_CODE: Readonly<Record<ProofLensInput, number>> = {
+  full: 0, "nishiki-e": 0,
+  sumi: 1, "sumi-zuri": 1,
+  aizuri: 2, "aizuri-e": 2,
+};
 /** Proof pigments (sRGB): washi paper, sumi, Prussian aizuri and the loupe's antique brass (H 37°, outside One Scarlet). */
 export const WB_PROOF = { paper: "#f4ecda", sumi: "#1c1d21", aizuri: "#264863", brass: "#b89154" } as const;
 /** The proof paper prints under the beacon-only bloom threshold (WB_BLOOM 0.9 exposed Y): never a blooming sheet. */
@@ -1044,7 +1049,7 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     (this.material.uniforms.uSuri.value as THREE.Vector2).x = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 1;
   }
   /** P2-C the press-proof lens: full colour, sumi-zuri (monochrome sumi on washi) or aizuri-e (Prussian monochrome). */
-  setProofLens(lens: ProofLens): void {
+  setProofLens(lens: ProofLensInput): void {
     (this.material.uniforms.uSuri.value as THREE.Vector2).y = PROOF_LENS_CODE[lens] ?? 0;
   }
   get proofLens(): ProofLens {

@@ -79,8 +79,21 @@ export function Postcard() {
       const tile = pressOf(store)?.setPrintTile;
       if (!tile) return { shot: await store.captureFrame(false, signal), note: "This harbour's press cannot tile: printed from a single frame." };
       const press = await import("./oban-press");
+      const cam = store.ctx?.camera as { setViewOffset?: (fw: number, fh: number, x: number, y: number, w: number, h: number) => void; clearViewOffset?: () => void } | undefined;
+      const canvas = store.ctx?.renderer?.domElement;
+      const cw = canvas?.width || 1600, ch = canvas?.height || 1000;
+      const applyTile = (x: number, y: number, k: number) => {
+        if (k === 1 && x === 0 && y === 0) {
+          cam?.clearViewOffset?.();
+          tile.call(pressOf(store), 0, 0, 1);
+          return;
+        }
+        const fw = Math.round(cw * k), fh = Math.round(ch * k);
+        cam?.setViewOffset?.(fw, fh, Math.round(x * fw), Math.round(y * fh), cw, ch);
+        tile.call(pressOf(store), Math.round(x * fw), Math.round((1 - y - 1 / k) * fh), 1 / k);
+      };
       try {
-        return { shot: await press.pullTiles((s) => store.captureFrame(false, s ?? signal), (x, y, k) => tile.call(pressOf(store), x, y, k), next === "oban2" ? 2 : 3, signal), maxPx: OBAN_MAX_PX, note: "" };
+        return { shot: await press.pullTiles((s) => store.captureFrame(false, s ?? signal), applyTile, next === "oban2" ? 2 : 3, signal), maxPx: OBAN_MAX_PX, note: "" };
       } catch (error) {
         if (signal.aborted) throw error;
         return { shot: await store.captureFrame(false, signal), note: "The harbour changed between tiles: printed from a single frame." };

@@ -17,7 +17,7 @@ import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 import { detailForQuality, WB_FINISHED_BEACON, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import type { ProofLens, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
+import type { ProofLensInput, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
 import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 import type { LegacyGrade } from "./post-legacy";
@@ -47,8 +47,8 @@ export interface WoodblockPostPipeline {
   setLoupe(x: number, y: number, radiusPx: number, strength: number): void;
   /** P2-C the living suri: 0 the bare washi … 1 the finished sheet (the default). */
   setSuriProgress(t: number): void;
-  /** P2-C the press-proof lens: "full" (the default), "sumi" (sumi-zuri) or "aizuri" (aizuri-e). */
-  setProofLens(lens: ProofLens): void;
+  /** P2-C the press-proof lens: "full"/"nishiki-e" (the default), "sumi"/"sumi-zuri" or "aizuri"/"aizuri-e". */
+  setProofLens(lens: ProofLensInput): void;
   /** P2-C a tiled print's grain origin (px) and scale (grain px per device px); (0, 0, 1), the default, is the screen. */
   setPrintTile(ox: number, oy: number, scale: number): void;
 }

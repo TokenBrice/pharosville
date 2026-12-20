@@ -88,8 +88,8 @@ export const forbiddenBundleChunks = [
   },
 ];
 
-/** The lazy JS chunks that carry the audio engine (and its worklet/shared-helper chunks). */
-export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet)-[A-Za-z0-9_-]+\.js$/;
+/** The lazy JS chunks that carry the audio engine (and its worklet/shared-helper/ritual chunks). */
+export const audioJsChunkPattern = /^(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet|sounding-stone|unplayed-names)-[A-Za-z0-9_-]+\.js$/;
 
 /**
  * Core audio-engine markers that must stay out of the entry, Harbour app, mount and KeyList chunks.
