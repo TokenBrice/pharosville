@@ -1,7 +1,8 @@
 import type { Services } from "./services";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProgramPreparation, preparationDepth, preparationMaterial } from "./prepare";
+import { ProgramPreparation, preparationDepth, preparationMaterial, SignatureStore } from "./prepare";
+import { PREPARATION_DEFINES } from "./types";
 import { createWorldUniforms } from "./uniforms";
 import type { EngineContext } from "./types";
 import { EffectMaterial, LuminanceMaterial } from "postprocessing";
@@ -496,6 +497,78 @@ describe("owned program preparation", () => {
     expect(mats.generation).toBe(generation);
     expect(mesh.material).toBe(live);
     batch.dispose(); mats.dispose(); h.preparation.dispose();
+  });
+
+  it("reuses material signatures across passes, recomputing only what needsUpdate or a tier scope changed", async () => {
+    const h = harness(false);
+    const geometry = new THREE.BoxGeometry();
+    const shared = new THREE.MeshBasicMaterial(), other = new THREE.MeshStandardMaterial();
+    let lite = false;
+    const tiered = new THREE.ShaderMaterial({ vertexShader: "void main(){gl_Position=vec4(0.);}", fragmentShader: "void main(){}" });
+    (tiered as unknown as Record<symbol, unknown>)[PREPARATION_DEFINES] = () => (lite ? { HB_LITE: "" } : undefined);
+    for (let i = 0; i < 50; i++) h.scene.add(new THREE.Mesh(geometry, shared));
+    h.scene.add(new THREE.Mesh(geometry, other), new THREE.Mesh(geometry, tiered));
+    const pass = async (scope?: () => () => void) => {
+      const pending = h.preparation.prepareWorld(scope);
+      await vi.advanceTimersByTimeAsync(200);
+      const batch = await pending;
+      batch.dispose();
+    };
+    await pass();
+    expect(h.preparation.signatureStats).toMatchObject({ hits: 0, misses: 3, shaders: 2 });
+    expect(h.renderer.compile).toHaveBeenCalledTimes(3);
+    await pass();                           // unchanged: every material reused, the same variants compiled
+    expect(h.preparation.signatureStats).toMatchObject({ hits: 3, misses: 3, shaders: 2 });
+    expect(h.renderer.compile).toHaveBeenCalledTimes(6);
+    shared.needsUpdate = true;              // a live program change is re-fingerprinted
+    await pass();
+    expect(h.preparation.signatureStats).toMatchObject({ hits: 5, misses: 4 });
+    const compiled: Array<Record<string, unknown>> = [];
+    const compile = h.renderer.compile.getMockImplementation()!;
+    h.renderer.compile.mockImplementation((object, camera, scene) => {
+      compile(object, camera, scene);
+      const material = (object as THREE.Mesh).material as THREE.ShaderMaterial;
+      if (material.vertexShader === tiered.vertexShader) compiled.push({ ...material.defines });
+    });
+    await pass(() => { lite = true; return () => { lite = false; }; }); // the Low scope never reuses the High entry
+    expect(h.preparation.signatureStats).toMatchObject({ hits: 7, misses: 5 });
+    expect(compiled).toEqual([{ HB_LITE: "" }]);
+    await pass();
+    expect(h.preparation.signatureStats).toMatchObject({ hits: 9, misses: 6 });
+    h.preparation.dispose();
+    expect(h.preparation.signatureStats.shaders).toBe(0);
+    geometry.dispose();
+  });
+
+  it("re-fingerprints from live state after a verification mismatch instead of retrying a stale signature", async () => {
+    const h = harness(false);
+    const material = new THREE.MeshBasicMaterial(), mesh = new THREE.Mesh(new THREE.BoxGeometry(), material);
+    h.scene.add(mesh);
+    const first = h.preparation.prepareWorld();
+    const superseded = expect(first).rejects.toMatchObject({ name: "AbortError" });
+    material.transparent = true;            // changed after collection, without needsUpdate
+    await vi.advanceTimersByTimeAsync(100);
+    await superseded;
+    const second = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(100);
+    const batch = await second;
+    expect(batch.status).toBe("complete");
+    expect(((h.renderer.compile.mock.calls.at(-1)![0] as THREE.Mesh).material as THREE.Material).transparent).toBe(true);
+    batch.dispose(); h.preparation.dispose(); mesh.geometry.dispose();
+  });
+
+  it("bounds the interned shader table, restarting it together with every stored signature", () => {
+    const store = new SignatureStore(), material = new THREE.MeshBasicMaterial();
+    store.remember(material, "k", "-", "signature");
+    store.begin();
+    expect(store.lookup(material, "k", "-")).toBe("signature");
+    expect(store.lookup(material, "other", "-")).toBeUndefined();
+    for (let i = 0; i <= 2048; i++) store.shaderIds.set(`shader ${i}`, i + 1);
+    store.begin();
+    expect(store.shaderIds.size).toBe(0);
+    expect(store.lookup(material, "k", "-")).toBeUndefined();
+    expect(store).toMatchObject({ hits: 1, misses: 2 });
+    material.dispose();
   });
 
   it("rejects failed shader links and delivers one bounded failure hook", async () => {

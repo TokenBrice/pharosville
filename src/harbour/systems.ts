@@ -1,5 +1,7 @@
+import type * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "./engine/types";
 import { abortable } from "./engine/transport";
+import { isPreparationAbort } from "./engine/prepare";
 import { LayoutSystem } from "./layout/layout-system";
 import { DataSystem } from "./sim/system";
 import { SkySystem } from "./sky/sky-system";
@@ -14,10 +16,113 @@ import { ReadingsSystem } from "./readings/readings-system";
 import { LazyLifeSystem } from "./life/lazy-system";
 import { LazyIdentitySystem } from "./identity/lazy-system";
 import { CivicSystem } from "./civic/civic-system";
-import { OfficeWorksSystem } from "./civic/office-works";
-import { MomentsStage } from "./life/moments-stage";
 import { WeatherSystem } from "./weather/weather-system";
 import { SeasonSystem } from "./season/season-system";
+
+const PREPARATION_ATTEMPTS = 3;
+
+/** A frontier a lazy system waits on before anything (chunk, assets, programs) is requested. */
+export type SystemGate = (ctx: EngineContext) => boolean;
+/** Frontier 1: the first complete fleet frame, or the bounded boatless wait (AssetStore.decorationsReady). */
+export const decorationsReady: SystemGate = (ctx) => ctx.assets.decorationsReady;
+/** Frontier 2: decorations open, deferred life/identity settled and the governor calibrated (AssetStore.vigilReady). */
+export const vigilReady: SystemGate = (ctx) => ctx.assets.vigilReady === true;
+
+export interface LazySystemOptions {
+  /** `[harbour] <label> unavailable` when the chunk or its init fails (default: the system name). */
+  readonly label?: string;
+  /**
+   * Compile what the implementation's init() adds to the scene detached (hidden meanwhile) and publish it only then, for
+   * systems that do not prepare their own additions; without it the implementation updates while its init settles.
+   */
+  readonly prepare?: boolean;
+}
+
+/** A registry entry whose implementation chunk loads once its gate opens. */
+export interface LazySystem extends WorldSystem {
+  /** True once the gate opened and the implementation was asked for (tests read it). */
+  readonly requested: boolean;
+}
+
+/**
+ * Keeps a system's module out of harbour-app: the registry entry inits at once (it only records the gate), and the first
+ * update() after `gate` opens imports `load()`'s chunk, builds the implementation and inits it. Nothing it owns (chunk,
+ * assets, programs) is requested before then. Failures warn once and leave the harbour without it, never failing boot.
+ * `load` must hold the literal dynamic import (so Vite splits the chunk) and resolve the implementation's class.
+ */
+export function lazySystem(name: string, load: () => Promise<new () => WorldSystem>, gate: SystemGate, options: LazySystemOptions = {}): new () => LazySystem {
+  const label = options.label ?? name;
+  return class implements LazySystem {
+    readonly name = name;
+    private system: WorldSystem | undefined;
+    private deferred = false;
+    private started = false;
+    private disposed = false;
+
+    async init(ctx: EngineContext): Promise<void> {
+      ctx.signal?.throwIfAborted();
+      this.deferred = true;
+    }
+
+    get requested(): boolean { return this.started; }
+
+    private async start(ctx: EngineContext): Promise<void> {
+      try {
+        const Impl = await abortable(load(), ctx.signal);
+        if (this.disposed || ctx.signal?.aborted) return;
+        const system = new Impl();
+        if (!options.prepare) {
+          this.system = system;
+          await system.init(ctx);
+          return;
+        }
+        await this.attach(system, ctx);
+      } catch (err) {
+        if (!ctx.signal?.aborted && !this.disposed) console.warn(`[harbour] ${label} unavailable`, err);
+      }
+    }
+
+    /** init() with its scene additions hidden, compiled detached, then shown and published together. */
+    private async attach(system: WorldSystem, ctx: EngineContext): Promise<void> {
+      const additions = new Map<THREE.Object3D, boolean>();
+      const hide = (event: { child: THREE.Object3D }) => { additions.set(event.child, event.child.visible); event.child.visible = false; };
+      ctx.scene.addEventListener("childadded", hide);
+      try {
+        let init: void | Promise<void> = undefined;
+        // a synchronous init is captured exactly: nothing else can add to the scene before the listener goes
+        try { init = system.init(ctx); } finally { if (!(init instanceof Promise)) ctx.scene.removeEventListener("childadded", hide); }
+        try { await init; } finally { ctx.scene.removeEventListener("childadded", hide); }
+        const preparation = ctx.services.get("preparation");
+        for (const root of additions.keys()) {
+          for (let attempt = 1; attempt <= PREPARATION_ATTEMPTS; attempt++) {
+            if (this.disposed || ctx.signal?.aborted) break;
+            try { await preparation?.prepareGroup(root); break; } catch (err) {
+              // a live material replacement superseded the batch: retry, then show the current scenery (as Engine.initLater)
+              if (!isPreparationAbort(err) || this.disposed || ctx.signal?.aborted) throw err;
+            }
+          }
+        }
+      } catch (err) {
+        system.dispose(ctx);
+        throw err;
+      } finally {
+        for (const [root, visible] of additions) root.visible = visible;
+      }
+      if (this.disposed || ctx.signal?.aborted) { system.dispose(ctx); return; }
+      this.system = system;
+    }
+
+    update(frame: FrameState, ctx: EngineContext): void {
+      if (this.deferred && !this.started && gate(ctx)) {
+        this.started = true;
+        void this.start(ctx);
+      }
+      this.system?.update(frame, ctx);
+    }
+    resize(width: number, height: number, ctx: EngineContext): void { this.system?.resize?.(width, height, ctx); }
+    dispose(ctx: EngineContext): void { this.disposed = true; this.system?.dispose(ctx); this.system = undefined; }
+  };
+}
 
 /**
  * Keeps vegetation-system.ts out of harbour-app. v2: awaited before Frame 1, right after IslandSystem.renderGround().
@@ -25,43 +130,8 @@ import { SeasonSystem } from "./season/season-system";
  * until the engine opens the decorations frontier (AssetStore.decorationsReady, after the first fleet frame); the
  * woodblock VegetationSystem then loads, compiles detached and joins the scene.
  */
-export class LazyVegetationSystem implements WorldSystem {
-  readonly name = "vegetation";
-  private system: WorldSystem | undefined;
-  private deferred = false;
-  private started = false;
-  private disposed = false;
-
-  async init(ctx: EngineContext): Promise<void> {
-    ctx.signal?.throwIfAborted();
-    this.deferred = true;
-  }
-
-  /** v3: true once the deferred woodblock flora has been asked for (tests read it). */
-  get requested(): boolean { return this.started; }
-
-  private async start(ctx: EngineContext): Promise<void> {
-    try {
-      const { VegetationSystem } = await abortable(import("./world/vegetation-system"), ctx.signal);
-      if (this.disposed || ctx.signal?.aborted) return;
-      const system = new VegetationSystem();
-      this.system = system;
-      await system.init(ctx);
-    } catch (err) {
-      if (!ctx.signal?.aborted && !this.disposed) console.warn("[harbour] archipelago flora unavailable", err);
-    }
-  }
-
-  update(frame: FrameState, ctx: EngineContext): void {
-    if (this.deferred && !this.started && ctx.assets.decorationsReady) {
-      this.started = true;
-      void this.start(ctx);
-    }
-    this.system?.update(frame, ctx);
-  }
-  resize(width: number, height: number, ctx: EngineContext): void { this.system?.resize?.(width, height, ctx); }
-  dispose(ctx: EngineContext): void { this.disposed = true; this.system?.dispose(ctx); this.system = undefined; }
-}
+export const LazyVegetationSystem = lazySystem("vegetation",
+  () => import("./world/vegetation-system").then((m) => m.VegetationSystem), decorationsReady, { label: "archipelago flora" });
 
 /**
  * Keeps groundcover-system.ts (and its procedural kit + shader) out of harbour-app. v2: awaited before Frame 1, right
@@ -70,43 +140,24 @@ export class LazyVegetationSystem implements WorldSystem {
  * after the first fleet frame); the woodblock GroundCoverSystem (hb_wb_groundcover) then loads, compiles detached and
  * joins the scene. A missing bin skips it quietly.
  */
-export class LazyGroundCoverSystem implements WorldSystem {
-  readonly name = "groundcover";
-  private system: WorldSystem | undefined;
-  private deferred = false;
-  private started = false;
-  private disposed = false;
+export const LazyGroundCoverSystem = lazySystem("groundcover",
+  () => import("./world/groundcover-system").then((m) => m.GroundCoverSystem), decorationsReady, { label: "archipelago groundcover" });
 
-  async init(ctx: EngineContext): Promise<void> {
-    ctx.signal?.throwIfAborted();
-    this.deferred = true;
-  }
+/**
+ * T6 office works (civic/office-works.ts) behind the decorations frontier: the scaffold kit only ever dresses a month's
+ * reading on the chain offices, so neither its chunk nor office-works.glb belongs to the first frame. The registry name
+ * stays the implementation's (docs/pharosville/RUNTIME_FACTS.md lists the registry by it).
+ */
+export const OfficeWorksSystem = lazySystem("office-works",
+  () => import("./civic/office-works").then((m) => m.OfficeWorksSystem), decorationsReady, { label: "office works" });
 
-  /** v3: true once the deferred woodblock ground cover has been asked for (tests read it). */
-  get requested(): boolean { return this.started; }
-
-  private async start(ctx: EngineContext): Promise<void> {
-    try {
-      const { GroundCoverSystem } = await abortable(import("./world/groundcover-system"), ctx.signal);
-      if (this.disposed || ctx.signal?.aborted) return;
-      const system = new GroundCoverSystem();
-      this.system = system;
-      await system.init(ctx);
-    } catch (err) {
-      if (!ctx.signal?.aborted && !this.disposed) console.warn("[harbour] archipelago groundcover unavailable", err);
-    }
-  }
-
-  update(frame: FrameState, ctx: EngineContext): void {
-    if (this.deferred && !this.started && ctx.assets.decorationsReady) {
-      this.started = true;
-      void this.start(ctx);
-    }
-    this.system?.update(frame, ctx);
-  }
-  resize(width: number, height: number, ctx: EngineContext): void { this.system?.resize?.(width, height, ctx); }
-  dispose(ctx: EngineContext): void { this.disposed = true; this.system?.dispose(ctx); this.system = undefined; }
-}
+/**
+ * Staged data moments (life/moments-stage.ts) behind the decorations frontier: nothing is staged on the first load, and
+ * the events service is polled (`current`), so a moment staged before the stage joins still dresses. Its reef-beacon
+ * flare compiles detached before it joins the scene.
+ */
+export const MomentsStage = lazySystem("moments-stage",
+  () => import("./life/moments-stage").then((m) => m.MomentsStage), decorationsReady, { label: "moments stage", prepare: true });
 
 /**
  * Ordered registry of world systems. Each owner appends its factory here (keep order):
@@ -129,8 +180,8 @@ export const SYSTEMS: Array<() => WorldSystem> = [
   () => new FleetSystem(),
   () => new LazyLifeSystem(),
   () => new LazyIdentitySystem(),
-  () => new OfficeWorksSystem(), // T6: after identity (it rolls the awnings the identity layer dressed)
-  () => new MomentsStage(), // staged data moments (events service): launch dressing, the reef beacon's flare
+  () => new OfficeWorksSystem(), // T6: after identity (it rolls the awnings the identity layer dressed); lazy, decorations frontier
+  () => new MomentsStage(), // staged data moments (events service): launch dressing, the reef beacon's flare; lazy, decorations frontier
   () => new LightsSystem(),
   () => new BeamSystem(),
 ];
