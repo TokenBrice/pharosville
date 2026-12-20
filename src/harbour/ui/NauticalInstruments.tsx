@@ -5,7 +5,9 @@ import { LIGHT_PREVIEW_HOURS, LIGHT_PREVIEW_LABEL, type LightPreset } from "../e
 import { useFrameWrite, useStore, useUISlice } from "./hooks";
 import { ACTIONS, useHarbourAction } from "./KeyList";
 import { getLayout, isArchipelago } from "./services";
-import type { HarbourUIStore } from "./store";
+import type { HarbourUIStore, LoupeNote } from "./store";
+import { CHART_LENSES } from "./picking";
+import type { ProofLens } from "../engine/woodblock-post";
 
 /** The three named altitudes, top of the vernier first. */
 const STOPS = [
@@ -103,6 +105,7 @@ export function NauticalInstruments({ onLightPreview }: { onLightPreview?: ((hou
   const action = useHarbourAction();
   const chartMode = useUISlice((s) => s.chartMode);
   const watching = useUISlice((s) => s.watch != null);
+  const loupe = useUISlice((s) => !!s.loupe);
   const archipelago = isArchipelago(store.ctx);
   if (!store.ctx) return null; // a store double without an engine has no camera to steer (nor a sound to toggle)
   return (
@@ -110,6 +113,7 @@ export function NauticalInstruments({ onLightPreview }: { onLightPreview?: ((hou
       {archipelago && <div className="hb-instruments-dial hb-paper">
         <Vernier store={store} />
         <CompassRose store={store} />
+        <RailVernier store={store} />
       </div>}
       <div className="hb-instruments-row hb-paper">
         <button type="button" className="hb-instr-btn" aria-label={ACTIONS.names.label} aria-pressed={chartMode} title="Names (C)" onClick={() => action("names")}>
@@ -119,6 +123,9 @@ export function NauticalInstruments({ onLightPreview }: { onLightPreview?: ((hou
         <button type="button" className="hb-instr-btn" aria-label="Eight Views" aria-pressed={watching} title="Eight Views (W)" onClick={() => action("watch")}>
           <Binoculars aria-hidden="true" strokeWidth={1.25} /><span className="hb-instr-word">Eight Views</span><kbd aria-hidden="true">{ACTIONS.watch.cap}</kbd>
         </button>
+        <button type="button" className="hb-instr-btn" aria-label="Reader’s loupe" aria-pressed={loupe} title="Reader’s loupe (or hold Alt over the chart)" onClick={() => store.toggleLoupe()}>
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.6" /><path d="M10 10l4.2 4.2M4.3 5.2a2.6 2.6 0 0 1 2-1.6" /></svg>
+        </button>
         <button type="button" className="hb-instr-btn" aria-label={ACTIONS.home.label} title="Home (H)" onClick={() => action("home")}>
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 8L8 3l5.5 5M4.5 6.5v6.5h7V6.5" /></svg>
         </button>
@@ -126,9 +133,123 @@ export function NauticalInstruments({ onLightPreview }: { onLightPreview?: ((hou
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 2.5h10a.5.5 0 0 1 .5.5v10a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V3a.5.5 0 0 1 .5-.5z" /><path d="M7 11.5l.45-5h1.1l.45 5M6.6 6.5h2.8M8 4.2v2.3M5 11.5h6" /></svg>
         </button>
         <SoundToggle />
+        <PressLenses store={store} />
         <Astrolabe store={store} onLightPreview={onLightPreview} />
       </div>
+      <LoupeReadout store={store} />
     </div>
+  );
+}
+
+/**
+ * P2-C the rig's railProgress while riding the Waterline: a delicate engraved vernier under the dial (hidden off the
+ * rail), its brass index sliding along ten hairline divisions.
+ */
+function RailVernier({ store }: { store: HarbourUIStore }) {
+  const rig = store.ctx.rig;
+  const root = useRef<HTMLDivElement>(null), index = useRef<HTMLSpanElement>(null);
+  useFrameWrite(() => {
+    const s = (rig as { railProgress?: number | null }).railProgress ?? null, el = root.current;
+    if (!el) return;
+    if (el.hidden !== (s == null)) el.hidden = s == null;
+    if (s == null) return;
+    if (index.current) index.current.style.left = `${(s * 100).toFixed(2)}%`;
+    const now = String(Math.round(s * 100));
+    if (el.getAttribute("aria-valuenow") !== now) el.setAttribute("aria-valuenow", now);
+  });
+  return (
+    <div ref={root} hidden role="progressbar" aria-label="Waterline passage" aria-valuemin={0} aria-valuemax={100}
+      style={{ position: "relative", height: 5, margin: "4px 8px 2px", background: "repeating-linear-gradient(90deg, var(--rule) 0 0.5px, transparent 0.5px 10%)", borderTop: "0.5px solid var(--rule)" }}>
+      <span ref={index} style={{ position: "absolute", top: -2, width: 1, height: 7, marginLeft: -0.5, background: "var(--brass-ink)" }} />
+    </div>
+  );
+}
+
+const PROOFS: ReadonlyArray<{ id: ProofLens; label: string }> = [
+  { id: "full", label: "Full colour" }, { id: "sumi", label: "Sumi-zuri" }, { id: "aizuri", label: "Aizuri-e" },
+];
+
+/**
+ * P2-C the press and lenses popover: the Chart Lens (Off · Safety Grade · 7d Tide · 24h Flow · Chain Focus), the press
+ * proof (Full colour · Sumi-zuri · Aizuri-e) and the opt-in 30 Hz vigil cadence. Every choice is a pressed button and
+ * is said once on the polite line.
+ */
+function PressLenses({ store }: { store: HarbourUIStore }) {
+  const [open, setOpen] = useState(false);
+  const lens = useUISlice((s) => s.chartLens ?? "off"), proof = useUISlice((s) => s.proofLens ?? "full"), vigil = useUISlice((s) => !!s.vigil);
+  const root = useRef<HTMLSpanElement>(null), btn = useRef<HTMLButtonElement>(null);
+  const popId = useId();
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [open]);
+  return (
+    <span ref={root} className="hb-astrolabe-wrap"
+      onKeyDown={(e) => { if (e.key === "Escape" && open) { e.preventDefault(); setOpen(false); btn.current?.focus({ preventScroll: true }); } }}>
+      <button ref={btn} type="button" className="hb-instr-btn" aria-label="Lenses and press" aria-expanded={open} aria-controls={open ? popId : undefined}
+        title="Chart lens, press proof and vigil" onClick={() => setOpen((o) => !o)}>
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M2.5 4.5h11v7h-11z" /><path d="M5 4.5V2.5h6v2M5.5 8h5" /></svg>
+      </button>
+      {open && (
+        <div id={popId} className="hb-astrolabe-pop hb-paper hb-neat" role="group" aria-label="Lenses and press">
+          <p className="hb-sc">Chart lens</p>
+          {CHART_LENSES.map((l) => <button key={l.id} type="button" aria-pressed={lens === l.id} onClick={() => store.setChartLens(l.id)}><span>{l.label}</span></button>)}
+          <p className="hb-sc">Press proof</p>
+          {PROOFS.map((p) => <button key={p.id} type="button" aria-pressed={proof === p.id} onClick={() => store.setProofLens(p.id)}><span>{p.label}</span></button>)}
+          <p className="hb-sc">Cadence</p>
+          <button type="button" aria-pressed={vigil} onClick={() => store.setVigil(!vigil)}><span>30 Hz vigil while idle</span></button>
+        </div>
+      )}
+    </span>
+  );
+}
+
+const NO_NOTES: readonly LoupeNote[] = [];
+const noteText = (n: LoupeNote) => (n.detail ? `${n.label}, ${n.detail}` : n.label);
+
+/**
+ * P2-C the Reader's Loupe readout: a crisp small-caps leader note for each subject inside the lens, set just outside
+ * its brass ring on the subject's own bearing, and the same notes on a polite live line (keyboard and screen-reader
+ * parity: the brass button opens the loupe at the chart's centre).
+ */
+function LoupeReadout({ store }: { store: HarbourUIStore }) {
+  const notes = useUISlice((s) => s.loupeNotes ?? NO_NOTES);
+  const labels = useRef<Array<HTMLLIElement | null>>([]), lines = useRef<Array<SVGLineElement | null>>([]);
+  useFrameWrite(() => {
+    const g = typeof store.loupeGeometry === "function" ? store.loupeGeometry() : null;
+    notes.forEach((n, i) => {
+      const li = labels.current[i], ln = lines.current[i];
+      const p = g ? store.picking.screenPosition(n.hit) : null;
+      if (!li || !ln) return;
+      if (!g || !p?.visible) { li.style.visibility = "hidden"; ln.style.visibility = "hidden"; return; }
+      let dx = p.x - g.x, dy = p.y - g.y, d = Math.hypot(dx, dy);
+      if (d < 1) { const a = -Math.PI / 4 + i * (Math.PI / 2); dx = Math.cos(a); dy = Math.sin(a); d = 1; }
+      const ux = dx / d, uy = dy / d, lx = g.x + ux * (g.r + 14), ly = g.y + uy * (g.r + 14);
+      ln.setAttribute("x1", p.x.toFixed(1)); ln.setAttribute("y1", p.y.toFixed(1));
+      ln.setAttribute("x2", (g.x + ux * (g.r + 10)).toFixed(1)); ln.setAttribute("y2", (g.y + uy * (g.r + 10)).toFixed(1));
+      li.style.transform = `translate(${lx.toFixed(1)}px, ${ly.toFixed(1)}px) translate(${ux < 0 ? "-100%" : "0"}, -50%)`;
+      li.style.visibility = ln.style.visibility = "visible";
+    });
+  });
+  return (
+    <>
+      <p className="hb-sr" aria-live="polite">{notes.length ? `Loupe: ${notes.map(noteText).join("; ")}.` : ""}</p>
+      {notes.length > 0 && <div aria-hidden="true" style={{ position: "fixed", inset: 0, pointerEvents: "none" }}>
+        <svg width="100%" height="100%" style={{ position: "absolute", inset: 0, overflow: "visible" }}>
+          {notes.map((n, i) => <line key={n.key} ref={(el) => { lines.current[i] = el; }} stroke="var(--ink-3)" strokeWidth={0.75} style={{ visibility: "hidden" }} />)}
+        </svg>
+        <ul style={{ margin: 0, padding: 0, listStyle: "none" }}>
+          {notes.map((n, i) => (
+            <li key={n.key} ref={(el) => { labels.current[i] = el; }} className="hb-paper"
+              style={{ position: "absolute", left: 0, top: 0, visibility: "hidden", padding: "1px 6px", whiteSpace: "nowrap", fontSize: "var(--fs-note)", color: "var(--ink)" }}>
+              <span className="hb-sc">{n.label}</span>{n.detail && <span> · {n.detail}</span>}
+            </li>
+          ))}
+        </ul>
+      </div>}
+    </>
   );
 }
 

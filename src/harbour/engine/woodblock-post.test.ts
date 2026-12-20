@@ -21,7 +21,7 @@ import {
   KEYLINE_SHADOW_PX, keylineMoodInk, LITE_CREASE, SUYARI_EMBOSS, SUYARI_MOODS, suyariPigment, WASHI_SIZE, WB_FUCHI,
   LITE_HORIZON_FADE, SOFTCLIP_KNEE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
   WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
-  woodblockFinishedBeaconY, woodblockSoftclipRgb,
+  woodblockFinishedBeaconY, woodblockSoftclipRgb, LOUPE, PROOF_LENS_CODE, SURI_STAGES, WB_PROOF, WB_PROOF_PAPER_K,
 } from "./woodblock-post";
 import { WB_FINISHED_BEACON, WB_KEYLINE_MOOD_INK, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
@@ -158,7 +158,7 @@ describe("P0-10 HB_LITE depth-curvature ink and painted horizon", () => {
     // Full keeps its silhouettes to the far plane and its normal-crease taper
     const full = compositeOf(false).material.fragmentShader.replace(/#ifdef HB_LITE\n[\s\S]*?#(endif|else)/g, "");
     expect(full).not.toContain("uHorizonDist");
-    expect(full).toContain("float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);");
+    expect(full).toContain("float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc) * (1.0 - loupe);");
     low.dispose();
   });
 
@@ -370,7 +370,7 @@ describe("P1-03 kōzo washi after FXAA (FSR: in RCAS), one print, no recompile",
     const paperFx = new WoodblockPaperEffect(paper), fxaa = new FXAAEffect();
     expect(paperFx.inputColorSpace).toBe(THREE.SRGBColorSpace);
     expect(paperFx.blendMode.blendFunction).toBe(BlendFunction.SRC);
-    expect(paperFx.getFragmentShader()).toContain("outputColor = vec4(uPaperOn > 0.5 ? wbWashi(inputColor.rgb, gl_FragCoord.xy) : inputColor.rgb, inputColor.a);");
+    expect(paperFx.getFragmentShader()).toContain("outputColor = vec4(uPaperOn > 0.5 ? wbWashi(inputColor.rgb, gl_FragCoord.xy * uPrintTile.z + uPrintTile.xy) : inputColor.rgb, inputColor.a);");
     const pass = new EffectPass(new THREE.PerspectiveCamera(), fxaa, paperFx);
     pass.recompile();
     const frag = (pass.fullscreenMaterial as THREE.ShaderMaterial).fragmentShader;
@@ -574,7 +574,7 @@ describe("P1-A the press revival: enkin ink, Atlas seams, zero-fetch curvature, 
     const c = compositeOf();
     try {
       const frag = c.material.fragmentShader;
-      expect(frag).toContain(`float recede = ${KEYLINE_RECESSION.max.toFixed(2)} * smoothstep(240.0, 1100.0, dc) * (1.0 - step(${(WOODBLOCK_OBJECT_IDS.pharos - 0.5).toFixed(1)}, oid));`);
+      expect(frag).toContain(`float recede = ${KEYLINE_RECESSION.max.toFixed(2)} * smoothstep(240.0, 1100.0, dc) * (1.0 - step(${(WOODBLOCK_OBJECT_IDS.pharos - 0.5).toFixed(1)}, oid)) * (1.0 - loupe);`);
       expect(frag).toContain("vec3 inkCol = mix(uInkCol, uWbHorizonHaze, recede);");
       expect(c.material.uniforms.uWbHorizonHaze).toBe(woodblockGlobals.uWbHorizonHaze);
       expect(c.material.uniforms.uAtlasMix).toBe(woodblockGlobals.uAtlasMix);
@@ -747,5 +747,87 @@ describe("P1-A the press revival: enkin ink, Atlas seams, zero-fetch curvature, 
       expect(frag).toContain(`cream *= 1.0 + ${SUYARI_EMBOSS.k.toFixed(3)} * relief * mix(1.0, ${SUYARI_EMBOSS.night.toFixed(2)}, uNight);`);
       expect(SUYARI_EMBOSS.k).toBeLessThanOrEqual(0.08);
     } finally { finish.dispose(); paper.dispose(); }
+  });
+});
+
+describe("P2-C press hooks: the Reader's Loupe, the living suri and press-proof lenses, the tiled print", () => {
+  it("defaults are neutral, and every effect sits behind a uniform guard (the default frame is the unhooked frame)", () => {
+    for (const lite of [false, true]) {
+      const c = compositeOf(lite), u = c.composite.uniforms;
+      expect((u.uLoupe!.value as THREE.Vector4).toArray()).toEqual([0, 0, 0, 0]);
+      expect((u.uSuri!.value as THREE.Vector2).toArray()).toEqual([1, 0]);
+      expect((u.uPrintTile!.value as THREE.Vector3).toArray()).toEqual([0, 0, 1]);
+      const f = c.material.fragmentShader;
+      // the loupe share is exactly 0 while it is off; the ring and the suri only run when asked for
+      expect(f).toContain("float loupe = uLoupe.w > 0.0 ?");
+      expect(f).toContain("if (uLoupe.w > 0.0) {");
+      expect(f).toContain("if (uSuri.x < 1.0 || uSuri.y > 0.5) outc = wbSuri(");
+      expect(f).toContain("vec2 pg = vec2(p) * uPrintTile.z + uPrintTile.xy;");
+      expect(f).not.toMatch(/float\(p\.[xy]\)/);
+      c.dispose();
+    }
+  });
+
+  it("the loupe deepens the keyblock 25 %, clears the aerial taper and recession, and never clears the stale fog", () => {
+    const c = compositeOf(), f = c.material.fragmentShader;
+    expect(LOUPE.ink).toBe(0.25);
+    expect(LOUPE.ringPx).toBe(1.5);
+    expect(f).toContain("edge *= 1.0 + 0.25 * loupe;");
+    expect(f).toContain("smoothstep(120.0, 520.0, dc) * (1.0 - loupe)");
+    expect(f).toMatch(/oid\)\) \* \(1\.0 - loupe\);/);
+    const fog = f.slice(f.indexOf("if (uStale > 0.001)"), f.indexOf("P2-C the loupe's"));
+    expect(fog).not.toContain("loupe");
+    c.dispose();
+  });
+
+  it("setLoupe takes CSS px and scales by the render DPR; bad input turns it off", () => {
+    const c = compositeOf(), u = c.composite.uniforms;
+    c.composite.setLoupe(100, 50, 80, 1);
+    expect((u.uLoupe!.value as THREE.Vector4).toArray()).toEqual([100, 50, 80, 1]);
+    c.composite.sync(new THREE.Vector3(0, 1, 0), 0, 0, 0, 0, 2);
+    expect((u.uLoupe!.value as THREE.Vector4).toArray()).toEqual([200, 100, 160, 1]);
+    c.composite.setLoupe(10, 10, 40, 3);
+    expect((u.uLoupe!.value as THREE.Vector4).w).toBe(1);
+    for (const [x, y, r, k] of [[NaN, 0, 40, 1], [0, 0, 0, 1], [0, 0, 40, 0], [0, 0, -4, 1], [0, Infinity, 40, 1]] as const) {
+      c.composite.setLoupe(x, y, r, k);
+      expect((u.uLoupe!.value as THREE.Vector4).toArray()).toEqual([0, 0, 0, 0]);
+    }
+    c.dispose();
+  });
+
+  it("the suri progress clamps and the proof lens codes round-trip", () => {
+    const c = compositeOf(), v = c.composite.uniforms.uSuri!.value as THREE.Vector2;
+    c.composite.setSuriProgress(0.4); expect(v.x).toBe(0.4);
+    c.composite.setSuriProgress(-2); expect(v.x).toBe(0);
+    c.composite.setSuriProgress(7); expect(v.x).toBe(1);
+    c.composite.setSuriProgress(NaN); expect(v.x).toBe(1);
+    for (const lens of ["sumi", "aizuri", "full"] as const) {
+      c.composite.setProofLens(lens);
+      expect(v.y).toBe(PROOF_LENS_CODE[lens]);
+      expect(c.composite.proofLens).toBe(lens);
+    }
+    expect(SURI_STAGES).toEqual([0.25, 0.55, 0.85]);
+    c.dispose();
+  });
+
+  it("the tiled print maps the composite's brush / tooth and the washi together; bad input restores the screen", () => {
+    const c = compositeOf(), paper = createWashiPaperTexture(16), fx = new WoodblockPaperEffect(paper);
+    c.composite.setPrintTile(1920, 1080, 0.5);
+    fx.setPrintTile(1920, 1080, 0.5);
+    expect((c.composite.uniforms.uPrintTile!.value as THREE.Vector3).toArray()).toEqual([1920, 1080, 0.5]);
+    expect((fx.uniforms.get("uPrintTile")!.value as THREE.Vector3).toArray()).toEqual([1920, 1080, 0.5]);
+    expect(fx.getFragmentShader()).toContain("wbWashi(inputColor.rgb, gl_FragCoord.xy * uPrintTile.z + uPrintTile.xy)");
+    c.composite.setPrintTile(0, 0, 0);
+    fx.setPrintTile(NaN, 0, 1);
+    expect((c.composite.uniforms.uPrintTile!.value as THREE.Vector3).toArray()).toEqual([0, 0, 1]);
+    expect((fx.uniforms.get("uPrintTile")!.value as THREE.Vector3).toArray()).toEqual([0, 0, 1]);
+    c.dispose(); fx.dispose(); paper.dispose();
+  });
+
+  it("proof pigments and the loupe's brass stay outside One Scarlet; the proof paper never crosses the bloom threshold", () => {
+    for (const hex of Object.values(WB_PROOF)) expect(isAlarmScarlet(hex), hex).toBe(false);
+    expect(hexToHsl(WB_PROOF.brass).hDeg).toBeGreaterThan(30);
+    const p = new THREE.Color(WB_PROOF.paper);
+    expect((0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b) * WB_PROOF_PAPER_K).toBeLessThan(0.9);
   });
 });

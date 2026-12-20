@@ -21,8 +21,18 @@ export function WatchStartButton({ onStart }: { onStart?: () => void }) {
  */
 export function WatchControls() {
   const store = useStore(), watch = useUISlice((s) => s.watch), title = useUISlice((s) => s.watchTitle ?? null);
+  const paused = useUISlice((s) => !!s.watchPaused), long = useUISlice((s) => !!s.longWatch);
   const active = watch != null;
   const first = useRef<HTMLButtonElement>(null);
+  const bar = useRef<HTMLSpanElement>(null);
+  // P2-C the dwell's progress, an engraved hairline that fills toward the next view (visual only: the buttons speak)
+  useEffect(() => {
+    if (!active || typeof store.onFrameWrite !== "function") return;
+    return store.onFrameWrite(() => {
+      const v = typeof store.watchProgress === "function" ? store.watchProgress() : null;
+      if (bar.current) bar.current.style.transform = `scaleX(${(v ?? 0).toFixed(3)})`;
+    });
+  }, [store, active]);
   useEffect(() => {
     if (!active) return;
     const origin = document.activeElement;
@@ -41,8 +51,13 @@ export function WatchControls() {
     <div className="hb-keys">
       <button type="button" ref={first} onClick={() => store.watchPrevious()}><kbd aria-hidden="true">{ACTIONS.left.cap}</kbd>Previous</button>
       <button type="button" onClick={() => store.watchNext()}><kbd aria-hidden="true">{ACTIONS.right.cap}</kbd>Next</button>
+      <button type="button" aria-pressed={paused} onClick={() => store.toggleWatchPause()}>{paused ? "Resume" : "Pause"}</button>
+      <button type="button" aria-pressed={long} title="Long Watch: a slower dwell at each view" onClick={() => store.toggleLongWatch()}>Long Watch</button>
       <button type="button" onClick={() => store.inspectWatch()}>Inspect</button>
       <button type="button" onClick={() => store.stopWatch()}><kbd aria-hidden="true">{ACTIONS.watch.cap}</kbd>Stop watch</button>
     </div>
+    <span aria-hidden="true" style={{ display: "block", height: 1, marginTop: 4, background: "var(--rule)", opacity: paused ? 0.4 : 0.8 }}>
+      <span ref={bar} style={{ display: "block", height: 1, background: "var(--ink-3)", transformOrigin: "left", transform: "scaleX(0)" }} />
+    </span>
   </section>;
 }

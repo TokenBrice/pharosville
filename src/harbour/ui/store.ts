@@ -18,7 +18,11 @@ import { terrainOccludes } from "./pick-visibility";
 import { UIPicking } from "./picking";
 import { civicTop, inPoly, INSPECTABLE_PLACES, islandAt, placeName, plotFor, seaZones, zoneFor } from "./places";
 import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBounds, parseSubjectAliases, placeFor, SUBJECT_ALIAS_PARAMS, type PlaceEntry } from "./place-index";
-import { eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
+import { arrivalAnchors, eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, incidentPoseFor, LONG_WATCH_DWELL_S, watchBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
+import { CHART_LENSES, type ChartLens } from "./picking";
+import type { ProofLens } from "../engine/woodblock-post";
+import { money } from "./format";
+import { PLACE_NAME } from "./places";
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
@@ -69,7 +73,32 @@ export interface UIState {
   focusTrail?: FocusCrumb[];
   /** The vessel whose whole voyage is framed (Show voyage), or null. */
   voyage?: string | null;
+  /** P2-C the Reader's Loupe: on (the brass button, or Alt held over the canvas) and what it reads, nearest first. */
+  loupe?: boolean;
+  loupeNotes?: LoupeNote[];
+  /** P2-C the Chart Lens (P2-A draws it) and the press-proof lens the woodblock press prints. */
+  chartLens?: ChartLens;
+  proofLens?: ProofLens;
+  /** P2-C the 30 Hz vigil cadence (engine.setVigilMode), the Long Watch pacing and a paused watch. */
+  vigil?: boolean;
+  longWatch?: boolean;
+  watchPaused?: boolean;
+  /** P2-C a pan let go of Follow: the slip offers to resume her (never under reduced motion). */
+  resumeFollow?: { id: string; symbol: string } | null;
 }
+
+/** P2-C one subject inside the Reader's Loupe: its name and the reading it carries (empty when none is current). */
+export interface LoupeNote { key: string; hit: PickHit; label: string; detail: string }
+/** P2-C the loupe's radius (CSS px) and how many subjects it letters at most; notes refresh at this period (ms). */
+export const LOUPE_RADIUS_PX = 110;
+export const LOUPE_NOTES_MAX = 4;
+export const LOUPE_NOTES_MS = 250;
+/** P2-C how long the "Resume following" slip waits before it leaves by itself (ms). */
+export const RESUME_FOLLOW_MS = 12000;
+/** P2-C wake.ts ARRIVAL_EVENT, repeated so the overlay never imports the arrival chunk (tested equal). */
+export const ARRIVAL_EVENT_NAME = "pv:arrival-anchor";
+/** P2-C proof lens names (the polite line). */
+const PROOF_LABEL: Readonly<Record<ProofLens, string>> = { full: "Full colour", sumi: "Sumi-zuri", aizuri: "Aizuri-e" };
 
 export type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
 /** One level of the focus stack: what it is called and what selecting it opens (null: the whole archipelago). */
@@ -233,6 +262,8 @@ export class HarbourUIStore {
       ledger: readingSession?.ledger ?? newLedgerContext(), ledgerOrigin: false, guideStop: null,
       reducedMotion: this.motion.reduced, tick: 0, follow: null, announce: "", capturing: false, watch: null,
       palette: nextPalette(null, ctx.uniforms.uNight.value, ctx.uniforms.uSunDir ? duskWeight(ctx.uniforms.uNight.value, ctx.uniforms.uSunDir.value.y) : 0), still: this.motion.still,
+      loupe: false, loupeNotes: [], chartLens: "off", proofLens: "full", vigil: !!(engine as { vigilMode?: boolean }).vigilMode, longWatch: false, watchPaused: false,
+      resumeFollow: null,
     };
     if (readingSession?.url !== location.href) readingSession = null;
     if (readingSession) this.pendingSubject = readingSession.pending;
@@ -253,6 +284,10 @@ export class HarbourUIStore {
     this.cleanups.push(this.motion.subscribe((reduced) => { this.set({ reducedMotion: reduced, still: this.motion.still }); if (reduced) { this.setFollow(null); this.ctx.rig.stop(); this.keyVel.x = this.keyVel.y = 0; } }));
     this.attachPointer(ctx.renderer.domElement);
     this.attachKeys(ctx.renderer.domElement);
+    this.attachLoupeKeys();
+    const arrival = (e: Event) => this.arrivalCue((e as CustomEvent<{ step?: number }>).detail?.step ?? -1);
+    addEventListener(ARRIVAL_EVENT_NAME, arrival);
+    this.cleanups.push(() => { removeEventListener(ARRIVAL_EVENT_NAME, arrival); clearTimeout(this.resumeTimer); });
     this.route = new RouteLine(ctx, (id) => {
       const sim = getSim(this.ctx);
       if (!sim) return null;
@@ -323,6 +358,8 @@ export class HarbourUIStore {
       if (this.ctx.rig.inputEpoch !== this.seenEpoch) { this.seenEpoch = this.ctx.rig.inputEpoch; this.noteInput(); }
       this.watchFrame(frame.delta);
       this.breathFrame(frame.delta);
+      (this.picking as Partial<UIPicking>).stepHover?.(frame.delta, this.state.reducedMotion);
+      this.loupeFrame(frame.nowMs);
       this.routeFrame(frame.delta);
       this.keyPanFrame(frame.delta);
       stepKeyOrbit(this.ctx.rig, frame.delta, this.state.reducedMotion);
@@ -1100,14 +1137,21 @@ export class HarbourUIStore {
   private breathFrame(dt: number): void {
     const s = this.state, rig = this.ctx.rig;
     const active = !s.reducedMotion && !s.selected && !s.follow && !s.watch && !s.searchOpen && !s.ledgerOpen && !rig.gliding;
-    const g = this.breathGoal;
-    if (active) idleBreath((performance.now() - this.lastInputAt) / 1000, g); else g.k = g.dx = g.dz = 0;
+    const g = this.breathGoal, w = this.watchRun, stop = w?.stops[w.i];
+    // P2-C the watch's dwell drift: resting on a place (a ship is kept in view by the spring instead), never in a flight
+    const dwell = !!w && !!stop && stop.kind !== "boat" && !s.reducedMotion && !rig.gliding && !s.selected && !s.searchOpen && !s.ledgerOpen;
+    if (dwell) watchBreath(w!.dwell, g, !!s.longWatch);
+    else if (active) idleBreath((performance.now() - this.lastInputAt) / 1000, g); else g.k = g.dx = g.dz = 0;
     const b = rig.breath, k = s.reducedMotion ? 1 : 1 - Math.exp(-dt * 2.5);
     b.k += (g.k - b.k) * k; b.dx += (g.dx - b.dx) * k; b.dz += (g.dz - b.dz) * k;
     if (Math.abs(b.k) < 1e-5 && Math.abs(b.dx) < 1e-3 && Math.abs(b.dz) < 1e-3) b.k = b.dx = b.dz = 0;
   }
 
-  private watchRun: { stops: WatchStop[]; i: number; dwell: number; epoch: number; spring: { x: number; z: number; vx: number; vz: number } } | null = null;
+  private watchRun: {
+    stops: WatchStop[]; i: number; dwell: number; epoch: number; spring: { x: number; z: number; vx: number; vz: number };
+    /** P2-C an incident print's aim, offset from the ship it keeps in view (0 for the plain framing). */
+    off?: { x: number; z: number } | undefined;
+  } | null = null;
 
   private watchRanked: { model: HarbourModel | null; second: number; stops: WatchStop[] } | null = null;
   private watchStops(): WatchStop[] {
@@ -1129,6 +1173,7 @@ export class HarbourUIStore {
     if (!stops.length) { this.set({ announce: this.watchEmpty() }); return; }
     if (this.state.selected) this.select(null, { history: "none" });
     this.setFollow(null);
+    this.offerResume(null);
     // A held key or a coasting pan would otherwise cancel the first stop on the next frame.
     this.keyDirs.clear();
     this.keyVel.x = this.keyVel.y = 0;
@@ -1146,7 +1191,28 @@ export class HarbourUIStore {
     this.ctx.rig.setWatch(false);
     if (cancelMotion) this.ctx.rig.stop();
     this.setHover(null);
-    this.set({ watch: null, watchTitle: null, announce: "Watch ended." });
+    this.set({ watch: null, watchTitle: null, watchPaused: false, announce: "Watch ended." });
+  }
+
+  /** P2-C pause or resume the watch's dwell (the camera rests; nothing moves on until resumed). */
+  toggleWatchPause(): void {
+    if (!this.watchRun) return;
+    const paused = !this.state.watchPaused;
+    this.set({ watchPaused: paused, announce: paused ? "Watch paused." : "Watch resumed." });
+  }
+
+  /** P2-C the opt-in Long Watch: a slower, contemplative dwell at each view. */
+  toggleLongWatch(): void {
+    const on = !this.state.longWatch;
+    this.set({ longWatch: on, announce: on ? `Long Watch: ${LONG_WATCH_DWELL_S} seconds at each view.` : `Watch pace: ${WATCH_DWELL_S} seconds at each view.` });
+  }
+
+  /** P2-C the current stop's dwell share (0…1; 0 in flight), or null without a watch. */
+  watchProgress(): number | null {
+    const w = this.watchRun;
+    if (!w) return null;
+    if (this.ctx.rig.gliding) return 0;
+    return Math.min(1, w.dwell / (this.state.longWatch ? LONG_WATCH_DWELL_S : WATCH_DWELL_S));
   }
 
   stopAutomation(): void {
@@ -1227,8 +1293,9 @@ export class HarbourUIStore {
       if (!hit) return false;
       // a ship is framed from WATCH_DIST and kept in view; a place is framed as its selection would be (as its print,
       // HAKKEI_POSE by title or by place: hakkeiPoseFor, where it has one), and holds still
-      let pose = stop.kind !== "boat" ? this.selectionPose(hit) : null;
-      const print = pose && hakkeiPoseFor(stop), anchor = print && this.subjectBounds(hit)?.center;
+      const incident = incidentPoseFor(stop);
+      let pose = stop.kind !== "boat" || incident ? this.selectionPose(hit) : null;
+      const print = pose && (incident ?? hakkeiPoseFor(stop)), anchor = print && this.subjectBounds(hit)?.center;
       if (pose && print && anchor) {
         // turned to the light = to the painted disc (the glint's virtual light: the dome's sun, or its moon at night),
         // not the shadow key, which can stand well off the painted moon
@@ -1238,6 +1305,8 @@ export class HarbourUIStore {
           aspect: (el.clientWidth || innerWidth) / Math.max(1, el.clientHeight || innerHeight),
         });
       }
+      const w = this.watchRun, at = stop.kind === "boat" && pose ? this.picking.worldPosition(hit) : null;
+      if (w) w.off = at && pose ? { x: pose.target[0] - at[0], z: pose.target[2] - at[2] } : undefined;
       if (!pose) {
         const pos = this.picking.worldPosition(hit);
         if (!pos) return false;
@@ -1273,16 +1342,16 @@ export class HarbourUIStore {
     if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name || (this.state.watchTitle ?? null) !== (stop.hakkeiTitle ?? null))) {
       this.set({ watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null });
     }
-    if (rig.gliding) { Object.assign(w.spring, { x: rig.target.x, z: rig.target.z, vx: 0, vz: 0 }); return; }
+    if (rig.gliding) { Object.assign(w.spring, { x: rig.target.x - (w.off?.x ?? 0), z: rig.target.z - (w.off?.z ?? 0), vx: 0, vz: 0 }); return; }
     if (this.state.reducedMotion) return;
-    w.dwell += dt;
-    if (w.dwell >= WATCH_DWELL_S) { this.watchNext(); return; }
+    if (!this.state.watchPaused) w.dwell += dt;
+    if (w.dwell >= (this.state.longWatch ? LONG_WATCH_DWELL_S : WATCH_DWELL_S)) { this.watchNext(); return; }
     // keep her in view while she sails (the follow spring, no panel to clear); a landmark stays where it was framed
     if (this.state.reducedMotion || stop.kind !== "boat") return;
     const p = this.picking.worldPosition({ kind: "boat", id: w.stops[w.i].id });
     if (!p) return;
     springStep(w.spring, p[0], p[2], FOLLOW_OMEGA, dt);
-    rig.steer(w.spring.x, w.spring.z);
+    rig.steer(w.spring.x + (w.off?.x ?? 0), w.spring.z + (w.off?.z ?? 0));
   }
 
   // ------------------------------------------------------------------ postcard (P)
@@ -1441,7 +1510,8 @@ export class HarbourUIStore {
   // ------------------------------------------------------------------ follow (F): the rig's CHASE
 
   /** The rig's pan counter when the chase began: only a pan (never an orbit, a tilt or a zoom) lets Follow go. */
-  private readonly fol = { pan: 0 };
+  private readonly fol = { pan: 0, detach: 0 };
+  private resumeTimer: ReturnType<typeof setTimeout> | undefined;
 
   /**
    * The chased vessel as the rig samples her each frame: her position (offset as her selection frames her, beside the
@@ -1457,13 +1527,14 @@ export class HarbourUIStore {
       const headings = p.heading as Float32Array | undefined, speeds = p.speed as Float32Array | undefined;
       const heading = headings ? headings[i] : 0, speed = speeds ? speeds[i] : 0, ph = p.phase[i];
       const underWay = ph === PH_SAILING || ph === PH_CASTING_OFF || ph === PH_APPROACHING;
+      const phase = ph === PH_CASTING_OFF ? "casting-off" as const : underWay ? "sailing" as const : "berthed" as const;
       const pose = this.selectionPose({ kind: "boat", id }, this.ctx.rig.pendingDistance);
       const w = this.picking.worldPosition({ kind: "boat", id });
       const ox = pose && w ? pose.target[0] - w[0] : 0, oz = pose && w ? pose.target[2] - w[2] : 0;
       return {
         x: x + ox, y: pose ? pose.target[1] : 0, z: z + oz,
         vx: underWay ? speed * Math.sin(heading) : 0, vz: underWay ? speed * Math.cos(heading) : 0,
-        heading, berthed: !underWay,
+        heading, berthed: !underWay, phase,
       };
     };
   }
@@ -1483,6 +1554,8 @@ export class HarbourUIStore {
       rig.focusOn(null);
       rig.setChaseTarget(this.chaseSource(id), id);
       this.fol.pan = rig.panEpoch;
+      this.fol.detach = rig.chaseDetachEpoch;
+      this.offerResume(null);
     } else if (this.state.follow && rig.mode === "chase") rig.setChaseTarget(null);
     const b = id ? this.boat(id) : null;
     this.set({ follow: id, announce: b ? `Following ${b.symbol}.` : this.state.follow ? "Stopped following." : this.state.announce });
@@ -1503,7 +1576,168 @@ export class HarbourUIStore {
   private followFrame(): void {
     if (!this.state.follow) return;
     const rig = this.ctx.rig;
-    if (rig.panEpoch !== this.fol.pan || rig.mode !== "chase") this.setFollow(null);
+    if (rig.panEpoch !== this.fol.pan || rig.mode !== "chase") {
+      const id = this.state.follow, panned = rig.chaseDetachEpoch !== this.fol.detach;
+      this.setFollow(null);
+      // P2-C the rig's chaseDetachEpoch: a pan (never a flight, Home or the rail) let go of her; offer her back
+      const b = panned && !this.state.reducedMotion ? this.boat(id) : null;
+      if (b && b.state !== "wrecked") this.offerResume({ id, symbol: b.symbol });
+    }
+  }
+
+  /** P2-C show (or clear) the "Resume following" slip; it leaves by itself after RESUME_FOLLOW_MS. */
+  private offerResume(r: { id: string; symbol: string } | null): void {
+    clearTimeout(this.resumeTimer);
+    this.set({ resumeFollow: r });
+    if (r) this.resumeTimer = setTimeout(() => { if (!this.disposed) this.set({ resumeFollow: null }); }, RESUME_FOLLOW_MS);
+  }
+
+  /** P2-C the slip's Resume: follow her again (if she is still on the water and motion is not still). */
+  resumeFollowing(): void {
+    const r = this.state.resumeFollow;
+    this.offerResume(null);
+    if (!r || this.state.reducedMotion || !this.boat(r.id)) return;
+    this.stopWatch(false);
+    this.setFollow(r.id);
+  }
+  dismissResume(): void { this.offerResume(null); }
+
+  // ------------------------------------------------------------------ P2-C the 5-second arrival (wake.ts)
+
+  private arrivalHit: PickHit | null = null;
+  /**
+   * One step of the arrival (wake.ts ARRIVAL_EVENT): tag that anchor (watch.ts arrivalAnchors) unless the visitor is
+   * already pointing, reading or watching; −1 lets the last tag go. The tag is the same hover tag, with its own reading.
+   */
+  arrivalCue(step: number): void {
+    const s = this.state;
+    if (step < 0) {
+      if (this.arrivalHit && sameHit(s.hover, this.arrivalHit)) this.setHover(null);
+      this.arrivalHit = null;
+      return;
+    }
+    if (s.reducedMotion || s.selected || s.watch || s.follow || s.searchOpen || s.ledgerOpen || s.shipChoices.length || this.pointer.inside) return;
+    const a = arrivalAnchors(s.model, Date.now())[step];
+    if (!a) return;
+    this.arrivalHit = a.hit;
+    this.setHover(a.hit);
+    this.set({ announce: `${a.name}: ${a.line}.` });
+  }
+
+  // ------------------------------------------------------------------ P2-C lenses, the press proof and the vigil
+
+  /** The Chart Lens (P2-A draws it through the picker); the polite line names it. */
+  setChartLens(lens: ChartLens): void {
+    (this.picking as Partial<UIPicking>).setChartLens?.(lens);
+    const label = CHART_LENSES.find((l) => l.id === lens)?.label ?? lens;
+    this.set({ chartLens: lens, announce: lens === "off" ? "Chart lens off." : `Chart lens: ${label}.` });
+  }
+
+  /** The press-proof lens the woodblock press prints (full colour, sumi-zuri, aizuri-e); a legacy harbour has none. */
+  setProofLens(lens: ProofLens): void {
+    (this.engine as { post?: { woodblock?: { setProofLens?: (l: ProofLens) => void } | null } }).post?.woodblock?.setProofLens?.(lens);
+    this.set({ proofLens: lens, announce: `Press proof: ${PROOF_LABEL[lens]}.` });
+  }
+
+  /** The opt-in 30 Hz vigil cadence while idle (any input restores the full rate for a moment). */
+  setVigil(on: boolean): void {
+    (this.engine as { setVigilMode?: (v: boolean) => void }).setVigilMode?.(on);
+    this.set({ vigil: on, announce: on ? "Vigil: the harbour rests at 30 frames a second while idle." : "Vigil off: full frame rate." });
+  }
+
+  // ------------------------------------------------------------------ P2-C the Reader's Loupe
+
+  /** Alt held with the pointer over the canvas (a desktop pointer only). */
+  private loupeHeld = false;
+  private loupeOn = false;
+  private loupeNotesAt = 0;
+
+  toggleLoupe(on = !this.state.loupe): void {
+    this.set({ loupe: on, announce: on ? "Reader's loupe on: subjects inside it are listed." : "Reader's loupe off." });
+  }
+
+  /** Alt over the canvas holds the loupe (keyboard and touch use the brass button). */
+  private attachLoupeKeys(): void {
+    const typing = (t: EventTarget | null) => t instanceof Element && !!t.closest("input,textarea,select,[contenteditable]");
+    const down = (e: KeyboardEvent) => {
+      if (e.key !== "Alt" || e.repeat || typing(e.target) || !this.pointer.inside || this.lastPointerType === "touch") return;
+      e.preventDefault();
+      this.loupeHeld = true;
+    };
+    const up = (e: KeyboardEvent) => { if (e.key !== "Alt" || !this.loupeHeld) return; e.preventDefault(); this.loupeHeld = false; };
+    const release = () => { this.loupeHeld = false; };
+    addEventListener("keydown", down, true);
+    addEventListener("keyup", up, true);
+    addEventListener("blur", release);
+    this.cleanups.push(() => { removeEventListener("keydown", down, true); removeEventListener("keyup", up, true); removeEventListener("blur", release); });
+  }
+
+  /** The loupe's centre (client px) and radius: the pointer over the canvas, else the canvas' centre; null when off. */
+  loupeGeometry(): { x: number; y: number; r: number } | null {
+    if (!((this.state.loupe || this.loupeHeld) && !this.state.capturing)) return null;
+    const el = this.ctx.renderer.domElement, rect = el.getBoundingClientRect();
+    const w = rect.width || el.clientWidth || innerWidth, h = rect.height || el.clientHeight || innerHeight;
+    const pointer = this.pointer.inside && this.lastPointerType !== "touch";
+    return { x: pointer ? this.pointer.x : rect.left + w / 2, y: pointer ? this.pointer.y : rect.top + h / 2, r: LOUPE_RADIUS_PX };
+  }
+
+  private loupeFrame(nowMs: number): void {
+    const g = this.loupeGeometry();
+    const wb = (this.engine as { post?: { woodblock?: { setLoupe?: (x: number, y: number, r: number, k: number) => void } | null } }).post?.woodblock;
+    if (!g) {
+      if (this.loupeOn) { this.loupeOn = false; wb?.setLoupe?.(0, 0, 0, 0); if (this.state.loupeNotes?.length) this.set({ loupeNotes: [] }); }
+      return;
+    }
+    const rect = this.ctx.renderer.domElement.getBoundingClientRect();
+    wb?.setLoupe?.(g.x - rect.left, g.y - rect.top, g.r, 1);
+    this.loupeOn = true;
+    if (nowMs - this.loupeNotesAt < LOUPE_NOTES_MS) return;
+    this.loupeNotesAt = nowMs;
+    const notes = this.loupeSubjects(g);
+    const prev = this.state.loupeNotes ?? [];
+    if (notes.length !== prev.length || notes.some((n, i) => n.key !== prev[i]!.key || n.detail !== prev[i]!.detail)) this.set({ loupeNotes: notes });
+  }
+
+  /**
+   * The subjects inside the loupe, nearest its centre first (at most LOUPE_NOTES_MAX): ships (symbol and supply, from
+   * current fleet readings only), harbours and districts (hoverInfo: vessels inside now and the chain's reported share)
+   * and named landmarks. A reading that is not current is said to be so, never filled in.
+   */
+  private loupeSubjects(g: { x: number; y: number; r: number }): LoupeNote[] {
+    const model = this.state.model;
+    if (!model) return [];
+    const fleetCurrent = model.truth.stablecoins.state === "current";
+    const found: Array<LoupeNote & { d: number }> = [];
+    const pt = { x: 0, y: 0, visible: false };
+    const consider = (hit: PickHit, label: string, detail: () => string) => {
+      const p = this.picking.screenPosition(hit, pt);
+      if (!p?.visible) return;
+      const d = Math.hypot(p.x - g.x, p.y - g.y);
+      if (d <= g.r) found.push({ key: `${hit.kind}:${hit.id}`, hit, label, detail: detail(), d });
+    };
+    for (const b of model.boats) {
+      if (b.state === "wrecked" || !isCoreBoat(b)) continue;
+      consider({ kind: "boat", id: b.id }, b.symbol, () => (!fleetCurrent ? "fleet readings not current"
+        : typeof b.supply === "number" ? `${money(b.supply)} supply` : ""));
+    }
+    for (const h of model.harbours) {
+      const hit: PickHit = { kind: "harbour", id: h.chain };
+      consider(hit, `${h.chain} Harbour`, () => {
+        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
+        const parts = [info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "",
+          info?.supplyShare != null ? `${(info.supplyShare * 100).toFixed(1)} % of attributed supply` : ""];
+        return parts.filter(Boolean).join(" · ");
+      });
+    }
+    for (const id of Object.keys(PLACE_NAME)) {
+      const hit: PickHit = { kind: "landmark", id };
+      consider(hit, PLACE_NAME[id]!, () => {
+        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
+        return info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "";
+      });
+    }
+    found.sort((a, b) => a.d - b.d);
+    return found.slice(0, LOUPE_NOTES_MAX).map(({ key, hit, label, detail }) => ({ key, hit, label, detail }));
   }
 
   // ------------------------------------------------------------------ reads

@@ -17,7 +17,7 @@ import { isPreparationAbort } from "./prepare";
 import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 import { detailForQuality, WB_FINISHED_BEACON, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import type { WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
+import type { ProofLens, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
 import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 import type { LegacyGrade } from "./post-legacy";
@@ -40,6 +40,17 @@ export interface WoodblockPostPipeline {
   /** Dashed hidden-line keylines of occluded tracked targets (drawn inside the MRT pass). */
   readonly keyline: HiddenKeylinePass;
   readonly signals: KeylineSignals;
+  /**
+   * P2-C the Reader's Loupe: centre (CSS px from the canvas' top-left), radius (CSS px) and strength (0 = off, the
+   * default; pixel-identical frames).
+   */
+  setLoupe(x: number, y: number, radiusPx: number, strength: number): void;
+  /** P2-C the living suri: 0 the bare washi … 1 the finished sheet (the default). */
+  setSuriProgress(t: number): void;
+  /** P2-C the press-proof lens: "full" (the default), "sumi" (sumi-zuri) or "aizuri" (aizuri-e). */
+  setProofLens(lens: ProofLens): void;
+  /** P2-C a tiled print's grain origin (px) and scale (grain px per device px); (0, 0, 1), the default, is the screen. */
+  setPrintTile(ox: number, oy: number, scale: number): void;
 }
 
 export interface PostPreparation {
@@ -288,7 +299,13 @@ export class PostChain {
     this.scrub.enabled = false;
     const keyline = new mod.HiddenKeylinePass(), signals = new mod.KeylineSignals();
     mrt.keyline = { pass: keyline, signals: signals.scene };
-    this.wb = { mrt, composite, finish, paperFx, main, paper, keyline, signals };
+    this.wb = {
+      mrt, composite, finish, paperFx, main, paper, keyline, signals,
+      setLoupe: (x, y, radiusPx, strength) => composite.setLoupe(x, y, radiusPx, strength),
+      setSuriProgress: (t) => composite.setSuriProgress(t),
+      setProofLens: (lens) => composite.setProofLens(lens),
+      setPrintTile: (ox, oy, scale) => { composite.setPrintTile(ox, oy, scale); paperFx.setPrintTile(ox, oy, scale); },
+    };
     this.wbCtx = ctx;
     ctx.tierScopes?.add(composite);
     if (this.tier) this.applyWoodblockTier(this.tier);

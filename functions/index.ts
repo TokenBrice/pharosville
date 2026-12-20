@@ -1,6 +1,6 @@
 import socialCardsAsset from "../shared/data/stablecoins/social-cards.json";
-import { CHAIN_META } from "../shared/lib/chains";
-import { canonicalSubjectUrl, parseSubject } from "../shared/lib/selection-link";
+import { CHAIN_META, resolveChainId } from "../shared/lib/chains";
+import { canonicalPlaceId, canonicalSubjectUrl, formatSubject, parseSubject, SUBJECT_ALIASES, type Subject, type SubjectAlias } from "../shared/lib/selection-link";
 import { nightShell, wantsNightPoster } from "./_poster";
 
 type SocialIdentityTable = {
@@ -60,6 +60,8 @@ export interface SocialCardCopy {
   title: string;
   url: string;
   subjectLine: string;
+  /** P2-C the canonical `sel` a friendly alias resolved to (the welcome's Copy link hands this one on). */
+  sel?: string;
 }
 
 /** Fixed identities only; keep in step with the client's PANEL_LANDMARKS (tested below). */
@@ -126,6 +128,59 @@ export function socialCardForSelection(rawSelection: string | null): SocialCardC
   return { title, description, url: canonicalSubjectUrl(subject), subjectLine: `Shared subject: ${name}.` };
 }
 
+/** A ticker, a name or an id as a slug: lower case, runs of anything else as one hyphen. */
+const slugOf = (raw: string): string => raw.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+/**
+ * P2-C a friendly share alias (`?coin=`, `?ship=`, `?chain=`, `?place=`) resolved to a static identity: a coin by its
+ * fleet id or its ticker (one ship only: a ticker two ships share names neither), a chain by its key, name or slug
+ * (shared/lib/chains), a place by its id, its alias or its name's slug. A present `sel` owns the intent (the shared
+ * codec's rule), so no alias is read then. Only checked-in identities resolve; the raw value is never echoed.
+ */
+export function resolveAliasSubject(query: URLSearchParams): { alias: SubjectAlias; subject: Subject } | null {
+  if (query.has("sel")) return null;
+  for (const alias of Object.keys(SUBJECT_ALIASES) as SubjectAlias[]) {
+    const raw = query.get(alias);
+    if (raw == null) continue;
+    const value = raw.trim(), slug = slugOf(value);
+    if (!value || value.length > 120) return null;
+    const kind = SUBJECT_ALIASES[alias];
+    if (kind === "ship") {
+      if (Object.hasOwn(SOCIAL_CARDS.core, slug) || Object.hasOwn(SOCIAL_CARDS.funds, slug)) return { alias, subject: { kind, id: slug } };
+      const upper = value.toUpperCase();
+      const hits = [...Object.entries(SOCIAL_CARDS.core), ...Object.entries(SOCIAL_CARDS.funds)].filter(([, [symbol]]) => symbol.toUpperCase() === upper);
+      return hits.length === 1 ? { alias, subject: { kind, id: hits[0]![0] } } : null;
+    }
+    if (kind === "chain") {
+      const id = resolveChainId(value) ?? resolveChainId(slug.replace(/-/g, " ")) ?? (Object.hasOwn(CHAIN_META, slug) ? slug : null);
+      return id && Object.hasOwn(CHAIN_META, id) ? { alias, subject: { kind, id } } : null;
+    }
+    const direct = canonicalPlaceId(slug);
+    if (Object.hasOwn(PLACE_NAMES, direct)) return { alias, subject: { kind: "place", id: direct } };
+    const bare = slug.replace(/^the-/, "");
+    const byName = Object.entries(PLACE_NAMES).find(([, name]) => { const n = slugOf(name); return n === slug || n.replace(/^the-/, "") === bare; });
+    return byName ? { alias, subject: { kind: "place", id: byName[0] } } : null;
+  }
+  return null;
+}
+
+/**
+ * P2-C the card for a resolved alias: the canonical subject's card, its welcome line naming the exact destination and
+ * saying truthfully what the link does here (it opens on a screen of at least 720×600, either way round; this page
+ * shows no readings).
+ */
+export function socialCardForAlias(query: URLSearchParams): SocialCardCopy | null {
+  const resolved = resolveAliasSubject(query);
+  const sel = resolved && formatSubject(resolved.subject);
+  const card = sel ? socialCardForSelection(sel) : null;
+  if (!card || !sel) return null;
+  const name = card.subjectLine.replace(/^Shared subject: /, "").replace(/\.$/, "");
+  return {
+    ...card, sel,
+    subjectLine: `Shared ${resolved!.alias} link: ${name}. It opens there on a screen of at least 720×600, either way round; this page shows no live readings.`,
+  };
+}
+
 function isHtmlResponse(response: Response): boolean {
   return (response.headers.get("content-type") ?? "").toLowerCase().includes("text/html");
 }
@@ -168,6 +223,8 @@ export function rewriteSocialCard(response: Response, card: SocialCardCopy): Res
   rewriter = rewriter.on("#pv-shared-subject", {
     element(element) {
       element.removeAttribute("hidden");
+      // P2-C a resolved alias hands its canonical subject to the welcome's Copy link (a checked-in id, never the raw value)
+      if (card.sel) element.setAttribute("data-pv-sel", card.sel);
       element.setInnerContent(escapeHtml(card.subjectLine), { html: true });
     },
   });
@@ -217,7 +274,8 @@ async function nightResponse(context: PagesContext): Promise<Response> {
  * untouched, which keeps `/`'s existing revalidation profile and the `_headers`
  * security policy exactly as they are.
  *
- * The social-card rewrite is a pure function of the `sel` query param. It
+ * The social-card rewrite is a pure function of the `sel` query param (or, without one, of the friendly
+ * `coin` / `ship` / `chain` / `place` alias, P2-C). It
  * reads no User-Agent, no cookie, no request header at all: a crawler and a
  * visitor on the same URL get byte-identical HTML, so there is no bot variant
  * that could be stored and then served to a person. Variants cannot collide
@@ -244,7 +302,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const response = night ? await nightResponse(context) : await context.next();
   if (context.request.method !== "GET" || response.status !== 200 || !isHtmlResponse(response)) return response;
 
-  const card = socialCardForSelection(url.searchParams.get("sel"));
+  const card = socialCardForSelection(url.searchParams.get("sel")) ?? socialCardForAlias(url.searchParams);
   if (!card) return response;
 
   return rewriteSocialCard(response, card);

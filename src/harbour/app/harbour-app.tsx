@@ -224,7 +224,8 @@ export function HarbourApp() {
         // subject link (?sel=, ?coin=, ?chain=, ?place=) owns the camera instead: no drift, the poster crossfades
         // straight into the subject's swoop (the lamp beat still plays).
         const wake = !!engine && wantsWake(engine);
-        if (wake && engine) stopWake = startWake(engine, { drift: wakeDrifts() });
+        // P2-C the 5-second arrival: the anchors are tagged only over a ready, complete fleet (wake.ts ARRIVAL_EVENT)
+        if (wake && engine) stopWake = startWake(engine, { drift: wakeDrifts(), anchors: next === "live" });
         const arrival = document.querySelector<HTMLElement>(".pv-arrival");
         if (arrival?.contains(document.activeElement)) {
           if (!tryFocusMark()) {

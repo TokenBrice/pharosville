@@ -37,6 +37,8 @@ import { PLACE_NAME } from "./places";
 export const WATCH_MOVER_MIN_USD = 1e6;
 /** Dwell at each subject (s) once the glide has landed. */
 export const WATCH_DWELL_S = 20;
+/** P2-C the opt-in Long Watch: a slower, contemplative dwell at each subject (s). */
+export const LONG_WATCH_DWELL_S = 45;
 
 /** The Shoals are a stop of their own from this many boats off peg (one is the depeg stop's ship). */
 export const WATCH_SHOALS_MIN = 2;
@@ -322,6 +324,27 @@ function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line
 }
 
 /**
+ * P2-C the outer-port rotation: the seven outer islands' port monuments (layout archipelago.portMonuments, by their exact
+ * layout chain names), one a day, offered as a vantage after the Grand Harbour. A place, never a claim: its line is the
+ * harbour's own tag reading, and only while the model carries that harbour.
+ */
+export const OUTER_PORTS: readonly string[] = ["Arbitrum", "BSC", "Base", "Hyperliquid L1", "Polygon", "Solana", "Tron"];
+export function outerPortOfDay(today: Date): string {
+  const day = Math.floor(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 864e5);
+  return OUTER_PORTS[((day % OUTER_PORTS.length) + OUTER_PORTS.length) % OUTER_PORTS.length]!;
+}
+export const outerPortTitle = (chain: string): string => `Monument at the Outer Port of ${chain}`;
+
+/**
+ * P2-C the incident print: a ship stop for an observed active depeg (the stop exists only while current peg readings
+ * confirm it) is framed low and close on her third, as a print of the incident, instead of the plain watch framing.
+ */
+export const INCIDENT_POSE: HakkeiPose = { pitchDeg: 8, fovDeg: 34, third: -1 };
+export function incidentPoseFor(stop: Pick<WatchStop, "kind" | "reason">): HakkeiPose | undefined {
+  return stop.kind === "boat" && stop.reason === "depeg" ? INCIDENT_POSE : undefined;
+}
+
+/**
  * The Eight Views: the qualified live conditions first (modelWatch), then the timeless vantages until there are
  * HAKKEI_COUNT stops. Only with current fleet readings (no reading, no view at all); a place a condition already
  * shows is not repeated, and a vantage whose place has nothing to say (an empty tag) is left out.
@@ -331,13 +354,58 @@ export function eightViews(model: HarbourModel | null, nowMs: number, today: Dat
   const sources = watchSources(model, nowMs);
   if (!model || !sources.fleet) return out;
   const reasons = new Set(out.map((s) => s.reason)), ids = new Set(out.map((s) => `${s.kind}:${s.id}`));
-  for (const v of VANTAGES) {
+  const port = outerPortOfDay(today);
+  const portStop = model.harbours.some((h) => h.chain === port)
+    ? { title: outerPortTitle(port), stop: { id: port, kind: "harbour" as const, name: `${port} Harbour` } } : null;
+  const order = portStop ? VANTAGES.flatMap((v) => (v.stop.id === "Ethereum" ? [v, portStop] : [v])) : VANTAGES;
+  for (const v of order) {
     if (out.length >= count) break;
-    if ((v.skip && reasons.has(v.skip)) || ids.has(`${v.stop.kind}:${v.stop.id}`)) continue;
+    if (("skip" in v && v.skip && reasons.has(v.skip)) || ids.has(`${v.stop.kind}:${v.stop.id}`)) continue;
     const line = vantageLine(model, v.stop, sources.peg);
     if (!line) continue;
     out.push({ ...v.stop, reason: "vantage", line, hakkeiTitle: v.title });
   }
+  return out;
+}
+
+/**
+ * P2-C the watch's dwell drift: while the watch rests on a vantage, the view breathes ±1.2 % and a metre or two over a
+ * WATCH_BREATH_PERIOD_S sine, easing in over its first 4 s (render-only, the rig's breath; zero under reduced motion,
+ * which the store never calls it under). A Long Watch breathes slower.
+ */
+export const WATCH_BREATH_PERIOD_S = 24;
+export const WATCH_BREATH_K = 0.012;
+const WATCH_BREATH_M = 1.6;
+export function watchBreath(dwellS: number, out: { k: number; dx: number; dz: number }, long = false): typeof out {
+  if (!(dwellS > 0)) { out.k = out.dx = out.dz = 0; return out; }
+  const ramp = Math.min(1, dwellS / 4), e = ramp * ramp * (3 - 2 * ramp);
+  const w = (2 * Math.PI * dwellS) / (WATCH_BREATH_PERIOD_S * (long ? 1.6 : 1));
+  out.k = WATCH_BREATH_K * Math.sin(w) * e;
+  out.dx = WATCH_BREATH_M * Math.sin(w * 0.5) * e;
+  out.dz = WATCH_BREATH_M * 0.6 * Math.sin(w * 0.5 + 1.3) * e;
+  return out;
+}
+
+/**
+ * P2-C the 5-second arrival: three orientation anchors, tagged one after another while the wake drifts (wake.ts) once
+ * the fleet is ready: the Pharos (market stability), the largest live flagship, then the Shoals, or Stroll Garden when
+ * current peg readings show no coin off peg. Nothing without current fleet readings; a flagship only from them.
+ */
+export type ArrivalAnchor = { hit: { kind: "landmark" | "boat"; id: string }; name: string; line: string };
+export function arrivalAnchors(model: HarbourModel | null, nowMs: number): ArrivalAnchor[] {
+  const sources = watchSources(model, nowMs);
+  if (!model || !sources.fleet) return [];
+  const out: ArrivalAnchor[] = [{ hit: { kind: "landmark", id: "pharos" }, name: PLACE_NAME.pharos ?? "The Pharos", line: "market stability" }];
+  let flag: HarbourModel["boats"][number] | null = null;
+  for (const b of model.boats) {
+    if (!isCoreBoat(b) || b.state === "wrecked" || !(typeof b.supply === "number" && b.supply > 0)) continue;
+    if (!flag || b.supply > (flag.supply ?? 0)) flag = b;
+  }
+  if (flag) out.push({ hit: { kind: "boat", id: flag.id }, name: flag.symbol, line: "the largest ship afloat" });
+  const clear = sources.peg && model.truth.pegSummary.state === "current" && model.readings.shoals.length === 0 && hasObservations(model, "pegSummary");
+  out.push(clear
+    ? { hit: { kind: "landmark", id: "stroll-garden" }, name: PLACE_NAME["stroll-garden"] ?? "Stroll Garden", line: "no coin off peg in the current readings" }
+    : { hit: { kind: "landmark", id: "shoals" }, name: PLACE_NAME.shoals ?? "The Shoals", line: "where coins off peg gather" });
   return out;
 }
 

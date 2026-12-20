@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CANONICAL_ORIGIN, harbourLink, startWelcome } from "./welcome-handoff";
+import { aliasNote, CANONICAL_ORIGIN, harbourLink, startWelcome } from "./welcome-handoff";
 
 describe("harbourLink: the canonical origin plus a valid subject only (D18)", () => {
   it.each([
@@ -83,5 +83,48 @@ describe("startWelcome", () => {
     stop();
     resize(700, 560);
     expect(sides()[0]![0]).toBe("Long side  1280 of 720 px");
+  });
+});
+
+describe("P2-C the alias-aware welcome", () => {
+  it("hands on the edge's resolved subject over the raw alias, and only a valid one", () => {
+    expect(harbourLink("?coin=USDC", "", "ship.usdc-circle")).toBe(`${CANONICAL_ORIGIN}?sel=ship.usdc-circle`);
+    expect(harbourLink("?chain=Hyperliquid", "", "chain.hyperliquid")).toBe(`${CANONICAL_ORIGIN}?sel=chain.hyperliquid`);
+    expect(harbourLink("?coin=usdc-circle", "", "<script>")).toBe(`${CANONICAL_ORIGIN}?sel=ship.usdc-circle`);
+    expect(harbourLink("", "", null)).toBe(CANONICAL_ORIGIN);
+  });
+
+  it("says what an unnamed alias is, as typed and sanitised, and never claims a reading", () => {
+    expect(aliasNote("?coin=USDC")).toBe("Shared coin link: “USDC”. The harbour looks for it on a screen of at least 720×600, either way round; this page shows no live readings.");
+    expect(aliasNote("?place=<img src=x onerror=alert(1)>")).toMatch(/^Shared place link: “img srcx onerroralert1”/);
+    expect(aliasNote("?sel=ship.usdc-circle&coin=USDC")).toBeNull();
+    expect(aliasNote("?t=22")).toBeNull();
+    expect(aliasNote("?coin=%3C%3E")).toBeNull();
+    expect(aliasNote(`?coin=${"a".repeat(80)}`)!.match(/“(a+)”/)![1]).toHaveLength(40);
+  });
+
+  it("annotates the welcome card below the gate without fetching anything", () => {
+    const html = new DOMParser().parseFromString(readFileSync(resolve("index.html"), "utf8"), "text/html");
+    document.body.innerHTML = html.body.innerHTML;
+    const page = document.getElementById("pv-welcome")!;
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    window.history.replaceState(null, "", "/?coin=USDC");
+    const stop = startWelcome(page);
+    const line = document.getElementById("pv-shared-subject")!;
+    expect(line.hidden).toBe(false);
+    expect(line.textContent).toContain("Shared coin link: “USDC”");
+    expect(line.querySelector("*")).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+    stop();
+    // an edge-named subject keeps the edge's words
+    document.body.innerHTML = html.body.innerHTML;
+    const named = document.getElementById("pv-shared-subject")!;
+    named.hidden = false; named.textContent = "Shared coin link: USD Coin (USDC)."; named.setAttribute("data-pv-sel", "ship.usdc-circle");
+    const stop2 = startWelcome(document.getElementById("pv-welcome")!);
+    expect(named.textContent).toBe("Shared coin link: USD Coin (USDC).");
+    stop2();
+    vi.unstubAllGlobals();
+    window.history.replaceState(null, "", "/");
   });
 });

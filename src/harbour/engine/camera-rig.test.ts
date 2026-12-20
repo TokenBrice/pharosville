@@ -7,8 +7,8 @@ import { waterlineRail } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { describe, expect, it, vi } from "vitest";
 import {
-  altitudeAt, CameraRig, CHASE_BEARING, craneLift, criticalSpring, flightSeconds, glidePose, glideSeconds, minJerk, shortestArc,
-  TILT_DECAY, vanWijkPath, wrapAngle, type ChaseSample, type WaterlineRailSpec,
+  altitudeAt, CameraRig, CHASE_BEARING, CHASE_PHASE_FRAME, CHASE_SHOULDER, craneLift, criticalSpring, flightSeconds, flightYawShare, glidePose,
+  glideSeconds, minJerk, shortestArc, TILT_DECAY, vanWijkPath, wrapAngle, type ChaseSample, type WaterlineRailSpec,
 } from "./camera-rig";
 
 const preset = (x: number, z: number, d: number) => ({ target: [x, 0, z] as [number, number, number], distance: d, fovDeg: 30, pitchDeg: 35, yawDeg: 45 });
@@ -196,6 +196,11 @@ describe("continuous altitude", () => {
     expect(r.atlasMix).toBe(1);
     for (let i = 0; i < 80; i++) r.zoom(0.01, 6, true);
     expect(r.atlasMix).toBe(0);
+    // P2-C a continuous quintic fade: no slope at either end of the Atlas ramp
+    const held = r.pitch, mixAt = (p: number) => { r.pitch = p; const m = r.atlasMix; r.pitch = held; return m; };
+    expect(mixAt(0.45 + 1e-3)).toBeLessThan(1e-6);
+    expect(1 - mixAt(0.86 - 1e-3)).toBeLessThan(1e-6);
+    expect(mixAt((0.45 + 0.86) / 2)).toBeCloseTo(0.5, 12);
     expect(r.pitch).toBeCloseTo(rad(6), 12);
   });
 
@@ -489,13 +494,31 @@ describe("Van Wijk–Nuij flights", () => {
     expect(r.target.toArray()).toEqual([438, 16, 390]);
     expect(deg(r.yaw)).toBeCloseTo(-135);
     expect(deg(r.pitch)).toBeCloseTo(15);
-    // yaw: most of the turn is done by 40 % of the flight
+    // P2-C Pharos sightline: this ~590 m flight spends part of its turn along the swoop (no early spin into empty water)
     const s = archipelago();
     s.applyPreset({ ...passage, yawDeg: 170 }, true);
     s.flyTo(end, { ms: 1000 });
     for (let i = 0; i < 24; i++) s.update(1 / 60);
     const yawAt40 = shortestArc(rad(170), s.yaw) / total;
-    expect(yawAt40).toBeGreaterThan(0.75);
+    expect(yawAt40).toBeGreaterThan(0.35);
+    expect(yawAt40).toBeLessThan(0.75);
+    // a short hop still turns mostly early
+    const h = archipelago();
+    h.applyPreset({ ...passage, yawDeg: 170 }, true);
+    h.flyTo({ ...end, target: [120, 16, 90] }, { ms: 1000 });
+    for (let i = 0; i < 24; i++) h.update(1 / 60);
+    expect(shortestArc(rad(170), h.yaw) / total).toBeGreaterThan(0.75);
+  });
+
+  it("P2-C flightYawShare: rest to rest, monotone, early for hops, along the swoop for long flights", () => {
+    for (const sep of [0, 200, 480, 900]) {
+      expect(flightYawShare(0, 0, sep)).toBe(0);
+      expect(flightYawShare(1, 1, sep)).toBeCloseTo(1, 12);
+      let prev = 0;
+      for (let i = 1; i <= 100; i++) { const t = i / 100, v = flightYawShare(t, minJerk(t), sep); expect(v).toBeGreaterThanOrEqual(prev - 1e-12); prev = v; }
+    }
+    expect(flightYawShare(0.4, minJerk(0.4), 100)).toBeGreaterThan(0.8);
+    expect(flightYawShare(0.4, minJerk(0.4), 900)).toBeLessThan(flightYawShare(0.4, minJerk(0.4), 100) - 0.2);
   });
 
   it("tracks the altitude curve in flight (the pitch rises with the swoop) and cuts under reduced motion", () => {
@@ -653,6 +676,45 @@ describe("spring-damped chase", () => {
       const turned = deg(shortestArc(y0, r.yaw));
       if (reduced) expect(Math.abs(turned)).toBeLessThan(0.05);
       else expect(turned).toBeCloseTo(20, 0);
+    }
+  });
+
+  it("P2-C frames by voyage phase: abeam casting off, astern at the berth, eased (never a cut)", () => {
+    const at = (phase: NonNullable<ChaseSample["phase"]>) => {
+      const r = archipelago();
+      r.setChaseTarget(() => ({ x: 100, y: 2, z: 50, vx: 0, vz: 0, heading: 0, berthed: phase === "berthed", phase }));
+      let worst = 0, last = r.yaw;
+      for (let i = 0; i < 60 * 20; i++) { r.update(1 / 60); if (i > 60 * 3) worst = Math.max(worst, Math.abs(shortestArc(last, r.yaw))); last = r.yaw; }
+      return { r, worst };
+    };
+    const casting = at("casting-off"), sailing = at("sailing");
+    expect(Math.abs(shortestArc(casting.r.yaw, CHASE_BEARING + CHASE_PHASE_FRAME["casting-off"].bearing))).toBeLessThan(rad(1));
+    expect(Math.abs(shortestArc(sailing.r.yaw, CHASE_BEARING))).toBeLessThan(rad(1));
+    expect(casting.worst).toBeLessThan(rad(1));
+    expect(CHASE_PHASE_FRAME.berthed.ahead).toBe(0);
+  });
+
+  it("P2-C shoulders round stone between the eye and the hull (the clear side), and stays calm under reduced motion", () => {
+    for (const reduced of [false, true]) {
+      const r = archipelago();
+      r.reducedMotion = reduced;
+      const ship = (): ChaseSample => ({ x: 100, y: 2, z: 50, vx: 0, vz: 0, heading: 0, berthed: false, phase: "sailing" });
+      r.setChaseTarget(ship);
+      for (let i = 0; i < 60 * 10; i++) r.update(1 / 60);
+      expect(r.chaseShoulder).toBe(0);
+      // a narrow tall pillar halfway along the sightline
+      const e = r.camera.position, sx = 100, sy = 6, sz = 50;
+      const mx = (e.x + sx) / 2, mz = (e.z + sz) / 2, hx = e.x - sx, hz = e.z - sz, hl = Math.hypot(hx, hz);
+      const nx = (-hz / hl) * 6, nz = (hx / hl) * 6, top = Math.max(e.y, sy) + 60;
+      const a = [mx - nx, -5, mz - nz], b = [mx + nx, -5, mz + nz], c = [mx + nx, top, mz + nz], d = [mx - nx, top, mz - nz];
+      r.setOcclusionBVH(buildOcclusionBVH(new Float32Array([...a, ...b, ...c, ...a, ...c, ...d])));
+      let last = r.yaw, worst = 0;
+      for (let i = 0; i < 60 * 8; i++) { r.update(1 / 60); worst = Math.max(worst, Math.abs(shortestArc(last, r.yaw))); last = r.yaw; }
+      if (reduced) expect(r.chaseShoulder).toBe(0);
+      else {
+        expect(Math.abs(r.chaseShoulder)).toBeGreaterThan(CHASE_SHOULDER * 0.9);
+        expect(worst).toBeLessThan(rad(0.6));
+      }
     }
   });
 

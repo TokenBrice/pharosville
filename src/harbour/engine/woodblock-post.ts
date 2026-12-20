@@ -605,6 +605,27 @@ export const WB_FUCHI = { curv: [0.06, 0.3] as const, pool: 0.22, soften: 0.45, 
  */
 export const KEYLINE_GLOW_GUARD = { y: [0.16, 0.26] as const, highY: [0.75, 0.95] as const, night: [0.35, 0.75] as const, day: [1.05, 1.3] as const } as const;
 
+/**
+ * P2-C press hooks on the composite, every one neutral (pixel-identical) at its default:
+ *  - the Reader's Loupe (`uLoupe` = centre x, y from the top-left and radius in composite device px, strength): inside the
+ *    lens the keyblock prints `LOUPE.ink` deeper and the aerial taper, enkin recession and crease fade clear, so distant
+ *    craft and architecture read at close engraving detail; a `LOUPE.ringPx` antique-brass hairline (never scarlet) rings
+ *    it. The stale sumi fog is a reading and is never cleared.
+ *  - the living suri and the press-proof lenses (`uSuri` = progress, lens: 0 full colour, 1 sumi-zuri, 2 aizuri-e): the
+ *    blocks print in order (SURI_STAGES: paper + sumi keyblock, Prussian shadow + indigo bokashi, mineral colour, gilt).
+ *  - the collector's tiled print (`uPrintTile` = origin x, y and scale of the brush / tooth / washi grain coordinates),
+ *    so a high-resolution print rendered in tiles carries one seamless grain.
+ */
+export const LOUPE = { ink: 0.25, ringPx: 1.5, ringNight: 0.35 } as const;
+export const SURI_STAGES = [0.25, 0.55, 0.85] as const;
+export type ProofLens = "full" | "sumi" | "aizuri";
+export const PROOF_LENS_CODE: Readonly<Record<ProofLens, number>> = { full: 0, sumi: 1, aizuri: 2 };
+/** Proof pigments (sRGB): washi paper, sumi, Prussian aizuri and the loupe's antique brass (H 37°, outside One Scarlet). */
+export const WB_PROOF = { paper: "#f4ecda", sumi: "#1c1d21", aizuri: "#264863", brass: "#b89154" } as const;
+/** The proof paper prints under the beacon-only bloom threshold (WB_BLOOM 0.9 exposed Y): never a blooming sheet. */
+export const WB_PROOF_PAPER_K = 0.92;
+const glslLin = (hex: string, k = 1) => { const c = new THREE.Color(hex); return `vec3(${(c.r * k).toFixed(5)}, ${(c.g * k).toFixed(5)}, ${(c.b * k).toFixed(5)})`; };
+
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
 in vec2 vUv;
@@ -617,6 +638,10 @@ uniform float uNear, uFar, uWbExposure, uStale, uNight, uInkStrength, uAizuriSat
 uniform vec3 uInkCol, uRimCol, uGoldCol, uStaleCol, uSunView, uUpView, uWbHorizonHaze;
 // x, y = tan(half fov) × (aspect, 1), z = camera height above the sea (Low's land mask, the stale fog's height strata)
 uniform vec3 uLiteView;
+// P2-C hooks (LOUPE, SURI_STAGES, uPrintTile): every default is neutral
+uniform vec4 uLoupe;
+uniform vec2 uSuri;
+uniform vec3 uPrintTile;
 #ifdef HB_LITE
 // the painted horizon's horizontal distance (sky uHorizonDist)
 uniform float uHorizonDist;
@@ -642,9 +667,34 @@ vec3 wbOctDecode(vec2 e) {
   if (n.z < 0.0) n.xy = (1.0 - abs(n.yx)) * vec2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
   return normalize(n);
 }
+// P2-C a monochrome proof of colour c: the keyblock line over a tonal block of one pigment on washi
+vec3 wbProof(vec3 c, float key, vec3 pigment) {
+  float tone = 1.0 - smoothstep(0.0, 0.85, sqrt(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0)));
+  return mix(${glslLin(WB_PROOF.paper, WB_PROOF_PAPER_K)}, pigment, clamp(max(key, 0.82 * tone), 0.0, 1.0));
+}
+// P2-C the living suri: the blocks print in order up to t (1 = the finished sheet) toward the lens' print
+vec3 wbSuri(vec3 c, float key, float gilt, float t, float lens) {
+  vec3 paper = ${glslLin(WB_PROOF.paper, WB_PROOF_PAPER_K)}, sumi = ${glslLin(WB_PROOF.sumi)}, ai = ${glslLin(WB_PROOF.aizuri)};
+  vec3 target = lens > 1.5 ? wbProof(c, key, ai) : lens > 0.5 ? wbProof(c, key, sumi) : c;
+  if (t >= 1.0) return target;
+  float tone = 1.0 - smoothstep(0.0, 0.85, sqrt(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.0)));
+  vec3 keyOnly = mix(paper, sumi, key);
+  // the Prussian shadow block and an indigo bokashi down from the top of the sheet, under the keyblock
+  vec3 shadow = mix(mix(paper, ai, 0.7 * tone + 0.25 * smoothstep(0.55, 1.0, vUv.y) * (1.0 - tone)), sumi, key);
+  float yt = dot(target, vec3(0.2126, 0.7152, 0.0722));
+  vec3 v = mix(paper, keyOnly, smoothstep(0.0, ${SURI_STAGES[0].toFixed(2)}, t));
+  v = mix(v, shadow, smoothstep(${SURI_STAGES[0].toFixed(2)}, ${SURI_STAGES[1].toFixed(2)}, t));
+  v = mix(v, mix(target, vec3(yt), gilt), smoothstep(${SURI_STAGES[1].toFixed(2)}, ${SURI_STAGES[2].toFixed(2)}, t));
+  return mix(v, target, smoothstep(${SURI_STAGES[2].toFixed(2)}, 1.0, t));
+}
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   ivec2 hi = textureSize(uDepth, 0) - 1;
+  // P2-C the Reader's Loupe: its share here (a one-device-px feathered edge), 0 everywhere while it is off
+  float ld = length(gl_FragCoord.xy - vec2(uLoupe.x, float(hi.y + 1) - uLoupe.y));
+  float loupe = uLoupe.w > 0.0 ? uLoupe.w * (1.0 - smoothstep(uLoupe.z - 1.0, uLoupe.z, ld)) : 0.0;
+  // P2-C the grain's coordinates (identity unless a tiled print maps this tile into the whole sheet)
+  vec2 pg = vec2(p) * uPrintTile.z + uPrintTile.xy;
   vec3 col = wbScrub(texelFetch(uScene, p, 0).rgb);
   // P1-10 kentō slip: while the data is stale the keyblock (every ink, depth and normal fetch below) prints uKento whole
   // device pixels out of register against the colour blocks (the scene fetch above stays at p). Low: the fog only.
@@ -692,8 +742,8 @@ void main() {
   // variable-weight calligraphic keyblock (px): ${KEYLINE_PX.base} by default, swelling to ${KEYLINE_PX.max} on shadow undersides and
   // thinning to ${KEYLINE_PX.min} on sunlit crests, carved by a low-frequency brush pressure and the paper's tooth
   float weight = ${KEYLINE_PX.base.toFixed(2)}, sunFace = 0.0;
-  float brush = 0.5 + 0.5 * sin(float(p.x) * 0.0123 + 1.7 * sin(float(p.y) * 0.0091)) * sin(float(p.y) * 0.0157 + 1.3 + 0.8 * sin(float(p.x) * 0.007));
-  float tooth = fract(52.9829189 * fract(dot(vec2(p), vec2(0.06711056, 0.00583715))));
+  float brush = 0.5 + 0.5 * sin(pg.x * 0.0123 + 1.7 * sin(pg.y * 0.0091)) * sin(pg.y * 0.0157 + 1.3 + 0.8 * sin(pg.x * 0.007));
+  float tooth = fract(52.9829189 * fract(dot(pg, vec2(0.06711056, 0.00583715))));
 #ifndef HB_LITE
   vec4 c = texelFetch(uInk, pk, 0);
   float shd1, shd2;
@@ -737,7 +787,7 @@ void main() {
   }
 #endif
   // distant ink tapers back to a crisp single pixel
-  weight = mix(clamp(weight, ${KEYLINE_PX.min.toFixed(2)}, ${KEYLINE_PX.max.toFixed(2)}), 1.0, smoothstep(120.0, 520.0, dc));
+  weight = mix(clamp(weight, ${KEYLINE_PX.min.toFixed(2)}, ${KEYLINE_PX.max.toFixed(2)}), 1.0, smoothstep(120.0, 520.0, dc) * (1.0 - loupe));
   // thin/foliage pixels never box: their silhouette is the shape itself, not an outline around it
   float boxing = mix(1.0, 1.0 - thinCut, max(thin, step(0.5, thinCut)));
   float stroke = max(sil * min(weight, 1.0), sil2 * clamp(weight - 1.0, 0.0, 1.0) * (1.0 - thin2) * (1.0 - thin));
@@ -760,7 +810,7 @@ void main() {
 #ifdef HB_LITE
   float creaseFade = 1.0;   // Low's depth creases carry their own land fade (LITE_CREASE.landFar)
 #else
-  float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
+  float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc) * (1.0 - loupe);
 #endif
   // P1-A Pass-B glows (lit windows, lamps, civic fires, the lantern) are never sliced by the keyblock: night-gated
   // warm glows above nightSnow (0.135 Y) or any pixel past highY at night, or HDR emissives by day
@@ -780,6 +830,7 @@ void main() {
 #endif
   float edge = max(stroke * boxing, max(crease * 0.55 * creaseFade, idEdge * 0.85)) * inkW * uInkStrength;
   edge *= 1.0 - glowK;
+  edge *= 1.0 + ${LOUPE.ink.toFixed(2)} * loupe;   // P2-C the loupe deepens the keyblock
 #ifndef HB_LITE
   edge *= mix(1.0, ${KENTO.keyline.toFixed(2)}, step(0.5, uKento));   // the slipped keyblock prints a touch lighter
 #endif
@@ -787,9 +838,10 @@ void main() {
   // lifts; never inside the cast key shadow (b4), never at night
   float goldDay = clearSky * (1.0 - uNight) * (1.0 - shd);
   float breakOpen = gold * smoothstep(0.55, 0.85, sunFace) * goldDay * smoothstep(0.55, 0.8, brush);
+  float gilt = breakOpen * 0.8 * clamp(edge, 0.0, 1.0);   // P2-C the gilt the suri holds back until its last block
   // P1-A enkin: the hour's keyline ink (uInkCol, blended with the mood) recedes toward the horizon haze with distance,
   // keeping a ${(1 - KEYLINE_RECESSION.max).toFixed(2)} contrast floor; the Pharos never recedes
-  float recede = ${KEYLINE_RECESSION.max.toFixed(2)} * smoothstep(${KEYLINE_RECESSION.dist[0].toFixed(1)}, ${KEYLINE_RECESSION.dist[1].toFixed(1)}, dc) * (1.0 - step(${(WOODBLOCK_OBJECT_IDS.pharos - 0.5).toFixed(1)}, oid));
+  float recede = ${KEYLINE_RECESSION.max.toFixed(2)} * smoothstep(${KEYLINE_RECESSION.dist[0].toFixed(1)}, ${KEYLINE_RECESSION.dist[1].toFixed(1)}, dc) * (1.0 - step(${(WOODBLOCK_OBJECT_IDS.pharos - 0.5).toFixed(1)}, oid)) * (1.0 - loupe);
   vec3 inkCol = mix(uInkCol, uWbHorizonHaze, recede);
   vec3 ink = mix(inkCol, uGoldCol, breakOpen * 0.8) / max(uWbExposure, 1e-3);
   col = mix(col, ink, clamp(edge, 0.0, 1.0));
@@ -810,6 +862,7 @@ void main() {
     float toward = smoothstep(-0.2, 0.6, dot(outward / max(length(outward), 1e-4), sunXY));
     float rim = sil2 * smoothstep(0.1, 0.5, sunFace) * mix(0.3, 1.0, toward) * (1.0 - smoothstep(0.15, 0.7, uNight)) * clearSky * (1.0 - shd);
     col = mix(col, mix(uGoldCol, uRimCol, 0.3) / max(uWbExposure, 1e-3), rim * 0.85);
+    gilt = max(gilt, rim * 0.85);
   }
 #endif
   // P1-10 stale data: sumi fog stratified by height above the sea in flat bokashi planes (a sea bank, a scalloped mid
@@ -838,8 +891,17 @@ void main() {
     k *= 1.0 - smoothstep(1.0, 2.5, yl * uWbExposure);
     col = mix(col, fog, k);
   }
+  // P2-C the loupe's ${LOUPE.ringPx}-px antique-brass hairline (its outer half shades to the keyline ink), dimmed at night
+  if (uLoupe.w > 0.0) {
+    float rd = ld - uLoupe.z - ${(LOUPE.ringPx / 2).toFixed(2)};
+    float ring = (1.0 - smoothstep(${(LOUPE.ringPx / 2 - 0.5).toFixed(2)}, ${(LOUPE.ringPx / 2 + 0.25).toFixed(2)}, abs(rd))) * min(uLoupe.w, 1.0);
+    vec3 brass = ${glslLin(WB_PROOF.brass)} * mix(1.0, ${LOUPE.ringNight.toFixed(2)}, uNight);
+    col = mix(col, mix(brass, uInkCol, smoothstep(0.0, ${(LOUPE.ringPx / 2).toFixed(2)}, rd)) / max(uWbExposure, 1e-3), 0.9 * ring);
+  }
   // exposure lands here (AgX is retired): woodblock writers divided their pigment by it, so they print exact
-  gColor = vec4(col * uWbExposure, 1.0);
+  vec3 outc = col * uWbExposure;
+  if (uSuri.x < 1.0 || uSuri.y > 0.5) outc = wbSuri(outc, clamp(edge, 0.0, 1.0), gilt, clamp(uSuri.x, 0.0, 1.0), uSuri.y);
+  gColor = vec4(outc, 1.0);
 }
 `;
 
@@ -920,6 +982,9 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
         uUpView: { value: new THREE.Vector3(0, 1, 0) },
         uHorizonDist: { value: DEFAULT_HORIZON_DIST },
         uLiteView: { value: new THREE.Vector3(0.5, 0.5, 100) },
+        uLoupe: { value: new THREE.Vector4(0, 0, 0, 0) },
+        uSuri: { value: new THREE.Vector2(1, 0) },
+        uPrintTile: { value: new THREE.Vector3(0, 0, 1) },
       },
       defines: {},
       depthTest: false, depthWrite: false, blending: THREE.NoBlending, toneMapped: false,
@@ -960,6 +1025,38 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     if (Number.isFinite(dist) && dist > 0) this.material.uniforms.uHorizonDist.value = dist;
   }
 
+  /** P2-C the loupe in CSS px from the canvas' top-left (strength 0 turns it off); sync() scales it by the render DPR. */
+  private readonly loupeCss = new THREE.Vector4(0, 0, 0, 0);
+  private loupeDpr = 1;
+  setLoupe(x: number, y: number, radiusPx: number, strength: number): void {
+    const ok = Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(radiusPx) && radiusPx > 0 && Number.isFinite(strength) && strength > 0;
+    if (ok) this.loupeCss.set(x, y, radiusPx, Math.min(1, strength)); else this.loupeCss.set(0, 0, 0, 0);
+    this.applyLoupe();
+  }
+  get loupe(): Readonly<THREE.Vector4> { return this.loupeCss; }
+  private applyLoupe(): void {
+    const l = this.loupeCss, k = this.loupeDpr;
+    (this.material.uniforms.uLoupe.value as THREE.Vector4).set(l.x * k, l.y * k, l.z * k, l.w);
+  }
+
+  /** P2-C the living suri: 0 the bare washi … 1 the finished sheet (clamped; non-finite prints the finished sheet). */
+  setSuriProgress(t: number): void {
+    (this.material.uniforms.uSuri.value as THREE.Vector2).x = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 1;
+  }
+  /** P2-C the press-proof lens: full colour, sumi-zuri (monochrome sumi on washi) or aizuri-e (Prussian monochrome). */
+  setProofLens(lens: ProofLens): void {
+    (this.material.uniforms.uSuri.value as THREE.Vector2).y = PROOF_LENS_CODE[lens] ?? 0;
+  }
+  get proofLens(): ProofLens {
+    const code = (this.material.uniforms.uSuri.value as THREE.Vector2).y;
+    return code > 1.5 ? "aizuri" : code > 0.5 ? "sumi" : "full";
+  }
+  /** P2-C a tiled print: this tile's grain origin (px) and grain px per device px; (0, 0, 1) is the screen. */
+  setPrintTile(ox: number, oy: number, scale: number): void {
+    const ok = Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(scale) && scale > 0;
+    (this.material.uniforms.uPrintTile.value as THREE.Vector3).set(ok ? ox : 0, ok ? oy : 0, ok ? scale : 1);
+  }
+
   /**
    * Per frame: sun in view space, night, stale fog and the colour of its sumi at this hour (sea level: Low's land mask and
    * the fog's height strata) and the composer's render DPR, which sizes the kentō slip (kentoPx: whole device pixels from
@@ -977,6 +1074,7 @@ export class WoodblockCompositePass extends Pass implements TierPreparationScope
     u.uNight.value = night;
     u.uStale.value = stale;
     u.uKento.value = kentoPx(stale, dpr, this.lite);
+    if (dpr > 0 && dpr !== this.loupeDpr) { this.loupeDpr = dpr; this.applyLoupe(); }
     (u.uStaleCol.value as THREE.Color).set(WOODBLOCK_TOKENS.staleFogDay).lerp(this.staleNightCol, staleNight);
     if (this.inkMoved()) keylineMoodInk(woodblockMood.weights, u.uInkCol.value as THREE.Color);
   }
@@ -1235,10 +1333,12 @@ export class WoodblockFinishEffect extends Effect {
 const PAPER_FRAG = /* glsl */ `
 uniform sampler2D uPaper;
 uniform float uPaperOn, uPaperTooth, uPaperNight, uPaperDpr;
+// P2-C a tiled print's washi coordinates (origin x, y and scale; (0, 0, 1) is the screen)
+uniform vec3 uPrintTile;
 ${WASHI_GLSL}
 void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor) {
   // display-referred (inputColorSpace sRGB: EffectPass encodes before and decodes after); off under FSR (RCAS prints it)
-  outputColor = vec4(uPaperOn > 0.5 ? wbWashi(inputColor.rgb, gl_FragCoord.xy) : inputColor.rgb, inputColor.a);
+  outputColor = vec4(uPaperOn > 0.5 ? wbWashi(inputColor.rgb, gl_FragCoord.xy * uPrintTile.z + uPrintTile.xy) : inputColor.rgb, inputColor.a);
 }
 `;
 
@@ -1257,6 +1357,7 @@ export class WoodblockPaperEffect extends Effect {
         ["uPaperTooth", new THREE.Uniform(1)],
         ["uPaperNight", new THREE.Uniform(0)],
         ["uPaperDpr", new THREE.Uniform(1)],
+        ["uPrintTile", new THREE.Uniform(new THREE.Vector3(0, 0, 1))],
       ]),
     });
     this.inputColorSpace = THREE.SRGBColorSpace;
@@ -1266,6 +1367,11 @@ export class WoodblockPaperEffect extends Effect {
   setTooth(v: number): void { this.uniforms.get("uPaperTooth")!.value = v; }
   setNight(v: number): void { this.uniforms.get("uPaperNight")!.value = v; }
   setDpr(v: number): void { this.uniforms.get("uPaperDpr")!.value = v; }
+  /** P2-C the tiled print's washi coordinates (see WoodblockCompositePass.setPrintTile). */
+  setPrintTile(ox: number, oy: number, scale: number): void {
+    const ok = Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(scale) && scale > 0;
+    (this.uniforms.get("uPrintTile")!.value as THREE.Vector3).set(ok ? ox : 0, ok ? oy : 0, ok ? scale : 1);
+  }
   get on(): boolean { return (this.uniforms.get("uPaperOn")!.value as number) > 0.5; }
   get tooth(): number { return this.uniforms.get("uPaperTooth")!.value as number; }
   get night(): number { return this.uniforms.get("uPaperNight")!.value as number; }
