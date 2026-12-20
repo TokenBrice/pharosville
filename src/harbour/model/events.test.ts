@@ -249,13 +249,31 @@ describe("eventStillHolds — re-validation right before staging", () => {
     expect(eventStillHolds(r.states[3], e)).toBe(true);
   });
 
-  it("a reversal (pending or confirmed) and a stale poll both void it", () => {
+  it("a reversal (pending or confirmed), same-poll expiry, missing coin, or stale fleet all void it", () => {
     const pend = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: world() }]);
     expect(eventStillHolds(pend.states[3], pend.events[2][0])).toBe(false);
     const back = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: world() }, { w: world() }]);
     expect(eventStillHolds(back.states[4], back.events[2][0])).toBe(false);
     const stale = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: depegged, stale: ["pegSummary"] }]);
     expect(eventStillHolds(stale.states[3], stale.events[2][0])).toBe(false);
+    // Stale fleet voids a coin event even while pegSummary stays current
+    const staleFleet = states([{ w: world() }, { w: depegged }, { w: depegged }, { w: depegged, stale: ["stablecoins"] }]);
+    expect(eventStillHolds(staleFleet.states[3], staleFleet.events[2][0])).toBe(false);
+    // Missing coin on the next peg poll voids a previously confirmed depeg
+    const missingCoin = states([
+      { w: world() },
+      { w: depegged },
+      { w: depegged },
+      { w: world({ coins: [{ id: "usdy", supply: 800e6 }], peg: { usdy: { bps: 0, depeg: false } } }) },
+    ]);
+    expect(eventStillHolds(missingCoin.states[3], missingCoin.events[2][0])).toBe(false);
+    // Same-poll aging (poll timestamp unchanged, endpoint now stale) voids it immediately
+    const samePollAt = T0 + 15 * MIN;
+    const plFresh = payloads(depegged, samePollAt);
+    const snapStale = eventSnapshot(buildHarbourModel(plFresh, samePollAt + 1000, { dead: [] }), plFresh, samePollAt + 1000);
+    snapStale.endpoints.pegSummary = { ...snapStale.endpoints.pegSummary, current: false };
+    const aged = detectEvents(pend.states[2], snapStale);
+    expect(eventStillHolds(aged.state, pend.events[2][0])).toBe(false);
   });
 
   it("no detector state voids a real event; a dev-injected one always holds", () => {

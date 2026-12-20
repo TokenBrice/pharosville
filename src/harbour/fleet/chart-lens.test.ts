@@ -92,6 +92,7 @@ describe("P2-A woodblock chart lenses: readings", () => {
     expect(k(model([flowRow("coin", 1e9)], { stale: true }))).toBeNull();
     expect(k(model([flowRow("coin", 1e9)], { available: false }))).toBeNull();
     expect(k(model([flowRow("coin", 1e9)], {}, { mintBurn: "stale" }))).toBeNull();
+    expect(k(model([flowRow("coin", 1e9)], {}, { stablecoins: "stale" }))).toBeNull();
     expect(k(model([flowRow("coin", 1e9)]), 0)).toBeNull();
     expect(net24h(flowRow("coin", 5) as never)).toBe(5);
   });

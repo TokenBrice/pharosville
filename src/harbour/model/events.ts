@@ -216,7 +216,9 @@ interface EndpointState {
   poll: number | null;
   method: string | null;
   vars: Map<string, VarState>;
-  /** False once the endpoint's latest poll was not accepted (stale): nothing it confirmed may be staged meanwhile. */
+  /** Keys observed on the latest snapshot for this endpoint (separate from confirmation history). */
+  observed?: Set<string>;
+  /** False once the endpoint's latest snapshot is not current (stale/unavailable/aged): nothing it confirmed may stage. */
   current?: boolean;
 }
 
@@ -244,19 +246,32 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
   for (const key of VAR_ENDPOINTS) {
     const obs = next.endpoints[key];
     const was = state.endpoints[key];
-    // only a new, current payload is an accepted reading; a rebuild without a new poll says nothing
-    if (!obs || obs.poll == null || (was && was.poll === obs.poll)) continue;
+    if (!obs || obs.poll == null) {
+      if (was) state.endpoints[key] = { ...was, current: false, observed: new Set() };
+      continue;
+    }
+    if (was && was.poll === obs.poll) {
+      // Same poll can still age out to stale or change observed coin coverage on a rebuild: track live evidence
+      if (!obs.current) {
+        state.endpoints[key] = { ...was, current: false, observed: new Set() };
+      } else {
+        const liveKeys = new Set(varsOf(next, key).keys());
+        state.endpoints[key] = { ...was, current: true, observed: liveKeys };
+      }
+      continue;
+    }
     if (!obs.current) {
       // a new poll that is not accepted (stale) breaks every run in progress, and confirms nothing
-      if (was) state.endpoints[key] = { ...was, poll: obs.poll, current: false, vars: new Map([...was.vars].map(([k, v]) => [k, { ...v, pending: null, pendingCount: 0 }])) };
+      if (was) state.endpoints[key] = { ...was, poll: obs.poll, current: false, observed: new Set(), vars: new Map([...was.vars].map(([k, v]) => [k, { ...v, pending: null, pendingCount: 0 }])) };
       continue;
     }
     const vars = varsOf(next, key);
+    const observed = new Set(vars.keys());
     if (!was || was.method !== obs.method) {
       // baseline: first accepted reading, or a new methodology — silent
       const fresh = new Map<string, VarState>();
       for (const [k, o] of vars) fresh.set(k, settled(o));
-      state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: fresh, current: true };
+      state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: fresh, observed, current: true };
       continue;
     }
     const out = new Map<string, VarState>();
@@ -279,13 +294,13 @@ export function detectEvents(prev: EventState | null, next: EventSnapshot, opts:
         out.set(k, { ...v, pending: o.value, pendingCount: count, pendingSinceMs: since });
       }
     }
-    // a variable this poll did not observe (a coverage gap) keeps its confirmed state, but its run is broken
+    // a variable this poll did not observe (a coverage gap) keeps its confirmed state, but its run is broken and it is NOT in `observed`
     for (const [k, v] of was.vars) if (!vars.has(k)) out.set(k, { ...v, pending: null, pendingCount: 0 });
-    state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: out, current: true };
+    state.endpoints[key] = { poll: obs.poll, method: obs.method, vars: out, observed, current: true };
   }
   // flow hour: judged once per new closed hour, on a current mint/burn reading; the first one seen is the baseline
   const mb = next.endpoints.mintBurn, fh = next.flowHour;
-  if (mb && mb.poll != null) state.flowCurrent = mb.current;
+  state.flowCurrent = !!mb && mb.poll != null && mb.current;
   if (mb?.current && fh && fh.complete) {
     if (state.flowHourTs != null && fh.hourTs > state.flowHourTs) {
       const ev = flowHourEvent(fh, next.atMs);
@@ -300,18 +315,23 @@ const settled = (o: Obs): VarState => ({ confirmed: o.value, aux: o.aux, method:
 
 /**
  * Re-validation right before staging (the Market Liturgy's honesty gate): does the change this event confirmed still
- * hold on the detector's latest accepted reading? False when its endpoint's latest poll was stale, when the variable
- * has since been confirmed back (reversed) or a reversal is already pending, or (a flow hour) when the latest mint/burn
- * poll was not accepted. Dev-injected events (`?moment=`) carry no reading and always hold; an event without a
- * detector key (built before keys existed) has nothing to re-read and holds.
+ * hold on the detector's latest snapshot? False when its endpoint is not current (including same-poll expiry), when
+ * the variable lost coverage on the latest snapshot, when a coin event lacks a current fleet, when the variable has
+ * reversed or has a pending reversal, or (a flow hour) when mint/burn is not current.
  */
 export function eventStillHolds(state: EventState | null, e: HarbourEvent): boolean {
   if (e.dev) return true;
   if (!state) return false;
-  if (e.kind === "flow-hour") return state.flowCurrent !== false;
+  if (e.kind === "flow-hour") return state.flowCurrent === true;
   if (!e.stateKey || e.stateValue == null) return true;
   const ep = state.endpoints[e.endpoint];
-  if (!ep || ep.current === false) return false;
+  if (!ep || ep.current !== true) return false;
+  if (ep.observed && !ep.observed.has(e.stateKey)) return false;
+  if (e.coinId != null && e.endpoint !== "stablecoins") {
+    const fleet = state.endpoints.stablecoins;
+    if (!fleet || fleet.current !== true) return false;
+    if (fleet.observed && !fleet.observed.has(`live:${e.coinId}`) && !fleet.observed.has(`wreck:${e.coinId}`)) return false;
+  }
   const v = ep.vars.get(e.stateKey);
   return !!v && v.confirmed === e.stateValue && v.pending == null;
 }

@@ -85,12 +85,13 @@ export function plimsollLiftCap(dist: number, loa: number): number {
 }
 
 /**
- * The distress ensign: raised at once for an observed active depeg (its peg sources current: pegLive), adrift to the
- * Shoals (EV_TO_SHOALS) or aground there; never on a Reserve Anchorage fund or a wreck.
+ * The distress ensign: raised ONLY for an observed active depeg whose peg sources are current (`pegLive`).
+ * Grounding/adrift geometry alone never flies One Scarlet once peg readings expire or recovery occurs;
+ * Reserve Anchorage funds and wrecks never fly distress.
  */
-export function distressFlying(src: Pick<Boat, "activeDepeg"> | undefined, pegLive: boolean, adrift: boolean, shoaled: boolean, reserve: boolean, wrecked: boolean): boolean {
+export function distressFlying(src: Pick<Boat, "activeDepeg"> | undefined, pegLive: boolean, _adrift: boolean, _shoaled: boolean, reserve: boolean, wrecked: boolean): boolean {
   if (reserve || wrecked) return false;
-  return shoaled || adrift || (!!src?.activeDepeg && pegLive);
+  return pegLive && !!src?.activeDepeg;
 }
 
 /** Slot kinds a courtesy pennant may name (a chain's own pier: berth, mooring or raft). */

@@ -16,7 +16,7 @@ installDeadRecords(dead as DeadStablecoin[]);
 installYardBook(prelaunch.coins);
 
 const CompareHost = lazy(() => import("./CompareFolio").then((m) => ({ default: m.CompareHost })));
-type ProofPress = { setProofLens?: (lens: string) => void };
+const consumedRestrike = new WeakSet<object>();
 
 export default function DetailPanels({ closeLedger, closePanel, closeSearch }: {
   closeLedger: () => void;
@@ -26,16 +26,20 @@ export default function DetailPanels({ closeLedger, closePanel, closeSearch }: {
   const store = useStore();
   // the Comparison Folio's chunk loads only for a `?cmp=` link or the first Compare
   const [compare, setCompare] = useState(() => /[?&]cmp=/.test(location.search));
-  // A Restrike (`?restrike=` + `?lens=`), read once when the detail chunk warms after the world reveal, re-frames the
-  // exact plate another visitor pulled.
+  // A Restrike (`?restrike=` + `?lens=`), applied at most once per store when no user input has occurred yet,
+  // through the store's proof owner so NauticalInstruments and Postcard stay in sync.
   useEffect(() => {
     const arm = () => setCompare(true);
     addEventListener(COMPARE_EVENT, arm);
     const restrike = parseRestrikeSearch(location.search);
-    if (restrike && store.ctx) {
-      store.stopAutomation();
-      store.moveTo(restrike.pose);
-      if (restrike.lens) (store.ctx.services.get("post")?.woodblock as ProofPress | null | undefined)?.setProofLens?.(restrike.lens);
+    if (restrike && store.ctx && !consumedRestrike.has(store)) {
+      consumedRestrike.add(store);
+      const rig = store.ctx.rig as { inputEpoch?: number } | undefined;
+      if ((rig?.inputEpoch ?? 0) === 0) {
+        store.stopAutomation();
+        store.moveTo(restrike.pose);
+        if (restrike.lens) store.setProofLens(restrike.lens);
+      }
     }
     return () => removeEventListener(COMPARE_EVENT, arm);
   }, [store]);

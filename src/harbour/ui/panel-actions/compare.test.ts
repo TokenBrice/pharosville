@@ -57,6 +57,20 @@ describe("comparison folio truth table", () => {
     expect(compareFile(t, "csv")).toMatch(/^pharosville-compare-\d{8}T\d{6}Z\.csv$/);
   });
 
+  it("prefixes CSV cells starting with formula characters (=, +, -, @, even after leading whitespace) for spreadsheet safety", () => {
+    const m = model();
+    m.boats[0].symbol = "=SUM(A1)";
+    const t = compareTable(m, [{ kind: "ship", id: m.boats[0].id }], TRUTH_NOW);
+    t.columns[0].cells.peg = { text: "+12 bps", source: "pegSummary", state: "current", stale: false };
+    t.columns[0].cells.change7d = { text: " -5.00%", source: "stablecoins", state: "current", stale: false };
+    t.columns[0].cells.grade = { text: "@ALERT", source: "safetyGrades", state: "current", stale: false };
+    const rows = compareCsv(t).trimEnd().split("\r\n");
+    expect(rows[1]).toContain("'=SUM(A1)");
+    expect(rows.find((r) => r.startsWith("Peg deviation,"))).toContain("'+12 bps");
+    expect(rows.find((r) => r.startsWith("7 d supply change,"))).toContain("' -5.00%");
+    expect(rows.find((r) => r.startsWith("Safety grade,"))).toContain("'@ALERT");
+  });
+
   it("computes HHI on renormalised positive shares only", () => {
     expect(hhi([50, 50])).toBe(0.5);
     expect(hhi([1, 0, -3, NaN])).toBe(1);

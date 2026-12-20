@@ -15,21 +15,23 @@ export type SignId = "hull" | "rig" | "reef" | "plimsoll" | "crest" | "peg";
 export interface SpecimenSign { id: SignId; title: string; reading: string; rule: string; source: string; observed: boolean }
 export interface Specimen { hullLen: number; masts: number; rig: Boat["rig"]; reefed: boolean; storm: boolean; draft: number | null; change: number | null; crest: string; listing: boolean; signs: SpecimenSign[] }
 
-/** The specimen's signs, each read from the vessel's own reading and the stress / peg freshness (never a calm default). */
+/** The specimen's signs, each read from the vessel's own reading and fleet / stress / peg freshness (never a calm default). */
 export function specimen(b: Boat, model: HarbourModel | null): Specimen {
-  const stress = model?.truth.stress?.state === "current", peg = model?.truth.pegSummary?.state === "current";
-  const change = b.supply != null && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
+  const fleet = model?.truth.stablecoins?.state === "current";
+  const stress = fleet && model?.truth.stress?.state === "current";
+  const peg = fleet && model?.truth.pegSummary?.state === "current";
+  const change = fleet && b.supply != null && b.supply > 0 && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
   const ok = change != null && Number.isFinite(change);
-  const reefed = stress && (b.dews === "ALERT" || b.dews === "WARNING");
+  const reefed = stress && (b.dews === "ALERT" || b.dews === "WARNING" || b.dews === "DANGER");
   const crest = scarletSafe(/^#[0-9a-f]{6}$/i.test(b.brandColor) ? b.brandColor : "#5a6470");
   const signs: SpecimenSign[] = [
-    { id: "hull", title: "Hull", reading: `${titleCase(b.hullClass)} class · ${vesselKind(b.rig, b.hullClass)}`, rule: HULL_RULE, source: "stablecoins", observed: b.supply != null },
-    { id: "rig", title: "Peg rig", reading: `${b.rig.toUpperCase()} family rig`, rule: "The rig follows the peg currency family; ordinary sail motion is decorative.", source: "stablecoins", observed: true },
+    { id: "hull", title: "Hull", reading: `${titleCase(b.hullClass)} class · ${vesselKind(b.rig, b.hullClass)}`, rule: HULL_RULE, source: "stablecoins", observed: fleet && b.supply != null },
+    { id: "rig", title: "Peg rig", reading: `${b.rig.toUpperCase()} family rig`, rule: "The rig follows the peg currency family; ordinary sail motion is decorative.", source: "stablecoins", observed: fleet },
     { id: "reef", title: "Reefed canvas", reading: !stress ? "Stress reading not current: the canvas is drawn neither reefed nor calm." : reefed ? `Reefed: DEWS ${titleCase(b.dews!)}` : b.dews ? `Full canvas: DEWS ${titleCase(b.dews)}` : "No stress reading for this coin.",
-      rule: "Reefed sails mean a DEWS Alert or Warning, and nothing else.", source: "stress", observed: stress && b.dews != null },
+      rule: "Reefed sails mean a current DEWS Alert, Warning or Danger, and nothing else.", source: "stress", observed: stress && b.dews != null },
     { id: "plimsoll", title: "Plimsoll tide", reading: ok ? `7 d supply ${pctChange(change)}: ${change! > 0 ? "laden, riding deeper" : change! < 0 ? "lightened, riding higher" : "on her mark"}` : "No 7 d comparison: the waterline sits on the mark, drawn hollow.",
       rule: "The waterline against the Plimsoll mark is 7 d supply momentum, and nothing else.", source: "stablecoins", observed: ok },
-    { id: "crest", title: "Crest pigment", reading: `Brand colour ${crest}${crest !== b.brandColor.toLowerCase() ? " (softened off the alarm scarlet)" : ""}`, rule: "The crest carries the coin’s colours; scarlet is reserved for an observed depeg or DEWS Danger.", source: "brand", observed: true },
+    { id: "crest", title: "Crest pigment", reading: `Brand colour ${crest}${crest !== b.brandColor.toLowerCase() ? " (softened off the alarm scarlet)" : ""}`, rule: "The crest carries the coin’s colours; scarlet is reserved strictly for an observed active depeg.", source: "brand", observed: true },
     { id: "peg", title: "Peg", reading: !peg ? "Peg reading not current." : b.nullPeg ? "No peg reading: the stern lantern is unlit." : b.activeDepeg ? "Observed off peg: listing on the Shoals." : "On peg: the stern lantern is lit.",
       rule: REEF_FLARE_LINE, source: "pegSummary", observed: peg && !b.nullPeg },
   ];

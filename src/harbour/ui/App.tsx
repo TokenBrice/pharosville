@@ -87,7 +87,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   const root = useRef<HTMLDivElement>(null);
   const overlays = useOverlayRects(root);
   const tagBox = useRef<LabelBox>({ x: 0, y: 0, w: 0, h: 0, visible: false });
-  const [detailsStarted, setDetailsStarted] = useState(false);
+  const [detailsStarted, setDetailsStarted] = useState(() => /[?&](?:cmp|restrike)=/.test(location.search));
   if (!detailsStarted && (ledgerOpen || searchOpen || selected)) setDetailsStarted(true);
   const openers = useRef<Record<string, HTMLElement | null>>({});
   const remember = useCallback((layer: string) => {

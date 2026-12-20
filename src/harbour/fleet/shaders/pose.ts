@@ -181,7 +181,7 @@ void hbFleetPose(vec3 p, vec3 n) {
   p += aFurl * mf;
   vec3 nn = n + aFurlN * mf;
   n = dot(nn, nn) > 1e-6 ? normalize(nn) : vec3(0.0, 1.0, 0.0);
-  p = hbSailBreath(p, n, mo, ex, furl, node, phase);
+  p = hbSailBreath(p, n, mo, ex, mf, node, phase);
   p = hbOarStroke(p, n, mo, node, phase);
   hbYardBrace(p, n, node, furl, ex);
   hbDockedYardJitter(p, n, node, furl, phase);
@@ -280,9 +280,10 @@ vec3 hbFleetPoseP(vec3 p) {
   float phase = hbFleetPhase(idx);
   float furl = a.x, swing = a.y;
   float node = aMeta.y;
-  p += aFurl * hbSailFurl(node, furl, mo, ex);
+  float mf = hbSailFurl(node, furl, mo, ex);
+  p += aFurl * mf;
   vec3 n0 = vec3(0.0, 1.0, 0.0);
-  p = hbSailBreath(p, n0, mo, ex, furl, node, phase);
+  p = hbSailBreath(p, n0, mo, ex, mf, node, phase);
   p = hbOarStroke(p, n0, mo, node, phase);
   hbYardBrace(p, n0, node, furl, ex);
   hbDockedYardJitter(p, n0, node, furl, phase);

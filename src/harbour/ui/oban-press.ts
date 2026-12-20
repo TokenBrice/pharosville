@@ -93,20 +93,23 @@ export function tileWindow(i: number, j: number, n: number, overlap = TILE_OVERL
  * Pull n×n tiles through the press's print window and assemble them; every tile must come from the same fleet
  * revision and model (otherwise the harbour changed mid-print and the caller falls back to a single frame).
  */
-export async function pullTiles(capture: (signal?: AbortSignal) => Promise<PostcardFrame>, setTile: PrintTile, n: 2 | 3, signal?: AbortSignal): Promise<PostcardFrame> {
+export async function pullTiles(capture: (signal?: AbortSignal, tileIndex?: number) => Promise<PostcardFrame>, setTile: PrintTile, n: 2 | 3, signal?: AbortSignal): Promise<PostcardFrame> {
   const tiles: Array<{ i: number; j: number; shot: PostcardFrame }> = [];
   try {
+    let idx = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      signal?.throwIfAborted();
       const win = tileWindow(i, j, n);
       setTile(win.ox, win.oy, win.scale);
-      tiles.push({ i, j, shot: await capture(signal) });
+      tiles.push({ i, j, shot: await capture(signal, idx++) });
     }
   } finally { setTile(0, 0, 1); }
   const first = tiles[0].shot;
-  if (tiles.some((t) => t.shot.receipt.fleetRevision !== first.receipt.fleetRevision || t.shot.receipt.modelBuiltAtMs !== first.receipt.modelBuiltAtMs)) {
+  const fw = first.frame.width, fh = first.frame.height;
+  if (tiles.some((t) => t.shot.receipt.fleetRevision !== first.receipt.fleetRevision || t.shot.receipt.modelBuiltAtMs !== first.receipt.modelBuiltAtMs || t.shot.frame.width !== fw || t.shot.frame.height !== fh)) {
     throw new Error("The harbour changed between tiles");
   }
-  const win = tileWindow(0, 0, n), fw = first.frame.width, fh = first.frame.height;
+  const win = tileWindow(0, 0, n);
   const cw = Math.round(fw * win.keep), ch = Math.round(fh * win.keep);
   const out = document.createElement("canvas");
   out.width = cw * n; out.height = ch * n;

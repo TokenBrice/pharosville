@@ -117,11 +117,12 @@ describe("P2-A Plimsoll waterline draft (7 d supply momentum)", () => {
 });
 
 describe("P2-A distress ensign, courtesy pennant and the silent cortège", () => {
-  it("raises the distress ensign at once for an observed depeg, adrift or aground; never on a fund or a wreck", () => {
+  it("raises the distress ensign ONLY for a current observed active depeg; never on stale peg, recovery, fund or wreck", () => {
     expect(distressFlying({ activeDepeg: true }, true, false, false, false, false)).toBe(true);
-    expect(distressFlying({ activeDepeg: true }, false, false, false, false, false)).toBe(false); // stale peg: no claim
-    expect(distressFlying({ activeDepeg: false }, true, true, false, false, false)).toBe(true);
-    expect(distressFlying({ activeDepeg: false }, true, false, true, false, false)).toBe(true);
+    expect(distressFlying({ activeDepeg: true }, true, true, true, false, false)).toBe(true);
+    expect(distressFlying({ activeDepeg: true }, false, true, true, false, false)).toBe(false); // stale peg: never scarlet
+    expect(distressFlying({ activeDepeg: false }, true, true, false, false, false)).toBe(false); // recovered while adrift
+    expect(distressFlying({ activeDepeg: false }, true, false, true, false, false)).toBe(false); // recovered while shoaled
     expect(distressFlying({ activeDepeg: false }, true, false, false, false, false)).toBe(false);
     expect(distressFlying({ activeDepeg: true }, true, true, true, true, false)).toBe(false);
     expect(distressFlying({ activeDepeg: true }, true, true, true, false, true)).toBe(false);

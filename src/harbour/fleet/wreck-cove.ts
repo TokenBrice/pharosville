@@ -175,7 +175,8 @@ export function composeCove(deadIn: readonly CoveDead[], slotsIn: readonly CoveS
     const [a, b] = span.get(p.tier)!;
     const t = b > a ? (logCap(c) - a) / (b - a) : 0.5;
     const hero = isHero(c.peakMcap);
-    const [item, scale] = hero ? heroCauseForm(c.family, p.item, p.lo + (p.hi - p.lo) * t, false) : [p.item, p.lo + (p.hi - p.lo) * t];
+    const inWater = (env ? env.coast(s.x, s.z) > 0 : false) || p.item === "wreck_merchant_sunk";
+    const [item, scale] = hero ? heroCauseForm(c.family, p.item, p.lo + (p.hi - p.lo) * t, inWater) : [p.item, p.lo + (p.hi - p.lo) * t];
     let x = s.x, z = s.z, h = s.h, water = false;
     if (item === "wreck_great_hulk" && i === 1) h += 2.4; // the second lies the other way round
     if (item === "wreck_stern_section") h = up(x, z, h) + (hash01(c.id + "#h") - 0.5) * 0.5; // transom to the sea

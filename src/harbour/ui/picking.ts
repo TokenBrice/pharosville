@@ -54,6 +54,10 @@ export const CHART_LENSES: ReadonlyArray<{ id: ChartLens; label: string }> = [
   { id: "off", label: "Off" }, { id: "safety", label: "Safety Grade" }, { id: "tide7d", label: "7d Tide" },
   { id: "flow24h", label: "24h Flow" }, { id: "chain", label: "Chain Focus" },
 ];
+export function worldChartLens(lens: ChartLens): "grade" | "tide" | "flow" | "chain" | null {
+  return lens === "safety" ? "grade" : lens === "tide7d" ? "tide" : lens === "flow24h" ? "flow" : lens === "chain" ? "chain" : null;
+}
+
 /** P2-C the water lettering's hover cue eases in and out at this rate (1/s); a cut under reduced motion. */
 export const LETTER_HOVER_RATE = 8;
 
@@ -733,12 +737,22 @@ export class UIPicking implements PickingService {
   private wreckSelected: string | null = null;
   private letterGoal = 0;
   private lens: ChartLens = "off";
+  private lensOwner: unknown = null;
+
+  /** Sync any stored chart lens onto the world picker (handles picker registering after UI choice). */
+  private syncWorldLens(): void {
+    const wp = getWorldPicking(this.ctx) as { setChartLens?: (l: "grade" | "tide" | "flow" | "chain" | null) => void } | null | undefined;
+    if (!wp || wp === this.lensOwner) return;
+    this.lensOwner = wp;
+    if (this.lens !== "off") wp.setChartLens?.(worldChartLens(this.lens));
+  }
 
   /** P2-C the Chart Lens in force, handed to the world picker when it draws one (P2-A); always remembered here. */
   setChartLens(lens: ChartLens): void {
     this.lens = lens;
-    const mapped = lens === "safety" ? "grade" : lens === "tide7d" ? "tide" : lens === "flow24h" ? "flow" : lens === "chain" ? "chain" : null;
-    (getWorldPicking(this.ctx) as { setChartLens?: (l: "grade" | "tide" | "flow" | "chain" | null) => void } | null | undefined)?.setChartLens?.(mapped);
+    const wp = getWorldPicking(this.ctx) as { setChartLens?: (l: "grade" | "tide" | "flow" | "chain" | null) => void } | null | undefined;
+    this.lensOwner = wp ?? null;
+    wp?.setChartLens?.(worldChartLens(lens));
   }
   get chartLens(): ChartLens { return this.lens; }
 
@@ -760,6 +774,7 @@ export class UIPicking implements PickingService {
 
   /** P2-C one frame of the water lettering's hover cue (the store's frame): eased, cut under reduced motion. */
   stepHover(delta: number, reduced: boolean): void {
+    this.syncWorldLens();
     const k = letteringHover.uHoverK;
     if (k.value === this.letterGoal) return;
     k.value = reduced ? this.letterGoal : k.value + (this.letterGoal - k.value) * (1 - Math.exp(-Math.max(0, delta) * LETTER_HOVER_RATE));

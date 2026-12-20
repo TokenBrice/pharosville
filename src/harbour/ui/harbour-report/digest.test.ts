@@ -273,10 +273,19 @@ describe("the harbour remembers (pharosville.reading.v2)", () => {
   it("names coins newly on and off the Shoals among comparable peg readings, with exact observation times, never 'while away'", () => {
     const prior = observation(now - 2 * 86400e3), current = observation();
     prior.pegs[0].offPeg = true; current.pegs[0].offPeg = false;
-    expect(shoalsChange(prior, current)).toEqual({ entered: [], left: ["USDC"], comparable: 1 });
+    expect(shoalsChange(prior, current)).toEqual({ entered: [], left: ["USDC"], comparable: 1, unmatchedPrev: 0, unmatchedCur: 0 });
     const text = lines(prior, current);
     expect(text[1]).toBe("2.0 days between the two readings. This browser recorded nothing in between, so this compares two moments, not the path between them.");
     expect(text).toContain("On peg now, off peg in the saved reading: USDC.");
+    // Removing the only previously off-peg coin while one unchanged coin remains must disclose the gap.
+    const priorGap = observation(now - 86400e3);
+    priorGap.pegs = [{ id: "usdc-circle", offPeg: false, method: "peg-1" }, { id: "usdx", offPeg: true, method: "peg-1" }];
+    const curGap = observation();
+    curGap.pegs = [{ id: "usdc-circle", offPeg: false, method: "peg-1" }];
+    expect(shoalsChange(priorGap, curGap)).toEqual({ entered: [], left: [], comparable: 1, unmatchedPrev: 1, unmatchedCur: 0 });
+    const gapSlip = watchSlip(priorGap, curGap, []);
+    expect(gapSlip.join(" ")).toContain("1 comparable coin");
+    expect(gapSlip.join(" ")).toContain("1 uncompared");
     current.pegMethod = "peg-2";
     expect(shoalsChange(prior, current)).toBeNull();
     expect(lines(prior, current).join(" ")).not.toContain("off peg in the saved reading");

@@ -106,7 +106,7 @@ export function lensClassKey(lens: ChartLens, boat: Pick<Boat, "id" | "grade" | 
       return m > TIDE_BAND ? "expanding" : m < -TIDE_BAND ? "contracting" : "steady";
     }
     case "flow": {
-      if (!current(ev.truth, "mintBurn") || !ev.flows) return null;
+      if (!current(ev.truth, "mintBurn") || !current(ev.truth, "stablecoins") || !ev.flows) return null;
       const row = ev.flows.get(boat.id), supply = boat.supply;
       if (!row || supply == null || !Number.isFinite(supply) || supply <= 0) return null;
       const net = net24h(row);

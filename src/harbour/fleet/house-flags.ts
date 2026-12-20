@@ -400,5 +400,24 @@ export class HouseFlags {
     this.mat.uniforms.uWind.value = wind;
   }
 
+  /** Clear any submitted distress ensigns immediately (e.g. when peg readings lapse during a resume hold). */
+  douseDistress(): void {
+    let dirty = false;
+    for (let i = 0; i < this.mesh.count; i++) {
+      const raw = this.brandAttr.getW(i);
+      const style = raw >= FLAG_HI - 0.5 ? raw - FLAG_HI : raw;
+      if (style > 1.5 && style < 2.5) {
+        this.m.makeScale(0, 0, 0);
+        this.mesh.setMatrixAt(i, this.m);
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.mesh.instanceMatrix.clearUpdateRanges();
+      this.mesh.instanceMatrix.addUpdateRange(0, this.mesh.count * 16);
+      this.mesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   dispose(): void { this.mesh.geometry.dispose(); this.mat.dispose(); }
 }

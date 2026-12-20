@@ -2177,6 +2177,7 @@ export class FleetSystem implements WorldSystem {
     for (const b of this.boats) this.writeDatum((b.inst * FLEET_DATA_TEXELS + 2) * 4 + 2, 0);
     this.uploadData();
     this.riding.douseAnalytic();
+    this.flags?.douseDistress();
   }
 
   /** uFleetData texel 2 (F-fleet3, fleet-material): sail fill, shake, lantern lit (reserved), oar stroke. */

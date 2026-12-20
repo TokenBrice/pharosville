@@ -288,7 +288,8 @@ describe("2.1 a deep link owns the arrival", () => {
   it("drifts only when no subject link is pending", () => {
     expect(wakeDrifts({ search: "", hash: "" })).toBe(true);
     expect(wakeDrifts({ search: "?wake=1", hash: "" })).toBe(true);
-    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    for (const search of ["?sel=ship.usdc-circle", "?coin=usdc-circle", "?chain=base", "?place=shoals", "?restrike=1,2,3,4,5,6,35"]) expect(wakeDrifts({ search, hash: "" })).toBe(false);
+    expect(wakeDrifts({ search: "?restrike=not-a-pose", hash: "" })).toBe(true);
     expect(wakeDrifts({ search: "", hash: "#sel=lighthouse" })).toBe(false);
   });
 

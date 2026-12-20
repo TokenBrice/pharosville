@@ -120,7 +120,10 @@ export function compareMarkdown(t: CompareTable): string {
   return [`PharosVille comparison folio, generated ${utc(t.generatedAtMs)}.`, "", head, rule, ...rows, "", "Sources:", ...sources, "", `Link (opens current readings): ${t.link}`].join("\n");
 }
 
-const csvCell = (s: string) => /[",\n\r]/.test(s) ? `"${s.replace(/"/g, "\"\"")}"` : s;
+const csvCell = (s: string) => {
+  const safe = /^\s*[=+\-@]/.test(s) ? `'${s}` : s;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, "\"\"")}"` : safe;
+};
 /** One row per cell, each carrying its own source, freshness and source update time, plus the generation time. */
 export function compareCsv(t: CompareTable): string {
   const by = new Map(t.sources.map((s) => [s.key, s]));

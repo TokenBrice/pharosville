@@ -194,14 +194,20 @@ export function parseRing(raw: string | null, nowMs: number): ReadingRing | null
 }
 
 /** Shoals membership among comparable covered coins (same peg methodology on both readings). */
-export function shoalsChange(previous: BrowserObservation, current: BrowserObservation): { entered: string[]; left: string[]; comparable: number } | null {
+export function shoalsChange(previous: BrowserObservation, current: BrowserObservation): { entered: string[]; left: string[]; comparable: number; unmatchedPrev: number; unmatchedCur: number } | null {
   if (previous.pegMethod !== current.pegMethod) return null;
   const old = new Map(previous.pegs.map((p) => [p.id, p]));
   const matched = current.pegs.filter((p) => old.get(p.id)?.method === p.method);
   if (!matched.length) return null;
   const sym = new Map(current.supply.map((r) => [r.id, r.symbol]));
   const name = (p: { id: string }) => sym.get(p.id) ?? p.id;
-  return { entered: matched.filter((p) => p.offPeg && !old.get(p.id)!.offPeg).map(name), left: matched.filter((p) => !p.offPeg && old.get(p.id)!.offPeg).map(name), comparable: matched.length };
+  return {
+    entered: matched.filter((p) => p.offPeg && !old.get(p.id)!.offPeg).map(name),
+    left: matched.filter((p) => !p.offPeg && old.get(p.id)!.offPeg).map(name),
+    comparable: matched.length,
+    unmatchedPrev: Math.max(0, previous.pegs.length - matched.length),
+    unmatchedCur: Math.max(0, current.pegs.length - matched.length),
+  };
 }
 
 const DAY = 86400e3;
@@ -226,7 +232,7 @@ export function soundingDelta(previous: BrowserObservation | null, current: Brow
   }
   const shoals = shoalsChange(previous, current);
   return { previousAtMs: previous.savedAt, currentAtMs: current.savedAt, psi: psiOk ? { from: a.score, to: b.score } : null,
-    supply: count ? { from, to, count } : null, shoals: shoals ? { entered: shoals.entered, left: shoals.left } : null };
+    supply: count ? { from, to, count } : null, shoals };
 }
 
 /** "Fold the watch": the compact Watch Slip, each line honest about what could not be compared. */
@@ -237,7 +243,11 @@ export function watchSlip(previous: BrowserObservation | null, current: BrowserO
   const lines = [`Watch slip · ${dated(d.previousAtMs)} → ${dated(d.currentAtMs)}`];
   lines.push(d.psi ? `PSI ${d.psi.from.toFixed(1)} → ${d.psi.to.toFixed(1)} (${d.psi.to - d.psi.from >= 0 ? "+" : "−"}${Math.abs(d.psi.to - d.psi.from).toFixed(1)})` : "PSI: not comparable");
   lines.push(d.supply ? `Supply (${d.supply.count} comparable coins) ${usd(d.supply.from)} → ${usd(d.supply.to)}` : "Supply: not comparable");
-  lines.push(d.shoals ? `Shoals: ${d.shoals.entered.length} newly off peg${d.shoals.entered.length ? ` (${d.shoals.entered.slice(0, 3).join(", ")})` : ""}, ${d.shoals.left.length} back on peg${d.shoals.left.length ? ` (${d.shoals.left.slice(0, 3).join(", ")})` : ""}` : "Shoals: not comparable");
+  if (d.shoals) {
+    const gap = d.shoals.unmatchedPrev + d.shoals.unmatchedCur;
+    const scope = `${d.shoals.comparable} comparable ${d.shoals.comparable === 1 ? "coin" : "coins"}${gap > 0 ? `; ${gap} uncompared` : ""}`;
+    lines.push(`Shoals (${scope}): ${d.shoals.entered.length} newly off peg${d.shoals.entered.length ? ` (${d.shoals.entered.slice(0, 3).join(", ")})` : ""}, ${d.shoals.left.length} back on peg${d.shoals.left.length ? ` (${d.shoals.left.slice(0, 3).join(", ")})` : ""}`);
+  } else lines.push("Shoals: not comparable");
   const kept = marks.filter((m) => m.savedAt < d.currentAtMs!);
   if (kept.length > 1) lines.push(`Remembered visits: ${kept.length}, the earliest ${dated(kept[0].savedAt)}`);
   return lines;

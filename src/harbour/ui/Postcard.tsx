@@ -12,18 +12,23 @@ type Press = { setSuriProgress?: (t: number) => void; setProofLens?: (lens: Proo
 const pressOf = (store: HarbourUIStore): Press | null => (store.ctx?.services?.get("post")?.woodblock as Press | null | undefined) ?? null;
 
 const LENS_NAME: Record<ProofLens, string> = { "nishiki-e": "Nishiki-e", "aizuri-e": "Aizuri-e", "sumi-zuri": "Sumi-zuri" };
+const toPrintLens = (l: string | undefined): ProofLens => l === "sumi" || l === "sumi-zuri" ? "sumi-zuri" : l === "aizuri" || l === "aizuri-e" ? "aizuri-e" : "nishiki-e";
 const SURI_STAGES = ["Keyblock: sumi", "Bokashi gradation", "Mineral colour", "Gilt", "Finished print"];
 const SURI_MS = 6000;
 /** The low harbour view's fixed lens (store.captureFrame's printFrom pose). */
 const LOW_POSE: RestrikePose = { target: [-163, 33, -108], distance: 127, pitchDeg: 1.7, yawDeg: 40, fovDeg: 56 };
 const deg = (rad: number) => rad * 180 / Math.PI;
 
-function restrikeFor(store: HarbourUIStore, receipt: PostcardReceipt, low: boolean, lens: ProofLens): string | null {
+function poseSnapshot(store: HarbourUIStore, low: boolean): RestrikePose | null {
   try {
     const rig = store.ctx.rig, cam = store.ctx.camera;
-    const pose: RestrikePose = low ? LOW_POSE : { target: [rig.target.x, rig.target.y, rig.target.z], distance: rig.distance, pitchDeg: deg(rig.pitch), yawDeg: deg(rig.yaw), fovDeg: cam.fov };
-    return restrikeUrl(parseSubjectUrl(new URL(receipt.sourceUrl)).subject, pose, lens);
+    return low ? LOW_POSE : { target: [rig.target.x, rig.target.y, rig.target.z], distance: rig.distance, pitchDeg: deg(rig.pitch), yawDeg: deg(rig.yaw), fovDeg: cam.fov };
   } catch { return null; }
+}
+
+function restrikeFor(receipt: PostcardReceipt, pose: RestrikePose | null, lens: ProofLens): string | null {
+  if (!pose) return null;
+  try { return restrikeUrl(parseSubjectUrl(new URL(receipt.sourceUrl)).subject, pose, lens); } catch { return null; }
 }
 
 /** The Raking Light: a light swept round the sheet, revealing the blind-embossed sun-wheel over the preview. */
@@ -69,6 +74,8 @@ export function Postcard() {
   const generation = useRef(0), open = useRef(false);
   const take = useRef<(view?: View) => void>(() => {});
   const lensRef = useRef<ProofLens>("nishiki-e");
+  const openedLensRef = useRef<ProofLens>("nishiki-e");
+  const tileResetRef = useRef<() => void>(() => {});
   const suriStop = useRef<() => void>(() => {});
 
   useEffect(() => {
@@ -79,24 +86,33 @@ export function Postcard() {
       const tile = pressOf(store)?.setPrintTile;
       if (!tile) return { shot: await store.captureFrame(false, signal), note: "This harbour's press cannot tile: printed from a single frame." };
       const press = await import("./oban-press");
+      if (signal.aborted) throw new DOMException("Capture cancelled", "AbortError");
       const cam = store.ctx?.camera as { setViewOffset?: (fw: number, fh: number, x: number, y: number, w: number, h: number) => void; clearViewOffset?: () => void } | undefined;
-      const canvas = store.ctx?.renderer?.domElement;
-      const cw = canvas?.width || 1600, ch = canvas?.height || 1000;
+      const renderer = store.ctx?.renderer as unknown as { domElement?: HTMLCanvasElement; getDrawingBufferSize?: (t: { x: number; y: number; set: (a: number, b: number) => void }) => { x: number; y: number } } | undefined;
+      const buf = { x: 0, y: 0, set(a: number, b: number) { this.x = a; this.y = b; } };
+      if (renderer?.getDrawingBufferSize) renderer.getDrawingBufferSize(buf);
+      const cw = buf.x || renderer?.domElement?.width || 1600, ch = buf.y || renderer?.domElement?.height || 1000;
+      const resetTile = () => {
+        cam?.clearViewOffset?.();
+        tile.call(pressOf(store), 0, 0, 1);
+      };
+      tileResetRef.current = resetTile;
       const applyTile = (x: number, y: number, k: number) => {
-        if (k === 1 && x === 0 && y === 0) {
-          cam?.clearViewOffset?.();
-          tile.call(pressOf(store), 0, 0, 1);
-          return;
-        }
+        if (k === 1 && x === 0 && y === 0) { resetTile(); return; }
         const fw = Math.round(cw * k), fh = Math.round(ch * k);
-        cam?.setViewOffset?.(fw, fh, Math.round(x * fw), Math.round(y * fh), cw, ch);
-        tile.call(pressOf(store), Math.round(x * fw), Math.round((1 - y - 1 / k) * fh), 1 / k);
+        const vx = Math.round(x * fw), vy = Math.round(y * fh);
+        cam?.setViewOffset?.(fw, fh, vx, vy, cw, ch);
+        // uPrintTile maps pg = p * (1/k) + offset: keep offset in screen-px (vx/k, (fh - vy - ch)/k) for exact seam continuity
+        tile.call(pressOf(store), vx / k, (fh - vy - ch) / k, 1 / k);
       };
       try {
-        return { shot: await press.pullTiles((s) => store.captureFrame(false, s ?? signal), applyTile, next === "oban2" ? 2 : 3, signal), maxPx: OBAN_MAX_PX, note: "" };
+        return { shot: await press.pullTiles((s, idx) => store.captureFrame(false, s ?? signal, { skipDelay: (idx ?? 0) > 0 }), applyTile, next === "oban2" ? 2 : 3, signal), maxPx: OBAN_MAX_PX, note: "" };
       } catch (error) {
         if (signal.aborted) throw error;
         return { shot: await store.captureFrame(false, signal), note: "The harbour changed between tiles: printed from a single frame." };
+      } finally {
+        resetTile();
+        tileResetRef.current = () => {};
       }
     };
     const capture = async (next: View = "current") => {
@@ -104,6 +120,8 @@ export function Postcard() {
       const controller = pendingCapture.current = new AbortController();
       setLowFailed(false);
       const id = ++generation.current;
+      const capturedLens = lensRef.current;
+      const capturedPose = poseSnapshot(store, next === "low");
       setPendingView(next); setPhase("creating"); setCopy("idle"); setNotice("");
       try {
         const { shot: { frame, receipt }, maxPx, note } = await shoot(next, controller.signal);
@@ -116,8 +134,8 @@ export function Postcard() {
         if (!blob) throw new Error("postcard encoding failed");
         const url = URL.createObjectURL(blob);
         activeUrls.push(url);
-        const restrike = restrikeFor(store, receipt, next === "low", lensRef.current);
-        const json = JSON.stringify({ receipt, plate: cap.plate, lens: lensRef.current, restrike, view: next });
+        const restrike = restrikeFor(receipt, capturedPose, capturedLens);
+        const json = JSON.stringify({ receipt, plate: cap.plate, lens: capturedLens, restrike, view: next });
         setCards((prev) => ({ ...prev, [next]: { url, file: cap.file, caption: cap.text, blob, print, cap, json, restrike, note } }));
         setView(next);
         setPhase("ready");
@@ -141,14 +159,22 @@ export function Postcard() {
       opener.current = active instanceof HTMLElement && active !== document.body
         ? active : document.querySelector<HTMLElement>(".hb-mark-btn");
       open.current = true;
+      const initialLens = toPrintLens(store.getSnapshot().proofLens);
+      openedLensRef.current = initialLens;
+      lensRef.current = initialLens;
+      setLens(initialLens);
       for (const direction of ["up", "down", "left", "right"] as const) store.keyPan(direction, false);
       store.stopAutomation();
       void capture();
     });
     return () => {
-      alive = false; open.current = false; unsubscribe();
+      alive = false;
+      const wasOpen = open.current;
+      open.current = false; unsubscribe();
       suriStop.current();
       pendingCapture.current?.abort(); pendingCapture.current = null;
+      tileResetRef.current();
+      if (wasOpen && lensRef.current !== openedLensRef.current) store.setProofLens?.(openedLensRef.current);
       activeUrls.splice(0).forEach((url) => URL.revokeObjectURL(url));
     };
   }, [store]);
@@ -169,14 +195,16 @@ export function Postcard() {
 
   const applyLens = (next: ProofLens) => {
     lensRef.current = next; setLens(next);
-    pressOf(store)?.setProofLens?.(next);
+    if (typeof store.setProofLens === "function") store.setProofLens(next);
+    else pressOf(store)?.setProofLens?.(next);
   };
 
   const close = () => {
     generation.current++; open.current = false;
     suriStop.current();
-    if (lensRef.current !== "nishiki-e") applyLens("nishiki-e");
     pendingCapture.current?.abort(); pendingCapture.current = null;
+    tileResetRef.current();
+    if (lensRef.current !== openedLensRef.current) applyLens(openedLensRef.current);
     dialog.current?.close(); setPhase("closed"); setCards({}); setView("current"); setNotice(""); setRestrikeShown(false);
     urls.current.splice(0).forEach((url) => URL.revokeObjectURL(url));
   };
@@ -282,8 +310,8 @@ export function Postcard() {
     </>}
     {lowFailed && <p role="alert">The {pending === "low" ? "low view" : "print"} could not be created. Your original postcard is still available.</p>}
     {card && <div className="hb-postcard-actions" role="group" aria-label="Press-proof lens" style={{ flexWrap: "wrap" }}>
-      {PROOF_LENSES.map((l) => <button key={l} type="button" className="hb-pill" aria-pressed={lens === l} disabled={!press?.setProofLens} onClick={() => applyLens(l)}>{LENS_NAME[l]}</button>)}
-      <button type="button" className="hb-control" disabled={!press?.setSuriProgress || suri != null} onClick={pullSuri}>Pull block proof (<i lang="ja">Suri</i>)</button>
+      {PROOF_LENSES.map((l) => <button key={l} type="button" className="hb-pill" aria-pressed={lens === l} disabled={!press?.setProofLens || phase === "creating"} onClick={() => applyLens(l)}>{LENS_NAME[l]}</button>)}
+      <button type="button" className="hb-control" disabled={!press?.setSuriProgress || suri != null || phase === "creating"} onClick={pullSuri}>Pull block proof (<i lang="ja">Suri</i>)</button>
       {suri != null && <button type="button" className="hb-control" onClick={() => suriStop.current()}>Stop proof</button>}
       {!press?.setSuriProgress && <span className="hb-caption">This harbour&rsquo;s press has no proof stages.</span>}
     </div>}

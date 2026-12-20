@@ -59,6 +59,11 @@ describe("the Sounding Stone", () => {
     const unison = held.events.filter((e) => e.at >= 2 && e.at < 4);
     expect(unison[0].freq).toBe(unison[1].freq);
     expect(held.events.some((e) => e.voice === "stone")).toBe(false);
+    // Coverage gap on the Shoals must scope the no-change caption to comparable coins and disclose unmatched rows.
+    const gapped = soundingScore(delta({ shoals: { entered: [], left: [], comparable: 1, unmatchedPrev: 1, unmatchedCur: 0 } }));
+    expect(gapped.captions[3].text).toContain("1 comparable coin");
+    expect(gapped.captions[3].text).toContain("1 uncompared");
+    expect(gapped.captions[3].text).not.toBe("Same coins on the Shoals: no stone chime.");
   });
 
   it("schedules every voice on the gestured context, captions on time, and stops cleanly on demand", async () => {

@@ -163,8 +163,12 @@ const LUMA = {
 const gainOf = (wb: boolean, night: number, rung: number, luma: number, peak: number, exp: number, ref: number): number =>
   wb ? rungGain(night, rung, luma, peak, exp, ref) : 1 + 1.5 * night;
 
+/** Law 4: MAX-blended like lamp beads and heliographs so night rite sprites never stack past their rung. */
 const additive = {
-  blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+  blending: THREE.CustomBlending,
+  blendEquation: THREE.MaxEquation,
+  blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+  blendEquationAlpha: THREE.AddEquation,
   blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
 } as const;
 

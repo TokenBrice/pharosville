@@ -328,6 +328,7 @@ export class CivicSystem implements WorldSystem {
     this.group.add(this.boards.mesh);
     this.placeBoards(byKind, ctx);
     await this.boards.stage();
+    if (this.disposed) return;
 
     const yp = byKind("shipyard"), stageSpec = manifest.kinds["hull-stages"];
     if (yp && stageSpec) {
@@ -354,6 +355,7 @@ export class CivicSystem implements WorldSystem {
       const lp = (layout.zones as { slipway?: { launchPath?: number[][] } }).slipway?.launchPath?.[0];
       if (!this.boards) return;
       const { Shipyard } = await import("./shipyard");
+      if (this.disposed) return;
       const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null);
       if (this.disposed) { yard.dispose(); return; }
       try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
@@ -582,7 +584,7 @@ export class CivicSystem implements WorldSystem {
         this.moversKey = key;
         const { img, chains } = this.crests;
         if (m.up) boards.paint(mv.up, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.up!.slug].flag, "#2F8A45"));
-        if (m.down) boards.paint(mv.down, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#B23A30"));
+        if (m.down) boards.paint(mv.down, (c, s) => this.paintMod?.paintCrestFlag(c, s, img, chains[m.down!.slug].flag, "#7E5A4C"));
         boards.place("harbourmaster:up", mv.up, flagPlace(mv.hoist.up, this.flagWind, mv.size[0], mv.size[1]), !!m.up);
         boards.place("harbourmaster:down", mv.down, flagPlace(mv.hoist.down, this.flagWind, mv.size[0], mv.size[1]), !!m.down);
         return;

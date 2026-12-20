@@ -21,6 +21,7 @@ import type { Vec3 } from "../layout/types";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import type { PosterFade, PosterRegistration } from "./poster";
 import { hasDeepLink } from "../ui/place-index";
+import { parseRestrikeSearch } from "@shared/lib/selection-link";
 
 /**
  * How much further out the drift starts (distance share), about the Pharos's lantern. 8 % rather than v1.6's 12 %: a
@@ -88,7 +89,7 @@ export function beatAt(t: number): number {
  * fight it (whichever glide started second would win). The lamp beat is light, not camera, and still plays.
  */
 export function wakeDrifts(loc: { search: string; hash: string } = location): boolean {
-  return !hasDeepLink(loc);
+  return !hasDeepLink(loc) && !parseRestrikeSearch(loc.search);
 }
 
 /**

@@ -14,7 +14,7 @@ export interface SoundingDelta {
   /** Total of the comparable complete supplies (USD), else null. */
   supply: { from: number; to: number; count: number } | null;
   /** Coins off peg now but not in the saved reading (entered) and the reverse (left), among comparable peg readings. */
-  shoals: { entered: string[]; left: string[] } | null;
+  shoals: { entered: string[]; left: string[]; comparable?: number; unmatchedPrev?: number; unmatchedCur?: number } | null;
 }
 export type Voice = "string" | "stone" | "breath";
 export interface ToneEvent { at: number; freq: number; dur: number; gain: number; voice: Voice }
@@ -58,12 +58,17 @@ export function soundingScore(d: SoundingDelta): Score {
     captions.push({ at: 5, text: `Supply across ${d.supply.count} comparable coins ${shape === "held" ? "held" : shape} from ${usd(d.supply.from)} to ${usd(d.supply.to)}.` });
   } else captions.push({ at: 5, text: "Supply comparison unavailable: silence, not calm." });
   if (d.shoals) {
-    const { entered, left } = d.shoals;
+    const { entered, left, comparable, unmatchedPrev = 0, unmatchedCur = 0 } = d.shoals;
     entered.slice(0, 4).forEach((_, i) => events.push({ at: 8 + i * 0.45, freq: STONE, dur: 1.6, gain: 0.4, voice: "stone" }));
     left.slice(0, 4).forEach((_, i) => events.push({ at: 8.2 + entered.slice(0, 4).length * 0.45 + i * 0.45, freq: STONE * FIFTH, dur: 1.2, gain: 0.26, voice: "stone" }));
     const list = (ids: string[]) => ids.slice(0, 4).join(", ") + (ids.length > 4 ? ` and ${ids.length - 4} more` : "");
-    captions.push({ at: 8, text: !entered.length && !left.length ? "The same coins are on the Shoals in both readings: no chime."
-      : [entered.length ? `${entered.length} off peg now and on peg in your saved reading (${list(entered)}): a low stone chime each` : "", left.length ? `${left.length} back on peg (${list(left)}): a higher chime each` : ""].filter(Boolean).join("; ") + "." });
+    const gaps = unmatchedPrev + unmatchedCur;
+    const scope = comparable != null
+      ? `Across ${comparable} comparable ${comparable === 1 ? "coin" : "coins"}${gaps > 0 ? ` (${gaps} uncompared)` : ""}`
+      : null;
+    captions.push({ at: 8, text: !entered.length && !left.length
+      ? (scope ? `${scope}, none changed Shoals status: no chime.` : "The same coins are on the Shoals in both readings: no chime.")
+      : (scope ? `${scope}: ` : "") + [entered.length ? `${entered.length} off peg now and on peg in your saved reading (${list(entered)}): a low stone chime each` : "", left.length ? `${left.length} back on peg (${list(left)}): a higher chime each` : ""].filter(Boolean).join("; ") + "." });
   } else captions.push({ at: 8, text: "Shoals comparison unavailable: no chime." });
   events.push({ at: 10.6, freq: A3, dur: 1.3, gain: 0.22, voice: "breath" });
   captions.push({ at: 11, text: "End of the sounding." });

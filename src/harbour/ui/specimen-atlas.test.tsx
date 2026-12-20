@@ -13,11 +13,11 @@ afterEach(() => { cleanup(); for (const f of fixtures.splice(0)) f.dispose(); vi
 const setup = () => { const f = panelFixture(); fixtures.push(f); return { f, b: f.model.boats[0] }; };
 
 describe("the Vessel Specimen", () => {
-  it("draws this vessel's own signs: hull class, rig, reef only for DEWS Alert/Warning, Plimsoll for 7 d supply, a scarlet-safe crest", () => {
+  it("draws this vessel's own signs: hull class, rig, reef for current DEWS Alert/Warning/Danger, Plimsoll for 7 d supply, a scarlet-safe crest", () => {
     const { f, b } = setup();
     const s0 = specimen(b, f.model);
     expect(s0).toMatchObject({ hullLen: 214, masts: 3, rig: "usd", reefed: false, draft: 0, change: 0, listing: false });
-    for (const [dews, reefed] of [["ALERT", true], ["WARNING", true], ["DANGER", false], ["WATCH", false]] as const) {
+    for (const [dews, reefed] of [["ALERT", true], ["WARNING", true], ["DANGER", true], ["WATCH", false]] as const) {
       expect(specimen({ ...b, dews }, f.model).reefed).toBe(reefed);
     }
     expect(specimen({ ...b, dews: "DANGER" }, f.model).storm).toBe(true);
@@ -28,10 +28,16 @@ describe("the Vessel Specimen", () => {
     expect(specimen({ ...b, supplyPrevWeek: b.supply! / 1.05 }, f.model).draft).toBeCloseTo(PLIMSOLL_PX * 0.5);
     expect(specimen({ ...b, supplyPrevWeek: b.supply! * 2 }, f.model).draft).toBe(-PLIMSOLL_PX);
     expect(specimen({ ...b, supplyPrevWeek: null }, f.model)).toMatchObject({ draft: null, change: null });
+    expect(specimen({ ...b, supply: 0, supplyPrevWeek: 100 }, f.model)).toMatchObject({ draft: null, change: null });
     const red = specimen({ ...b, brandColor: "#e0102a" }, f.model);
     expect(isAlarmScarlet(red.crest)).toBe(false);
     expect(red.signs.find((g) => g.id === "crest")!.reading).toContain("softened off the alarm scarlet");
     expect(specimen({ ...b, activeDepeg: true }, f.model).listing).toBe(true);
+    // stale stablecoins withholds draft, reef, and peg claims
+    f.model.truth.stress.state = "current";
+    f.model.truth.stablecoins.state = "stale";
+    const staleFleet = specimen({ ...b, dews: "DANGER", activeDepeg: true, supplyPrevWeek: b.supply! / 1.05 }, f.model);
+    expect(staleFleet).toMatchObject({ reefed: false, storm: false, draft: null, listing: false });
   });
 
   it("pairs the plate with a live legend: each sign lights its part and reads its rule", () => {
@@ -42,7 +48,7 @@ describe("the Vessel Specimen", () => {
     const reef = within(legend).getByRole("button", { name: /Reefed canvas/ });
     fireEvent.click(reef);
     expect(reef.getAttribute("aria-pressed")).toBe("true");
-    expect(within(legend).getByText("Reefed sails mean a DEWS Alert or Warning, and nothing else.")).toBeTruthy();
+    expect(within(legend).getByText("Reefed sails mean a current DEWS Alert, Warning or Danger, and nothing else.")).toBeTruthy();
     expect(ui.container.querySelectorAll("[data-sign='rig'] path[stroke-dasharray='1.5 2']").length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole("button", { name: "Read every sign in the Legend" }));
     expect(f.store.getSnapshot()).toMatchObject({ ledgerOpen: true, selected: null });

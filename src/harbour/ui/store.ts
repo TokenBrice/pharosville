@@ -20,7 +20,7 @@ import { civicTop, inPoly, INSPECTABLE_PLACES, islandAt, placeName, plotFor, sea
 import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBounds, parseSubjectAliases, placeFor, SUBJECT_ALIAS_PARAMS, type PlaceEntry } from "./place-index";
 import { arrivalAnchors, eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, incidentPoseFor, LONG_WATCH_DWELL_S, watchBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
 import { CHART_LENSES, type ChartLens } from "./picking";
-import type { ProofLens } from "../engine/woodblock-post";
+import type { ProofLens, ProofLensInput } from "../engine/woodblock-post";
 import { money } from "./format";
 import { PLACE_NAME } from "./places";
 import { truthCopy } from "./truth-copy";
@@ -1372,12 +1372,12 @@ export class HarbourUIStore {
   }
 
   /** Copy pixels and provenance inside the same successful composer render, at display resolution. */
-  async captureFrame(low = false, cancel?: AbortSignal): Promise<PostcardFrame> {
+  async captureFrame(low = false, cancel?: AbortSignal, opts?: { skipDelay?: boolean }): Promise<PostcardFrame> {
     this.setHover(null);
     this.set({ capturing: true });
     try {
-      // let the hover lift fade from the hulls (~250 ms) before the first shutter
-      if (!low) await new Promise((r) => setTimeout(r, 320));
+      // let the hover lift fade from the hulls (~250 ms) before the first shutter (skipped on subsequent Ōban tiles)
+      if (!low && !opts?.skipDelay) await new Promise((r) => setTimeout(r, 320));
       const signal = this.ctx.signal;
       signal?.throwIfAborted(); cancel?.throwIfAborted();
       return await new Promise<PostcardFrame>((resolve, reject) => {
@@ -1633,10 +1633,13 @@ export class HarbourUIStore {
     this.set({ chartLens: lens, announce: lens === "off" ? "Chart lens off." : `Chart lens: ${label}.` });
   }
 
-  /** The press-proof lens the woodblock press prints (full colour, sumi-zuri, aizuri-e); a legacy harbour has none. */
-  setProofLens(lens: ProofLens): void {
-    (this.engine as { post?: { woodblock?: { setProofLens?: (l: ProofLens) => void } | null } }).post?.woodblock?.setProofLens?.(lens);
-    this.set({ proofLens: lens, announce: `Press proof: ${PROOF_LABEL[lens]}.` });
+  /** The press-proof lens the woodblock press prints (full colour, sumi-zuri, aizuri-e); single owner across HUD & Postcard. */
+  setProofLens(lens: ProofLensInput): void {
+    const canon: ProofLens = lens === "sumi-zuri" ? "sumi" : lens === "aizuri-e" ? "aizuri" : lens === "nishiki-e" ? "full" : lens;
+    const wb = (this.ctx?.services?.get("post")?.woodblock
+      ?? (this.engine as { post?: { woodblock?: { setProofLens?: (l: ProofLensInput) => void } | null } }).post?.woodblock) as { setProofLens?: (l: ProofLensInput) => void } | null | undefined;
+    wb?.setProofLens?.(lens);
+    this.set({ proofLens: canon, announce: `Press proof: ${PROOF_LABEL[canon]}.` });
   }
 
   /** The opt-in 30 Hz vigil cadence while idle (any input restores the full rate for a moment). */
@@ -1725,7 +1728,8 @@ export class HarbourUIStore {
       consider(hit, `${h.chain} Harbour`, () => {
         const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
         const parts = [info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "",
-          info?.supplyShare != null ? `${(info.supplyShare * 100).toFixed(1)} % of attributed supply` : ""];
+          !fleetCurrent ? "supply readings not current"
+            : info?.supplyShare != null ? `${(info.supplyShare * 100).toFixed(1)} % of attributed supply` : ""];
         return parts.filter(Boolean).join(" · ");
       });
     }

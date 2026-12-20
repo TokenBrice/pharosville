@@ -342,6 +342,41 @@ describe("the proof press: Suri, lenses, Ōban tiles, PNG copy and restrike", ()
     expect(press.setProofLens).toHaveBeenLastCalledWith("nishiki-e");
   });
 
+  it("inherits an active store proof lens, syncs changes through the store, and restores the opening lens on close", async () => {
+    const press = { setSuriProgress: vi.fn(), setProofLens: vi.fn(), setPrintTile: vi.fn() };
+    const { opener } = pressSetup(press);
+    act(() => f.store.setProofLens("sumi"));
+    expect(f.store.getSnapshot().proofLens).toBe("sumi");
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    const lenses = screen.getByRole("group", { name: "Press-proof lens" });
+    expect(within(lenses).getByRole("button", { name: "Sumi-zuri" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(lenses).getByRole("button", { name: "Aizuri-e" }));
+    expect(f.store.getSnapshot().proofLens).toBe("aizuri");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(f.store.getSnapshot().proofLens).toBe("sumi");
+    expect(press.setProofLens).toHaveBeenLastCalledWith("sumi-zuri");
+  });
+
+  it("scales Ōban tile offsets by 1/k so adjacent cropped edges meet seamlessly in woodblock grain space", async () => {
+    const press = { setPrintTile: vi.fn() };
+    const { opener } = pressSetup(press);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
+    fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
+    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban2" } });
+    await waitFor(() => expect(vi.mocked(composePostcard).mock.calls.at(-1)?.[2]).toEqual({ maxPx: OBAN_MAX_PX }));
+    const tileCalls = press.setPrintTile.mock.calls.filter((c) => c[2] !== 1) as Array<[number, number, number]>;
+    expect(tileCalls).toHaveLength(4);
+    const [t00, t10, t01] = tileCalls;
+    const cw = f.canvas.width || 1600, ch = f.canvas.height || 1000;
+    const crop = 0.02 / 0.54, keep = 0.5 / 0.54;
+    const rightEdge00 = (Math.round(cw * crop) + Math.round(cw * keep)) * t00[2] + t00[0];
+    const leftEdge10 = Math.round(cw * crop) * t10[2] + t10[0];
+    expect(Math.abs(rightEdge00 - leftEdge10)).toBeLessThan(1);
+    const bottomEdge00 = (ch - (Math.round(ch * crop) + Math.round(ch * keep))) * t00[2] + t00[1];
+    const topEdge01 = (ch - Math.round(ch * crop)) * t01[2] + t01[1];
+    expect(Math.abs(bottomEdge00 - topEdge01)).toBeLessThan(1);
+  });
+
   it("says plainly when the press has no proof stages or tiles, and prints an Ōban request from a single frame", async () => {
     const { opener, capture } = pressSetup(null);
     fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });

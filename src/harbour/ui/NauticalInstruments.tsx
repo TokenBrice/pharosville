@@ -6,7 +6,8 @@ import { useFrameWrite, useStore, useUISlice } from "./hooks";
 import { ACTIONS, useHarbourAction } from "./KeyList";
 import { getLayout, isArchipelago } from "./services";
 import type { HarbourUIStore, LoupeNote } from "./store";
-import { CHART_LENSES } from "./picking";
+import { CHART_LENSES, worldChartLens } from "./picking";
+import { lensLegend } from "../fleet/chart-lens";
 import type { ProofLens } from "../engine/woodblock-post";
 
 /** The three named altitudes, top of the vernier first. */
@@ -178,7 +179,9 @@ function PressLenses({ store }: { store: HarbourUIStore }) {
   const [open, setOpen] = useState(false);
   const lens = useUISlice((s) => s.chartLens ?? "off"), proof = useUISlice((s) => s.proofLens ?? "full"), vigil = useUISlice((s) => !!s.vigil);
   const root = useRef<HTMLSpanElement>(null), btn = useRef<HTMLButtonElement>(null);
-  const popId = useId();
+  const popId = useId(), legendId = useId();
+  const worldLens = worldChartLens(lens);
+  const legendRows = worldLens ? lensLegend(worldLens) : null;
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node)) setOpen(false); };
@@ -195,7 +198,17 @@ function PressLenses({ store }: { store: HarbourUIStore }) {
       {open && (
         <div id={popId} className="hb-astrolabe-pop hb-paper hb-neat" role="group" aria-label="Lenses and press">
           <p className="hb-sc">Chart lens</p>
-          {CHART_LENSES.map((l) => <button key={l.id} type="button" aria-pressed={lens === l.id} onClick={() => store.setChartLens(l.id)}><span>{l.label}</span></button>)}
+          {CHART_LENSES.map((l) => <button key={l.id} type="button" aria-pressed={lens === l.id} aria-describedby={legendRows && lens === l.id ? legendId : undefined} onClick={() => store.setChartLens(l.id)}><span>{l.label}</span></button>)}
+          {legendRows && (
+            <ul id={legendId} aria-label="Active chart lens key" style={{ listStyle: "none", margin: "4px 0 6px", padding: "4px 6px", borderTop: "0.5px solid var(--rule)", fontSize: "0.78em" }}>
+              {legendRows.map((r) => (
+                <li key={r.key} style={{ display: "flex", alignItems: "center", gap: 6, margin: "2px 0" }}>
+                  <span aria-hidden="true" style={{ width: 10, height: 10, flex: "0 0 10px", background: r.cloth, border: "0.5px solid var(--ink)" }} />
+                  <span>{r.label} ({r.motif})</span>
+                </li>
+              ))}
+            </ul>
+          )}
           <p className="hb-sc">Press proof</p>
           {PROOFS.map((p) => <button key={p.id} type="button" aria-pressed={proof === p.id} onClick={() => store.setProofLens(p.id)}><span>{p.label}</span></button>)}
           <p className="hb-sc">Cadence</p>
