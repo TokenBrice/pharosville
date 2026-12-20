@@ -41,7 +41,7 @@ export function HelpSheet({ onClose, shortcuts, setShortcuts }: {
         </div></details>
       </details>
       <details><summary>By eye</summary>
-        <ul className="hb-caption">{VISUAL_CUE_CLAUSES.map((c) => <li key={c.id}>{c.signal} <i>{c.missingBehavior}</i></li>)}</ul>
+        <ul>{VISUAL_CUE_CLAUSES.map((c) => <li key={c.id}>{c.signal} <em>{c.missingBehavior}</em></li>)}</ul>
       </details>
       <div className="hb-help-preferences">
         <label><input type="checkbox" checked={still} onChange={(e) => store.motion.setStill(e.currentTarget.checked)} /> Still world</label>

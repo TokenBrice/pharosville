@@ -40,6 +40,7 @@ interface StoredSignature {
   readonly defines: string;
   readonly envMap: unknown;
   readonly toneMapped: boolean;
+  readonly transparent: boolean;
   readonly key: string;
 }
 
@@ -47,12 +48,12 @@ interface StoredSignature {
  * Material fingerprints kept across preparation passes (boot, each tier, late groups, seasons), so a repeated pass does
  * not rebuild every material's full program identity. An entry stands while everything Three itself re-keys a live
  * program on still matches: `material.version` (needsUpdate), the custom program cache key and the defines — both
- * read under the pass's tier scope, so scoped Low/High variants never share an entry — plus the auto-detected
- * tone-mapping flag and environment map. Shader ids are interned in the same table for the store's lifetime: stored
- * keys embed them, so the two only ever reset together.
+ * read under the pass's tier scope, so scoped Low/High variants never share an entry — plus transparency, the
+ * auto-detected tone-mapping flag and environment map. Shader ids are interned in the same table for the store's
+ * lifetime: stored keys embed them, so the two only ever reset together (replacing the Map so active passes keep theirs).
  */
 export class SignatureStore {
-  readonly shaderIds = new Map<string, number>();
+  shaderIds = new Map<string, number>();
   private entries = new WeakMap<THREE.Material, StoredSignature>();
   private generation = 0;
   hits = 0;
@@ -65,7 +66,8 @@ export class SignatureStore {
     const entry = this.entries.get(material);
     const m = material as unknown as Record<string, unknown>;
     if (entry && entry.generation === this.generation && entry.version === material.version && entry.programKey === programKey
-      && entry.defines === defines && entry.envMap === (m.envMap ?? null) && entry.toneMapped === !!m.toneMapped) {
+      && entry.defines === defines && entry.envMap === (m.envMap ?? null) && entry.toneMapped === !!m.toneMapped
+      && entry.transparent === !!material.transparent) {
       this.hits++;
       return entry.key;
     }
@@ -76,13 +78,14 @@ export class SignatureStore {
   remember(material: THREE.Material, programKey: string, defines: string, key: string): void {
     const m = material as unknown as Record<string, unknown>;
     this.entries.set(material, {
-      generation: this.generation, version: material.version, programKey, defines, envMap: m.envMap ?? null, toneMapped: !!m.toneMapped, key,
+      generation: this.generation, version: material.version, programKey, defines, envMap: m.envMap ?? null,
+      toneMapped: !!m.toneMapped, transparent: !!material.transparent, key,
     });
   }
 
   forget(material: THREE.Material | undefined): void { if (material) this.entries.delete(material); }
 
-  clear(): void { this.shaderIds.clear(); this.entries = new WeakMap(); this.generation++; }
+  clear(): void { this.shaderIds = new Map(); this.entries = new WeakMap(); this.generation++; }
 }
 
 const TEXTURE_PROGRAM_SLOTS = [

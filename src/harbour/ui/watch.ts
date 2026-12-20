@@ -285,16 +285,20 @@ export function hakkeiFrame(base: CameraPreset, anchor: readonly [number, number
 /** The garden's line when it can make no claim about depegs (peg readings stale, aged, unavailable or empty). */
 export const GARDEN_NO_PEG = "the garden's still water · no current peg readings, so no claim about depegs";
 
-/** Stroll Garden's line: still water claims no depeg only from current, complete peg readings. */
+/** Stroll Garden's line: still water claims no depeg only from current, complete peg readings across every core coin. */
 function gardenLine(model: HarbourModel, peg: boolean): string {
-  if (!peg || model.truth.pegSummary.state !== "current" || !hasObservations(model, "pegSummary")) return GARDEN_NO_PEG;
+  if (!peg || model.truth.pegSummary.state !== "current") return GARDEN_NO_PEG;
   const n = model.readings.shoals.length;
+  // Confirmed active depegs stand even if numeric pegDeviationBps rows are absent.
   if (n > 0) return `${n} ${n === 1 ? "coin" : "coins"} off peg beyond the garden's still water`;
+  if (!hasObservations(model, "pegSummary")) return GARDEN_NO_PEG;
   const gap = seaGapLine(model);
   if (gap) return `the garden's still water · ${gap}`;
   const cov = readingCoverage(model, "pegSummary");
   if (cov == null) return "still water: no coin observed off peg among covered coins; supply coverage unavailable";
-  return cov < 1 ? `still water: no coin observed off peg among the ${coverageLabel(cov)} of tracked supply with peg readings`
+  const allCoreObserved = model.boats.every((b) => !isCoreBoat(b) || b.state === "wrecked" || !b.nullPeg);
+  return cov < 1 || !allCoreObserved
+    ? `still water: no coin observed off peg among the ${coverageLabel(cov)} of tracked supply with peg readings`
     : "still water: no coin off peg in the current readings";
 }
 

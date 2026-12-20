@@ -224,10 +224,12 @@ export function flowTotals(m: HarbourModel | null): { mint: number; burn: number
 
 /**
  * The Shoals' coverage gap: the sea state is withheld because supply without a peg reading could put it in another
- * step. Reports the confirmed off-peg share and the unobserved share; null when the step stands (or is unknown).
+ * step. Reports the confirmed off-peg share and the unobserved share only when both stablecoins and peg readings are
+ * current; null when stale/unavailable or when the step stands.
  */
 export function seaGapLine(m: HarbourModel | null): string | null {
-  const s = m?.readings.seaState;
+  if (!m || sourceTruth(m, "pegSummary").state !== "current" || sourceTruth(m, "stablecoins").state !== "current") return null;
+  const s = m.readings.seaState;
   if (!s?.uncertain || s.unobservedShare == null || s.minOffPegShare == null) return null;
   const confirmed = s.minOffPegShare > 0 ? `${share(s.minOffPegShare)} of tracked supply is confirmed off peg` : "No tracked supply is confirmed off peg";
   return `Sea state withheld: ${confirmed}, and ${share(s.unobservedShare)} has no peg reading.`;

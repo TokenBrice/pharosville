@@ -136,4 +136,18 @@ describe("Stroll Garden's still water claims no depeg without current, complete 
     expect(nearly.readings.seaState).toMatchObject({ step: 0, uncertain: false });
     expect(garden(nearly)).toBe("still water: no coin observed off peg among the 99.67% of tracked supply with peg readings");
   });
+
+  it("reports confirmed active depegs even without numeric deviation and qualifies an unobserved zero-supply coin", () => {
+    const depegNoBps = buildHarbourModel({
+      stablecoins: snap({ peggedAssets: [coin("a", 1e8)] }),
+      pegSummary: snap({ coins: [{ id: "a", activeDepeg: true, currentDeviationBps: null }] }),
+    } as HarbourPayloads, NOW, { dead: [] });
+    expect(garden(depegNoBps)).toBe("1 coin off peg beyond the garden's still water");
+
+    const zeroUnobserved = buildHarbourModel({
+      stablecoins: snap({ peggedAssets: [coin("a", 1e8), { ...coin("z", 0), circulating: { peggedUSD: 0 } }] }),
+      pegSummary: snap({ coins: [pegRow("a")] }),
+    } as HarbourPayloads, NOW, { dead: [] });
+    expect(garden(zeroUnobserved)).toMatch(/among the 100% of tracked supply with peg readings/);
+  });
 });

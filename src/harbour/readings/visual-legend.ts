@@ -13,8 +13,9 @@ import type { EndpointKey } from "../model/types";
 /** The world's visual channels: each carries exactly one signal. */
 export type VisualChannel =
   | "beam-reach-sweep" | "beam-shutter" | "reef-placement" | "sea-swell" | "sky-weather" | "lightning-strike"
-  | "mast-shapes" | "masthead-signal" | "sumi-fog" | "keyblock-register" | "hull-silhouette" | "berth-circuit"
-  | "linen-cover" | "wreck-form" | "civic-fire" | "office-dress" | "grade-board" | "maiden-bunting";
+  | "mast-shapes" | "masthead-signal" | "selection-ring" | "stern-lamp" | "sumi-fog" | "keyblock-register"
+  | "hull-silhouette" | "berth-circuit" | "linen-cover" | "wreck-form" | "civic-fire" | "office-dress"
+  | "mover-hoist" | "grade-board" | "maiden-bunting";
 
 export interface VisualCueClause {
   id: string;
@@ -42,7 +43,7 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
     missingBehavior: "No shutter on a dark lantern; the qualification is printed only for a lit, current PSI.", scarletAllowed: false },
   { id: "shoals", signal: "Coins observed off peg anchor on the pale reef, listing, with distressed canvas and the scarlet checkered flag.", endpoint: "pegSummary", channel: "reef-placement",
     domTwin: "Shoals panel and hover: the boats aground, their deviation and the peg coverage.", reducedMotion: "Ships hold their list and flags without heeling motion.",
-    missingBehavior: "Without current peg readings no ship is sent to the reef and the panel says peg readings are unavailable.", scarletAllowed: true },
+    missingBehavior: "Without peg readings no ship is sent to the reef; retained stale readings keep last-observed reef positions labelled Last observed.", scarletAllowed: true },
   { id: "sea-swell", signal: "The swell steps with the supply-weighted share off peg: breaks at 0.5%, 2% and 10%.", endpoint: "pegSummary", channel: "sea-swell",
     domTwin: "Shoals panel and Ledger sea-state key: the off-peg share and peg coverage.", reducedMotion: "The sea keeps its step's height without travelling swell.",
     missingBehavior: "Unknown peg readings, or unobserved supply that could change the step, withhold the step: the boot sea, never a calm one.", scarletAllowed: false },
@@ -58,10 +59,16 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "masthead-signals", signal: "Up to five Alert-or-worse coins fly a masthead cone, drum or both: early warning, not a depeg.", endpoint: "stress", channel: "masthead-signal",
     domTwin: "Ship panel and hover: the signal sentence; station panel: the Alert-or-worse list.", reducedMotion: "Signals fly without motion.",
     missingBehavior: "Stale or unavailable stress strikes every signal (the neutral pose), never a calm one claimed.", scarletAllowed: false },
+  { id: "selection-ring", signal: "A selected vessel's kentō water ring prints scarlet when an active depeg or DEWS Alert-or-worse reading is current, and brass otherwise.", endpoint: "pegSummary", channel: "selection-ring",
+    domTwin: "Ship panel: current peg deviation and DEWS band.", reducedMotion: "The ring holds still without pulse.",
+    missingBehavior: "When peg and stress readings are stale or unavailable the ring stays neutral brass, never scarlet.", scarletAllowed: true },
+  { id: "stern-lamps", signal: "At night, analytical stern lamps light only on vessels whose current peg reading is on peg.", endpoint: "pegSummary", channel: "stern-lamp",
+    domTwin: "Ship panel: peg deviation and freshness.", reducedMotion: "Lamps stay lit or unlit without flicker.",
+    missingBehavior: "A missing or stale peg reading leaves the stern lamp unlit.", scarletAllowed: false },
   { id: "stale-fog", signal: "Sumi fog rolls in only when the fleet's supply readings are stale; the Pharos and its beam stay clear.", endpoint: "stablecoins", channel: "sumi-fog",
     domTwin: "Freshness lines and the Keeper's Log: each reading's age.", reducedMotion: "The fog stands as still bokashi planes.",
     missingBehavior: "Fog is itself the missing-data cue; before the first fetch the harbour is syncing, not foggy.", scarletAllowed: false },
-  { id: "kento-slip", signal: "While data is stale the keyblock prints one pixel out of register (kentō slip).", endpoint: "stablecoins", channel: "keyblock-register",
+  { id: "kento-slip", signal: "Once stale fog reaches half strength (0.5), the keyblock prints max(1, round(dpr)) whole device pixels out of register (kentō slip).", endpoint: "stablecoins", channel: "keyblock-register",
     domTwin: "Freshness lines: the stale reading and its last-observed time.", reducedMotion: "The slip is a static offset; nothing animates.",
     missingBehavior: "The slip itself marks stale evidence; it is off on the lite renderer, where fog alone tells it.", scarletAllowed: false },
   { id: "hull-class", signal: "Hull size class follows supply: classes begin at $1M, $10M, $100M, $1B and $10B.", endpoint: "stablecoins", channel: "hull-silhouette",
@@ -82,6 +89,9 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "harbour-office", signal: "A chain's harbour office goes under works at +8% over 30 days and furls its awnings at −8%.", endpoint: "chains", channel: "office-dress",
     domTwin: "Harbour panel and hover: the 30-day supply change.", reducedMotion: "Unchanged: the office dress is static.",
     missingBehavior: "Unavailable or stale chain comparisons leave every office neutral.", scarletAllowed: false },
+  { id: "mover-flags", signal: "The Harbourmaster's yard hoists mover flags for the largest 24-hour chain supply changes.", endpoint: "chains", channel: "mover-hoist",
+    domTwin: "Harbourmaster panel and Ledger: 24-hour chain supply changes.", reducedMotion: "Flags hang without flutter.",
+    missingBehavior: "Unavailable or stale chain readings leave the yard's mover halyards bare.", scarletAllowed: false },
   { id: "registry-grades", signal: "The Registry's grade board prints the fleet's safety grades.", endpoint: "safetyGrades", channel: "grade-board",
     domTwin: "Registry panel and Ledger: each coin's grade.", reducedMotion: "Unchanged: the board is static.",
     missingBehavior: "Unavailable grades read unavailable; an ungraded coin reads Not rated.", scarletAllowed: false },

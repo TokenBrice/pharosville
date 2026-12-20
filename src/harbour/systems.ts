@@ -82,10 +82,20 @@ export function lazySystem(name: string, load: () => Promise<new () => WorldSyst
       }
     }
 
-    /** init() with its scene additions hidden, compiled detached, then shown and published together. */
+    /**
+     * init() with its scene additions hidden, compiled detached, then shown and published together.
+     * Note: systems using `prepare: true` should add scene roots synchronously inside `init(ctx)` so the
+     * `childadded` hook captures only their own additions.
+     */
     private async attach(system: WorldSystem, ctx: EngineContext): Promise<void> {
       const additions = new Map<THREE.Object3D, boolean>();
       const hide = (event: { child: THREE.Object3D }) => { additions.set(event.child, event.child.visible); event.child.visible = false; };
+      let restored = false;
+      const restoreVisibility = () => {
+        if (restored) return;
+        restored = true;
+        for (const [root, visible] of additions) root.visible = visible;
+      };
       ctx.scene.addEventListener("childadded", hide);
       try {
         let init: void | Promise<void> = undefined;
@@ -103,10 +113,11 @@ export function lazySystem(name: string, load: () => Promise<new () => WorldSyst
           }
         }
       } catch (err) {
+        restoreVisibility();
         system.dispose(ctx);
         throw err;
       } finally {
-        for (const [root, visible] of additions) root.visible = visible;
+        restoreVisibility();
       }
       if (this.disposed || ctx.signal?.aborted) { system.dispose(ctx); return; }
       this.system = system;

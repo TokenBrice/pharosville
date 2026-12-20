@@ -30,26 +30,46 @@ describe("the By eye registry (VISUAL_CUE_CLAUSES)", () => {
     expect(VISUAL_CUE_CLAUSES.find((c) => c.id === "sea-swell")?.missingBehavior).toMatch(/never a calm/);
   });
 
-  it("One Scarlet: only observed distress — a depeg on the Shoals or a DEWS Danger cue — may print scarlet", () => {
-    expect([...SCARLET_CUES].sort()).toEqual(["shoals", "storm-mast"]);
+  it("One Scarlet: only observed distress or the current alarm ring/Danger pennant may print scarlet", () => {
+    expect([...SCARLET_CUES].sort()).toEqual(["selection-ring", "shoals", "storm-mast"]);
     for (const c of VISUAL_CUE_CLAUSES.filter((x) => x.scarletAllowed)) {
       expect(["pegSummary", "stress"], c.id).toContain(c.endpoint);
-      expect(c.signal, c.id).toMatch(/observed off peg|at Danger/);
+      expect(c.signal, c.id).toMatch(/observed off peg|at Danger|active depeg/);
       expect(c.signal, c.id).toMatch(/scarlet/);
     }
     // a cue that may not print scarlet never claims it, and early warnings are never a depeg's scarlet
     for (const c of VISUAL_CUE_CLAUSES.filter((x) => !x.scarletAllowed)) expect(c.signal, c.id).not.toMatch(/scarlet/i);
   });
 
-  it("covers the world's analytical cues, mirroring the By ear registry's sources", () => {
+  it("maps every audio DATA_CUE_CLAUSES entry to its visual cue twin", () => {
     const ids = new Set(VISUAL_CUE_CLAUSES.map((c) => c.id));
-    for (const id of ["psi-beam", "psi-shutter", "shoals", "sea-swell", "dews-weather", "dews-lightning", "storm-mast", "masthead-signals", "stale-fog",
-      "kento-slip", "hull-class", "chain-circuits", "reserve-linen", "wreck-cove", "mint-burn", "harbour-office", "registry-grades", "maiden-voyage"]) {
+    const audioToVisual: Record<keyof typeof DATA_CUE_CLAUSES, readonly string[]> = {
+      surf: ["sea-swell"],
+      shoals: ["shoals"],
+      wind: ["dews-weather"],
+      rain: ["dews-weather"],
+      thunder: ["dews-lightning"],
+      "storm-weight": ["dews-weather", "storm-mast"],
+      "recovery-one-third": ["dews-weather"],
+      "stale-veil": ["stale-fog"],
+      foghorn: ["stale-fog"],
+      kento: ["kento-slip"],
+      "pharos-breath": ["psi-beam"],
+      "pharos-fire": ["psi-beam"],
+      "pharos-cadence": ["psi-beam"],
+      mint: ["mint-burn"],
+      burn: ["mint-burn"],
+      "ship-depeg-sawari": ["shoals", "selection-ring"],
+      "cove-death": ["wreck-cove"],
+      "cove-anniversary": ["wreck-cove"],
+    };
+    expect(Object.keys(audioToVisual).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
+    for (const [audioId, visualIds] of Object.entries(audioToVisual)) {
+      expect(visualIds.length, audioId).toBeGreaterThan(0);
+      for (const vid of visualIds) expect(ids.has(vid), `${audioId} -> ${vid}`).toBe(true);
+    }
+    for (const id of ["stern-lamps", "mover-flags", "psi-shutter", "masthead-signals", "hull-class", "chain-circuits", "reserve-linen", "harbour-office", "registry-grades", "maiden-voyage"]) {
       expect(ids.has(id), id).toBe(true);
     }
-    // every sound driven by a reading has a seen twin reading the same endpoint family
-    expect(Object.keys(DATA_CUE_CLAUSES).length).toBeGreaterThan(0);
-    const endpoints = new Set(VISUAL_CUE_CLAUSES.map((c) => c.endpoint));
-    for (const e of ["stability", "pegSummary", "stress", "stablecoins", "mintBurn"] as const) expect(endpoints.has(e), e).toBe(true);
   });
 });

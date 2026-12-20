@@ -38,12 +38,20 @@ describe("shared truth sentences", () => {
 });
 
 describe("the sea state's coverage gap", () => {
-  const withSea = (seaState: SeaStateReading) => ({ readings: { seaState } }) as unknown as HarbourModel;
-  it("reports confirmed distress and the unobserved share when the step is withheld", () => {
+  const withSea = (seaState: SeaStateReading, pegState: "current" | "stale" = "current", fleetState: "current" | "stale" = "current") => ({
+    readings: { seaState },
+    truth: { pegSummary: { state: pegState, ageSec: 0, sourceUpdatedAtMs: stamp, serverStatus: null }, stablecoins: { state: fleetState, ageSec: 0, sourceUpdatedAtMs: stamp, serverStatus: null } },
+  }) as unknown as HarbourModel;
+  it("reports confirmed distress and the unobserved share when the step is withheld and both sources are current", () => {
     expect(seaGapLine(withSea({ offPegShare: 0.05, step: null, stale: false, coverage: 0.9, unobservedShare: 0.1, minOffPegShare: 0.05, maxOffPegShare: 0.15, uncertain: true })))
       .toBe("Sea state withheld: 5% of tracked supply is confirmed off peg, and 10% has no peg reading.");
     expect(seaGapLine(withSea({ offPegShare: 0, step: null, stale: false, coverage: 0, unobservedShare: 1, minOffPegShare: 0, maxOffPegShare: 1, uncertain: true })))
       .toBe("Sea state withheld: No tracked supply is confirmed off peg, and 100% has no peg reading.");
+  });
+  it("withholds the current-tense gap sentence when peg or fleet readings are stale", () => {
+    const gap: SeaStateReading = { offPegShare: 0.05, step: null, stale: true, coverage: 0.9, unobservedShare: 0.1, minOffPegShare: 0.05, maxOffPegShare: 0.15, uncertain: true };
+    expect(seaGapLine(withSea(gap, "stale", "current"))).toBeNull();
+    expect(seaGapLine(withSea(gap, "current", "stale"))).toBeNull();
   });
   it("says nothing when the step stands or the reading is unknown", () => {
     expect(seaGapLine(withSea({ offPegShare: 0.03, step: 2, stale: false, coverage: 0.99, unobservedShare: 0.01, minOffPegShare: 0.03, maxOffPegShare: 0.04, uncertain: false }))).toBeNull();

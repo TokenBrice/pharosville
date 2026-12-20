@@ -201,7 +201,12 @@ export class QualityGovernor implements QualityService {
     const idle = now >= this.awakeUntil;
     if (idle !== this.paced) {
       this.paced = idle;
-      if (idle) this.pause(); else this.resume();
+      // Cadence transitions cancel only automatic ladder moves; an explicit manual pin keeps its pending preparation.
+      if (idle) this.pauseAuto();
+      else {
+        this.pauseAuto();
+        if (this.pinnedTier && !this.pending) this.go(this.richest(this.pinnedTier));
+      }
       this.nextDue = now;
     }
     if (!idle) return true;
@@ -210,6 +215,12 @@ export class QualityGovernor implements QualityService {
     // a stall (long task, throttled rAF) restarts the phase rather than bursting to catch up
     if (this.nextDue <= now) this.nextDue = now + VIGIL.intervalMs;
     return true;
+  }
+
+  /** Cancel only automatic decisions (preserving an explicit manual tier pin across vigil cadence changes). */
+  private pauseAuto(): void {
+    if (!this.pinnedTier) { this.pending?.abort(); this.pending = undefined; }
+    this.resetTiming();
   }
 
   /** Pending automatic decisions and query generations cannot cross a pause boundary. */

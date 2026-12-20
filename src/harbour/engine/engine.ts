@@ -474,7 +474,8 @@ export class Engine {
    * wheel or keyboard input, a lightning flash or a staged moment restores the full rate for three seconds.
    */
   setVigilMode(enabled: boolean): void {
-    if (this.disposed || this.aborted) return;
+    if (this.disposed) return;
+    if (enabled && this.aborted) return;
     this.governor.setVigilMode(enabled, performance.now());
     if (enabled === this.vigilListening) return;
     this.vigilListening = enabled;
@@ -485,10 +486,14 @@ export class Engine {
     }
   }
 
-  /** rAF gate under the vigil cadence: lightning and staged moments play at the full rate; idle frames pace at 30 Hz. */
+  /** rAF gate under the vigil cadence: active lightning and live staged moments play at full rate; idle frames pace at 30 Hz. */
   private vigilFrame(now: number): boolean {
     const { ctx } = this;
-    if (ctx.uniforms.uLightning.value > VIGIL_FLASH || ctx.services.get("events")?.current) this.governor.wakeVigil(now);
+    const reduced = ctx.services.get("motion")?.reduced === true;
+    const moment = ctx.services.get("events")?.current;
+    const liveMoment = !reduced && moment != null && (typeof moment.endMs !== "number" || moment.endMs > Date.now());
+    const liveFlash = !reduced && !document.hidden && ctx.uniforms.uLightning.value > VIGIL_FLASH;
+    if (liveFlash || liveMoment) this.governor.wakeVigil(now);
     return this.governor.vigilTick(now);
   }
 

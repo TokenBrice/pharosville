@@ -683,4 +683,20 @@ describe("vigil cadence (opt-in 30 Hz idle)", () => {
     pinned.setDeferredReady();
     expect(pinned.settled).toBe(true);
   });
+
+  it("preserves a pending manual tier pin across entering vigil idle cadence", async () => {
+    const ready = deferred();
+    const applied: string[] = [];
+    const g = new QualityGovernor(fakeGl(RTX), (s, d) => applied.push(`${s.tier}@${d}`));
+    g.setPreparation(() => ready.promise);
+    g.setVigilMode(true, 0);
+    g.set("low");
+    // Cross the 3 s idle threshold while the manual low-tier preparation is still running.
+    expect(g.vigilTick(VIGIL.wakeMs + 50)).toBe(true);
+    expect(g.vigilPaced).toBe(true);
+    ready.resolve();
+    await ready.promise; await Promise.resolve(); await Promise.resolve();
+    expect(g.tier).toBe("low");
+    expect(applied.at(-1)).toMatch(/^low@/);
+  });
 });

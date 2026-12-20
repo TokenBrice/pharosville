@@ -557,17 +557,23 @@ describe("owned program preparation", () => {
     batch.dispose(); h.preparation.dispose(); mesh.geometry.dispose();
   });
 
-  it("bounds the interned shader table, restarting it together with every stored signature", () => {
+  it("bounds the interned shader table, invalidates on transparent toggle and preserves prior shaderIds map on clear", () => {
     const store = new SignatureStore(), material = new THREE.MeshBasicMaterial();
     store.remember(material, "k", "-", "signature");
     store.begin();
     expect(store.lookup(material, "k", "-")).toBe("signature");
     expect(store.lookup(material, "other", "-")).toBeUndefined();
+    material.transparent = true; // toggled without bumping material.version
+    expect(store.lookup(material, "k", "-")).toBeUndefined();
+    material.transparent = false;
+    const prevIds = store.shaderIds;
     for (let i = 0; i <= 2048; i++) store.shaderIds.set(`shader ${i}`, i + 1);
     store.begin();
+    expect(store.shaderIds).not.toBe(prevIds);
+    expect(prevIds.size).toBeGreaterThan(2048);
     expect(store.shaderIds.size).toBe(0);
     expect(store.lookup(material, "k", "-")).toBeUndefined();
-    expect(store).toMatchObject({ hits: 1, misses: 2 });
+    expect(store).toMatchObject({ hits: 1, misses: 3 });
     material.dispose();
   });
 
