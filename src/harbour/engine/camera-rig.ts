@@ -346,6 +346,7 @@ export class CameraRig {
   private pivot: { x: number; z: number } | null = null;
   private rail: RailState | null = null;
   private chase: ChaseState | null = null;
+  private chaseSubjectId: string | null = null;
   private focusState: FocusSubject | null = null;
   private watching = false;
   private readonly ga = { x: 0, z: 0 };
@@ -370,6 +371,8 @@ export class CameraRig {
    */
   get panEpoch(): number { return this.pans; }
   get pendingDistance(): number { return this.goalDistance; }
+  /** Identifier of the hull currently chased (null outside CHASE or when unlabelled). */
+  get chaseId(): string | null { return this.chase ? this.chaseSubjectId : null; }
 
   /** Which director mode drives the camera now. */
   get mode(): CameraMode {
@@ -918,8 +921,9 @@ export class CameraRig {
    * chase (the user's offset and a 40–400 m distance persist); a pan detaches it. A berthed subject is circled at
    * 2°/s (never under reduced motion). Null ends the chase where it stands.
    */
-  setChaseTarget(source: (() => ChaseSample | null) | null): void {
-    if (!source) { if (this.chase) { this.chase = null; this.holdPose(); } return; }
+  setChaseTarget(source: (() => ChaseSample | null) | null, id: string | null = null): void {
+    if (!source) { this.chaseSubjectId = null; if (this.chase) { this.chase = null; this.holdPose(); } return; }
+    this.chaseSubjectId = id;
     this.cancelGlide();
     this.exitRail();
     this.anchor = null;

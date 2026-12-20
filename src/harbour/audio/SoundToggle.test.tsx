@@ -123,10 +123,13 @@ it("reads each data cue's live status and source age, auditions it, and arrows b
   expect(within(guide).getByText("Foghorn: quiet, calm, fresh")).toBeTruthy();
   expect(within(guide).getByText("Mint: silent, unavailable")).toBeTruthy();
   expect(within(guide).getByText("Pharos breath: silent, stale, 15 min old")).toBeTruthy();
-  for (const list of within(guide).getAllByRole("list")) expect(list.getAttribute("aria-live")).toBe("polite");
+  for (const list of within(guide).getAllByRole("list")) expect(list.getAttribute("aria-live")).toBeNull();
+  const statusRegion = within(guide).getByRole("status");
+  expect(statusRegion.getAttribute("aria-live")).toBe("polite");
   const surf = within(guide).getByRole("button", { name: "Audition Surf" });
   fireEvent.click(surf);
   expect(previewCue).toHaveBeenCalledWith("surf");
+  expect(statusRegion.textContent).toBe("Auditioning Surf");
   surf.focus();
   fireEvent.keyDown(surf, { key: "ArrowDown" });
   expect(document.activeElement).toBe(within(guide).getByRole("button", { name: "Audition Shoals" }));

@@ -1481,7 +1481,7 @@ export class HarbourUIStore {
       this.selectionEpoch = rig.inputEpoch;
       this.set({ ledgerOpen: false });
       rig.focusOn(null);
-      rig.setChaseTarget(this.chaseSource(id));
+      rig.setChaseTarget(this.chaseSource(id), id);
       this.fol.pan = rig.panEpoch;
     } else if (this.state.follow && rig.mode === "chase") rig.setChaseTarget(null);
     const b = id ? this.boat(id) : null;

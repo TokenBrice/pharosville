@@ -193,7 +193,10 @@ ${WB_GC_VERT_MAIN}
   // one ink object per tree: protoId × seed byte hashed into the cell id range
   vWbObject = ${f(OBJECT_ID_FIRST)} + mod(floor(aVegMeta.x * 256.0) * 7.0, ${f(OBJECT_ID_LAST - OBJECT_ID_FIRST + 1)});
 #elif defined(WB_OBJECT_ATTR)
-  vWbObject = _objectid;
+  // Remap any attribute past OBJECT_ID_LAST into [OBJECT_ID_FIRST, OBJECT_ID_LAST] so baked scenery never overlaps fleet IDs
+  vWbObject = _objectid > ${f(OBJECT_ID_LAST + 0.5)}
+    ? ${f(OBJECT_ID_FIRST)} + mod(floor(_objectid + 0.5) - ${f(OBJECT_ID_FIRST)}, ${f(OBJECT_ID_LAST - OBJECT_ID_FIRST + 1)})
+    : _objectid;
 #else
   vWbObject = -1.0;
 #endif
@@ -798,9 +801,15 @@ void main() {
     vec3 sheen = WB_KIRA_MOON * mix(albedo, vec3(1.0), 0.4) * (0.25 * pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 3.0) + 0.45 * pow(max(dot(R, L), 0.0), 22.0))
       * moonK * shadowWash * ${f(WB_KIRA.moonGain)};
     sheen *= min(1.0, max(${f(WB_KIRA.moonRung)} * uWbLadderRef - wbLuma(col), 0.0) / max(wbLuma(sheen), 1e-5));
-    col += kira + sheen;
-    // the gilt never leans under H ${f(WB_KIRA.giltHueDeg)}° (One Scarlet safe), whatever warm sun plane prints it
-    if (giltK > 0.5) col = wbGiltHue(col);
+    // combine kira + sheen under one active ceiling AFTER gilt hue lift so twilight faces never breach bloom or night rungs
+    vec3 metalBase = giltK > 0.5 ? wbGiltHue(col) : col;
+    vec3 metalLit = giltK > 0.5 ? wbGiltHue(col + kira + sheen) : (col + kira + sheen);
+    float metalCeil = mix(${f(WB_KIRA.bloomCap)}, max(${f(WB_KIRA.moonRung)} * uWbLadderRef, wbLuma(metalBase)), smoothstep(0.55, 0.85, uNight));
+    float metalBaseY = wbLuma(metalBase);
+    float metalLitY = wbLuma(metalLit);
+    col = metalLitY > metalCeil && metalLitY > metalBaseY + 1e-5
+      ? mix(metalBase, metalLit, max(metalCeil - metalBaseY, 0.0) / max(metalLitY - metalBaseY, 1e-5))
+      : metalLit;
   }
 #endif
   // lantern pools: up-facing ground and, under hanging arch lamps, the down-facing coffers; at night bound the pool
@@ -848,7 +857,8 @@ void main() {
     beamAdd *= min(1.0, beamCap / max(wbLuma(beamAdd), 1e-5));
     beamAdd = mix(beamAdd, beamAdd * min(1.0, max(beamCap - wbLuma(col), 0.0) / max(wbLuma(beamAdd), 1e-5)), smoothstep(0.2, 0.7, uNight));
     vec3 beamLit = col + beamAdd;
-    col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - wbAlarmLight(uBeamCol + uPharosFire.rgb)) * smoothstep(0.0, 0.01, wbLuma(beamAdd)));
+    float isAlarmBeam = max(wbAlarmLight(uBeamCol) * step(1e-5, wbLuma(uBeamLight)), wbAlarmLight(uPharosFire.rgb) * step(1e-3, uPharosFire.w));
+    col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - isAlarmBeam) * smoothstep(0.0, 0.01, wbLuma(beamAdd)));
   }
 #endif
 #ifdef WB_EMISSIVE

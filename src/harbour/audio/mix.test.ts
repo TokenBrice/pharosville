@@ -8,7 +8,7 @@ import {
   HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, POCKET, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
-import { AUDITION_CLIP, FAR_AIR_FROM, farAirSend, geniusLoci } from "./ambience";
+import { AUDITION_CLIP, AUDITION_SEC, FAR_AIR_FROM, farAirSend, geniusLoci } from "./ambience";
 import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
 import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
@@ -1368,5 +1368,32 @@ describe("harbour sound: genius loci, far Air and By ear auditions (P1-C)", () =
     expect(play.mock.calls.filter(([k]) => k === "tolling")).toHaveLength(2);
     // every data cue id has an audition (and nothing else)
     expect(Object.keys(AUDITION_CLIP).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
+  });
+
+  it("caps foghorn auditions to 2 s, stops them on pause, and isolates Pharos previews from live beam crossings", () => {
+    const { ac, amb } = ambience({});
+    clips(ac);
+    run(ac, amb, 0.12, 0.3);
+    const beds = (amb as unknown as { beds: { triggerFoghorn: (...a: unknown[]) => unknown; triggerBeamBreath: (...a: unknown[]) => unknown; state: { breathEnd: number } } }).beds;
+    const hornSpy = vi.spyOn(beds, "triggerFoghorn");
+    const beamSpy = vi.spyOn(beds, "triggerBeamBreath");
+    expect(amb.audition("foghorn")).toBe(true);
+    run(ac, amb, 0.36, 0.5);
+    expect(hornSpy).toHaveBeenCalledWith(expect.any(Number), 0, 0.5, expect.anything(), AUDITION_SEC);
+    // pausing mid-audition cancels the audition source cleanly
+    amb.pause();
+    amb.resume();
+    // Pharos preview neither touches breathEnd nor gets suppressed by a live beam breath
+    run(ac, amb, 3.0, 3.2);
+    amb.beamPass(0.08, 0.3, 12, 3.25);
+    expect(beds.state.breathEnd).toBeGreaterThan(3.5);
+    const liveEnd = beds.state.breathEnd;
+    expect(amb.audition("pharos-breath")).toBe(true);
+    run(ac, amb, 3.25, 3.5);
+    expect(beamSpy).toHaveBeenLastCalledWith(expect.any(Number), 0, expect.any(Number), expect.any(Number), expect.anything(), true);
+    expect(beds.state.breathEnd).toBe(liveEnd);
+    // cancelBeam() cancels the live breath (drops breathEnd to ~now), without stopping preview voices
+    amb.cancelBeam();
+    expect(beds.state.breathEnd).toBeLessThan(liveEnd);
   });
 });

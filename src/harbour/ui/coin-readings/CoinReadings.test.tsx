@@ -350,7 +350,15 @@ describe("engraved coin diagnostics (P1-D)", () => {
     expect(screen.getByText("Effective TVL per $100 of supply").nextSibling?.textContent).toBe("$2");
     expect(screen.getByText("Effective share of observed TVL").nextSibling?.textContent).toBe("50%");
     expect(screen.getAllByRole("img").map((i) => i.getAttribute("aria-label"))).toEqual([
-      "Effective TVL per $100 of circulating supply: $2, on a logarithmic rule from 1 cent to $100.", "Effective share of observed TVL: 50%."]);
+      "Effective TVL per $100 of circulating supply: $2, on a scale with $0 separated from a logarithmic rule from 1 cent to $100+.", "Effective share of observed TVL: 50%."]);
+    // cent-aware sub-dollar, sub-cent, and measured zero distinctions
+    view.rerender(<Liquidity data={{ x: { ...liq(true).x, effectiveTvlUsd: 1e5 } } as unknown as PanelPayload<"dexLiquidity">} id="x" supply={1e8} />);
+    expect(screen.getByText("Effective TVL per $100 of supply").nextSibling?.textContent).toBe("$0.10");
+    view.rerender(<Liquidity data={{ x: { ...liq(true).x, effectiveTvlUsd: 0 } } as unknown as PanelPayload<"dexLiquidity">} id="x" supply={1e8} />);
+    expect(screen.getByText("Effective TVL per $100 of supply").nextSibling?.textContent).toBe("$0");
+    expect(screen.getAllByRole("img")[0]!.getAttribute("aria-label")).toContain("measured zero");
+    view.rerender(<Liquidity data={{ x: { ...liq(true).x, effectiveTvlUsd: 5e3 } } as unknown as PanelPayload<"dexLiquidity">} id="x" supply={1e8} />);
+    expect(screen.getByText("Effective TVL per $100 of supply").nextSibling?.textContent).toBe("<$0.01");
     expect(screen.getByText("TVL is not executable exit depth.")).toBeTruthy();
     for (const [measured, supply] of [[false, 1e8], [true, null], [true, 0]] as const) {
       view.rerender(<Liquidity data={liq(measured)} id="x" supply={supply} />);
@@ -360,7 +368,7 @@ describe("engraved coin diagnostics (P1-D)", () => {
     }
   });
 
-  it("stacks reserve risk tiers by hatch, dashed when estimated", () => {
+  it("stacks reserve risk tiers by hatch, dashed when estimated, and preserves unreported remainder", () => {
     const reserves = (mode: string, estimated: boolean) => ({ stablecoinId: "x", mode, estimated, reserves: [{ name: "T-bills", pct: 60, risk: "very-low" }, { name: "Repo", pct: 30, risk: "medium" }, { name: "Crypto", pct: 10, risk: "very-high" }] }) as unknown as PanelPayload<"stablecoinReserves">;
     const view = render(<Backing data={reserves("live", false)} unverified={false} />);
     const column = screen.getByRole("img");
@@ -368,23 +376,27 @@ describe("engraved coin diagnostics (P1-D)", () => {
     expect(Number(column.getAttribute("width"))).toBeLessThanOrEqual(32);
     expect(column.querySelectorAll("pattern").length).toBeGreaterThan(0);
     expect(column.querySelector("[stroke-dasharray]")).toBeNull();
+    // unreconciled 60% low-risk slice preserves reported share and marks 40% unreported remainder
+    view.rerender(<Backing data={{ stablecoinId: "x", mode: "live", estimated: false, reserves: [{ name: "Cash", pct: 60, risk: "low" }] } as unknown as PanelPayload<"stablecoinReserves">} unverified={false} />);
+    expect(screen.getByRole("img").getAttribute("aria-label")).toContain("low 60%, unreported 40%");
     view.rerender(<Backing data={reserves("curated-fallback", false)} unverified={false} />);
     expect(screen.getByRole("img").getAttribute("aria-label")).toMatch(/^Reserve risk tiers, estimated:/);
     expect(screen.getByRole("img").querySelector("[stroke-dasharray]")).toBeTruthy();
   });
 
-  it("draws severity by duration, hatched backfill, and an open One Scarlet end only for an unended event on a coin off peg now", () => {
+  it("draws severity by duration, hatched backfill, and an open One Scarlet end only for the single newest unended event on a coin off peg now", () => {
     const now = PANEL_NOW / 1000;
-    const data = { total: 2, events: [
+    const data = { total: 3, events: [
       { startedAt: now - 7200, endedAt: null, direction: "below", peakDeviationBps: 400, source: "live" },
+      { startedAt: now - 86400 * 3, endedAt: null, direction: "below", peakDeviationBps: 100, source: "live" },
       { startedAt: now - 86400 * 9, endedAt: now - 86400 * 8, direction: "above", peakDeviationBps: 100, source: "backfill" },
     ] } as unknown as PanelPayload<"depegEvents">;
     const view = render(<DepegHistory data={data} active />);
     const strip = screen.getByRole("img");
-    expect(strip.getAttribute("aria-label")).toMatch(/^Depeg severity by duration: 2 recorded events/);
+    expect(strip.getAttribute("aria-label")).toMatch(/^Depeg severity by duration: 3 recorded events/);
     const bars = [...strip.querySelectorAll("rect")];
-    expect(bars.map((b) => b.getAttribute("fill")?.startsWith("url(") ? "hatched" : "solid")).toEqual(["solid", "hatched"]);
-    expect(Number(bars[0].getAttribute("height"))).toBeCloseTo(2 * Number(bars[1].getAttribute("height")));
+    expect(bars.map((b) => b.getAttribute("fill")?.startsWith("url(") ? "hatched" : "solid")).toEqual(["solid", "solid", "hatched"]);
+    expect(Number(bars[0].getAttribute("height"))).toBeCloseTo(2 * Number(bars[2].getAttribute("height")));
     expect(strip.querySelectorAll(".hb-down")).toHaveLength(1);
     view.rerender(<DepegHistory data={data} active={false} />);
     expect(screen.getByRole("img").querySelectorAll(".hb-down")).toHaveLength(0);

@@ -5,7 +5,7 @@ import { coinNet, type CoinFlow } from "./flow-copy";
 import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
 import { bps, causeName, money, pctChange, supplyFigure, pegName, share, titleCase } from "./format";
 import { Freshness, Logo, stamped } from "./bits";
-import { observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
+import { isCompactCurrent, observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
 import { truthCopy } from "./truth-copy";
 import { wreckHit } from "./Panel";
 import { usePanelSpace } from "./panel-space";
@@ -315,7 +315,7 @@ const COIN_SOURCES = ["stablecoins", "pegSummary", "stress", "safetyGrades", "mi
  * technology, unprinted); a stale, unknown or unavailable reading always prints in full.
  */
 function CompactFreshness({ model, sources }: { model: HarbourModel | null; sources: readonly EndpointKey[] }) {
-  const quiet = sources.filter((s) => { const t = sourceTruth(model, s); return t.state === "current" && t.sourceUpdatedAtMs != null; });
+  const quiet = sources.filter((s) => isCompactCurrent(model, s));
   return <>
     {quiet.length > 0 && <div className="hb-foot" aria-hidden="true"><span className="hb-dot" data-state="current" /><span>{quiet.map((s) => READING_NAMES[s]).join(", ")}: current.</span></div>}
     {sources.map((s) => <div key={s} className={quiet.includes(s) ? "hb-sr" : undefined}><Freshness model={model} source={s} /></div>)}
@@ -463,14 +463,14 @@ export function MortalityAtlas({ wrecks }: { wrecks: HarbourModel["readings"]["w
   if (!dated.length) return null;
   const first = Math.min(...dated), years = Array.from({ length: Math.max(...dated) - first + 1 }, (_, i) => String(first + i));
   const grid = FAMILY_ORDER.map((f) => years.map((y) => wrecks.filter((w) => w.family === f && w.deathDate.startsWith(y)).length));
-  const max = Math.max(1, ...grid.flat()), cw = 222 / years.length, every = Math.ceil(years.length / 9);
+  const max = Math.max(1, ...grid.flat()), cw = 206 / years.length, every = Math.ceil(years.length / 9);
   const peaks = (ws: typeof wrecks) => ws.filter((w) => w.peakMcap != null && w.peakMcap > 0).map((w) => w.peakMcap!);
   return <figure style={{ margin: "8px 0" }}>
     <svg viewBox="0 0 300 84" style={{ display: "block", width: "100%" }} role="img" aria-label={`Wrecks by year of death and cause: ${wrecks.length} from ${years[0]} to ${years[years.length - 1]}, darker cells hold more. Values in the table that follows.`}>
-      {years.map((y, j) => j % every ? null : <text key={y} x={78 + (j + 0.5) * cw} y="8" fontSize="7" textAnchor="middle" fill="currentColor">{`’${y.slice(2)}`}</text>)}
+      {years.map((y, j) => j % every ? null : <text key={y} x={92 + (j + 0.5) * cw} y="8" fontSize="7" textAnchor="middle" fill="currentColor">{`’${y.slice(2)}`}</text>)}
       {FAMILY_ORDER.map((f, i) => <g key={f}>
-        <text x="74" y={20 + i * 12} fontSize="7" textAnchor="end" fill="currentColor">{FAMILIES[f].name}</text>
-        {grid[i].map((n, j) => <rect key={j} x={78 + j * cw + 0.5} y={12 + i * 12} width={cw - 1} height="11" fill={n ? "currentColor" : "none"} fillOpacity={0.12 + 0.68 * n / max} stroke="currentColor" strokeWidth="0.4" strokeDasharray={n ? undefined : "1 1.5"}><title>{`${FAMILIES[f].name}, ${years[j]}: ${n}`}</title></rect>)}
+        <text x="88" y={20 + i * 12} fontSize="7" textAnchor="end" fill="currentColor">{FAMILIES[f].name}</text>
+        {grid[i].map((n, j) => <rect key={j} x={92 + j * cw + 0.5} y={12 + i * 12} width={cw - 1} height="11" fill={n ? "currentColor" : "none"} fillOpacity={0.12 + 0.68 * n / max} stroke="currentColor" strokeWidth="0.4" strokeDasharray={n ? undefined : "1 1.5"}><title>{`${FAMILIES[f].name}, ${years[j]}: ${n}`}</title></rect>)}
       </g>)}
     </svg>
     <figcaption className="hb-caption">Peak market cap recorded for {peaks(wrecks).length} of {wrecks.length} wrecks; an unrecorded peak is not zero.</figcaption>

@@ -32,14 +32,16 @@ function SeverityStrip({ events, active }: { events: DepegEvent[]; active: boole
   const t0 = Math.min(...events.map((e) => e.startedAt)), t1 = Math.max(t0 + 1, ...events.map(end));
   const x = (t: number) => 4 + (t - t0) / (t1 - t0) * 292;
   const depth = Math.sqrt(Math.max(1, ...events.map((e) => Math.abs(e.peakDeviationBps))));
+  const latestOpen = events.findIndex((e) => e.endedAt == null);
   return <svg viewBox="0 0 300 40" style={{ display: "block", width: "100%" }} role="img" aria-label={`Depeg severity by duration: ${events.length} recorded events, bar depth the square root of peak deviation. Details in the list that follows.`}>
     <defs><pattern id={uid} width="4" height="4" patternUnits="userSpaceOnUse"><path d="M0 4L4 0" stroke="currentColor" strokeWidth="0.6" /></pattern></defs>
     <path d="M0 20H300" stroke="currentColor" strokeWidth="0.6" />
     {events.map((e, i) => {
       const h = Math.max(1, Math.sqrt(Math.abs(e.peakDeviationBps)) / depth * 17), a = x(e.startedAt), w = Math.max(1.5, x(end(e)) - a), top = e.direction === "above" ? 20 - h : 20;
+      const openScarlet = active && i === latestOpen;
       return <g key={i}>
         <rect x={a} y={top} width={w} height={h} fill={e.source === "live" ? "currentColor" : `url(#${uid})`} stroke="currentColor" strokeWidth="0.4"><title>{`${Math.abs(e.peakDeviationBps)} bps ${e.direction} peg, ${e.source === "live" ? "live" : "backfill"} record`}</title></rect>
-        {e.endedAt == null && (active
+        {e.endedAt == null && (openScarlet
           ? <path className="hb-down" d={`M${a + w} ${top - 2}l4 ${h / 2 + 2}l-4 ${h / 2 + 2}`} fill="none" stroke="currentColor" strokeWidth="1.2" />
           : <path d={`M${a + w} ${top}v${h}`} stroke="currentColor" strokeWidth="0.8" strokeDasharray="1.5 1.5" />)}
       </g>;

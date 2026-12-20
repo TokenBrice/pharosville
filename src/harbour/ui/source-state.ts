@@ -35,6 +35,17 @@ export function sourceTruth(model: HarbourModel | null, key: EndpointKey): Endpo
   return model?.truth[key] ?? ABSENT;
 }
 
+/** True only when a reading is dated, current, and (for peg/stress) observed across 100% of tracked supply. */
+export function isCompactCurrent(model: HarbourModel | null, key: EndpointKey): boolean {
+  const t = sourceTruth(model, key);
+  if (t.state !== "current" || t.sourceUpdatedAtMs == null) return false;
+  if (key === "pegSummary" || key === "stress") {
+    const obs = coverage(model, key);
+    return !!obs && obs.count > 0 && obs.share === 1;
+  }
+  return true;
+}
+
 /** Partial observations must stay distinguishable from complete coverage after rounding. */
 export function coveragePercent(share: number): number {
   return share === 1 ? 100 : Math.min(99.99, Number((share * 100).toFixed(2)));

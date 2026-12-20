@@ -792,6 +792,20 @@ describe("harbour sound: P1-C controller hooks (formant, By ear, Music-only cue 
     expect(ctl.snapshot.activeCues?.surf?.status).toBe("silent-stale");
     ctl.previewCue?.("surf");
     expect(amb.audition).toHaveBeenCalledWith("surf");
+    // muted volume (step 0) reports muted cues and rejects previews
+    ctl.setVolume(0);
+    expect(ctl.snapshot.activeCues?.surf?.status).toBe("muted");
+    ctl.previewCue?.("surf");
+    expect(amb.audition).toHaveBeenCalledOnce();
+    // Music only mode without harbour cues mutes ambience and cue buses
+    ctl.setVolume(10);
+    c.mode = "music";
+    c.prefs.musicCues = false;
+    feeder.cues = { wind: { status: "sounding", ageSec: 10 }, mint: { status: "sounding", ageSec: 10 }, kento: { status: "sounding", ageSec: 10 } };
+    c.emit();
+    expect(ctl.snapshot.activeCues?.wind?.status).toBe("muted");
+    expect(ctl.snapshot.activeCues?.mint?.status).toBe("muted");
+    expect(ctl.snapshot.activeCues?.kento?.status).toBe("sounding");
     c.mode = "off";
     c.emit();
     expect(ctl.snapshot.activeCues).toBeUndefined();

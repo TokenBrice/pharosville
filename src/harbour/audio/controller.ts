@@ -42,7 +42,7 @@ export interface SoundPrefs {
 }
 
 /** A By ear cue's live state: its voice is in the mix, quiet because the reading is calm, or silent for want of evidence. */
-export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable";
+export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable" | "muted";
 export interface ActiveCue { readonly status: CueStatus; readonly ageSec: number | null }
 /** Keyed like DATA_CUE_CLAUSES (legend.ts). */
 export type ActiveCues = Readonly<Record<string, ActiveCue>>;
@@ -120,6 +120,23 @@ export interface SoundController {
 
 /** Inputs that count as watching (pointer moves included: a hand on the mouse is attention). */
 const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
+
+const AMB_CUES = new Set(["surf", "shoals", "wind", "rain", "thunder", "storm-weight", "stale-veil", "pharos-fire"]);
+const CUE_CUES = new Set(["recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
+const MUSIC_CUES = new Set(["kento", "pharos-cadence"]);
+
+function gateCues(raw: ActiveCues | undefined, mode: SoundMode, volume: number, musicCues: boolean): ActiveCues | undefined {
+  if (!raw) return undefined;
+  const mutedAll = volume <= 0 || mode === "off";
+  const ambOff = mode === "music", cueOff = mode === "music" && !musicCues, musicOff = mode === "ambience";
+  if (!mutedAll && !ambOff && !cueOff && !musicOff) return raw;
+  const out: Record<string, ActiveCue> = {};
+  for (const [id, c] of Object.entries(raw)) {
+    const off = mutedAll || (ambOff && AMB_CUES.has(id)) || (cueOff && CUE_CUES.has(id)) || (musicOff && MUSIC_CUES.has(id));
+    out[id] = off ? { status: "muted", ageSec: c.ageSec } : c;
+  }
+  return out;
+}
 
 const MODES: readonly SoundMode[] = ["off", "harbour-music", "music", "ambience"];
 const BALANCES: readonly BalanceMode[] = ["music", "balanced", "sea"];
@@ -305,7 +322,7 @@ class Controller implements SoundController {
     const status: SoundStatus = !this.on ? "off" : this.failed || this.ac?.state === "closed" ? "unavailable"
       : this.starting || (this.mode === "music" && musicLoading) ? "starting" : running ? "playing" : "paused";
     const nowSounding = hasMusic(this.mode) && status === "playing" && this.music && p.volume > 0 ? this.nowSounding : "";
-    const cues = status === "playing" ? this.feeder?.cues : undefined;
+    const cues = status === "playing" ? gateCues(this.feeder?.cues, this.mode, p.volume, p.musicCues) : undefined;
     const cuesKey = cues ? this.cuesKey : "";
     const prev = this.snapshot;
     if (prev.mode === this.mode && prev.status === status && prev.volume === p.volume && prev.balance === p.balance
@@ -521,7 +538,7 @@ class Controller implements SoundController {
   private harbourCues(): boolean { return this.mode !== "music" || this.prefs.musicCues; }
 
   previewCue(id: string): void {
-    if (!this.playing || !this.amb) return;
+    if (!this.playing || !this.amb || this.prefs.volume <= 0) return;
     (this.amb as Partial<Pick<Ambience, "audition">>).audition?.(id);
   }
 

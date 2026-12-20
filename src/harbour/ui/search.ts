@@ -65,25 +65,46 @@ export interface TokenSubject {
   activeDepeg: boolean; dews: string | null; grade: string | null; pegType: string; rig: string;
   chainShares: ReadonlyArray<{ chain: string; usd: number }>;
 }
+export type SearchEndpoint = "stablecoins" | "pegSummary" | "stress" | "safetyGrades";
 type Test = (b: TokenSubject) => boolean;
 const ALERT_BANDS = new Set(["ALERT", "WARNING", "DANGER"]);
-const WORDS: Record<string, Test> = { offpeg: (b) => b.activeDepeg, alert: (b) => !!b.dews && ALERT_BANDS.has(b.dews) };
-const KEYED: Record<string, (v: string) => Test | null> = {
-  grade: (v) => /^[a-f]$/.test(v) ? (b) => b.grade?.[0]?.toLowerCase() === v : null,
-  peg: (v) => (b) => b.pegType.replace(/^pegged/i, "").toLowerCase() === v || b.rig === v,
-  chain: (v) => (b) => b.chainShares.some((c) => c.usd > 0 && c.chain.toLowerCase().startsWith(v)),
-};
+const PEG_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["gold", ["gold", "xau"]], ["xau", ["gold", "xau"]],
+  ["silver", ["silver", "xag"]], ["xag", ["silver", "xag"]],
+  ["cny", ["cny", "cnh"]], ["cnh", ["cny", "cnh"]],
+]);
+const normPeg = (pegType: string) => pegType.replace(/^pegged/i, "").toLowerCase();
+const WORDS = new Map<string, { test: Test; sources: readonly SearchEndpoint[] }>([
+  ["offpeg", { test: (b) => b.activeDepeg, sources: ["stablecoins", "pegSummary"] }],
+  ["alert", { test: (b) => !!b.dews && ALERT_BANDS.has(b.dews), sources: ["stablecoins", "stress"] }],
+]);
+const KEYED = new Map<string, (v: string) => { test: Test; sources: readonly SearchEndpoint[] } | null>([
+  ["grade", (v) => /^[a-f]$/.test(v) ? { test: (b) => b.grade?.[0]?.toLowerCase() === v, sources: ["stablecoins", "safetyGrades"] } : null],
+  ["peg", (v) => {
+    if (!/^[a-z0-9]+$/.test(v)) return null;
+    if (v === "fiat") return { test: (b) => b.rig === "fiat", sources: ["stablecoins"] };
+    const want = PEG_ALIASES.get(v) ?? [v];
+    return { test: (b) => want.includes(normPeg(b.pegType)), sources: ["stablecoins"] };
+  }],
+  ["chain", (v) => /^[a-z0-9-]+$/.test(v) ? { test: (b) => b.chainShares.some((c) => c.usd > 0 && c.chain.toLowerCase().startsWith(v)), sources: ["stablecoins"] } : null],
+]);
 
 /**
  * Structured filter tokens over the loaded register: `offpeg`, `alert`, `grade:a`…`grade:f`, `peg:usd|eur|gold…` and
- * `chain:eth|sol|base…` (a chain-name prefix). Everything else stays free text.
+ * `chain:eth|sol|base…` (a chain-name prefix). Malformed or unrecognized words stay free text.
  */
-export function parseSearch(query: string): { text: string; tokens: string[]; test: Test | null } {
-  const tokens: string[] = [], tests: Test[] = [], text: string[] = [];
+export function parseSearch(query: string): { text: string; tokens: string[]; sources: SearchEndpoint[]; test: Test | null } {
+  const tokens: string[] = [], tests: Test[] = [], text: string[] = [], sourceSet = new Set<SearchEndpoint>();
   for (const word of query.trim().toLowerCase().split(/\s+/).filter(Boolean)) {
-    const [key, value] = word.split(":", 2);
-    const test = value === undefined ? WORDS[word] : value ? KEYED[key]?.(value) : null;
-    if (test) { tokens.push(word); tests.push(test); } else text.push(word);
+    const parts = word.split(":");
+    let matched: { test: Test; sources: readonly SearchEndpoint[] } | null = null;
+    if (parts.length === 1) matched = WORDS.get(word) ?? null;
+    else if (parts.length === 2 && parts[1]) matched = KEYED.get(parts[0]!)?.(parts[1]) ?? null;
+    if (matched) {
+      tokens.push(word);
+      tests.push(matched.test);
+      for (const s of matched.sources) sourceSet.add(s);
+    } else text.push(word);
   }
-  return { text: text.join(" "), tokens, test: tests.length ? (b) => tests.every((t) => t(b)) : null };
+  return { text: text.join(" "), tokens, sources: [...sourceSet], test: tests.length ? (b) => tests.every((t) => t(b)) : null };
 }

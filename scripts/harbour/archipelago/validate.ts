@@ -1012,7 +1012,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
         let minAO = 1, maxAO = 0;
         for (let i = 0; i < oid.getCount(); i++) {
           const id = oid.getScalar(i);
-          assert(Number.isInteger(id) && id >= 8 && id <= 250, "_OBJECTID out of range " + id);
+          assert(Number.isInteger(id) && id >= 8 && id <= 179, "_OBJECTID out of range " + id);
           rgba.getElement(i, values);
           checkLinearColor(values[0], values[1], values[2]);
           minAO = Math.min(minAO, values[3]);

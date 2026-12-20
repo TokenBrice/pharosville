@@ -40,7 +40,7 @@ export function ReadingContent({ id, endpoint, reading, retry, supply = null, ac
     {failed && <button type="button" className="hb-textbtn hb-control" onClick={retry}>Try again <span className="hb-sr">· {reading}</span></button>}
     {result.data && <>
       {state !== "current" && result.reason !== "no-observation" && <p className="hb-caption">{truthCopy({ kind: "retained-heading" })}</p>}
-      {Body && <Body endpoint={endpoint} result={result} id={id} supply={supply} active={active} />}
+      {Body && <Body endpoint={endpoint} result={result} id={id} supply={supply} active={active && state === "current"} />}
     </>}
   </>;
 }

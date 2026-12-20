@@ -12,7 +12,7 @@ import { isTokenizedFund, type EndpointKey, type HarbourModel } from "../model/t
 import type { HarbourUIStore } from "./store";
 import { supplyFigure } from "./format";
 import { Freshness } from "./bits";
-import { observedEmpty, qualificationCopy, sourceTruth } from "./source-state";
+import { isCompactCurrent, observedEmpty, qualificationCopy } from "./source-state";
 import { scarletSafe } from "../fleet/livery";
 import { crestInk, SET_PIECES, shortPort } from "./PortolanStrip";
 import { money } from "./format";
@@ -153,8 +153,8 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
   const primary = hit.kind === "landmark" ? LANDMARK_ENDPOINT[hit.id as keyof typeof LANDMARK_ENDPOINT] ?? extraSources[hit.id] : undefined;
   const sources: EndpointKey[] = hit.kind === "boat" ? ["stablecoins"] : hit.kind === "harbour" ? ["stablecoins", "chains"]
     : primary === "pegSummary" || primary === "stress" ? [primary, "stablecoins"] : primary ? [primary] : [];
-  // a current, dated reading is the quiet default: its sentence stays in the DOM, unprinted; stale or unavailable always prints
-  const loud = sources.filter((source) => { const t = sourceTruth(model, source); return t.state !== "current" || t.sourceUpdatedAtMs == null; });
+  // a fully covered, current, dated reading folds quietly (in DOM for AT); stale, partial or unavailable always prints
+  const loud = sources.filter((source) => !isCompactCurrent(model, source));
   const qualification = hit.kind === "landmark" && hit.id === "pharos" ? qualificationCopy(getFeed(store.ctx)?.payloads) : "";
 
   return (

@@ -599,11 +599,11 @@ export const ATLAS_SEAM = { k: 0.85, agree: [0.92, 0.985] as const, flat: [0.002
  */
 export const WB_FUCHI = { curv: [0.06, 0.3] as const, pool: 0.22, soften: 0.45, rim: 0.18 } as const;
 /**
- * P1-A Pass-B glow guard: a pixel whose finished luminance is past y[0] (full at y[1]) is a glow (a lit window, a lamp,
- * the lantern), not stone: at night (from night[0], full at night[1]), or by day past `day` (an HDR emissive), the
- * keyblock never slices through it.
+ * P1-A Pass-B glow guard: at night, warm emissives past `y` (lantern housings ~0.18, wicks ~0.24, inhabited windows
+ * ~0.27, civic fires ~0.36 — all strictly above nightSnow 0.135) and any pixel past `highY` (the Pharos beacon ~0.85+)
+ * are spared from keyblock slicing; by day only HDR emissives past `day` are spared so sunlit stone keeps its ink.
  */
-export const KEYLINE_GLOW_GUARD = { y: [0.75, 0.95] as const, night: [0.35, 0.75] as const, day: [1.05, 1.3] as const } as const;
+export const KEYLINE_GLOW_GUARD = { y: [0.16, 0.26] as const, highY: [0.75, 0.95] as const, night: [0.35, 0.75] as const, day: [1.05, 1.3] as const } as const;
 
 const COMPOSITE_FRAG = /* glsl */ `
 layout(location = 0) out vec4 gColor;
@@ -762,11 +762,16 @@ void main() {
 #else
   float creaseFade = 1.0 - smoothstep(140.0, 480.0, dc);
 #endif
-  // P1-A Pass-B glows (lit windows, lamps, the lantern) are never sliced by the keyblock: night-gated (sunlit stone prints
-  // near the same value by day), or past an HDR emissive's level at any hour
+  // P1-A Pass-B glows (lit windows, lamps, civic fires, the lantern) are never sliced by the keyblock: night-gated
+  // warm glows above nightSnow (0.135 Y) or any pixel past highY at night, or HDR emissives by day
   float glowY = dot(col, vec3(0.2126, 0.7152, 0.0722)) * uWbExposure;
-  float glowK = smoothstep(${KEYLINE_GLOW_GUARD.y[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.y[1].toFixed(2)}, glowY)
-    * max(smoothstep(${KEYLINE_GLOW_GUARD.night[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.night[1].toFixed(2)}, uNight), smoothstep(${KEYLINE_GLOW_GUARD.day[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.day[1].toFixed(2)}, glowY));
+  float glowPeak = max(max(col.r, col.g), max(col.b, 1e-4));
+  float warmGlow = smoothstep(0.08, 0.25, (col.r - col.b) / glowPeak);
+  float glowNight = smoothstep(${KEYLINE_GLOW_GUARD.night[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.night[1].toFixed(2)}, uNight);
+  float glowK = max(
+    smoothstep(${KEYLINE_GLOW_GUARD.y[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.y[1].toFixed(2)}, glowY) * warmGlow * glowNight,
+    smoothstep(${KEYLINE_GLOW_GUARD.highY[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.highY[1].toFixed(2)}, glowY) * max(glowNight, smoothstep(${KEYLINE_GLOW_GUARD.day[0].toFixed(2)}, ${KEYLINE_GLOW_GUARD.day[1].toFixed(2)}, glowY))
+  );
 #ifndef HB_LITE
   // P1-A signed curvature (view-normal divergence; + convex, − concave): a sunlit convex ridge softens its dark crease
   float ridge = smoothstep(${WB_FUCHI.curv[0].toFixed(2)}, ${WB_FUCHI.curv[1].toFixed(2)}, curv) * smoothstep(0.15, 0.75, sunFace) * clearSky * (1.0 - uNight) * (1.0 - shd);

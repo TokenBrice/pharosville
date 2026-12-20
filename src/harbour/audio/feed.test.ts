@@ -1413,30 +1413,64 @@ describe("sound feed: on deck and the live By ear field guide (P1-C)", () => {
   };
 
   it("reads each data cue's live status from its own evidence, and missing evidence is never calm", () => {
-    const truth = { stablecoins: { state: "fresh", ageSec: 40 }, pegSummary: { state: "fresh", ageSec: 100 }, stress: { state: "fresh", ageSec: 30 }, stability: { state: "fresh", ageSec: 10 }, mintBurn: { state: "fresh", ageSec: 5 } };
-    const c = cueStatuses(live, truth, { civic: true, music: false });
+    const truth = { stablecoins: { state: "current", ageSec: 40 }, pegSummary: { state: "current", ageSec: 100 }, stress: { state: "current", ageSec: 30 }, stability: { state: "current", ageSec: 10 }, mintBurn: { state: "current", ageSec: 5 } };
+    const c = cueStatuses({ ...live, burnAvailable: true, burnRate: 0 }, truth, { civic: true, music: false });
     expect(Object.keys(c).sort()).toEqual(Object.keys(DATA_CUE_CLAUSES).sort());
     expect(c.surf).toEqual({ status: "sounding", ageSec: 100 });
     expect(c.shoals!.status).toBe("quiet-calm");
     expect(c.mint!.status).toBe("sounding");
+    expect(c.burn!.status).toBe("quiet-calm");
+    expect(c["cove-death"]!.status).toBe("quiet-calm");
     expect(c.thunder!.status).toBe("quiet-calm");
     expect(c["stale-veil"]!.status).toBe("quiet-calm");
     expect(c["stale-veil"]!.ageSec).toBe(100);
+    // unknown or unavailable stablecoin truth never reads as calm for Cove cues
+    expect(cueStatuses(live, { ...truth, stablecoins: { state: "unknown", ageSec: null } }, { civic: true, music: false })["cove-death"]!.status).toBe("silent-unavailable");
+    expect(cueStatuses(live, { ...truth, stablecoins: { state: "unavailable", ageSec: null } }, { civic: true, music: false })["cove-anniversary"]!.status).toBe("silent-unavailable");
     // stale: every evidence-read cue goes silent-stale, and the veil and the horn speak
     const s = cueStatuses({ ...live, stale: true, seaAvailable: false }, truth, { civic: true, music: true });
     expect(s.surf!.status).toBe("silent-stale");
+    expect(cueStatuses({ ...live, mintAvailable: false, burnAvailable: false }, { ...truth, mintBurn: { state: "stale", ageSec: 9000 } }, { civic: false, music: false }).burn)
+      .toEqual({ status: "silent-stale", ageSec: 9000 });
     expect(cueStatuses({ ...live, mintAvailable: false }, { ...truth, mintBurn: { state: "stale", ageSec: 9000 } }, { civic: true, music: false }).mint)
       .toEqual({ status: "silent-stale", ageSec: 9000 });
     expect(s.foghorn!.status).toBe("sounding");
     expect(s.kento!.status).toBe("sounding");
     // missing: silent-unavailable, never quiet-calm; no truth → no age
-    const u = cueStatuses({ ...live, seaAvailable: false, mintAvailable: false }, undefined, { civic: false, music: false });
+    const u = cueStatuses({ ...live, seaAvailable: false, mintAvailable: false, burnAvailable: false }, undefined, { civic: false, music: false });
     expect(u.surf).toEqual({ status: "silent-unavailable", ageSec: null });
     expect(u.mint!.status).toBe("silent-unavailable");
     expect(u.burn!.status).toBe("silent-unavailable");
     expect(u["cove-death"]!.status).toBe("silent-unavailable");
     // reduced motion: the Kentō drift stays quiet
     expect(cueStatuses({ ...live, stale: true, reduced: true }, truth, { civic: true, music: true }).kento!.status).toBe("quiet-calm");
+  });
+
+  it("follows the exact chaseId even with an offset pivot and adjacent hull, and clears deck on reduced motion", () => {
+    const { feeder, ctx } = world();
+    try {
+      const pose = {
+        count: 2,
+        ids: ["neighbour", "chased"],
+        position: new Float32Array([10, 0, 10, 45, 0, 10]),
+        heading: new Float32Array([0, 0]),
+        speed: new Float32Array([4, 3]),
+        phase: new Uint8Array([1, 1]),
+      };
+      ctx.services.set("sim", { pose } as never);
+      ctx.services.set("model", { boats: [{ id: "neighbour", hullClass: "skiff" }, { id: "chased", hullClass: "flagship" }] } as never);
+      Object.assign(ctx.rig, { mode: "chase", chaseId: "chased", target: { x: 10, y: 0, z: 10 } });
+      const first = feeder.feed(0);
+      expect(first.deck).toBeGreaterThanOrEqual(0);
+      vi.spyOn(performance, "now").mockReturnValueOnce(performance.now() + 500);
+      const second = feeder.feed(0);
+      expect(second.deck).toBeGreaterThan(0);
+      expect(second.deckHz).toBeCloseTo(146.83, 1); // flagship pitch (D3), not neighbour skiff (D5)
+      ctx.services.set("motion", { reduced: true } as never);
+      const calm = feeder.feed(0);
+      expect(calm.deck).toBe(0);
+      expect(calm.deckSpeed).toBe(0);
+    } finally { feeder.dispose(); }
   });
 
   it("publishes the field guide on every feed", () => {

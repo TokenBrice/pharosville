@@ -70,15 +70,15 @@ export const bundleBudgets = {
 };
 
 export const aggregateBudgets = {
-  // Measured 3,623,482 B raw / 1,151,530 B gzip (+5%, rounded up); all emitted JS chunks combined.
-  maxJsRawBytes: 3_804_657,
-  maxJsGzipBytes: 1_209_107,
+  // Measured 3,780,096 B raw / 1,210,573 B gzip (+5%, rounded up; v3 Phase 1 lazy shaders/audio/UI); all emitted JS chunks combined.
+  maxJsRawBytes: 3_969_200,
+  maxJsGzipBytes: 1_271_200,
   // Dedicated cap for lazy stylesheets outside harbour-app/mount CSS (e.g. sound-popover).
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
-  // Measured 250,139 B raw / 88,902 B gzip (+5%, rounded up) across the six lazy audio chunks.
-  maxAudioJsRawBytes: 262_646,
-  maxAudioJsGzipBytes: 93_348,
+  // Measured 263,782 B raw / 93,696 B gzip (+5%, rounded up; v3 Phase 1 Genius Loci, on-deck follow, By Ear auditions) across the six lazy audio chunks.
+  maxAudioJsRawBytes: 277_000,
+  maxAudioJsGzipBytes: 98_400,
 };
 
 export const forbiddenBundleChunks = [

@@ -87,6 +87,8 @@ export interface AmbienceInputs {
   /** nearness 0..1 of Wreck Cove (the hush: no gulls, darker laps, the wind in the ribs), and its pan */
   cove: number;
   covePan: number;
+  /** burn availability (true when Burn plot exists, reading finite, civic unbanked) */
+  burnAvailable?: boolean;
   /** nearness 0..1 of the Shipyard's slipways (0 when there is none), and its pan */
   ship: number;
   shipPan: number;
@@ -553,8 +555,10 @@ export class Ambience {
   /** Far ambience one-shots' direct Air send (settled like ambIn), behind its own mirror of the ambience gate. */
   private readonly ambAirIn: GainNode | null;
   private readonly ambAirGate: GainNode | null;
-  /** While an audition is playing its clip: every bus routes dry to the ui bus (never gated by the mode). */
+  /** Owned audition lane: bounded to AUDITION_SEC, cancelled on pause/mute/dispose/next audition. */
   private auditioning = false;
+  private auditionGate: GainNode | null = null;
+  private auditionSources: AudioScheduledSourceNode[] = [];
   private readonly musicGate: GainNode;
   private readonly musicLayerGates: Record<MusicLayerName, GainNode>;
   private music: MusicInput | null = null;
@@ -722,7 +726,11 @@ export class Ambience {
     this.musicFormantHz = Number.isFinite(hz) && hz > 0 ? hz : null;
     if (this.beds && !this.paused) this.beds.update(this.bedInputs(), this.ac.currentTime);
   }
-  setVolumeStep(step: number): void { if (!this.disposed) this.engine.graph.setVolumeStep(step); }
+  setVolumeStep(step: number): void {
+    if (this.disposed) return;
+    if (step <= 0) this.stopAudition();
+    this.engine.graph.setVolumeStep(step);
+  }
   setBalance(mode: BalanceMode): void { if (!this.disposed) this.engine.graph.setBalance(mode); }
   setOutputMode(mode: OutputMode): void { if (!this.disposed) this.engine.graph.setOutputMode(mode); }
   /** Mute or open whole buses (a sound mode's choice), with a short glide. */
@@ -833,6 +841,7 @@ export class Ambience {
       }
     }
     this.paused = true;
+    this.stopAudition();
     this.cancelBeam();
     this.pendingThunder.length = 0;
     this.queued.length = 0;
@@ -1338,7 +1347,7 @@ export class Ambience {
   // ---------------------------------------------------------------------------------------------------------
 
   private busIn(bus: Bus): AudioNode {
-    if (this.auditioning) return this.engine.graph.input.ui;
+    if (this.auditioning && this.auditionGate) return this.auditionGate;
     return bus === "ambience" ? this.ambIn : bus === "cue" ? this.cueGate : this.engine.graph.input.ui;
   }
 
@@ -1395,6 +1404,10 @@ export class Ambience {
       return 0;
     }
     src.start(start);
+    if (this.auditioning) {
+      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
+      this.auditionSources.push(src);
+    }
     this.onPlay?.({ kind, at, ok: true, level });
     return dur;
   }
@@ -1627,6 +1640,10 @@ export class Ambience {
       return 0;
     }
     src.start(start);
+    if (this.auditioning) {
+      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
+      this.auditionSources.push(src);
+    }
     this.onPlay?.({ kind, at, ok: true, level });
     return dur;
   }
@@ -1701,10 +1718,23 @@ export class Ambience {
     return true;
   }
 
+  private stopAudition(): void {
+    for (const s of this.auditionSources) { try { s.stop(); } catch { /* ignore */ } try { s.disconnect(); } catch { /* ignore */ } }
+    this.auditionSources.length = 0;
+    if (this.auditionGate) { try { this.auditionGate.disconnect(); } catch { /* ignore */ } this.auditionGate = null; }
+  }
+
   private auditionNow(id: string, t: number): void {
-    const ui = this.uiIn(), o = { destination: ui, attack: 0.006, detunes: [-0.35, 0.35] };
+    this.stopAudition();
+    const gate = this.ac.createGain();
+    gate.gain.setValueAtTime(1, t);
+    gate.gain.setValueAtTime(1, t + AUDITION_SEC - 0.08);
+    gate.gain.linearRampToValueAtTime(0, t + AUDITION_SEC);
+    gate.connect(this.uiIn());
+    this.auditionGate = gate;
+    const o = { destination: gate, attack: 0.006, detunes: [-0.35, 0.35] };
     const ring = (hz: number, lvl: number, sec = AUDITION_SEC, at = t, partials: ReadonlyArray<readonly [number, number]> = [[1, 1]]) =>
-      this.chime(at, hz, lvl, 0, partials, sec, "ui", 0, o);
+      this.chime(at, hz, lvl, 0, partials, Math.min(sec, Math.max(0.2, t + AUDITION_SEC - at)), "ui", 0, o);
     switch (id) {
       case "mint": case "burn": {
         const [a, b] = id === "mint" ? [D4, 1.5 * D4] : [1.5 * D4, D4];
@@ -1712,14 +1742,18 @@ export class Ambience {
         return;
       }
       case "recovery-one-third": {
-        const v = triggerOneThird(this.ac, t, ui, { gain: 0.5, centred: true });
+        const v = triggerOneThird(this.ac, t, gate, { gain: 0.5, centred: true });
         if (v) { v.stop(t + AUDITION_SEC); admitLive(this.voices, v, "ui", 0, t); }
         return;
       }
-      case "stale-veil": case "foghorn": this.beds?.triggerFoghorn(t, 0, 0.5, ui); return;
+      case "stale-veil": case "foghorn":
+        this.auditionSources.push(...(this.beds?.triggerFoghorn(t, 0, 0.5, gate, AUDITION_SEC) ?? []));
+        return;
       // Kentō: a single pipe drifting a few cents against itself (slow beating), never the live block's detune
       case "kento": o.attack = 0.3; o.detunes = [-1.2, 1.2]; ring(1.5 * D4, 0.03); return;
-      case "pharos-breath": case "pharos-cadence": this.beds?.triggerBeamBreath(0.8 * BREATH_PEAK, 0, AUDITION_SEC / 0.8, t, ui); return;
+      case "pharos-breath": case "pharos-cadence":
+        this.auditionSources.push(...(this.beds?.triggerBeamBreath(0.8 * BREATH_PEAK, 0, AUDITION_SEC / 0.8, t, gate, true) ?? []));
+        return;
       case "ship-depeg-sawari": this.foley()?.select({ sizeClass: "medium", activeDepeg: true, pegCurrent: true }); return;
       case "cove-anniversary": ring(3 * 146.83, ANNIVERSARY_GAIN, AUDITION_SEC, t, RIN_PARTIALS); return;
       default: {

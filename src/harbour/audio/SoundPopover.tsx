@@ -17,7 +17,7 @@ const CUE_NAME: Readonly<Record<string, string>> = {
 };
 const cueName = (id: string) => CUE_NAME[id] ?? (id[0]!.toUpperCase() + id.slice(1)).replace(/-/g, " ");
 const CUE_STATUS: Record<CueStatus, string> = {
-  sounding: "sounding", "quiet-calm": "quiet, calm", "silent-stale": "silent, stale", "silent-unavailable": "silent, unavailable",
+  sounding: "sounding", "quiet-calm": "quiet, calm", "silent-stale": "silent, stale", "silent-unavailable": "silent, unavailable", muted: "muted",
 };
 const cueText = (c: ActiveCue | undefined) => !c ? "sound off"
   : CUE_STATUS[c.status] + (c.ageSec === null ? "" : c.ageSec < 120 ? ", fresh" : `, ${Math.round(c.ageSec / 60)} min old`);
@@ -45,6 +45,7 @@ export default function SoundPopover({ ctl, snap, reduced }: SoundPopoverProps) 
   const { mode, status, volume, balance, output, soften, musicCues, musicFailed, nowSounding, activeCues } = snap;
   const rootRef = useRef<HTMLDivElement>(null);
   const [reading, setReading] = useState(false);
+  const [auditioned, setAuditioned] = useState("");
   const soundRetry = status === "paused" || status === "unavailable";
   const bannerVisible = (soundRetry || Boolean(musicFailed)) && mode !== "off";
   const bannerRef = useRef(bannerVisible);
@@ -150,16 +151,17 @@ export default function SoundPopover({ ctl, snap, reduced }: SoundPopoverProps) 
           e.stopPropagation();
           all[n]?.focus();
         }}>
+          <span className="hb-sr" role="status" aria-live="polite">{auditioned}</span>
           {GUIDE.map(([clause, ids]) => (
             <div key={clause}>
               <p>{clause}</p>
               {ids.length > 0 && (
-                <ul aria-live="polite" aria-label="Live cues">
+                <ul aria-label="Live cues">
                   {ids.map((id) => (
                     <li key={id} className="hb-sound-cue">
                       <span>{cueName(id)}: {cueText(activeCues?.[id])}</span>
-                      <button type="button" disabled={!activeCues} aria-label={`Audition ${cueName(id)}`}
-                        onClick={() => ctl.previewCue?.(id)}>Audition</button>
+                      <button type="button" disabled={!activeCues || volume <= 0} aria-label={`Audition ${cueName(id)}`}
+                        onClick={() => { ctl.previewCue?.(id); setAuditioned(`Auditioning ${cueName(id)}`); }}>Audition</button>
                     </li>
                   ))}
                 </ul>

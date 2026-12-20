@@ -1998,98 +1998,98 @@
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
   "woodblock/arch/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "13880d3941e5b9ddda0641ac30c25b8f6c9ced075dd8036a75c6280ba3c434f0",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH"
   },
   "woodblock/arch-pattern/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "0dd57bde0a05f7fd3199c123d20ef1c2498bbe4d2c90edd4db67afbebc8310aa",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH.WB_PATTERN_ATTR"
   },
   "woodblock/arch-instanced/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "e8b6d82410d5cbfb2072d725afd8f34966ff33d7b8ab2f256797ad8bedbbd846",
     "cacheKey": "hb_wb_arch_v1_WB_ARCH.WB_OBJECT_ATTR"
   },
   "woodblock/terrain/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "22c451530d884f1f93c835e04fc2e859d3caeda911e0930bd315f0760920f922",
     "cacheKey": "hb_wb_terrain_v1_WB_TERRAIN"
   },
   "woodblock/foliage/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "e2f4170af19a7b7128b13ede6c74038d25b312218f146e392a59469a7ddf965b",
     "cacheKey": "hb_wb_foliage_v1_WB_ALPHA_CUT.WB_FOLIAGE.WB_MAP"
   },
   "woodblock/emissive/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "e6fc9e65b9cd6206b861572a59f64e7f4026adf99786b584da66148f0969931e",
     "cacheKey": "hb_wb_emissive_v1_WB_EMISSIVE"
   },
   "woodblock/veg/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "7e7e629a0a178de1eb744d15020cfac9a81b623d1448ab4e99a2683735bb6bf6",
     "cacheKey": "hb_wb_foliage_v1_WB_FOLIAGE.WB_VEG"
   },
   "woodblock/groundcover/full": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "914ba82decac8327a629b54cdd103d59308c37e47ea07ea3d475ce354469ece2",
     "cacheKey": "hb_wb_groundcover_v1_WB_FOLIAGE.WB_GC"
   },
   "woodblock/arch/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "1af8cb7298fb9a27276d1f8f181eef7880ff7b6a3e9d9e9763f123bca2cef1e0",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH"
   },
   "woodblock/arch-pattern/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "3c4f8b2fae01699d7003c85b5e7194b5bf431cfc478f1feb137aecd07211535f",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH.WB_PATTERN_ATTR"
   },
   "woodblock/arch-instanced/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "e44a192a9c563015b72a9b77f75dfd7f7836b2fcb548d887052657bf5fc8d475",
     "cacheKey": "hb_wb_arch_v1_HB_LITE.WB_ARCH.WB_OBJECT_ATTR"
   },
   "woodblock/terrain/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "818afe5a2bd75265f58039e18269eeae7cedc4d8afb8a0b7a564ff3ccada87bd",
     "cacheKey": "hb_wb_terrain_v1_HB_LITE.WB_TERRAIN"
   },
   "woodblock/foliage/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "47bf038de44816645309f54ba4b7079346e4dab17b9e600cd0f9d6308105c73b",
     "cacheKey": "hb_wb_foliage_v1_HB_LITE.WB_ALPHA_CUT.WB_FOLIAGE.WB_MAP"
   },
   "woodblock/emissive/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "886ef919d500cce17f046138c68b7080bc9fecc1185d21dd19ea1422c67a0c6a",
     "cacheKey": "hb_wb_emissive_v1_HB_LITE.WB_EMISSIVE"
   },
   "woodblock/veg/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "314390d65a4abe0e292d4b42fa3b137bd51b2dd8ed977b624a38cb962d30b74e",
     "cacheKey": "hb_wb_foliage_v1_HB_LITE.WB_FOLIAGE.WB_VEG"
   },
   "woodblock/groundcover/low": {
-    "vertex": "2ed3466f05e456900aeeafb42b2a2ea945abd5f527cbb808327e6c4a020070bc",
-    "fragment": "418aead38526f712812c9f28037d18a179687db6094f6a4ce21ca8a4036ca8cf",
+    "vertex": "cc96817b9bec3a652f84243da29189e8ead2d8bd50d7d91bbe39792daf7d4a8f",
+    "fragment": "aa91cfeb259e65b83a80de2eb65cce61676a23e9fa77578cfb82bf5a637412d2",
     "defines": "4e82b4a5762c8189914fe463a0dfdf43d2d4b93a8aeada99ad27a5cd31fee2ac",
     "cacheKey": "hb_wb_groundcover_v1_HB_LITE.WB_FOLIAGE.WB_GC"
   },
@@ -2125,13 +2125,13 @@
   },
   "woodblock-post/composite/full": {
     "vertex": "e0090704f4ed71556123e6724a41804c924dce4f5320b47fe230834509323f6f",
-    "fragment": "9b9a2afad5030940332082bcb73a4428be913f8252eadbee08fccb54ab7f6629",
+    "fragment": "3b4a7c2b88c9016d7f996aa842abad8d651e09eb3bbbb3aabeb173d0dc9c29ae",
     "defines": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },
   "woodblock-post/composite/low": {
     "vertex": "e0090704f4ed71556123e6724a41804c924dce4f5320b47fe230834509323f6f",
-    "fragment": "9b9a2afad5030940332082bcb73a4428be913f8252eadbee08fccb54ab7f6629",
+    "fragment": "3b4a7c2b88c9016d7f996aa842abad8d651e09eb3bbbb3aabeb173d0dc9c29ae",
     "defines": "039bc0d655528a22799202c5ae8241ae4293ee5a2fa2a599d2715a1269a0ab43",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}"
   },

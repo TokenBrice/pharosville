@@ -611,46 +611,49 @@ export class AudioBeds {
    * The stale-data foghorn: a warm D2 + A2 soft-reed pair (exact 3:2) through LP 480 Hz, a 2.6 s tone with a
    * 0.35 s attack and a 1.4 s release, its held tone FOGHORN_LU_OVER_FLOOR over the stale bed floor.
    */
-  triggerFoghorn(at: number, pan: number, level = 1, dest: AudioNode = this.dest.cue): void {
-    if (this.state.disposed) return;
+  triggerFoghorn(at: number, pan: number, level = 1, dest: AudioNode = this.dest.cue, maxSec?: number): AudioScheduledSourceNode[] {
+    if (this.state.disposed) return [];
     const ac = this.ac, start = Math.max(at, ac.currentTime), peak = HORN_LEVEL * Math.max(0, Math.min(1, level));
-    const end = start + HORN_SEC + HORN_RELEASE;
+    const total = maxSec !== undefined ? Math.max(0.4, maxSec) : HORN_SEC + HORN_RELEASE;
+    const rel = maxSec !== undefined ? Math.min(HORN_RELEASE, total * 0.4) : HORN_RELEASE;
+    const hold = Math.max(HORN_ATTACK + 0.05, total - rel), end = start + total;
     const lp = ac.createBiquadFilter(); lp.type = F.horn[0]; lp.frequency.value = F.horn[1]; lp.Q.value = F.horn[2];
     const env = ac.createGain();
     env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(peak, start + HORN_ATTACK);
-    env.gain.setValueAtTime(peak, start + HORN_SEC);
-    env.gain.setTargetAtTime(0, start + HORN_SEC, HORN_RELEASE / 5);
+    env.gain.linearRampToValueAtTime(peak, start + Math.min(HORN_ATTACK, hold * 0.5));
+    env.gain.setValueAtTime(peak, start + hold);
+    env.gain.setTargetAtTime(0, start + hold, rel / 5);
     env.gain.linearRampToValueAtTime(0, end);
     const p = ac.createStereoPanner(); p.pan.value = cpan(pan, LOW_PAN); // D2 + A2: under 250 Hz, near the centre
     lp.connect(env).connect(p).connect(dest);
     const wave = ac.createPeriodicWave(new Float32Array(REED.length + 1), Float32Array.from([0, ...REED]), { disableNormalization: true });
-    const parts: AudioNode[] = [lp, env, p];
+    const parts: AudioNode[] = [lp, env, p], srcs: AudioScheduledSourceNode[] = [];
     let open = HORN_VOICES.length;
     for (const [f, a] of HORN_VOICES) {
       const o = ac.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = f;
       const og = ac.createGain(); og.gain.value = a;
       o.connect(og).connect(lp);
-      parts.push(o, og);
+      parts.push(o, og); srcs.push(o);
       o.onended = () => { if (--open === 0) for (const n of parts) { n.disconnect(); this.live.delete(n); } };
-      o.start(start); o.stop(end + 0.05);
+      o.start(start); o.stop(end + (maxSec !== undefined ? 0 : 0.05));
     }
     for (const n of parts) this.live.add(n);
+    return srcs;
   }
 
   /**
    * One breath of the Pharos as the beam passes: D3 A3 D4 A4 in pure 3:2 fifths, a raised-cosine swell within
    * 0.8 of the sweep period (at most BEAM_BREATH_SEC), one at a time. Into the cue destination, dry.
    */
-  triggerBeamBreath(peak: number, pan: number, periodSec: number, at: number, dest: AudioNode = this.dest.cue): void {
-    if (this.state.disposed || !(peak > 1e-4)) return;
+  triggerBeamBreath(peak: number, pan: number, periodSec: number, at: number, dest: AudioNode = this.dest.cue, preview = false): AudioScheduledSourceNode[] {
+    if (this.state.disposed || !(peak > 1e-4)) return [];
     const ac = this.ac, start = Math.max(at, ac.currentTime);
-    if (start < this.state.breathEnd) return;
+    if (!preview && start < this.state.breathEnd) return [];
     const len = Math.min(BEAM_BREATH_SEC, 0.8 * (Number.isFinite(periodSec) ? periodSec : 12));
-    if (len < 0.2) return;
+    if (len < 0.2) return [];
     const end = start + len;
-    this.state.breathEnd = end;
-    const top = Math.min(BEAM_BREATH_PEAK, peak), centre = cpan(pan, 0.6);
+    if (!preview) this.state.breathEnd = end;
+    const top = Math.min(BEAM_BREATH_PEAK, peak), centre = preview ? 0 : cpan(pan, 0.6);
     const gate = ac.createGain();
     gate.connect(dest);
     const parts: AudioNode[] = [gate], sources: AudioScheduledSourceNode[] = [];
@@ -671,7 +674,7 @@ export class AudioBeds {
     for (const [k, [f, a]] of BEAM_BREATH.entries()) {
       const o = ac.createOscillator();
       o.frequency.value = f * (0.9995 + this.rnd() * 0.001);
-      breathe(o, a, 0.27 + k * 0.055, f < 250 ? cpan(centre, LOW_PAN) : centre + (k === 2 ? -0.35 : 0.35));
+      breathe(o, a, 0.27 + k * 0.055, preview ? 0 : f < 250 ? cpan(centre, LOW_PAN) : centre + (k === 2 ? -0.35 : 0.35));
       sources.push(o);
     }
     let airSource: AudioBufferSourceNode | null = null;
@@ -686,21 +689,22 @@ export class AudioBeds {
       sources.push(air);
       airSource = air;
     }
-    const breath = { gate, sources };
-    this.breaths.push(breath);
+    const breath = preview ? null : { gate, sources };
+    if (breath) this.breaths.push(breath);
     parts.push(...sources);
     for (const n of parts) this.live.add(n);
     let open = sources.length;
     for (const s of sources) {
       s.onended = () => {
         if (--open) return;
-        this.breaths = this.breaths.filter((b) => b !== breath);
+        if (breath) this.breaths = this.breaths.filter((b) => b !== breath);
         for (const n of parts) { n.disconnect(); this.live.delete(n); }
       };
       if (s === airSource && this.air) airSource.start(start, this.rnd() * this.air.duration);
       else s.start(start);
       s.stop(end);
     }
+    return sources;
   }
 
   /** Release every breath (even a scheduled one) without touching its own envelope. */

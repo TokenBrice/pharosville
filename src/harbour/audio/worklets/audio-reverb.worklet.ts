@@ -198,6 +198,7 @@ export class ModulatedFdnReverb {
       let l = (x[0] + x[1] - x[2] - x[3] + x[4] + x[5] - x[6] - x[7]) * READ_GAIN + er * erL + kodama * x[7];
       let r = (x[0] - x[1] + x[2] - x[3] - x[4] + x[5] - x[6] + x[7]) * READ_GAIN + er * erR + kodama * x[6];
       if (warm < 1) { l = this.warmL = flush(this.warmL + warm * (l - this.warmL)); r = this.warmR = flush(this.warmR + warm * (r - this.warmR)); }
+      else { this.warmL = l; this.warmR = r; }
       outL[n] = soft(l * level);
       if (outR) outR[n] = soft(r * level);
 

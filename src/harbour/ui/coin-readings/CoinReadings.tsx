@@ -2,6 +2,7 @@ import { useState } from "react";
 import { RUNTIME_ACTIVE_IDS } from "@shared/lib/stablecoins/runtime-active-ids";
 import { PHAROSVILLE_PANEL_ENDPOINT_REGISTRY, type PanelEndpointKey } from "@shared/lib/pharosville-panel-endpoints";
 import type { Boat, HarbourModel } from "../../model/types";
+import { sourceTruth } from "../source-state";
 import { truthCopy } from "../truth-copy";
 import { ReadingContent } from "./ReadingContent";
 
@@ -24,8 +25,10 @@ function ReadingSection({ id, endpoint, title, supply, active }: typeof SECTIONS
 }
 
 /** `boat`: the selected vessel, whose complete reported supply scales the liquidity ruler (never a hull-size stand-in). */
-export function CoinReadings({ id, boat, mode = "stablecoin" }: { id: string; model: HarbourModel | null; boat?: Boat | null | undefined; mode?: "stablecoin" | "fund" }) {
+export function CoinReadings({ id, model, boat, mode = "stablecoin" }: { id: string; model: HarbourModel | null; boat?: Boat | null | undefined; mode?: "stablecoin" | "fund" }) {
   const sections = mode === "fund" ? SECTIONS.filter((s) => s.endpoint !== "depegEvents") : SECTIONS;
   const own = boat?.id === id ? boat : null;
-  return <>{sections.map((section) => <ReadingSection key={`${id}:${section.endpoint}`} id={id} supply={own && !own.partialSupply ? own.supply : null} active={!!own?.activeDepeg} {...section} />)}</>;
+  const pegCurrent = sourceTruth(model, "pegSummary").state === "current" && sourceTruth(model, "stablecoins").state === "current";
+  const liveDepeg = !!(pegCurrent && own?.activeDepeg && own.pegDeviationBps != null && Number.isFinite(own.pegDeviationBps));
+  return <>{sections.map((section) => <ReadingSection key={`${id}:${section.endpoint}`} id={id} supply={own && !own.partialSupply ? own.supply : null} active={liveDepeg} {...section} />)}</>;
 }

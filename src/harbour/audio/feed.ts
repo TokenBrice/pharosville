@@ -411,7 +411,8 @@ const CUE_SOURCE: Readonly<Record<string, string>> = { p: "pegSummary", c: "stab
 export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefined, o: { civic: boolean; music: boolean }): ActiveCues {
   const fog = !!i.stale || !i.dewsKnown || !i.psiLit || !i.seaAvailable, still = !!i.reduced, storm = i.storm ?? 0;
   const sea = i.seaAvailable, dews = i.dewsKnown, psi = i.psiLit, coins = truth?.stablecoins?.state;
-  const kept = coins !== undefined && coins !== "stale", burn = i.burnRate ?? 0;
+  const kept = coins === "current", burn = i.burnRate ?? 0;
+  const burnOk = i.burnAvailable ?? (o.civic && Number.isFinite(i.burnRate) && burn > 0);
   // id → [its evidence is current, its voice is in the mix, its sources]
   const table: Record<string, [unknown, unknown, string]> = {
     surf: [sea, (i.sea?.[0] ?? 0) > 0.12, "pc"], shoals: [sea, (i.reef ?? 0) > 0.05, "pc"],
@@ -419,19 +420,21 @@ export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefi
     "storm-weight": [dews, storm > 0.2, "s"], "recovery-one-third": [dews, i.recovery, "s"],
     "stale-veil": [1, fog, "cpsb"], foghorn: [1, fog, "cpsb"], kento: [1, fog && o.music && !still, "cpsb"],
     "pharos-breath": [psi, !still, "b"], "pharos-fire": [psi, (i.fire ?? 0) > 0.03, "b"], "pharos-cadence": [psi, i.calmPsi && o.music, "b"],
-    mint: [i.mintAvailable, (i.mintRate ?? 0) > 0.08, "m"], burn: [o.civic && burn > 0, burn > 0.08, "m"],
+    mint: [i.mintAvailable, (i.mintRate ?? 0) > 0.08, "m"], burn: [burnOk, burn > 0.08, "m"],
     "ship-depeg-sawari": [i.pegCurrent, 0, "pc"], "cove-death": [kept, 0, "c"], "cove-anniversary": [kept, 0, "c"],
   };
   const out: Record<string, ActiveCue> = {};
   for (const [id, [ok, on, src]] of Object.entries(table)) {
-    let ageSec: number | null = null, old = !!i.stale;
+    let ageSec: number | null = null, srcStale = false, srcMissing = false;
     for (const k of src) {
       const r = truth?.[CUE_SOURCE[k]!], a = r?.ageSec;
       if (a != null && Number.isFinite(a)) ageSec = Math.max(ageSec ?? 0, Math.round(a));
-      if (r?.state === "stale") old = true;
+      if (r?.state === "stale") srcStale = true;
+      else if (r?.state === "unavailable" || r?.state === "unknown") srcMissing = true;
     }
+    const old = srcStale || (!!i.stale && !srcMissing && truth !== undefined);
     // a silent cue whose own evidence (or the whole harbour's truth) is stale says so; otherwise it is missing
-    const status: CueStatus = ok ? (on ? "sounding" : "quiet-calm") : old && (id !== "burn" || o.civic) ? "silent-stale" : "silent-unavailable";
+    const status: CueStatus = ok ? (on ? "sounding" : "quiet-calm") : old ? "silent-stale" : "silent-unavailable";
     out[id] = { status, ageSec };
   }
   return out;
@@ -540,6 +543,7 @@ export class Feeder {
     const civic = ctx.services.get("civic");
     const civicPlots = (civic as { plots?: PlotMap } | undefined)?.plots;
     const mintRaw = civic?.levels?.mint ?? civic?.mintRate;
+    const burnRaw = civic?.levels?.burn ?? civic?.burnRate;
     const reduced = !!ctx.services.get("motion")?.reduced;
     // TRUE staleness only (the fog has risen or the truth says stale): data not loaded yet is not "stale"
     const stale = fog >= STALE_FOG || model?.truth?.stablecoins?.state === "stale";
@@ -549,7 +553,7 @@ export class Feeder {
       sea: seaAvailable && sea ? [sea.x, sea.y, sea.z, sea.w] : NEUTRAL_SEA, seaAvailable,
       pegCurrent, psiLit, stale, calmPsi,
       mintRate: clamp01(mintRaw ?? 0), mintAvailable: false,
-      burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic),
+      burn: 0, burnPan: 0, burnBack: 0, burnRate: burnRateOf(civic), burnAvailable: false,
       fire: 0, firePan: 0,
       waterfall: 0, waterfallPan: 0, garden: 0, gardenPan: 0, reserve: 0, reservePan: 0, monument: 0, monumentPan: 0,
       ...weatherInputs(weather, ctx.services.get("season"), wind, wetU),
@@ -609,6 +613,8 @@ export class Feeder {
         inputs.burn = near(Math.hypot(S.burn[0] - lx, S.burn[2] - lz), ly - S.burn[1], 70);
         inputs.burnPan = pan(S.burn[0], S.burn[2]); inputs.burnBack = back(S.burn[0], S.burn[2]);
         inputs.burnRate = burnRateOf(civic);
+        inputs.burnAvailable = civic?.banked === false && Number.isFinite(burnRaw)
+          && (civicPlots === undefined || hasPlotKind(civicPlots, "burn"));
       } else inputs.burn = 0;
       // the wind's gusts are the shared cat's-paws (the ones that heel the fleet), felt where the listener is
       const g = ctx.services.get("gust");
@@ -739,14 +745,23 @@ export class Feeder {
    * as the chase ends; the inputs gain the hull's class pitch and her way. Never under reduced motion (no chase).
    */
   private onDeck(inputs: Partial<AmbienceInputs>, nowMs: number, reduced: boolean): { x: number; y: number; z: number } | null {
-    const { ctx } = this, rig = ctx.rig as { mode?: string; target?: { x: number; z: number } };
+    const { ctx } = this, rig = ctx.rig as { mode?: string; chaseId?: string | null; target?: { x: number; z: number } };
     const pose = ctx.services.get("sim")?.pose;
     let found = -1;
-    if (!reduced && rig.mode === "chase" && rig.target && pose) {
-      let bd = FOLLOW_RADIUS;
-      for (let i = 0; i < pose.count; i++) {
-        const d = Math.hypot(pose.position[i * 3] - rig.target.x, pose.position[i * 3 + 2] - rig.target.z);
-        if (d < bd) { bd = d; found = i; }
+    if (reduced) {
+      this.deck = 0; this.followId = null; this.deckAt = nowMs;
+      inputs.deck = 0; inputs.deckSpeed = 0;
+      return null;
+    }
+    if (rig.mode === "chase" && pose) {
+      if (rig.chaseId != null) {
+        found = pose.ids ? pose.ids.indexOf(rig.chaseId) : -1;
+      } else if (rig.target) {
+        let bd = FOLLOW_RADIUS;
+        for (let i = 0; i < pose.count; i++) {
+          const d = Math.hypot(pose.position[i * 3] - rig.target.x, pose.position[i * 3 + 2] - rig.target.z);
+          if (d < bd) { bd = d; found = i; }
+        }
       }
     }
     const dt = this.deckAt ? Math.min(1, (nowMs - this.deckAt) / 1000) : 0;
@@ -765,7 +780,10 @@ export class Feeder {
       D.x = pose.position[found * 3]; D.y = pose.position[found * 3 + 1]; D.z = pose.position[found * 3 + 2];
       D.speed = clamp01((pose.speed[found] ?? 0) / 6);
     } else this.followId = null;
-    if (!(this.deck > 0)) return null;
+    if (!(this.deck > 0)) {
+      inputs.deck = 0; inputs.deckSpeed = 0;
+      return null;
+    }
     // the chase ended: the listener eases back to the camera from where the deck last was (her way falls still)
     inputs.deck = this.deck; inputs.deckHz = D.hz; inputs.deckSpeed = this.followId ? D.speed : 0;
     return D;

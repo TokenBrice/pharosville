@@ -64,6 +64,9 @@ it("reads structured filter tokens and leaves everything else as free text", () 
   expect([ok("grade:a"), ok("peg:usd"), ok("chain:eth"), ok("offpeg chain:eth")]).toEqual([false, false, false, false]);
   expect(ok("peg:gold")).toBe(false);
   expect(parseSearch("peg:gold").test?.({ ...coin, pegType: "peggedGOLD", rig: "gold" })).toBe(true);
+  expect(parseSearch("peg:gold").test?.({ ...coin, pegType: "peggedSILVER", rig: "gold" })).toBe(false);
+  expect(parseSearch("peg:usd:extra constructor toString:foo")).toEqual({ text: "peg:usd:extra constructor tostring:foo", tokens: [], sources: [], test: null });
+  expect(parseSearch("offpeg alert").sources).toEqual(["stablecoins", "pegSummary", "stress"]);
 });
 
 it("narrows the live vessels by token and scrolls the active option into view", () => {

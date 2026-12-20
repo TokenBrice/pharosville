@@ -1808,7 +1808,7 @@ describe("P1-A museum woodblock press revival: kira-zuri metals, the beam on sto
     }
     // a legal gilt, a cool or a green pixel passes untouched
     for (const rgb of [linearOf(WB_METAL.gilt), [0.2, 0.3, 0.5], [0.2, 0.5, 0.1]] as const) expect(giltHueFloor(rgb)).toEqual([...rgb]);
-    expect(archFrag()).toContain("if (giltK > 0.5) col = wbGiltHue(col);");
+    expect(archFrag()).toContain("vec3 metalLit = giltK > 0.5 ? wbGiltHue(col + kira + sheen) : (col + kira + sheen);");
   });
 
   it("prints the kira-zuri glints under the bloom threshold and the moon sheen under the water-reflection rung", () => {
@@ -1915,7 +1915,8 @@ describe("P1-A museum woodblock press revival: kira-zuri metals, the beam on sto
     expect(beam).toBeLessThan(frag.indexOf("float snowCeil = "));
     expect(frag).toMatch(/float beamCap = 0\.42\d* \* uWbLadderRef;/);
     expect(frag).toContain("beamAdd *= min(1.0, beamCap / max(wbLuma(beamAdd), 1e-5));");
-    expect(frag).toContain("col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - wbAlarmLight(uBeamCol + uPharosFire.rgb))");
+    expect(frag).toContain("float isAlarmBeam = max(wbAlarmLight(uBeamCol) * step(1e-5, wbLuma(uBeamLight)), wbAlarmLight(uPharosFire.rgb) * step(1e-3, uPharosFire.w));");
+    expect(frag).toContain("col = mix(beamLit, wbScarletGuard(beamLit), (1.0 - isAlarmBeam) * smoothstep(0.0, 0.01, wbLuma(beamAdd)));");
     // the lighthouse lens patch's anchors stay exact (lighthouse-system.ts string-replaces them)
     const glass = createWoodblockSurface({ kind: "emissive", shared: {}, emissive: { color: new THREE.Color("#ffd9a0"), role: "lantern" } });
     expect(glass.fragmentShader).toContain("uniform float uWbIsLantern;");
@@ -1941,6 +1942,10 @@ describe("P1-A museum woodblock press revival: kira-zuri metals, the beam on sto
       expect(id).toBeGreaterThanOrEqual(OBJECT_ID_FIRST);
       expect(id).toBeLessThanOrEqual(OBJECT_ID_LAST);
     }
+    // baked _objectid attributes above OBJECT_ID_LAST are remapped in vertex shader so scenery never overlaps fleet IDs
+    const baked = createWoodblockSurface({ kind: "arch", shared: {}, objectAttr: true });
+    expect(baked.vertexShader).toContain(`_objectid > ${(OBJECT_ID_LAST + 0.5).toFixed(1)}`);
+    baked.dispose();
     expect(WB_FLEET_OBJECT_ID_GLSL).toContain("floor(mod(floor(slot + 0.5) + 0.5, 70.0))");
   });
 

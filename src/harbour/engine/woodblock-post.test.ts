@@ -619,7 +619,8 @@ describe("P1-A the press revival: enkin ink, Atlas seams, zero-fetch curvature, 
   });
 
   it("never slices a bright Pass-B glow with the keyblock (night-gated; any hour past an HDR emissive)", () => {
-    expect(KEYLINE_GLOW_GUARD.y[0]).toBe(0.75);
+    expect(KEYLINE_GLOW_GUARD.y[0]).toBe(0.16);
+    expect(KEYLINE_GLOW_GUARD.highY[0]).toBe(0.75);
     const c = compositeOf();
     try {
       const frag = c.material.fragmentShader;
@@ -628,14 +629,21 @@ describe("P1-A the press revival: enkin ink, Atlas seams, zero-fetch curvature, 
       // measured on the scene colour before any ink lands
       expect(frag.indexOf("float glowY")).toBeLessThan(frag.indexOf("col = mix(col, ink, clamp(edge, 0.0, 1.0));"));
     } finally { c.dispose(); }
-    // CPU mirror: a lit window at night is spared, sunlit stone by day keeps its keyline
+    // CPU mirror: warm windows/lanterns/fires and the beacon at night are spared; night snow/cool sails and day stone keep their keylines
     const ss = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-    const guard = (y: number, night: number) => ss(KEYLINE_GLOW_GUARD.y[0], KEYLINE_GLOW_GUARD.y[1], y)
-      * Math.max(ss(KEYLINE_GLOW_GUARD.night[0], KEYLINE_GLOW_GUARD.night[1], night), ss(KEYLINE_GLOW_GUARD.day[0], KEYLINE_GLOW_GUARD.day[1], y));
-    expect(guard(0.95, 1)).toBe(1);
-    expect(guard(0.88, 0)).toBe(0);
-    expect(guard(0.3, 1)).toBe(0);
-    expect(guard(1.4, 0)).toBe(1);
+    const guard = (y: number, night: number, warm = 1) => {
+      const gn = ss(KEYLINE_GLOW_GUARD.night[0], KEYLINE_GLOW_GUARD.night[1], night);
+      return Math.max(
+        ss(KEYLINE_GLOW_GUARD.y[0], KEYLINE_GLOW_GUARD.y[1], y) * warm * gn,
+        ss(KEYLINE_GLOW_GUARD.highY[0], KEYLINE_GLOW_GUARD.highY[1], y) * Math.max(gn, ss(KEYLINE_GLOW_GUARD.day[0], KEYLINE_GLOW_GUARD.day[1], y)),
+      );
+    };
+    expect(guard(0.27, 1, 1)).toBe(1);   // inhabited window at night
+    expect(guard(0.135, 1, 1)).toBe(0);  // night snow / pool stays inked
+    expect(guard(0.50, 1, 0)).toBe(0);   // cool moonlit sail stays inked
+    expect(guard(0.95, 1, 0)).toBe(1);   // beacon core spared regardless of tint
+    expect(guard(0.88, 0, 1)).toBe(0);   // sunlit stone by day keeps its keyline
+    expect(guard(1.4, 0, 1)).toBe(1);    // day HDR emissive spared
   });
 
   it("bakes G as aperiodic mokume + baren arcs at <= 0.8 % RMS from the one broad fetch, quiet tiles intact", () => {

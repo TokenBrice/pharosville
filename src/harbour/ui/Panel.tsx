@@ -63,14 +63,15 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
   const origin = useUISlice((s) => s.ledgerOrigin);
   const guideStop = hit ? guideStopFor(hit) : null;
   const key = hit ? `${hit.kind}:${hit.id}` : "";
-  const [peek, setPeek] = useState(false);
+  const [peekKey, setPeekKey] = useState<string | null>(null);
+  const peek = key !== "" && peekKey === key;
   useEffect(() => { if (selected && mounted) titleRef.current?.focus({ preventScroll: true }); }, [key, selected, mounted]);
   if (!mounted || !hit) return null;
   return (
     <aside ref={panel} inert={selected == null} className="hb-panel hb-paper hb-neat hb-fade" data-shown={shown && selected != null} data-peek={peek || undefined} aria-labelledby="hb-panel-title" role="complementary">
       <PanelActions />
       {/* below 900 px the record docks to its head, so the harbour shows above it (harbour-ui.css .hb-peek) */}
-      <button type="button" className="hb-copy hb-peek" style={{ top: 52, right: 12 }} aria-pressed={peek} onClick={() => setPeek(!peek)}>Peek harbour</button>
+      <button type="button" className="hb-copy hb-peek" style={{ top: 52, right: 12 }} aria-pressed={peek} onClick={() => setPeekKey(peek ? null : key)}>Peek harbour</button>
       <button type="button" className="hb-close" aria-label="Close panel (Esc)" onClick={onClose}>
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
       </button>

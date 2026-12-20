@@ -5,6 +5,7 @@ import { PANEL_LANDMARKS } from "./facts";
 import { money, supplyFigure } from "./format";
 import { touchFirst, usePresence, useStore, useUISlice } from "./hooks";
 import { parseSearch, searchCoins, type Searchable } from "./search";
+import { hasObservations, isCompactCurrent, readingSentence, sourceTruth } from "./source-state";
 import { placeName, plotFor, seaZones, ZONE_PANEL } from "./places";
 import { getLayout, type PickHit } from "./services";
 import { PHASE_NAME, yardCoins } from "./yard";
@@ -102,6 +103,20 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight, compact: false }));
   const browsing = !q.trim();
   const parsed = useMemo(() => parseSearch(q), [q]);
+  const filterNotes = useMemo(() => {
+    if (!parsed.sources.length) return { notes: [] as string[], missing: false, stale: false };
+    const notes: string[] = [];
+    let missing = false, stale = false;
+    for (const s of parsed.sources) {
+      if (isCompactCurrent(model, s)) continue;
+      const t = sourceTruth(model, s);
+      const noObs = (s === "pegSummary" || s === "stress") && !hasObservations(model, s);
+      if (t.state === "unavailable" || t.state === "unknown" || (t.state === "current" && noObs)) missing = true;
+      else if (t.state === "stale") stale = true;
+      notes.push(readingSentence(model, s));
+    }
+    return { notes, missing, stale };
+  }, [model, parsed.sources]);
   const results = useMemo(() => {
     if (browsing) return destinations;
     const { test, text } = parsed;
@@ -155,7 +170,8 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
         />
         <button type="button" className="hb-control" onClick={onClose}>Close search</button>
       </div>
-      <div className="hb-sr" role="status">{browsing ? `${results.length} archipelago destinations.` : `${results.length ? `${results.length} matches` : "No matches"}${parsed.tokens.length ? ` for ${parsed.tokens.join(", ")}` : ""}.`}</div>
+      <div className="hb-sr" role="status">{browsing ? `${results.length} archipelago destinations.` : `${results.length ? `${results.length}${filterNotes.stale ? " retained" : ""} matches` : filterNotes.missing ? "Filter readings unavailable" : "No matches"}${parsed.tokens.length ? ` for ${parsed.tokens.join(", ")}` : ""}.${filterNotes.notes.length ? ` ${filterNotes.notes.join(" ")}` : ""}`}</div>
+      {!browsing && filterNotes.notes.length > 0 && <div className="hb-search-hint" role="note">{filterNotes.notes.join(" ")}</div>}
       {browsing && results.length > 0 && <div className="hb-search-caption hb-sc" aria-hidden="true">Archipelago destinations</div>}
       {results.length > 0 && (
         <ul className="hb-results" id="hb-search-results" role="listbox" aria-label={browsing ? "Archipelago destinations" : "Matches"} data-browse={browsing || undefined}>
@@ -170,7 +186,7 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
           ))}
         </ul>
       )}
-      {q.trim() && results.length === 0 && <div className="hb-search-hint">Nothing in the harbour answers to “{q.trim()}”.</div>}
+      {q.trim() && results.length === 0 && !filterNotes.missing && <div className="hb-search-hint">Nothing in the harbour answers to “{q.trim()}”.</div>}
       {!q.trim() && <div className="hb-search-hint">{touchFirst() ? "A ticker, a chain or a place · tap a match to sail there" : "A ticker, a chain or a place · filters: offpeg, alert, grade:a, peg:eur, chain:sol · Enter sails there · Esc closes"}</div>}
     </div>
   );

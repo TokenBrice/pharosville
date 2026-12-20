@@ -672,11 +672,13 @@ export class MusicDirector {
       if (notes.length < 2) continue;
       // the roll's contour follows the frame: jo opens upward and unhurried, kyu folds downward and closer, ha as drawn
       if (contour === "jo" || contour === "kyu") {
-        const up = contour === "jo", spread = up ? 1.25 : 0.7;
+        const up = contour === "jo", rawSpan = notes[notes.length - 1]!.t - t;
+        const maxSpan = Math.max(0, chord.nextChordAt - 0.02 - t);
+        const spread = rawSpan > 1e-6 ? Math.min(up ? 1.25 : 0.7, maxSpan / rawSpan) : 0;
         const midis = notes.map((n) => n.midi).sort((a, b) => (up ? a - b : b - a));
         for (const [k, n] of notes.entries()) {
           n.midi = midis[k]!;
-          n.t = Math.min(t + (n.t - t) * spread, chord.nextChordAt - 0.02);
+          n.t = t + (n.t - t) * spread;
         }
       }
       this.enqueue(notes);

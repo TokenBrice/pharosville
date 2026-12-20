@@ -308,7 +308,7 @@ const paint = (c: Color3, i: number, x = 0, z = 0) => typeof c === "string" ? c 
 
 /**
  * Flat-faceted woodblock triangle soup per cell and kind. Every authored object gets one constant `_OBJECTID`
- * in [8, 250] (a stride permutation keeps neighbouring objects far apart in the ink-wobble hash).
+ * in [8, 179] (a stride permutation keeps neighbouring objects far apart in the ink-wobble hash, leaving 180..249 to the fleet).
  */
 export class Mesher {
   readonly cells = cells.map(() => Object.fromEntries(KINDS.map(k => [k.key, new Bucket()])) as Record<BucketKey, Bucket>);
@@ -323,7 +323,7 @@ export class Mesher {
   begin(cell: number, kind: BucketKey) {
     this.cell = cell;
     this.kind = kind;
-    this.id = 8 + (this.serial++ * 89) % 243;
+    this.id = 8 + (this.serial++ * 89) % 172;
     this.smooth = false;
     return this;
   }
@@ -3273,7 +3273,7 @@ async function writeCell(name: string, buckets: Record<BucketKey, Bucket>, dir: 
       .setAttribute("POSITION", accessor("VEC3", Float32Array.from(b.p)))
       .setAttribute("NORMAL", accessor("VEC3", Float32Array.from(b.n)))
       .setAttribute("COLOR_0", accessor("VEC4", Float32Array.from(b.c)))
-      // unnormalized object ids in [8, 250]; the woodblock shader divides by 255
+      // unnormalized object ids in [8, 179]; the woodblock shader divides by 255
       .setAttribute("_OBJECTID", doc.createAccessor().setType("SCALAR").setArray(Uint8Array.from(b.o)).setNormalized(false).setBuffer(buffer));
     const mesh = doc.createMesh(name + suffix).addPrimitive(prim).setExtras({ woodblock: kind });
     scene.addChild(doc.createNode(name + suffix).setMesh(mesh).setExtras({ woodblock: kind }));
