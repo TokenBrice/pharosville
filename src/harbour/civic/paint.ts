@@ -73,41 +73,183 @@ export function paintRegisterFlag(ctx: CanvasRenderingContext2D, s: BoardSlot): 
 }
 
 export const GRADE_ORDER = ["A", "B", "C", "D", "F"] as const;
-const GRADE_COL: Record<string, string> = { A: "#2E7D4F", B: "#2F78A6", C: "#C99A2A", D: "#D06A26", F: "#AE2F28" };
+/**
+ * The grade pigments: a deep-to-dim ramp that never reaches the One Scarlet (hue 350°–30° at saturation ≥ 0.55 is the
+ * observed depeg / DEWS Danger's alone): D an umber, F a slate-violet, so a low grade reads grave, not alarmed.
+ */
+export const GRADE_COL: Readonly<Record<string, string>> = { A: "#2E7D4F", B: "#2F78A6", C: "#B08A2E", D: "#7A5C3A", F: "#4A4566" };
+/** Unprinted stone: the seal and the steles with no current reading. */
+export const STONE = "#CFC6B4";
+const STONE_LINE = "#A79C88";
 
-/** The grade board: a painted shield per safety grade, its count under it, the unrated in a footnote. */
-export function paintGradeBoard(ctx: CanvasRenderingContext2D, s: BoardSlot, tally: ReadonlyMap<string, number> | null): void {
+export interface StelePrint { slug: string; label: string; grade: string | null }
+
+/** A heater shield (the grade board's per-grade shields). */
+function shield(ctx: CanvasRenderingContext2D, cx: number, top: number, sw: number, sh: number): void {
+  ctx.beginPath();
+  ctx.moveTo(cx - sw / 2, top); ctx.lineTo(cx + sw / 2, top); ctx.lineTo(cx + sw / 2, top + sh * 0.5);
+  ctx.quadraticCurveTo(cx + sw / 2, top + sh * 0.86, cx, top + sh);
+  ctx.quadraticCurveTo(cx - sw / 2, top + sh * 0.86, cx - sw / 2, top + sh * 0.5);
+  ctx.closePath();
+}
+
+/**
+ * The grade board: the SUPPLY-WEIGHTED GRADE SEAL on the left (the live fleet's grade weighted by complete supply;
+ * unprinted stone with no current reading), a painted shield per safety grade with its count, the unrated in a
+ * footnote, and a row of steles, one per harbour office, each its chain's supply-weighted grade (blank stone when the
+ * chain has no graded supply or the reading is not current).
+ */
+export function paintGradeBoard(ctx: CanvasRenderingContext2D, s: BoardSlot, tally: ReadonlyMap<string, number> | null,
+  seal: { grade: string; supplyUsd: number } | null = null, steles: readonly StelePrint[] = []): void {
   ctx.fillStyle = "#1B3A33";
   ctx.fillRect(s.x, s.y, s.w, s.h);
   ctx.strokeStyle = "#C99A3E"; ctx.lineWidth = 6;
   ctx.strokeRect(s.x + 10, s.y + 10, s.w - 20, s.h - 20);
-  ctx.fillStyle = "#E8C46A"; ctx.textBaseline = "middle";
-  ctx.font = `600 ${Math.round(s.h * 0.085)}px ${SERIF}`;
-  spaced(ctx, "SAFETY GRADES", s.x + s.w / 2, s.y + s.h * 0.12, s.h * 0.025);
-  const n = GRADE_ORDER.length, cw = (s.w - 60) / n;
+  ctx.textBaseline = "middle"; ctx.textAlign = "center";
+  // the seal
+  const sealW = s.w * 0.27, scx = s.x + 18 + sealW / 2, scy = s.y + s.h * 0.5, sr = Math.min(sealW * 0.42, s.h * 0.36);
+  ctx.beginPath(); ctx.arc(scx, scy, sr, 0, Math.PI * 2);
+  ctx.fillStyle = seal ? GRADE_COL[seal.grade] ?? STONE : STONE; ctx.fill();
+  ctx.lineWidth = Math.max(3, sr * 0.08); ctx.strokeStyle = seal ? "#E1B649" : STONE_LINE; ctx.stroke();
+  ctx.beginPath(); ctx.arc(scx, scy, sr * 0.8, 0, Math.PI * 2);
+  ctx.lineWidth = Math.max(1.5, sr * 0.025); ctx.stroke();
+  if (seal) {
+    ctx.fillStyle = "#FBF6EA";
+    ctx.font = `700 ${Math.round(sr * 0.95)}px ${SERIF}`;
+    ctx.fillText(seal.grade, scx, scy - sr * 0.06);
+    ctx.font = `600 ${Math.round(sr * 0.17)}px ${SERIF}`;
+    spaced(ctx, "BY SUPPLY", scx, scy + sr * 0.55, sr * 0.03);
+  }
+  // the shields
+  const x0 = s.x + 18 + sealW, w0 = s.w - (x0 - s.x) - 24;
+  ctx.fillStyle = "#E8C46A";
+  ctx.font = `600 ${Math.round(s.h * 0.075)}px ${SERIF}`;
+  spaced(ctx, "SAFETY GRADES", x0 + w0 / 2, s.y + s.h * 0.1, s.h * 0.022);
+  const n = GRADE_ORDER.length, cw = w0 / n;
   GRADE_ORDER.forEach((g, i) => {
-    const cx = s.x + 30 + cw * (i + 0.5), top = s.y + s.h * 0.22, sw = cw * 0.66, sh = s.h * 0.5;
-    // a heater shield
-    ctx.beginPath();
-    ctx.moveTo(cx - sw / 2, top); ctx.lineTo(cx + sw / 2, top); ctx.lineTo(cx + sw / 2, top + sh * 0.5);
-    ctx.quadraticCurveTo(cx + sw / 2, top + sh * 0.86, cx, top + sh);
-    ctx.quadraticCurveTo(cx - sw / 2, top + sh * 0.86, cx - sw / 2, top + sh * 0.5);
-    ctx.closePath();
+    const cx = x0 + cw * (i + 0.5), top = s.y + s.h * 0.18, sw = cw * 0.5, sh = s.h * 0.34;
+    shield(ctx, cx, top, sw, sh);
     ctx.fillStyle = GRADE_COL[g]; ctx.fill();
-    ctx.lineWidth = 5; ctx.strokeStyle = "#E1B649"; ctx.stroke();
-    ctx.fillStyle = "#FBF6EA"; ctx.textAlign = "center";
-    ctx.font = `700 ${Math.round(sh * 0.56)}px ${SERIF}`;
-    ctx.fillText(g, cx, top + sh * 0.44);
-    const count = tally ? String(tally.get(g) ?? 0) : "—";
+    ctx.lineWidth = 4; ctx.strokeStyle = "#E1B649"; ctx.stroke();
+    ctx.fillStyle = "#FBF6EA";
+    ctx.font = `700 ${Math.round(sh * 0.5)}px ${SERIF}`;
+    ctx.fillText(g, cx, top + sh * 0.42);
     ctx.fillStyle = "#F3EBD6";
-    ctx.font = `600 ${Math.round(s.h * 0.15)}px ${SERIF}`;
-    ctx.fillText(count, cx, s.y + s.h * 0.85);
+    ctx.font = `600 ${Math.round(s.h * 0.1)}px ${SERIF}`;
+    ctx.fillText(tally ? String(tally.get(g) ?? 0) : "—", cx, s.y + s.h * 0.6);
   });
   if (tally?.get("—")) {
     ctx.fillStyle = "#B9C2B8"; ctx.textAlign = "right";
-    ctx.font = `italic ${Math.round(s.h * 0.055)}px ${SERIF}`;
-    ctx.fillText(`unrated ${tally.get("—")}`, s.x + s.w - 26, s.y + s.h * 0.12);
+    ctx.font = `italic ${Math.round(s.h * 0.05)}px ${SERIF}`;
+    ctx.fillText(`unrated ${tally.get("—")}`, s.x + s.w - 26, s.y + s.h * 0.1);
+    ctx.textAlign = "center";
   }
+  // the office steles
+  if (steles.length) {
+    const sw = w0 / steles.length, top = s.y + s.h * 0.69, sh = s.h * 0.24;
+    steles.forEach((st, i) => {
+      const cx = x0 + sw * (i + 0.5), w = sw * 0.72;
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, top + sh); ctx.lineTo(cx - w / 2, top + w * 0.25);
+      ctx.quadraticCurveTo(cx - w / 2, top, cx, top); ctx.quadraticCurveTo(cx + w / 2, top, cx + w / 2, top + w * 0.25);
+      ctx.lineTo(cx + w / 2, top + sh); ctx.closePath();
+      ctx.fillStyle = STONE; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = STONE_LINE; ctx.stroke();
+      ctx.fillStyle = "#4A4134";
+      ctx.font = `600 ${Math.round(sh * 0.2)}px ${SERIF}`;
+      ctx.fillText(st.label, cx, top + sh * 0.3, w * 0.9);
+      if (st.grade) {
+        ctx.fillStyle = GRADE_COL[st.grade] ?? "#4A4134";
+        ctx.font = `700 ${Math.round(sh * 0.44)}px ${SERIF}`;
+        ctx.fillText(st.grade, cx, top + sh * 0.7);
+      }
+    });
+  }
+}
+
+/** Mint gold and Burn indigo (the Customs House's two pigments: never scarlet). */
+export const MINT_GOLD = "#E1B649";
+export const BURN_INDIGO = "#34406E";
+
+/**
+ * customs.clock, THE 24-HOUR MINT / BURN DIAL: a stone dial on the Tower of Winds' drum, its chapter ring split at the
+ * day's proportion, Mint gold clockwise from XII and Burn indigo for the rest, a bronze hand on the boundary.
+ * `mintShare` null (mintBurn stale / unavailable / not a whole day): parked at neutral: unprinted stone, the hand at XII.
+ */
+export function paintFlowDial(ctx: CanvasRenderingContext2D, s: BoardSlot, mintShare: number | null): void {
+  const cx = s.x + s.w / 2, cy = s.y + s.h / 2, r = Math.min(s.w, s.h) * 0.48;
+  ctx.fillStyle = "#B9AE98";
+  ctx.fillRect(s.x, s.y, s.w, s.h);
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fillStyle = "#DCD2BE"; ctx.fill();
+  ctx.lineWidth = r * 0.05; ctx.strokeStyle = "#8E7F66"; ctx.stroke();
+  const top = -Math.PI / 2;
+  if (mintShare != null) {
+    const m = Math.min(1, Math.max(0, mintShare)), cut = top + m * Math.PI * 2;
+    const ring = (a0: number, a1: number, col: string) => {
+      if (a1 - a0 < 1e-4) return;
+      ctx.beginPath(); ctx.arc(cx, cy, r * 0.84, a0, a1); ctx.arc(cx, cy, r * 0.6, a1, a0, true); ctx.closePath();
+      ctx.fillStyle = col; ctx.fill();
+    };
+    ring(top, cut, MINT_GOLD);
+    ring(cut, top + Math.PI * 2, BURN_INDIGO);
+  }
+  // twenty-four hour ticks, the sixes long
+  ctx.strokeStyle = "#5C5040";
+  for (let h = 0; h < 24; h++) {
+    const a = top + (h / 24) * Math.PI * 2, long = h % 6 === 0;
+    ctx.lineWidth = long ? r * 0.035 : r * 0.018;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(a) * r * (long ? 0.86 : 0.9), cy + Math.sin(a) * r * (long ? 0.86 : 0.9));
+    ctx.lineTo(cx + Math.cos(a) * r * 0.97, cy + Math.sin(a) * r * 0.97);
+    ctx.stroke();
+  }
+  // the hand: on the boundary, or parked at XII
+  const ha = mintShare == null ? top : top + Math.min(1, Math.max(0, mintShare)) * Math.PI * 2;
+  ctx.strokeStyle = "#6A5436"; ctx.lineWidth = r * 0.06; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(cx + Math.cos(ha) * r * 0.8, cy + Math.sin(ha) * r * 0.8); ctx.stroke();
+  ctx.beginPath(); ctx.arc(cx, cy, r * 0.08, 0, Math.PI * 2); ctx.fillStyle = "#6A5436"; ctx.fill();
+  ctx.lineCap = "butt";
+}
+
+/** "$1.23B", "$412M", "$9.8K". */
+export function usdShort(v: number): string {
+  const a = Math.abs(v), sign = v < 0 ? "−" : "";
+  const [d, u] = a >= 1e9 ? [a / 1e9, "B"] : a >= 1e6 ? [a / 1e6, "M"] : a >= 1e3 ? [a / 1e3, "K"] : [a, ""];
+  return `${sign}$${d >= 100 ? d.toFixed(0) : d >= 10 ? d.toFixed(1) : d.toFixed(2)}${u}`;
+}
+
+export interface LedgerPage { gross: number; share: number; net: number | null }
+
+/**
+ * THE DOUBLE-ENTRY FRIEZE on the Customs House podium: the Mint's page (debit, left of the stair) and the Burn's
+ * (credit, right), each its 24 h gross and a bar at its share of the day's turnover; the side the net leans to carries
+ * the net. `page` null (mintBurn stale / unavailable): the ledger is banked: ruled stone, nothing entered.
+ */
+export function paintLedgerPage(ctx: CanvasRenderingContext2D, s: BoardSlot, side: "mint" | "burn", page: LedgerPage | null): void {
+  ctx.fillStyle = "#E3DAC6";
+  ctx.fillRect(s.x, s.y, s.w, s.h);
+  ctx.strokeStyle = STONE_LINE; ctx.lineWidth = 2;
+  ctx.strokeRect(s.x + 4, s.y + 4, s.w - 8, s.h - 8);
+  for (const f of [0.35, 0.68]) { ctx.beginPath(); ctx.moveTo(s.x + 10, s.y + s.h * f); ctx.lineTo(s.x + s.w - 10, s.y + s.h * f); ctx.stroke(); }
+  if (!page) return;
+  ctx.textBaseline = "middle"; ctx.textAlign = "left";
+  ctx.fillStyle = "#3A3128";
+  ctx.font = `600 ${Math.round(s.h * 0.3)}px ${SERIF}`;
+  spaced(ctx, side === "mint" ? "MINTED · 24 H" : "BURNED · 24 H", s.x + s.w * 0.17, s.y + s.h * 0.5, s.h * 0.04);
+  ctx.textAlign = "right";
+  ctx.font = `700 ${Math.round(s.h * 0.4)}px ${SERIF}`;
+  ctx.fillText(usdShort(page.gross), s.x + s.w * 0.52, s.y + s.h * 0.52);
+  // the bar: this page's share of the day's turnover
+  const bx = s.x + s.w * 0.55, bw = s.w * 0.24 * Math.min(1, Math.max(0, page.share));
+  ctx.fillStyle = side === "mint" ? MINT_GOLD : BURN_INDIGO;
+  ctx.fillRect(bx, s.y + s.h * 0.4, bw, s.h * 0.22);
+  if (page.net != null && (side === "mint" ? page.net > 0 : page.net < 0)) {
+    ctx.fillStyle = "#3A3128";
+    ctx.font = `italic 600 ${Math.round(s.h * 0.3)}px ${SERIF}`;
+    ctx.fillText(`net ${usdShort(Math.abs(page.net))}`, s.x + s.w - 14, s.y + s.h * 0.52);
+  }
+  ctx.textAlign = "center";
 }
 
 /** DEWS level (0 Calm … 4 Danger) → the band written on the weather board. */

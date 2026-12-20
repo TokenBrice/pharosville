@@ -27,6 +27,14 @@ import * as THREE from "three";
  * Unlit Pharos (PSI unknown): the wave starts from the town edge and reaches the dark tower last
  * (`fromEdge` → 1). Reduced motion: spread 0 → today's single global step.
  *
+ * THE KINDLING (Phase 2, "Last Light Across the Sea"): while the Pharos's PSI beam is live and sweeping, a lamp outside the
+ * tower bracket sees the clock as it stood when the beam last crossed its bearing from the Pharos, so its moment comes
+ * only as the sweep passes over it and the lanterns catch in a sweeping arc, island by island (at dawn they go out the
+ * same way, behind the last light). `uLampSweep` holds that delay per bearing bin (LAMP_SWEEP_BINS round the Pharos, in
+ * rank units: the glow the bin is behind ÷ the spread), folded into the lamp's rank, so every consumer of hbLampRank
+ * takes it and hbLampGlow is unchanged. lights/kindling.ts drives it; all zeros (its default, and whenever PSI is unlit,
+ * stale, held or reduced) is exactly the honest radial wave above: no beam sweep is ever faked.
+ *
  * Module-level uniforms (like sky/cloud-shadow's): every consumer binds the same objects; the lights system
  * drives them. The CPU mirror (lampRank / lampGlow) lets other systems (a later lamplighter) read a light's
  * moment; LightsStore.rankOf(id) exposes it per light.
@@ -57,6 +65,8 @@ export const TOWER_BAND = 0.06;
 const JITTER = 0.04;
 /** E29: one lamp's catch as a share of the arrival beat (the beat runs 0 → 1; a lamp of rank r catches at r × (1 − w)). */
 export const LAMP_ARRIVE_WIDTH = 0.15;
+/** The Kindling's bearing bins round the Pharos (uLampSweep: LAMP_SWEEP_BINS / 4 vec4s, 11.25° a bin). */
+export const LAMP_SWEEP_BINS = 32;
 
 /** A GLSL float literal with at least four decimals (and as many more as the value needs, up to eight). */
 export function glslFloat(v: number): string {
@@ -72,7 +82,22 @@ export const lampWaveUniforms = {
   uLampWaveR: { value: new THREE.Vector4(20, 1 / 400, 0, 92) },
   /** E29 the arrival beat: 0 = every decorative lamp dark … 1 = the clock's true state (the default; wake.ts drives it). */
   uLampArrive: { value: 1 },
+  /** The Kindling: per bearing bin, the rank delay until the beam's next pass (0 = none; lights/kindling.ts drives it). */
+  uLampSweep: { value: Array.from({ length: LAMP_SWEEP_BINS / 4 }, () => new THREE.Vector4(0, 0, 0, 0)) },
 };
+
+/** The bearing bin (0 … LAMP_SWEEP_BINS − 1) of a point seen from the Pharos at (px, pz); beam convention (cos a, sin a). */
+export function lampSweepBin(x: number, z: number, px: number, pz: number): number {
+  const a = Math.atan2(z - pz, x - px) / (2 * Math.PI);
+  return Math.min(LAMP_SWEEP_BINS - 1, Math.floor((a - Math.floor(a)) * LAMP_SWEEP_BINS));
+}
+
+/** CPU read of a bin's rank delay (the uniform's own values). */
+export function lampSweepDelay(bin: number): number {
+  const v = lampWaveUniforms.uLampSweep.value[bin >> 2];
+  const c = bin & 3;
+  return c === 0 ? v.x : c === 1 ? v.y : c === 2 ? v.z : v.w;
+}
 
 export function setLampWave(p: LampWaveParams): void {
   lampWaveUniforms.uLampWave.value.set(p.x, p.z, p.spread, p.fromEdge);
@@ -83,14 +108,29 @@ export const LAMP_WAVE_GLSL = /* glsl */ `
 uniform vec4 uLampWave;
 uniform vec4 uLampWaveR;
 uniform float uLampArrive;
+uniform vec4 uLampSweep[${LAMP_SWEEP_BINS / 4}];
 float hbLampJitter(vec2 xz) { return fract(sin(dot(floor(xz * 2.0), vec2(12.9898, 78.233))) * 43758.5453); }
-float hbLampRank(vec3 p, float jitter) {
+// the Kindling: the rank delay of this bearing until the beam's next pass (0 inside the tower bracket and off the sweep)
+float hbLampSweep(vec2 d) {
+  float a = atan(d.y, d.x) * ${glslFloat(1 / (2 * Math.PI))};
+  int bin = int(min(floor(fract(a) * ${glslFloat(LAMP_SWEEP_BINS)}), ${glslFloat(LAMP_SWEEP_BINS - 1)}));
+  vec4 q = uLampSweep[bin / 4];
+  int c = bin - (bin / 4) * 4;
+  return c == 0 ? q.x : c == 1 ? q.y : c == 2 ? q.z : q.w;
+}
+// the radial round: outward from the Pharos (or inward from the town edge, uLampWave.w)
+float hbLampRadial(vec3 p, float jitter) {
   float r = length(p.xz - uLampWave.xy);
   float rank = r < uLampWaveR.x
     ? ${glslFloat(TOWER_BAND)} * (1.0 - clamp((p.y - uLampWaveR.z) / max(uLampWaveR.w, 1.0), 0.0, 1.0))
     : ${glslFloat(TOWER_BAND)} + ${glslFloat(1 - TOWER_BAND)} * clamp((r - uLampWaveR.x) * uLampWaveR.y, 0.0, 1.0);
   rank = clamp(rank * ${glslFloat(1 - JITTER)} + jitter * ${glslFloat(JITTER)}, 0.0, 1.0);
   return mix(rank, 1.0 - rank, uLampWave.w);
+}
+// the radial round, then the Kindling's wait on the beam's last pass over this bearing (none for the tower itself)
+float hbLampRank(vec3 p, float jitter) {
+  vec2 d = p.xz - uLampWave.xy;
+  return hbLampRadial(p, jitter) + (length(d) < uLampWaveR.x ? 0.0 : hbLampSweep(d));
 }
 // E29 the arrival beat: a light of this rank catches at its own moment of the beat (1 = the clock's true state)
 float hbLampArrive(float rank) {
@@ -121,7 +161,7 @@ export function lampRank(x: number, y: number, z: number, jitter: number, p: Lam
     ? TOWER_BAND * (1 - clamp01((y - p.footY) / Math.max(p.hTop, 1)))
     : TOWER_BAND + (1 - TOWER_BAND) * clamp01((r - p.rMin) / Math.max(1, p.rMax - p.rMin));
   rank = clamp01(rank * (1 - JITTER) + jitter * JITTER);
-  return rank + (1 - 2 * rank) * p.fromEdge;
+  return rank + (1 - 2 * rank) * p.fromEdge + (r < p.rMin ? 0 : lampSweepDelay(lampSweepBin(x, z, p.x, p.z)));
 }
 
 /** CPU mirror of hbLampArrive. */
@@ -140,3 +180,21 @@ export function lampGlow(g: number, rank: number, spread: number, arrive = lampW
   const t = Math.min(1, Math.max(0, (g - d) / LAMP_RAMP));
   return t * t * (3 - 2 * t) * g * k;
 }
+
+/**
+ * 0..1: whether the lamps round (x, z) have caught in tonight's round, read off the live uniforms the shaders read
+ * (the radial or inward rank, the Kindling's wait on the beam included): the dusk wildlife's roost cue, so the birds
+ * settle where the lamps have kindled and nowhere ahead of them. With no round (spread 0: reduced motion, the global
+ * step) the town's lamps follow the clock and so does the cue: caught from LAMP_WAVE_START. Allocation-free.
+ */
+export function lampKindledAt(x: number, z: number, windowGlow: number): number {
+  if (!(windowGlow > 0)) return 0;
+  const wv = lampWaveUniforms.uLampWave.value, wr = lampWaveUniforms.uLampWaveR.value;
+  if (wv.z <= 0) return windowGlow >= LAMP_WAVE_START ? 1 : 0;
+  KINDLED_P.x = wv.x; KINDLED_P.z = wv.y; KINDLED_P.footY = wr.z; KINDLED_P.rMin = wr.x;
+  KINDLED_P.rMax = wr.x + (wr.y > 1e-6 ? 1 / wr.y : 400); KINDLED_P.hTop = wr.w; KINDLED_P.spread = wv.z; KINDLED_P.fromEdge = wv.w;
+  const d = LAMP_WAVE_START + wv.z * lampRank(x, wr.z, z, lampJitter(x, z), KINDLED_P);
+  const t = Math.min(1, Math.max(0, (windowGlow - d) / LAMP_RAMP));
+  return t * t * (3 - 2 * t);
+}
+const KINDLED_P: LampWaveParams = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 400, hTop: 92, spread: 0, fromEdge: 0 };

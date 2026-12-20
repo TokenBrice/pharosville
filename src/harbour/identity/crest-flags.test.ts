@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { CREST_AIR, CREST_GLOW_REACH, CREST_INK, CrestFlags } from "./crest-flags";
+import { CREST_AIR, CREST_GLOW_REACH, CREST_INK, CrestFlags, HELIO_FRAG, HELIO_TRUCK_LIFT, HELIO_VERT } from "./crest-flags";
+import { heliographStore } from "../lights/heliograph";
 import { createWorldUniforms } from "../engine/uniforms";
 import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
@@ -201,5 +202,100 @@ layout(location = 0) out highp vec4 pc_fragColor;
     for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
       expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${src}`), name).toBe("");
     }
+  });
+});
+
+describe("the Heliograph finials (P2-B)", () => {
+  const helioOf = (c: CrestFlags) => {
+    const m = c.group.getObjectByName("identity-heliograph");
+    if (!(m instanceof THREE.Mesh) || !(m.geometry instanceof THREE.InstancedBufferGeometry)) throw new Error("missing heliograph");
+    return { mesh: m, geo: m.geometry, k: m.geometry.getAttribute("aHelio").array as Float32Array, site: m.geometry.getAttribute("aSite").array as Float32Array };
+  };
+  const air = (sunY: number, night: number) => ({
+    uFogDensity: { value: 0 }, uHaze: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() },
+    uSunDir: { value: new THREE.Vector3(0.3, sunY, 0.3) }, uNight: { value: night },
+  });
+  const withStore = (flashes: Array<[string, number]>, run: () => void) => {
+    const saved = { plots: heliographStore.plots, flashes: new Map(heliographStore.flashes), version: heliographStore.version };
+    heliographStore.plots = [{ chain: "ethereum", x: 3, z: -7 }, { chain: "tron", x: 200, z: 50 }];
+    heliographStore.flashes.clear();
+    for (const [c, n] of flashes) heliographStore.flashes.set(c, n);
+    heliographStore.version++;
+    try { run(); } finally {
+      heliographStore.plots = saved.plots; heliographStore.flashes.clear();
+      for (const [c, n] of saved.flashes) heliographStore.flashes.set(c, n);
+      heliographStore.version = saved.version + 1;
+    }
+  };
+  const cam = new THREE.Vector3(100, 200, 300), light = new THREE.Color(1, 1, 1);
+
+  it("sits a bead on every topmast's truck, one draw for all", () => {
+    const crests = new CrestFlags(new THREE.Texture(), air(0.6, 0));
+    crests.add(site);
+    crests.add({ ...site, x: 200, z: 50, topmast: 7 });
+    const h = helioOf(crests);
+    expect(h.geo.instanceCount).toBe(2);
+    expect(h.site[1]).toBeCloseTo(site.y + 6 + HELIO_TRUCK_LIFT, 6);
+    expect(h.site[4]).toBeCloseTo(site.y + 7 + HELIO_TRUCK_LIFT, 6);
+    crests.dispose();
+  });
+
+  it("glints bronze by day and beads on the rung by night in the chain's cadence; calm when unread or reduced", () => {
+    withStore([["ethereum", 2]], () => {
+      const dayAir = air(0.6, 0), crests = new CrestFlags(new THREE.Texture(), dayAir);
+      crests.add(site);
+      crests.add({ ...site, x: 200, z: 50 });   // tron: no reading
+      const h = helioOf(crests);
+      // t ≈ 0.25 s into the cycle: the first flash's crest
+      crests.update(0.25, true, [0.84, -0.54], 0.35, light, 0, cam);
+      expect(h.mesh.visible).toBe(true);
+      expect(h.k[0]).toBeGreaterThan(0.5);     // day glint
+      expect(h.k[1]).toBe(0);                  // no night bead by day
+      expect(h.k[2]).toBe(0); expect(h.k[3]).toBe(0);   // the unread port: calm
+      // night: the bead, the glint gone
+      dayAir.uSunDir.value.set(0.3, -0.4, 0.3); dayAir.uNight.value = 1;
+      crests.update(0, true, [0.84, -0.54], 0.35, light, 1, cam);
+      expect(h.k[0]).toBe(0);
+      expect(h.k[1]).toBeGreaterThan(0);
+      // reduced motion: no flash at all
+      crests.update(0, false, [0.84, -0.54], 0.35, light, 1, cam);
+      expect(h.k[0] + h.k[1]).toBe(0);
+      expect(h.mesh.visible).toBe(false);
+      crests.dispose();
+    });
+  });
+
+  it("goes dark the moment the store drops the chain (stale chains / stablecoins)", () => {
+    withStore([["ethereum", 1]], () => {
+      const crests = new CrestFlags(new THREE.Texture(), air(0.6, 0));
+      crests.add({ ...site, phase: 0 });
+      crests.update(0.25, true, [0.84, -0.54], 0.35, light, 0, cam);
+      expect(helioOf(crests).mesh.visible).toBe(true);
+      heliographStore.flashes.clear(); heliographStore.version++;
+      crests.update(0.0, true, [0.84, -0.54], 0.35, light, 0, cam);
+      expect(helioOf(crests).mesh.visible).toBe(false);
+      crests.dispose();
+    });
+  });
+
+  it("is MAX-blended, overlay-only (never a wbMrt writer) and never tone-mapped past its rung", () => {
+    const crests = new CrestFlags(new THREE.Texture());
+    const mat = helioOf(crests).mesh.material as THREE.ShaderMaterial;
+    expect(mat.blendEquation).toBe(THREE.MaxEquation);
+    expect(mat.depthWrite).toBe(false);
+    expect(mat.userData.wbMrt).toBeUndefined();
+    expect(mat.toneMapped).toBe(false);
+    crests.dispose();
+  });
+
+  it.skipIf(!GLSLANG)("compiles under glslangValidator (GLSL ES 3.00)", () => {
+    const VERT = `precision highp float;\nprecision highp int;
+uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
+uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+in vec3 position; in vec3 normal; in vec2 uv;
+`;
+    const FRAG = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;\n`;
+    expect(compileGlsl("helio.vert", `#version 300 es\n${VERT}${HELIO_VERT}`)).toBe("");
+    expect(compileGlsl("helio.frag", `#version 300 es\n${FRAG}${HELIO_FRAG}`)).toBe("");
   });
 });

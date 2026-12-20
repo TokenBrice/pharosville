@@ -3,6 +3,9 @@ import type { WorldUniforms } from "../engine/uniforms";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "../world/aerial";
 import { WB_INK_GLSL, WB_SCARLET_GUARD_GLSL, woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSolid } from "../world/materials";
+import {
+  HELIO_BRONZE, HELIO_HONEY, heliographChainAt, heliographNightGain, heliographPulse, heliographStore,
+} from "../lights/heliograph";
 
 /**
  * Chain house flags (D17): the crest flown large over each harbour office, on a topmast stepped above the
@@ -139,6 +142,56 @@ void main() {
 #endif
 }`;
 
+/**
+ * THE HELIOGRAPH OF THE EIGHT PORTS (lights/heliograph.ts): a bead on each topmast's gilt truck. By day the bronze
+ * truck catches the sun in its chain's flash cadence (a four-point glint, scaled by the sun's height); by night a honey
+ * bead ON the outer-port rung (Law 4, MAX-blended: never past it). Calm (nothing drawn for that finial) when its chain
+ * has no reading or chains / stablecoins are not current; reduced motion: no flash. One instanced draw for all eight.
+ */
+/** The bead's smallest size on screen (CSS px across) and its world size up close (m). */
+export const HELIO_BEAD_PX = 7;
+export const HELIO_BEAD_M = 0.9;
+/** How far (m) above the topmast's top the truck's bead sits. */
+export const HELIO_TRUCK_LIFT = 0.15;
+/** The day glint's display peak (× the bronze), against a bright sky under MAX blending. */
+export const HELIO_DAY_PEAK = 1.35;
+
+export const HELIO_VERT = /* glsl */ `
+uniform float uHelioPx;
+in vec3 aSite;
+in vec2 aHelio;
+out vec2 vQ;
+out vec2 vK;
+void main() {
+  vQ = position.xy * 2.0;
+  vK = aHelio;
+  vec4 mv = viewMatrix * vec4(aSite, 1.0);
+  float d = max(-mv.z, 1e-3);
+  // never under ${HELIO_BEAD_PX} px across (uHelioPx: metres a pixel spans per metre of distance)
+  float size = max(${HELIO_BEAD_M.toFixed(2)}, d * uHelioPx * ${HELIO_BEAD_PX.toFixed(1)});
+  mv.xyz += normalize(-mv.xyz) * 0.3;
+  mv.xy += position.xy * size;
+  gl_Position = aHelio.x + aHelio.y > 1e-4 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+
+export const HELIO_FRAG = /* glsl */ `
+uniform vec3 uHelioBronze;
+uniform vec3 uHelioHoney;
+layout(location = 0) out vec4 hColor;
+in vec2 vQ;
+in vec2 vK;
+void main() {
+  float r = length(vQ);
+  float aa = fwidth(r) + 1e-3;
+  float core = 1.0 - smoothstep(0.22 - aa, 0.22 + aa, r);
+  // the day glint's four-point star: thin arms tapering out from the truck
+  float arms = max(1.0 - smoothstep(0.0, 0.05 + aa, abs(vQ.x)), 1.0 - smoothstep(0.0, 0.05 + aa, abs(vQ.y))) * (1.0 - smoothstep(0.25, 1.0, r));
+  vec3 day = uHelioBronze * max(core, 0.55 * arms) * vK.x;
+  // the night bead: a crisp core on the rung (vK.y carries the rung-normalised level), no halo
+  vec3 night = uHelioHoney * core * vK.y;
+  hColor = vec4(max(day, night), 0.0);
+}`;
+
 export interface FlagSite {
   x: number; y: number; z: number; rect: [number, number, number, number]; phase: number;
   /** Flag size multiplier (the dominant harbour flies a larger flag). */
@@ -170,6 +223,16 @@ export class CrestFlags {
   private lastScale = NaN;
   /** 1 close in … ~1.6 at the overview (set by the owner from the camera distance). */
   farScale = 1;
+  /** The heliograph beads: per site its truck position and (day glint, night bead) levels. */
+  private readonly helio: THREE.Mesh;
+  private readonly helioMat: THREE.ShaderMaterial;
+  private readonly helioSite: THREE.InstancedBufferAttribute;
+  private readonly helioK: THREE.InstancedBufferAttribute;
+  /** Per site: its chain slug (resolved against the office plots), or null until found. */
+  private readonly helioChain: Array<string | null> = [];
+  private helioVersion = -1;
+  private readonly helioViewport = new THREE.Vector4();
+  private readonly air: { uSunDir: THREE.IUniform<THREE.Vector3> | undefined; uNight: THREE.IUniform<number> | undefined };
 
   /** air: the world's haze & sun uniforms (the crest's share of the distance air & backlit linen light); fly: flag length (m); aspect h/w; topmast (m) raised above the office pole. */
   constructor(
@@ -214,6 +277,40 @@ export class CrestFlags {
     this.masts.frustumCulled = false;
     this.masts.name = "identity-crest-topmasts";
     this.group.add(this.flags, this.masts);
+    this.air = { uSunDir: air?.uSunDir, uNight: air?.uNight };
+
+    // the heliograph beads on the trucks (one instanced draw; a finial at rest is culled in the vertex stage)
+    const bead = new THREE.InstancedBufferGeometry();
+    bead.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
+    bead.setIndex([0, 1, 2, 0, 2, 3]);
+    this.helioSite = new THREE.InstancedBufferAttribute(new Float32Array(max * 3), 3);
+    this.helioK = new THREE.InstancedBufferAttribute(new Float32Array(max * 2), 2).setUsage(THREE.DynamicDrawUsage);
+    bead.setAttribute("aSite", this.helioSite);
+    bead.setAttribute("aHelio", this.helioK);
+    bead.instanceCount = 0;
+    this.helioMat = new THREE.ShaderMaterial({
+      name: "hb_heliograph", glslVersion: THREE.GLSL3, vertexShader: HELIO_VERT, fragmentShader: HELIO_FRAG,
+      uniforms: {
+        uHelioPx: { value: 0.001 },
+        uHelioBronze: { value: new THREE.Color(HELIO_BRONZE) },
+        uHelioHoney: { value: new THREE.Color(HELIO_HONEY) },
+      },
+      transparent: true, depthWrite: false, fog: false, toneMapped: false,
+      // Law 4: MAX-blended like the lamp beads, so the night bead never stacks past its rung
+      blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendEquationAlpha: THREE.MaxEquation,
+    });
+    this.helio = new THREE.Mesh(bead, this.helioMat);
+    this.helio.name = "identity-heliograph";
+    this.helio.frustumCulled = false;
+    this.helio.renderOrder = 11;
+    this.helio.visible = false;
+    // the bead's pixel floor reads the live viewport and the camera's vertical field
+    this.helio.onBeforeRender = (renderer, _scene, camera) => {
+      const h = renderer.getCurrentViewport(this.helioViewport).w;
+      const p = (camera as THREE.PerspectiveCamera).projectionMatrix.elements[5];
+      if (h > 0 && p > 0) this.helioMat.uniforms.uHelioPx.value = 2 / (p * h);
+    };
+    this.group.add(this.helio);
   }
 
   add(site: FlagSite): void {
@@ -228,6 +325,42 @@ export class CrestFlags {
     this.masts.setMatrixAt(i, this.m);
     this.masts.count = this.flags.count = this.sites.length;
     this.masts.instanceMatrix.needsUpdate = true;
+    // the heliograph bead on this topmast's truck
+    this.helioSite.setXYZ(i, site.x, site.y + (site.topmast ?? this.topmast) + HELIO_TRUCK_LIFT, site.z);
+    this.helioSite.needsUpdate = true;
+    this.helioChain[i] = null;
+    this.helioVersion = -1;
+    (this.helio.geometry as THREE.InstancedBufferGeometry).instanceCount = this.sites.length;
+  }
+
+  /**
+   * The heliograph's frame: each finial's flash at clock `t` (its chain's cadence from the lights' store), as a day glint
+   * (× the sun's height) and a night bead (× the night share, on the outer-port rung). `moving` false: no flash at all.
+   */
+  private updateHeliograph(moving: boolean): void {
+    const n = this.sites.length;
+    if (heliographStore.version !== this.helioVersion) {
+      this.helioVersion = heliographStore.version;
+      for (let i = 0; i < n; i++) this.helioChain[i] = heliographChainAt(this.sites[i].x, this.sites[i].z);
+    }
+    const sunY = this.air.uSunDir?.value.y ?? 0.5, night = this.air.uNight?.value ?? 0;
+    const nightK = THREE.MathUtils.smoothstep(night, 0.2, 0.7);
+    const dayK = THREE.MathUtils.smoothstep(sunY, -0.02, 0.12) * (1 - nightK) * HELIO_DAY_PEAK;
+    const gain = heliographNightGain(woodblockGlobals.uWbExposure.value, woodblockGlobals.uWbLadderRef.value);
+    const K = this.helioK.array as Float32Array;
+    let any = false;
+    for (let i = 0; i < n; i++) {
+      const chain = this.helioChain[i];
+      const flashes = moving && chain ? heliographStore.flashes.get(chain) ?? 0 : 0;
+      const p = flashes > 0 ? heliographPulse(this.t, flashes, this.sites[i].phase) : 0;
+      K[i * 2] = p * dayK;
+      K[i * 2 + 1] = p * nightK * gain;
+      if (p > 0) any = true;
+    }
+    this.helio.visible = any;
+    this.helioK.clearUpdateRanges();
+    this.helioK.addUpdateRange(0, n * 2);
+    this.helioK.needsUpdate = true;
   }
 
   /** windTo: downwind unit (x, z); toCam: camera position for easing the cloth's face toward the viewer. */
@@ -239,6 +372,7 @@ export class CrestFlags {
     u.uWind.value = wind;
     (u.uLight.value as THREE.Color).copy(light);
     u.uGlow.value = glow;
+    this.updateHeliograph(moving);
     // Flutter lives entirely in uniforms; only camera/wind/scale/site changes affect instance placement.
     // This also leaves reduced-motion poses still without recurring matrix uploads.
     if (!this.placementDirty && this.lastCamX === cam.x && this.lastCamZ === cam.z
@@ -265,6 +399,7 @@ export class CrestFlags {
   }
 
   dispose(): void {
+    this.helio.geometry.dispose(); this.helioMat.dispose();
     this.flags.geometry.dispose(); this.mat.dispose();
     this.masts.geometry.dispose(); (this.masts.material as THREE.Material).dispose();
   }

@@ -234,7 +234,13 @@ export function archMistAlpha(cardAlpha: number): number {
  * A kasumi card: centre (world), half width and half height (m). `axis` (unit x, z) lays it along a horizontal world
  * tangent (the arch's span) instead of turning it toward the eye.
  */
-export interface KasumiCard { x: number; y: number; z: number; hw: number; hh: number; axis?: readonly [number, number] }
+export interface KasumiCard { x: number; y: number; z: number; hw: number; hh: number; axis?: readonly [number, number]; fall?: boolean }
+
+/** P2-B seasonal hydrology: a waterfall foot's kasumi follows its fall's volume (half the haze at no flow at all). */
+export function fallMistAlpha(alpha: number, flow: number | undefined): number {
+  const v = flow == null || !Number.isFinite(flow) ? 1 : Math.min(1, Math.max(0, flow));
+  return alpha * (0.5 + 0.5 * v);
+}
 
 /** Where the kigo drift: blossom and leaf zones (x, z, r), the Koi Lagoon (hotaru) and the kasumi cards. */
 export interface KigoSites {
@@ -264,7 +270,7 @@ export function kigoSites(layout: Pick<HarbourLayout, "islands" | "bridges" | "w
   const arch = archMistFrame(layout.bridges?.[0], sea);
   if (arch) mist.push({ x: arch.center[0], y: sea + 2, z: arch.center[1], hw: arch.halfLength, hh: (arch.top - sea) * 0.4, axis: arch.axis });
   for (const f of layout.waterfalls ?? []) {
-    mist.push({ x: f.mistOrigin[0], y: f.mistOrigin[1] + f.widthM * 0.55, z: f.mistOrigin[2], hw: f.widthM * 2.2, hh: f.widthM * 0.6 });
+    mist.push({ x: f.mistOrigin[0], y: f.mistOrigin[1] + f.widthM * 0.55, z: f.mistOrigin[2], hw: f.widthM * 2.2, hh: f.widthM * 0.6, fall: true });
   }
   return { blossom, leaves, lagoon: hole ? lagoonFrom(hole, sea) : null, mist: mist.slice(0, KIGO_MIST.cards), seaLevel: sea };
 }
@@ -423,6 +429,8 @@ export interface KigoFrame {
   viewH?: number | undefined;
   /** ground height (m) where a petal or a leaf settles */
   heightAt?: ((x: number, z: number) => number) | undefined;
+  /** P2-B the falls' seasonal volume (waterfalls.ts waterfallFlow; absent = full) */
+  flow?: number | undefined;
 }
 
 const CAP = KIGO_BUDGET.high;
@@ -550,7 +558,7 @@ export class KigoDrift {
           // the arch card: laid along its span (the heading in turns), at half the cards' alpha
           const turns = Math.atan2(m.axis[1], m.axis[0]) / (2 * Math.PI);
           K[o] = KIGO_KASUMI_ARCH; K[o + 1] = turns - Math.floor(turns); K[o + 2] = archMistAlpha(mistA);
-        } else { K[o] = KIGO_KIND.kasumi; K[o + 1] = c * 0.37; K[o + 2] = mistA; }
+        } else { K[o] = KIGO_KIND.kasumi; K[o + 1] = c * 0.37; K[o + 2] = m.fall ? fallMistAlpha(mistA, f.flow) : mistA; }
         K[o + 3] = m.hh;
         L.kasumi++;
       }

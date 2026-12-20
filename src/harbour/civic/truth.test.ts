@@ -38,7 +38,8 @@ describe("civic source truth transitions", () => {
     system["paintGrades"]();
     expect(paint).toHaveBeenCalledTimes(2);
     expect(system["gradeKey"]).not.toBe(currentKey);
-    expect(system["gradeKey"]).toBe("current:stale:none");
+    // no tally, no seal (unprinted stone) and no stele printed while the grades are stale
+    expect(system["gradeKey"]).toBe("current:stale:none:-:");
   });
   it("lowers movers when chain evidence stops being current, with identical retained rows", () => {
     const system = civic(), place = vi.fn(), paint = vi.fn();

@@ -17,6 +17,9 @@ import type { DynPoolService } from "../engine/services";
 import type { OceanService } from "../ocean/ocean-system";
 import { WB_DECOR_RUNG, WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { KindlingSweep, kindlingLive } from "./kindling";
+import { heliographFrom, heliographPlots, heliographStore } from "./heliograph";
+import type { HarbourModel } from "../model/types";
 
 const MAX_POINT = 16;
 /** v3 layout kinds that take their KindSpec honey (#ffbe5c) over the layout's colour: the arch and garden lanterns. */
@@ -304,6 +307,10 @@ export class LightsSystem implements WorldSystem {
   private readonly glintIdx = new Int32Array(MAX_NIGHT_GLINTS);
   private readonly glintPos = Array.from({ length: MAX_NIGHT_GLINTS }, () => new THREE.Vector4());
   private readonly glintCol = Array.from({ length: MAX_NIGHT_GLINTS }, () => new THREE.Vector4());
+  /** The Kindling: the lamp round coupled to the live PSI beam's sweep (lamp-wave.ts uLampSweep). */
+  private readonly kindling = new KindlingSweep();
+  /** The Heliograph of the Eight Ports: the model its per-chain cadence was last read from. */
+  private helioModel: HarbourModel | null = null;
 
   init(ctx: EngineContext): void {
     this.store = getLightsStore(ctx);
@@ -319,6 +326,10 @@ export class LightsSystem implements WorldSystem {
     for (const l of layout?.lights ?? []) rMax = Math.max(rMax, Math.hypot(l.position[0] - ph[0], l.position[2] - ph[2]));
     Object.assign(this.store.wave, { x: ph[0], z: ph[2], footY: ph[1], ...PHAROS_WAVE, rMax: rMax * 0.95 });
     setLampWave(this.store.wave);
+    // the heliograph's finials find their chain by the nearest harbour office
+    heliographStore.plots = heliographPlots((layout as { civic?: Array<{ kind: string; position: number[] }> } | undefined)?.civic);
+    heliographStore.flashes.clear();
+    heliographStore.version++;
 
     const mats = getHarbourMaterials(ctx);
     const b = layout?.bounds;
@@ -741,6 +752,21 @@ export class LightsSystem implements WorldSystem {
     w.fromEdge += (edge - w.fromEdge) * (1 - Math.exp(-frame.delta / 3));
     setLampWave(w);
     const g = ctx.uniforms.uWindowGlow.value;
+    // the Kindling: only a live, current, lit, sweeping PSI beam kindles the lamps as it passes; else the honest round
+    const model = ctx.services.get("model") ?? null;
+    const psiLit = ctx.services.get("readings")?.psi?.lit === true;
+    const period = lh?.period ?? 0;
+    const live = kindlingLive({
+      psiLit, psiStale: model?.truth.stability.state !== "current", litLevel: lh?.litLevel ?? (lh?.lit ? 1 : 0),
+      reduced, spread: w.spread, period,
+    });
+    this.kindling.update(g, getBeamUniforms(ctx).uBeamAngle.value, frame.delta, live, w.spread, period);
+    // the Heliograph of the Eight Ports: each chain's flash cadence, re-read per model build (calm when stale)
+    if (model !== this.helioModel) {
+      this.helioModel = model;
+      heliographFrom(model, heliographStore.flashes);
+      heliographStore.version++;
+    }
     const distance = ctx.rig.distance;
     const ocean = ctx.services.get("ocean");
     // E09 at the overview: the decorative lamps' pools and glass over the tilt-shift's range (layout-system.ts sets it)
@@ -973,6 +999,11 @@ export class LightsSystem implements WorldSystem {
   dispose(ctx: EngineContext): void {
     this.offQuality?.();
     this.offPreparation?.();
+    // off the sweep (zero delays) and no heliograph cadence once the lights are gone
+    this.kindling.update(0, 0, 0, false, 0, 0);
+    heliographStore.flashes.clear();
+    heliographStore.plots = [];
+    heliographStore.version++;
     const ocean = ctx.services.get("ocean");
     ocean?.bindDynPool?.(null, 0);
     ocean?.bindNightGlints?.(this.glintPos, this.glintCol, 0);

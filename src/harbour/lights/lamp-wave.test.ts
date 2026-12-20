@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { compileGlsl, GLSLANG } from "../test-support/glslang";
 import {
-  glslFloat, lampArrive, lampGlow, lampJitter, lampRank, lampWaveUniforms, LAMP_ARRIVE_WIDTH, LAMP_RAMP, LAMP_WAVE_GLSL,
+  glslFloat, LAMP_SWEEP_BINS, lampSweepBin, lampSweepDelay, lampArrive, lampGlow, lampJitter, lampRank, lampWaveUniforms, LAMP_ARRIVE_WIDTH, LAMP_RAMP, LAMP_WAVE_GLSL,
   LAMP_WAVE_SPREAD, LAMP_WAVE_START, setLampWave, TOWER_BAND, type LampWaveParams,
 } from "./lamp-wave";
 
@@ -257,5 +258,84 @@ describe("P3-05 lampRank(): frozen GLSL ↔ TS golden parity", () => {
     for (const [x, y, z] of GOLDEN.map((g) => [g[1], g[2], g[3]])) {
       expect(Math.abs(lampRank(x, y, z, 1, V3) - lampRank(x, y, z, 0, V3))).toBeLessThanOrEqual(0.04 + 1e-12);
     }
+  });
+});
+
+describe("THE KINDLING in the lamp round (uLampSweep)", () => {
+  const V3: LampWaveParams = { x: -108, z: -86, footY: 26, rMin: 20, rMax: 677.5786, hTop: 92, spread: LAMP_WAVE_SPREAD, fromEdge: 0 };
+  const sweep = lampWaveUniforms.uLampSweep.value;
+  const zero = () => sweep.forEach((q) => q.set(0, 0, 0, 0));
+
+  it("rests at zero: with no beam coupled the rank is exactly the radial round", () => {
+    expect(sweep).toHaveLength(LAMP_SWEEP_BINS / 4);
+    for (let b = 0; b < LAMP_SWEEP_BINS; b++) expect(lampSweepDelay(b)).toBe(0);
+  });
+
+  it("bins bearings round the Pharos in the beam's convention, every bin reachable", () => {
+    const seen = new Set<number>();
+    for (let bin = 0; bin < LAMP_SWEEP_BINS; bin++) {
+      for (const f of [0.05, 0.5, 0.95]) {
+        const a = ((bin + f) / LAMP_SWEEP_BINS) * Math.PI * 2;
+        const b = lampSweepBin(V3.x + 100 * Math.cos(a), V3.z + 100 * Math.sin(a), V3.x, V3.z);
+        expect(b).toBe(bin);
+        seen.add(b);
+      }
+    }
+    expect(seen.size).toBe(LAMP_SWEEP_BINS);
+  });
+
+  it("adds a bin's delay to the town's lamps but never to the Pharos's own windows", () => {
+    try {
+      const b = lampSweepBin(262, 49.33, V3.x, V3.z);
+      const before = lampRank(262, 3.6, 49.33, 0, V3), tower = lampRank(-108, 110, -78, 0, V3);
+      sweep[b >> 2].setComponent(b & 3, 0.05);
+      expect(lampSweepDelay(b)).toBe(0.05);
+      expect(lampRank(262, 3.6, 49.33, 0, V3)).toBeCloseTo(before + 0.05, 9);
+      expect(lampRank(-108, 110, -78, 0, V3)).toBe(tower);
+    } finally { zero(); }
+  });
+
+  it("the shader reads the same bin and delay as the CPU twin", () => {
+    const src = LAMP_WAVE_GLSL;
+    expect(src).toContain(`uniform vec4 uLampSweep[${LAMP_SWEEP_BINS / 4}];`);
+    expect(src).toContain("return hbLampRadial(p, jitter) + (length(d) < uLampWaveR.x ? 0.0 : hbLampSweep(d));");
+    expect(src).toMatch(/float a = atan\(d\.y, d\.x\) \* 0\.1591549/);
+    expect(src).toContain(`floor(fract(a) * ${glslFloat(LAMP_SWEEP_BINS)})`);
+  });
+
+  it.skipIf(!GLSLANG)("compiles under glslangValidator (GLSL ES 3.00)", () => {
+    const body = `#version 300 es
+precision highp float;
+precision highp int;
+${LAMP_WAVE_GLSL}
+in vec3 vP;
+layout(location = 0) out vec4 o;
+void main() { float k = hbLampRank(vP, hbLampJitter(vP.xz)); o = vec4(hbLampGlow(0.6, k)); }
+`;
+    expect(compileGlsl("lamp-wave.frag", body)).toBe("");
+  });
+});
+
+describe("lampKindledAt: the roost wave's cue", () => {
+  const W = lampWaveUniforms.uLampWave.value, R = lampWaveUniforms.uLampWaveR.value;
+  it("follows the round outward from the Pharos, the Kindling's wait included; none before dusk", async () => {
+    const { lampKindledAt } = await import("./lamp-wave");
+    const saved = { w: W.clone(), r: R.clone() };
+    try {
+      setLampWave({ x: 0, z: 0, footY: 0, rMin: 20, rMax: 600, hTop: 90, spread: LAMP_WAVE_SPREAD, fromEdge: 0 });
+      expect(lampKindledAt(50, 0, 0)).toBe(0);
+      const g = LAMP_WAVE_START + LAMP_WAVE_SPREAD * 0.4;
+      expect(lampKindledAt(60, 0, g)).toBe(1);
+      expect(lampKindledAt(560, 0, g)).toBe(0);
+      // the beam has yet to pass the near bearing: it waits
+      const b = lampSweepBin(60, 0, 0, 0);
+      lampWaveUniforms.uLampSweep.value[b >> 2].setComponent(b & 3, 0.08);
+      expect(lampKindledAt(60, 0, LAMP_WAVE_START + LAMP_WAVE_SPREAD * 0.12)).toBe(0);
+      lampWaveUniforms.uLampSweep.value[b >> 2].setComponent(b & 3, 0);
+      // no round (spread 0): the clock alone
+      setLampWave({ x: 0, z: 0, footY: 0, rMin: 20, rMax: 600, hTop: 90, spread: 0, fromEdge: 0 });
+      expect(lampKindledAt(560, 0, LAMP_WAVE_START - 0.01)).toBe(0);
+      expect(lampKindledAt(560, 0, LAMP_WAVE_START + 0.01)).toBe(1);
+    } finally { W.copy(saved.w); R.copy(saved.r); }
   });
 });

@@ -196,3 +196,41 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
     });
   }
 });
+
+describe("P2-B seasonal hydrology on the Koi Lagoon", () => {
+  it("dimples only while a live weather rains, its density with the rain", async () => {
+    const { koiRainDensity } = await import("./koi-lagoon");
+    expect(koiRainDensity(0)).toBe(0);
+    expect(koiRainDensity(-1)).toBe(0);
+    expect(koiRainDensity(Number.NaN)).toBe(0);
+    expect(koiRainDensity(0.01)).toBeGreaterThan(0.15);
+    expect(koiRainDensity(1)).toBeCloseTo(0.75, 9);
+    expect(koiRainDensity(4)).toBeCloseTo(0.75, 9);
+  });
+
+  it("carries the dry season and the rain in one vec4; the rain clock holds under reduced motion and without rain", () => {
+    const s = new KoiLagoonSurface(lagoon());
+    const h = s.uniforms.uKoiHydro.value;
+    expect(h.toArray()).toEqual([0, 0, 0, 0]);
+    s.setHydrology(0.8, 0.5, 0.25, true);
+    expect(h.x).toBeCloseTo(0.8, 9); expect(h.w).toBe(1); expect(h.z).toBeCloseTo(0.25, 9);
+    s.setHydrology(0.8, 0.5, 0.25, false);
+    expect(h.z).toBeCloseTo(0.25, 9);   // still: the dimples hold where they are
+    s.setHydrology(0.8, 0, 0.25, true);
+    expect(h.w).toBe(0); expect(h.y).toBe(0); expect(h.z).toBeCloseTo(0.25, 9);
+    s.setHydrology(Number.NaN, 0, 0.1, true);
+    expect(h.x).toBe(0);
+    s.dispose();
+  });
+
+  it("prints the dimples as colourless rings on Full / Medium only, before the night cap; the dry season only clears", () => {
+    const main = mainOf(KOI_LAGOON_FRAG);
+    const rain = main.indexOf("if (uKoiHydro.w > 0.5");
+    expect(rain).toBeGreaterThan(0);
+    expect(main.lastIndexOf("#ifndef HB_LITE", rain)).toBeGreaterThan(main.lastIndexOf("#endif", rain));
+    expect(rain).toBeLessThan(main.indexOf("float capY"));
+    expect(main.slice(rain, main.indexOf("}", rain + 40) + 200)).toContain("col = mix(col, ringC, 0.4 * on * (1.0 - age) * ring);");
+    expect(main).toContain("float shelf = smoothstep(0.32 - 0.12 * dry, 0.9, e);");
+    expect(main).toContain("* (1.0 - 0.4 * dry));");
+  });
+});
