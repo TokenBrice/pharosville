@@ -57,8 +57,10 @@ function Pharos({ model }: { model: HarbourModel | null }) {
   const truth = model?.truth.stability;
   const prismReady = current(model, "stability") && p?.lit === true && p.components != null;
   const freshness = truth ? `${truth.state}${truth.ageSec != null ? `, ${age(truth.ageSec)} old` : ""}` : "unavailable";
+  const tideText = store.ctx?.services.get("lighthouse")?.tideStoneText?.();
   return <>
     {p?.score != null && p.components && <PsiComponents c={p.components} score={p.score} />}
+    {tideText && <p className="hb-caption">{tideText}</p>}
     {p?.score != null && !!p.contributors?.length && <Sec title="Largest contributors">
       <ul className="hb-list">{p.contributors.map((c) => <li key={c.id}><button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id: c.id })}>
         <span><b>{c.symbol}</b> <em>{[c.bps != null ? bps(c.bps) : null, c.ageDays != null ? `${c.ageDays.toFixed(c.ageDays < 10 ? 1 : 0)} d off peg` : null, c.mcapUsd != null ? money(c.mcapUsd) : null].filter(Boolean).join(" · ") || "details not reported"}</em></span>
@@ -82,17 +84,25 @@ function Pharos({ model }: { model: HarbourModel | null }) {
 
 const FACTORS = [["concentration", "Concentration"], ["quality", "Quality"], ["pegStability", "Peg stability"], ["backingDiversity", "Backing diversity"], ["chainEnvironment", "Chain environment"]] as const;
 
+const PORT_SLUGS: Record<string, string> = {
+  tron: "tron", solana: "solana", base: "base", arbitrum: "arbitrum", bsc: "bsc", polygon: "polygon", "hyperliquid l1": "hyperliquid", hyperliquid: "hyperliquid",
+};
+
 function Chain({ model, id }: { model: HarbourModel | null; id: string }) {
+  const store = useStore();
   const h = model?.harbours.find((x) => x.chain === id);
-  if (!h || (!h.healthBand && !h.healthFactors && !h.dominantStablecoin)) return null;
-  const f = h.healthFactors;
+  const slug = PORT_SLUGS[id.toLowerCase()];
+  const monoText = slug ? store.ctx?.services.get("monuments")?.readout(slug) : null;
+  if ((!h || (!h.healthBand && !h.healthFactors && !h.dominantStablecoin)) && !monoText) return null;
+  const f = h?.healthFactors;
   return <>
-    {!current(model, "chains") && <p className="hb-caption">Last received chain health; the chain comparisons are not current.</p>}
-    <dl className="hb-dl">
+    {h && (h.healthBand || h.healthFactors || h.dominantStablecoin) && !current(model, "chains") && <p className="hb-caption">Last received chain health; the chain comparisons are not current.</p>}
+    {h && (h.healthBand || h.dominantStablecoin) && <dl className="hb-dl">
       {h.healthBand && <><dt>Health band</dt><dd>{titleCase(h.healthBand)}</dd></>}
       {h.dominantStablecoin && <><dt>Dominant coin</dt><dd>{h.dominantStablecoin.symbol} {h.dominantStablecoin.share != null ? share(h.dominantStablecoin.share) : <em>share not reported</em>}</dd></>}
-    </dl>
+    </dl>}
     {f && <Bars max={100} label={`${id} health factors, out of 100`} rows={FACTORS.map(([k, label]) => ({ key: k, label, v: f[k], text: f[k] == null ? (k === "quality" ? "Not graded" : "Not reported") : String(Math.round(f[k]!)), ink: "var(--brass-ink)" }))} />}
+    {monoText && <p className="hb-caption">{monoText}</p>}
   </>;
 }
 

@@ -17,10 +17,7 @@ import type { AcropolisInstruments, InstrumentInputs, ScopeTargets } from "./ins
 import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import type { Shipyard } from "./shipyard";
-import {
-  berthedByChain, fillQuays, fillStaffage, outerQuayStations, QUAY_CAP, QUAY_PER_PORT, STAFFAGE, STAFFAGE_CAP, staffageStations, Workers,
-  type QuayPort, type WorkerSlot,
-} from "./workers";
+import type { QuayPort, Workers, WorkerSlot } from "./workers";
 import { gradeTally, launchedIds, officeGrades, supplyWeightedGrade, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
 import type { StelePrint } from "./paint";
 
@@ -79,8 +76,6 @@ const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs:
 const YARD_WORKERS = 30;
 /** P2-B the inhabited outer quays: up to QUAY_PER_PORT figures on each of the seven outer-port plazas (same draw). */
 const OUTER_PORTS = 7;
-const QUAY_WORKERS = OUTER_PORTS * QUAY_PER_PORT;
-const WORKERS = MINT_WORKERS + YARD_WORKERS + STAFFAGE + QUAY_WORKERS;
 /** The Customs dial's size (m: inside the ~1.9 m drum face), the frieze pages' size and their centres (plot frame). */
 const CUSTOMS_DIAL_M = 1.7;
 const CUSTOMS_PAGE_M: readonly [number, number] = [8.4, 1.0];
@@ -148,6 +143,7 @@ export class CivicSystem implements WorldSystem {
   private instruments: AcropolisInstruments | null = null;
   private scopeSubjectFn: (typeof import("./instruments"))["scopeSubject"] | null = null;
   private paintMod: typeof import("./paint") | null = null;
+  private workersMod: typeof import("./workers") | null = null;
   private scopeAt: ScopeTargets = { shoals: null, pharos: null, slipway: null, cove: null, customs: null };
   private readonly instrIn: InstrumentInputs = { book: null, bookVersion: -1, wind: null, target: null };
   private readonly instrWind = { dx: 0, dz: 0, amp: 0 };
@@ -298,7 +294,15 @@ export class CivicSystem implements WorldSystem {
     clearMovingCivicShadows(this.plots);
     ctx.scene.add(this.group);
 
-    this.workers = new Workers(mats, WORKERS, 17);
+    // the dormant Acropolis's instruments, board painters & workers: lazy-chunked outside harbour-app
+    const [instrMod, paintMod, workersMod] = await Promise.all([import("./instruments"), import("./paint"), import("./workers")]);
+    if (this.disposed) return;
+    this.scopeSubjectFn = instrMod.scopeSubject;
+    this.paintMod = paintMod;
+    this.workersMod = workersMod;
+
+    const totalWorkers = MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE + OUTER_PORTS * workersMod.QUAY_PER_PORT;
+    this.workers = new workersMod.Workers(mats, totalWorkers, 17);
     this.group.add(this.workers.mesh);
     // Decision #5: the workers are kit-chained MRT solids, so on the v3 press they now cast in Pass A; the figure
     // registration is kept only for an actual Pass-A caster (paired with dispose below)
@@ -306,18 +310,13 @@ export class CivicSystem implements WorldSystem {
     this.unregisterWorkers = sun && castsInPassA(this.workers.mesh, mats) ? sun.casters.figures(this.workers.mesh, 1.75) : null;
     this.mintSlots = this.workers.slots.slice(0, MINT_WORKERS);
     this.yardSlots = this.workers.slots.slice(MINT_WORKERS, MINT_WORKERS + YARD_WORKERS);
-    this.staffSlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS, MINT_WORKERS + YARD_WORKERS + STAFFAGE);
-    this.staffStations = staffageStations(plots, manifest.kinds);
-    this.quaySlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS + STAFFAGE);
-    this.quayPorts = outerQuayStations((layout.archipelago?.portMonuments ?? []).slice(0, OUTER_PORTS));
+    this.staffSlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS, MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE);
+    this.staffStations = workersMod.staffageStations(plots, manifest.kinds);
+    this.quaySlots = this.workers.slots.slice(MINT_WORKERS + YARD_WORKERS + workersMod.STAFFAGE);
+    this.quayPorts = workersMod.outerQuayStations((layout.archipelago?.portMonuments ?? []).slice(0, OUTER_PORTS));
     this.pierChain = new Map((layout.piers ?? []).map((p) => [p.id, p.chain]));
     this.officeSlugs = plots.filter((p) => p.kind.startsWith("harbour-office:")).map((p) => p.kind.slice("harbour-office:".length));
 
-    // the dormant Acropolis's instruments & board painters: lazy-chunked outside harbour-app
-    const [instrMod, paintMod] = await Promise.all([import("./instruments"), import("./paint")]);
-    if (this.disposed) return;
-    this.scopeSubjectFn = instrMod.scopeSubject;
-    this.paintMod = paintMod;
     this.instruments = new instrMod.AcropolisInstruments(instrMod.instrumentSites(byKind));
     this.group.add(this.instruments.mesh);
     const customs = byKind("customs");
@@ -470,16 +469,19 @@ export class CivicSystem implements WorldSystem {
         // a station whose ground reads > 1.5 m off its entrance (a terrace edge, a stair) is dropped: never afloat or buried
         this.staffStations = this.staffStations.filter((p) => Math.abs(ground.heightAt(p[0], p[2]) - p[1]) <= 1.5);
       }
-      fillStaffage(this.staffSlots, this.staffStations, STAFFAGE_CAP[tier]);
-      // the outer quays: their berthed boats' crews, re-counted each second (none without a current fleet)
-      if ((this.quayWait -= dt) <= 0) {
-        this.quayWait = 1;
-        const sim = ctx.services.get("sim");
-        this.ctxSim = sim ?? null;
-        const fleet = !!this.model?.hasFleet && this.model.truth.stablecoins.state === "current";
-        this.quayCounts = fleet && sim ? berthedByChain(sim.pose, this.slotOf, this.pierChain, this.berthed) : null;
+      const wm = this.workersMod;
+      if (wm) {
+        wm.fillStaffage(this.staffSlots, this.staffStations, wm.STAFFAGE_CAP[tier]);
+        // the outer quays: their berthed boats' crews, re-counted each second (none without a current fleet)
+        if ((this.quayWait -= dt) <= 0) {
+          this.quayWait = 1;
+          const sim = ctx.services.get("sim");
+          this.ctxSim = sim ?? null;
+          const fleet = !!this.model?.hasFleet && this.model.truth.stablecoins.state === "current";
+          this.quayCounts = fleet && sim ? wm.berthedByChain(sim.pose, this.slotOf, this.pierChain, this.berthed) : null;
+        }
+        wm.fillQuays(this.quaySlots, this.quayPorts, this.quayCounts, wm.QUAY_CAP[tier]);
       }
-      fillQuays(this.quaySlots, this.quayPorts, this.quayCounts, QUAY_CAP[tier]);
       const wg = u.uWindowGlow?.value ?? 0;
       this.workers.update(dt, moving, THREE.MathUtils.smoothstep(wg, 0.18, 0.5));
     }

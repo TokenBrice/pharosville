@@ -18,7 +18,9 @@ export type VisualChannel =
   | "mover-hoist" | "grade-board" | "maiden-bunting"
   // P2-A fleet shipcraft, the silent cortège, custody threads, the cove's dignity and the opt-in chart lenses
   | "sail-reef" | "waterline-draft" | "courtesy-pennant" | "custody-thread" | "linen-stencil" | "wreck-patina"
-  | "epitaph-carving" | "flag-dip" | "lens-grade-cloth" | "lens-tide-cloth" | "lens-flow-cloth" | "lens-chain-cloth";
+  | "epitaph-carving" | "flag-dip" | "lens-grade-cloth" | "lens-tide-cloth" | "lens-flow-cloth" | "lens-chain-cloth"
+  // P3-A/B Prism of the Pharos, Tide-Stone (Kaigan-ishi), Seven Alexandrian Nilometers & kinetic outer ports
+  | "beam-prism" | "plinth-tide-stone" | "port-nilometer" | "port-portcullis";
 
 export interface VisualCueClause {
   id: string;
@@ -137,6 +139,18 @@ export const VISUAL_CUE_CLAUSES: readonly VisualCueClause[] = [
   { id: "maiden-voyage", signal: "A coin new to the register this week is dressed overall in maiden bunting.", endpoint: "stablecoins", channel: "maiden-bunting",
     domTwin: "Ship panel and hover: the maiden line.", reducedMotion: "The hull is simply dressed, without the run-up of flags.",
     missingBehavior: "No coin is called new when the fleet is not current or week-ago supply is widely missing.", scarletAllowed: false },
+  { id: "psi-prism", signal: "With the Pharos record open over a current, lit PSI, four prism rays split the beam by severity, breadth, stress breadth and trend.", endpoint: "stability", channel: "beam-prism",
+    domTwin: "Pharos panel: the Points off 100 breakdown and Prism toggle.", reducedMotion: "The four rays stand still at their component lengths without shimmer.",
+    missingBehavior: "An unlit, stale or incomplete PSI lowers the Prism completely: zero rays.", scarletAllowed: false },
+  { id: "tide-stone", signal: "The Pharos plinth's Tide-Stone carves the last 30 days of PSI scores, gilding methodology breaks and days this browser previously observed.", endpoint: "stability", channel: "plinth-tide-stone",
+    domTwin: "Pharos panel: the Tide-Stone summary line and 30-Day Emakimono Sounding Roll.", reducedMotion: "Unchanged: the stone carving is static.",
+    missingBehavior: "A stale, unavailable or empty stability record leaves the tablet dry, uncarved limestone.", scarletAllowed: false },
+  { id: "port-nilometers", signal: "Each outer port's Alexandrian Nilometer wets its stone gauge above or below the brass datum with that chain's 7-day supply change.", endpoint: "chains", channel: "port-nilometer",
+    domTwin: "Harbour panel: the chain's 7-day supply change and Nilometer readout.", reducedMotion: "Unchanged: the wet-line holds statically.",
+    missingBehavior: "Stale or unavailable chain readings leave every Nilometer dry stone.", scarletAllowed: false },
+  { id: "port-kinetics", signal: "Carthage's portcullis rides with Tron's live chain health, while outer port instruments rest still whenever chain data is stale.", endpoint: "chains", channel: "port-portcullis",
+    domTwin: "Harbour panel: chain health score, health band and monument readout.", reducedMotion: "Kinetic outer monuments hold still at their settled position.",
+    missingBehavior: "Without current chain health, the portcullis holds at neutral half height and kinetic parts stay at rest.", scarletAllowed: false },
 ];
 
 /** The cue ids allowed to print One Scarlet: observed distress (a depeg) or a DEWS Danger cue. */

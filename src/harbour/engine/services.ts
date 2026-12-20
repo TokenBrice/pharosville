@@ -83,6 +83,7 @@ export interface ServiceMap {
   mastheads: MastheadService;
   materials: HarbourMaterials;
   model: HarbourModel;
+  monuments: { readout(slug: string): string | null };
   motion: MotionService;
   occlusion: OcclusionBVH;
   ocean: OceanService;

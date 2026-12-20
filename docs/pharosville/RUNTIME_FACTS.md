@@ -66,7 +66,7 @@ Coin panel only, above the size gate; never requested by the world feed. Canary 
 - Harbour mount CSS: raw <= 52 KiB, gzip <= 12 KiB
 - Audio reverb worklet chunk: raw <= 12 KiB, gzip <= 5 KiB
 - Audio limiter worklet chunk: raw <= 4 KiB, gzip <= 2 KiB
-- Total JS: raw <= 3,876 KiB, gzip <= 1,241 KiB
+- Total JS: raw <= 4,072 KiB, gzip <= 1,318 KiB
 - Audio JS: raw <= 270.6 KiB (277,000 B), gzip <= 96.1 KiB (98,400 B)
 - Lazy CSS: raw <= 2.0 KiB (2,048 B), gzip <= 0.8 KiB (800 B)
 

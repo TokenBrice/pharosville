@@ -175,6 +175,7 @@ export class ArchipelagoSystem implements WorldSystem {
     if (monuments.length) {
       this.portMonuments = new portsMod.PortMonuments();
       this.portMonuments.init(ctx, monuments, this.materials);
+      ctx.services.set("monuments", { readout: (slug) => this.portMonuments?.readout(slug) ?? null });
     }
   }
 
@@ -246,6 +247,7 @@ export class ArchipelagoSystem implements WorldSystem {
     this.waterfalls = null;
     this.portMonuments?.dispose();
     this.portMonuments = null;
+    ctx.services.delete("monuments");
     if (this.root) ctx.scene.remove(this.root);
     this.root = null;
     this.materials?.dispose();

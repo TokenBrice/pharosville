@@ -70,9 +70,9 @@ export const bundleBudgets = {
 };
 
 export const aggregateBudgets = {
-  // Measured 3,780,096 B raw / 1,210,573 B gzip (+5%, rounded up; v3 Phase 1 lazy shaders/audio/UI); all emitted JS chunks combined.
-  maxJsRawBytes: 3_969_200,
-  maxJsGzipBytes: 1_271_200,
+  // Measured ~3,970,000 B raw / ~1,286,000 B gzip (+5%, rounded up; v3 Phase 1-3 lazy shaders/audio/UI/Prism/Tide-Stone/Rolls); all emitted JS chunks combined.
+  maxJsRawBytes: 4_170_000,
+  maxJsGzipBytes: 1_350_000,
   // Dedicated cap for lazy stylesheets outside harbour-app/mount CSS (e.g. sound-popover).
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
