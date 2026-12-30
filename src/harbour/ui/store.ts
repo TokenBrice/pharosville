@@ -21,8 +21,6 @@ import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBound
 import { arrivalAnchors, eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, incidentPoseFor, LONG_WATCH_DWELL_S, watchBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
 import { CHART_LENSES, type ChartLens } from "./picking";
 import type { ProofLens, ProofLensInput } from "../engine/woodblock-post";
-import { money } from "./format";
-import { PLACE_NAME } from "./places";
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
@@ -33,13 +31,16 @@ import { readShortcuts, releaseKeyOrbit, stepKeyOrbit } from "../engine/key-orbi
 import { LEDGER_PANES_MIN_PX, newLedgerContext, type LedgerContext, type LedgerTab, type LedgerView } from "./ledger-state";
 import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
-import { RouteLine, type Itinerary } from "../fleet/route-line";
+import { backingItinerary, RouteLine, type Itinerary } from "../fleet/route-line";
+import { ReadersLoupe, type LoupeGeometry, type LoupeNote } from "./store-loupe";
 import { landmarkHover } from "../world/landmark-hover";
 import { guideStopFor } from "./guide-stop";
 import { preloadDetails } from "./details";
 import { PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "../sim/sim";
 import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getCove, getLayout, getModel, getSim, sameHit, type PickHit, type PickingService } from "./services";
+
+export type { LoupeNote };
 
 export interface UIState {
   model: HarbourModel | null;
@@ -91,12 +92,6 @@ export interface UIState {
   prismOff?: boolean;
 }
 
-/** P2-C one subject inside the Reader's Loupe: its name and the reading it carries (empty when none is current). */
-export interface LoupeNote { key: string; hit: PickHit; label: string; detail: string }
-/** P2-C the loupe's radius (CSS px) and how many subjects it letters at most; notes refresh at this period (ms). */
-export const LOUPE_RADIUS_PX = 110;
-const LOUPE_NOTES_MAX = 4;
-const LOUPE_NOTES_MS = 250;
 /** P2-C how long the "Resume following" slip waits before it leaves by itself (ms). */
 export const RESUME_FOLLOW_MS = 12000;
 /** P2-C wake.ts ARRIVAL_EVENT, repeated so the overlay never imports the arrival chunk (tested equal). */
@@ -167,43 +162,6 @@ export function springStep(p: { x: number; z: number; vx: number; vz: number }, 
   p.vx = (p.vx - omega * bx * dt) * k; p.vz = (p.vz - omega * bz * dt) * k;
 }
 
-const BACKING_ARC_STEPS = 15;
-
-/** Gentle curved backing arcs on the water from a selected tokenized fund to each live backed core stablecoin. */
-export function backingItinerary(
-  fund: Boat,
-  pose: { ids: readonly string[]; position: ArrayLike<number> },
-  allowId?: (id: string) => boolean,
-): Itinerary | null {
-  const backedIds = fund.fundMeta?.backedIds;
-  if (!backedIds?.length) return null;
-  const fi = pose.ids.indexOf(fund.id);
-  if (fi < 0) return null;
-  const fx = pose.position[fi * 3], fz = pose.position[fi * 3 + 2];
-  const legs: Itinerary["legs"] = [];
-  const ports: Itinerary["ports"] = [];
-  for (const id of backedIds) {
-    if (allowId && !allowId(id)) continue;
-    const bi = pose.ids.indexOf(id);
-    if (bi < 0) continue;
-    const bx = pose.position[bi * 3], bz = pose.position[bi * 3 + 2];
-    const dx = bx - fx, dz = bz - fz, dist = Math.hypot(dx, dz);
-    if (dist < 0.5) continue;
-    const bow = Math.min(24, dist * 0.12) * (legs.length % 2 === 0 ? 1 : -1);
-    const cx = (fx + bx) * 0.5 - (dz / dist) * bow;
-    const cz = (fz + bz) * 0.5 + (dx / dist) * bow;
-    const pts = new Float32Array((BACKING_ARC_STEPS + 1) * 2);
-    for (let k = 0; k <= BACKING_ARC_STEPS; k++) {
-      const t = k / BACKING_ARC_STEPS, u = 1 - t;
-      pts[k * 2] = u * u * fx + 2 * u * t * cx + t * t * bx;
-      pts[k * 2 + 1] = u * u * fz + 2 * u * t * cz + t * t * bz;
-    }
-    legs.push({ pts, current: true });
-    ports.push([bx, bz]);
-  }
-  return legs.length ? { legs, ports, backing: true } : null;
-}
-
 export class HarbourUIStore {
   private state: UIState;
   private readonly listeners = new Set<() => void>();
@@ -227,6 +185,7 @@ export class HarbourUIStore {
   private seen: { x: number; y: number } | null = null;
   private readonly cleanups: Array<() => void> = [];
   private readonly route: RouteLine;
+  private readonly readersLoupe: ReadersLoupe;
   private backingCache: { id: string; coords: number[]; it: Itinerary | null } | null = null;
   /** The framing the visitor landed on: Home / double-click on open water flies back to it. */
   private readonly home: CameraPreset;
@@ -284,7 +243,11 @@ export class HarbourUIStore {
     this.cleanups.push(this.motion.subscribe((reduced) => { this.set({ reducedMotion: reduced, still: this.motion.still }); if (reduced) { this.setFollow(null); this.ctx.rig.stop(); this.keyVel.x = this.keyVel.y = 0; } }));
     this.attachPointer(ctx.renderer.domElement);
     this.attachKeys(ctx.renderer.domElement);
-    this.attachLoupeKeys();
+    this.readersLoupe = new ReadersLoupe({
+      engine, picker: this.picker, state: () => this.state, set: (patch) => this.set(patch),
+      pointer: () => this.pointer.inside && this.lastPointerType !== "touch" ? this.pointer : null,
+    });
+    this.cleanups.push(this.readersLoupe.attachKeys());
     const arrival = (e: Event) => this.arrivalCue((e as CustomEvent<{ step?: number }>).detail?.step ?? -1);
     addEventListener(ARRIVAL_EVENT_NAME, arrival);
     this.cleanups.push(() => { removeEventListener(ARRIVAL_EVENT_NAME, arrival); clearTimeout(this.resumeTimer); });
@@ -364,7 +327,7 @@ export class HarbourUIStore {
       this.watchFrame(frame.delta);
       this.breathFrame(frame.delta);
       (this.picking as Partial<UIPicking>).stepHover?.(frame.delta, this.state.reducedMotion);
-      this.loupeFrame(frame.nowMs);
+      this.readersLoupe.frame(frame.nowMs);
       this.routeFrame(frame.delta);
       this.keyPanFrame(frame.delta);
       stepKeyOrbit(this.ctx.rig, frame.delta, this.state.reducedMotion);
@@ -1713,111 +1676,14 @@ export class HarbourUIStore {
     this.set({ vigil: on, announce: on ? "Vigil: the harbour rests at 30 frames a second while idle." : "Vigil off: full frame rate." });
   }
 
-  // ------------------------------------------------------------------ P2-C the Reader's Loupe
-
-  /** Alt held with the pointer over the canvas (a desktop pointer only). */
-  private loupeHeld = false;
-  private loupeOn = false;
-  private loupeNotesAt = 0;
+  // ------------------------------------------------------------------ P2-C the Reader's Loupe (store-loupe.ts)
 
   toggleLoupe(on = !this.state.loupe): void {
     this.set({ loupe: on, announce: on ? "Reader's loupe on: subjects inside it are listed." : "Reader's loupe off." });
   }
 
-  /** Alt over the canvas holds the loupe (keyboard and touch use the brass button). */
-  private attachLoupeKeys(): void {
-    const typing = (t: EventTarget | null) => t instanceof Element && !!t.closest("input,textarea,select,[contenteditable]");
-    const down = (e: KeyboardEvent) => {
-      if (e.key !== "Alt" || e.repeat || typing(e.target) || !this.pointer.inside || this.lastPointerType === "touch") return;
-      if (typeof document !== "undefined" && document.querySelector("dialog[open]")) return;
-      e.preventDefault();
-      this.loupeHeld = true;
-    };
-    const up = (e: KeyboardEvent) => { if (e.key !== "Alt" || !this.loupeHeld) return; e.preventDefault(); this.loupeHeld = false; };
-    const release = () => { this.loupeHeld = false; };
-    const onVis = () => { if (typeof document !== "undefined" && document.hidden) this.loupeHeld = false; };
-    addEventListener("keydown", down, true);
-    addEventListener("keyup", up, true);
-    addEventListener("blur", release);
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
-    this.cleanups.push(() => {
-      removeEventListener("keydown", down, true);
-      removeEventListener("keyup", up, true);
-      removeEventListener("blur", release);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
-    });
-  }
-
   /** The loupe's centre (client px) and radius: the pointer over the canvas, else the canvas' centre; null when off. */
-  loupeGeometry(cached = false): { x: number; y: number; r: number } | null {
-    if (cached) return this.loupeGeom;
-    if (!((this.state.loupe || this.loupeHeld) && !this.state.capturing)) return null;
-    const rect = this.picker.canvasRect();
-    const w = rect.width, h = rect.height;
-    const pointer = this.pointer.inside && this.lastPointerType !== "touch";
-    return { x: pointer ? this.pointer.x : rect.left + w / 2, y: pointer ? this.pointer.y : rect.top + h / 2, r: LOUPE_RADIUS_PX };
-  }
-
-  private loupeGeom: { x: number; y: number; r: number } | null = null;
-  private loupeFrame(nowMs: number): void {
-    const g = this.loupeGeom = this.loupeGeometry();
-    const wb = this.ctx.services.get("post")?.woodblock ?? (this.engine as { post?: { woodblock?: { setLoupe?: (x: number, y: number, r: number, k: number) => void } | null } }).post?.woodblock;
-    if (!g) {
-      if (this.loupeOn) { this.loupeOn = false; wb?.setLoupe?.(0, 0, 0, 0); if (this.state.loupeNotes?.length) this.set({ loupeNotes: [] }); }
-      return;
-    }
-    const rect = this.picker.canvasRect();
-    wb?.setLoupe?.(g.x - rect.left, g.y - rect.top, g.r, 1);
-    this.loupeOn = true;
-    if (nowMs - this.loupeNotesAt < LOUPE_NOTES_MS) return;
-    this.loupeNotesAt = nowMs;
-    const notes = this.loupeSubjects(g);
-    const prev = this.state.loupeNotes ?? [];
-    if (notes.length !== prev.length || notes.some((n, i) => n.key !== prev[i]!.key || n.detail !== prev[i]!.detail)) this.set({ loupeNotes: notes });
-  }
-
-  /**
-   * The subjects inside the loupe, nearest its centre first (at most LOUPE_NOTES_MAX): ships (symbol and supply, from
-   * current fleet readings only), harbours and districts (hoverInfo: vessels inside now and the chain's reported share)
-   * and named landmarks. A reading that is not current is said to be so, never filled in.
-   */
-  private loupeSubjects(g: { x: number; y: number; r: number }): LoupeNote[] {
-    const model = this.state.model;
-    if (!model) return [];
-    const fleetCurrent = model.truth.stablecoins.state === "current";
-    const found: Array<LoupeNote & { d: number }> = [];
-    const pt = { x: 0, y: 0, visible: false };
-    const consider = (hit: PickHit, label: string, detail: () => string) => {
-      const p = this.picking.screenPosition(hit, pt);
-      if (!p?.visible) return;
-      const d = Math.hypot(p.x - g.x, p.y - g.y);
-      if (d <= g.r) found.push({ key: `${hit.kind}:${hit.id}`, hit, label, detail: detail(), d });
-    };
-    for (const b of model.boats) {
-      if (b.state === "wrecked" || !isCoreBoat(b)) continue;
-      consider({ kind: "boat", id: b.id }, b.symbol, () => (!fleetCurrent ? "fleet readings not current"
-        : typeof b.supply === "number" ? `${money(b.supply)} supply` : ""));
-    }
-    for (const h of model.harbours) {
-      const hit: PickHit = { kind: "harbour", id: h.chain };
-      consider(hit, `${h.chain} Harbour`, () => {
-        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
-        const parts = [info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "",
-          !fleetCurrent ? "supply readings not current"
-            : info?.supplyShare != null ? `${(info.supplyShare * 100).toFixed(1)} % of attributed supply` : ""];
-        return parts.filter(Boolean).join(" · ");
-      });
-    }
-    for (const id of Object.keys(PLACE_NAME)) {
-      const hit: PickHit = { kind: "landmark", id };
-      consider(hit, PLACE_NAME[id]!, () => {
-        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
-        return info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "";
-      });
-    }
-    found.sort((a, b) => a.d - b.d);
-    return found.slice(0, LOUPE_NOTES_MAX).map(({ key, hit, label, detail }) => ({ key, hit, label, detail }));
-  }
+  loupeGeometry(cached = false): LoupeGeometry | null { return this.readersLoupe.geometry(cached); }
 
   // ------------------------------------------------------------------ reads
 

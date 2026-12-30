@@ -1,7 +1,15 @@
-import type { ReactNode } from "react";
-import type { HarbourModel } from "../../model/types";
+import { Suspense, type ReactNode } from "react";
+import type { EndpointKey, HarbourModel } from "../../model/types";
+import { Freshness } from "../bits";
 import { useStore } from "../hooks";
+import { optionalLazy } from "../OptionalLazy";
+import type { ExplainKind } from "../PanelExplainers";
 import { PharosSeal } from "../PharosSeal";
+import { sourceTruth } from "../source-state";
+
+const Explain = optionalLazy(() => import("../PanelExplainers"));
+/** P3-A the pv5 explainers (their own chunk): each prints only what its current source sent. */
+export const Ex = (p: { k: ExplainKind; id?: string }) => <Suspense fallback={null}><Explain {...p} /></Suspense>;
 
 export type PanelProps = { model: HarbourModel | null; titleRef: React.RefObject<HTMLHeadingElement | null> };
 
@@ -42,4 +50,20 @@ export function PlaceLink({ id, label, note, top = 10 }: { id: string; label: st
 
 export function OutLink({ href, children, sr = "opens in a new tab" }: { href: string; children: ReactNode; sr?: string }) {
   return <a className="hb-out" href={href} target="_blank" rel="noopener noreferrer">{children}<span aria-hidden="true"> ↗</span><span className="hb-sr"> ({sr})</span></a>;
+}
+
+/** A source's foot printed in place only when that reading is not current: the honesty flag stays beside its figures. */
+export function InlineFreshness({ model, source }: { model: HarbourModel | null; source: EndpointKey }) {
+  return sourceTruth(model, source).state === "current" ? null : <Freshness model={model} source={source} />;
+}
+
+export function BoatList({ rows }: { rows: Array<{ id: string; label: ReactNode; value: ReactNode }> }) {
+  const store = useStore();
+  return (
+    <ul className="hb-list">
+      {rows.map((r) => (
+        <li key={r.id}><button type="button" className="hb-row" onClick={() => store.select({ kind: "boat", id: r.id })}><span>{r.label}</span><span className="hb-num">{r.value}</span></button></li>
+      ))}
+    </ul>
+  );
 }

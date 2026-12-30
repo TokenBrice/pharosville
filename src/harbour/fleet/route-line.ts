@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
+import type { Boat } from "../model/types";
 import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { nightCapped } from "./selection-marks";
@@ -39,7 +40,7 @@ export interface Itinerary {
   backing?: boolean;
 }
 
-/** Points per custody arc (a gentle quadratic bow, as the store's fund → coin backing arcs). */
+/** Points per custody arc (a gentle quadratic bow, as `backingItinerary`'s fund → coin arcs). */
 export const CUSTODY_ARC_STEPS = 15;
 /**
  * P2-A reverse custody threads (fundMeta.backedIds, the stablecoins register): from a selected core stablecoin to every
@@ -68,6 +69,43 @@ export function custodyItinerary(coreId: string, funds: readonly string[], pose:
     }
     legs.push({ pts, current: true });
     ports.push([fx, fz]);
+  }
+  return legs.length ? { legs, ports, backing: true } : null;
+}
+
+const BACKING_ARC_STEPS = 15;
+
+/** Gentle curved backing arcs on the water from a selected tokenized fund to each live backed core stablecoin. */
+export function backingItinerary(
+  fund: Boat,
+  pose: { ids: readonly string[]; position: ArrayLike<number> },
+  allowId?: (id: string) => boolean,
+): Itinerary | null {
+  const backedIds = fund.fundMeta?.backedIds;
+  if (!backedIds?.length) return null;
+  const fi = pose.ids.indexOf(fund.id);
+  if (fi < 0) return null;
+  const fx = pose.position[fi * 3], fz = pose.position[fi * 3 + 2];
+  const legs: Itinerary["legs"] = [];
+  const ports: Itinerary["ports"] = [];
+  for (const id of backedIds) {
+    if (allowId && !allowId(id)) continue;
+    const bi = pose.ids.indexOf(id);
+    if (bi < 0) continue;
+    const bx = pose.position[bi * 3], bz = pose.position[bi * 3 + 2];
+    const dx = bx - fx, dz = bz - fz, dist = Math.hypot(dx, dz);
+    if (dist < 0.5) continue;
+    const bow = Math.min(24, dist * 0.12) * (legs.length % 2 === 0 ? 1 : -1);
+    const cx = (fx + bx) * 0.5 - (dz / dist) * bow;
+    const cz = (fz + bz) * 0.5 + (dx / dist) * bow;
+    const pts = new Float32Array((BACKING_ARC_STEPS + 1) * 2);
+    for (let k = 0; k <= BACKING_ARC_STEPS; k++) {
+      const t = k / BACKING_ARC_STEPS, u = 1 - t;
+      pts[k * 2] = u * u * fx + 2 * u * t * cx + t * t * bx;
+      pts[k * 2 + 1] = u * u * fz + 2 * u * t * cz + t * t * bz;
+    }
+    legs.push({ pts, current: true });
+    ports.push([bx, bz]);
   }
   return legs.length ? { legs, ports, backing: true } : null;
 }

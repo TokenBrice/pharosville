@@ -13,7 +13,8 @@ import type { EngineContext, WorldSystem } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { buildHarbourModel } from "../model/build";
 import type { HarbourPayloads } from "../model/types";
-import { ARRIVAL_EVENT_NAME, HarbourUIStore, LOUPE_RADIUS_PX, RESUME_FOLLOW_MS } from "./store";
+import { ARRIVAL_EVENT_NAME, HarbourUIStore, RESUME_FOLLOW_MS } from "./store";
+import { LOUPE_RADIUS_PX } from "./store-loupe";
 import {
   arrivalAnchors, incidentPoseFor, INCIDENT_POSE, LONG_WATCH_DWELL_S, OUTER_PORTS, outerPortOfDay, outerPortTitle, watchBreath, WATCH_BREATH_K, WATCH_DWELL_S, eightViews,
 } from "./watch";
