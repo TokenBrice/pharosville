@@ -1,11 +1,13 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-function usage() {
-  console.error("Usage: npm run agent:plan:new -- <slug>");
-}
+const USAGE = [
+  "Usage: npm run agent:plan:new -- <slug>",
+  "",
+  "Creates agents/<date>-<slug>.md from the plan template, adding a -2, -3, ... suffix instead of overwriting.",
+].join("\n");
 
 export function sanitizeSlug(value) {
   return value.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "");
@@ -18,17 +20,20 @@ export function formatDate(date) {
   return `${year}-${month}-${day}`;
 }
 
-function nextAvailablePath(repoRoot, fileBase) {
+/** Creates the first free `agents/<fileBase>[-N].md`; `wx` keeps a concurrent run from being overwritten. */
+export function writePlanFile(repoRoot, fileBase, body) {
   const agentsDir = resolve(repoRoot, "agents");
   mkdirSync(agentsDir, { recursive: true });
 
-  let fileName = `${fileBase}.md`;
-  let counter = 2;
-  while (existsSync(join(agentsDir, fileName))) {
-    fileName = `${fileBase}-${counter}.md`;
-    counter += 1;
+  for (let counter = 1; ; counter += 1) {
+    const outputPath = join(agentsDir, counter === 1 ? `${fileBase}.md` : `${fileBase}-${counter}.md`);
+    try {
+      writeFileSync(outputPath, body, { encoding: "utf8", flag: "wx" });
+      return outputPath;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
   }
-  return join(agentsDir, fileName);
 }
 
 function template({ title, today }) {
@@ -72,9 +77,16 @@ function template({ title, today }) {
 }
 
 function main() {
-  const slugArg = process.argv[2];
-  if (!slugArg) {
-    usage();
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log(USAGE);
+    return;
+  }
+  const [slugArg] = args;
+  const unknownFlag = args.find((arg) => arg.startsWith("-"));
+  if (!slugArg || unknownFlag) {
+    if (unknownFlag) console.error(`Unknown argument: ${unknownFlag}\n`);
+    console.error(USAGE);
     process.exit(1);
   }
 
@@ -87,13 +99,17 @@ function main() {
 
   const today = formatDate(new Date());
   const fileBase = `${today}-${slug}`;
-  const outputPath = nextAvailablePath(repoRoot, fileBase);
   const title = slug.split("-").map((part) => part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
-  writeFileSync(outputPath, template({ title, today }), "utf8");
+  const outputPath = writePlanFile(repoRoot, fileBase, template({ title, today }));
 
   console.log(`Created plan scaffold: ${outputPath}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
 }

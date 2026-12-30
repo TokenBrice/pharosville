@@ -6,14 +6,18 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 export const DEFAULT_PHAROS_API_BASE = "https://api.pharos.watch";
 export const PHAROS_SHARED_ENV_FILE = "pharosville.env.local";
 
+/** Unwraps a quoted value, or drops an unquoted trailing `# comment`; a `#` inside a value is kept. */
+function parseEnvValue(raw) {
+  const quoted = raw.match(/^([`'"])(.*?)\1\s*(?:#.*)?$/);
+  return (quoted ? quoted[2] : raw.replace(/(?:^|\s)#.*$/, "")).trim();
+}
+
 export function parseLoosePharosEnvFile(filePath) {
   try {
     const file = readFileSync(filePath, "utf8");
     return Object.fromEntries(file.split(/\r?\n/).flatMap((line) => {
-      const match = line.match(/^\s*(PHAROS_API_(?:BASE|KEY))\s*(?:=|:)\s*(.*?)\s*$/);
-      if (!match) return [];
-      const value = match[2].replace(/^([`'"])(.*)\1$/, "$2").trim();
-      return [[match[1], value]];
+      const match = line.match(/^\s*(?:export\s+)?(PHAROS_API_(?:BASE|KEY))\s*(?:=|:)\s*(.*?)\s*$/);
+      return match ? [[match[1], parseEnvValue(match[2])]] : [];
     }));
   } catch {
     return {};
@@ -149,26 +153,43 @@ export function discoverLocalPharosApiKey(repoRoot = process.cwd()) {
   };
 }
 
+/** Merges PHAROS_API_* layers, last one wins; blank values never override a set one. */
+function mergePharosEnv(...layers) {
+  const merged = {};
+  for (const layer of layers) {
+    for (const name of ["PHAROS_API_BASE", "PHAROS_API_KEY"]) {
+      const value = layer?.[name]?.trim();
+      if (value) merged[name] = value;
+    }
+  }
+  return merged;
+}
+
+/** Values from outside the current worktree: the main checkout's `.env.local` overrides the shared git-dir file. */
 export function loadWorktreeSharedPharosEnv(repoRoot = process.cwd()) {
   const commonDir = resolveGitCommonDir(repoRoot);
   if (!commonDir) return {};
 
-  const {
-    mainEnvPath,
-    sharedEnvPath,
-    worktreeEnvPath,
-  } = pharosApiEnvPaths(repoRoot, commonDir);
-  const merged = {};
-  const candidateFiles = [
-    mainEnvPath !== worktreeEnvPath ? mainEnvPath : null,
-    sharedEnvPath,
-  ].filter((value) => Boolean(value));
+  const { mainEnvPath, sharedEnvPath, worktreeEnvPath } = pharosApiEnvPaths(repoRoot, commonDir);
+  return mergePharosEnv(
+    parseLoosePharosEnvFile(sharedEnvPath),
+    mainEnvPath !== worktreeEnvPath ? parseLoosePharosEnvFile(mainEnvPath) : null,
+  );
+}
 
-  for (const filePath of candidateFiles) {
-    Object.assign(merged, parseLoosePharosEnvFile(filePath));
-  }
-
-  return merged;
+/**
+ * The local API config for a server started from `repoRoot`: shared file < main `.env.local` < worktree `.env.local`
+ * < `loadedEnv` (Vite's `loadEnv()`) < `process.env`. The worktree file is read here as well because `loadEnv()` lets a
+ * blank shell export mask it.
+ */
+export function resolveLocalPharosEnv(repoRoot = process.cwd(), loadedEnv = {}) {
+  return mergePharosEnv(
+    { PHAROS_API_BASE: DEFAULT_PHAROS_API_BASE },
+    loadWorktreeSharedPharosEnv(repoRoot),
+    parseLoosePharosEnvFile(resolve(repoRoot, ".env.local")),
+    loadedEnv,
+    process.env,
+  );
 }
 
 function formatLocalApiKeySource(discovered) {

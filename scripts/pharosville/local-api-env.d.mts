@@ -22,9 +22,18 @@ export interface LocalPharosApiKeyStatus {
   hints?: string[];
 }
 
+export interface ResolvedPharosEnv {
+  PHAROS_API_BASE: string;
+  PHAROS_API_KEY?: string;
+}
+
 export function parseLoosePharosEnvFile(filePath: string): Record<string, string>;
 export function resolveGitCommonDir(repoRoot?: string): string | null;
 export function pharosApiEnvPaths(repoRoot?: string, commonDir?: string | null): PharosApiEnvPaths;
 export function discoverPharosApiConfig(repoRoot?: string): PharosApiConfig;
 export function discoverLocalPharosApiKey(repoRoot?: string): LocalPharosApiKeyStatus;
 export function loadWorktreeSharedPharosEnv(repoRoot?: string): Record<string, string>;
+export function resolveLocalPharosEnv(
+  repoRoot?: string,
+  loadedEnv?: Record<string, string | undefined>,
+): ResolvedPharosEnv;

@@ -1,25 +1,48 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 import { aggregateBudgets, bundleBudgets } from "../bundle-budgets.mjs";
 import { extractGateConstants } from "../check-viewport-gate.mjs";
-import { parseVersionRegistry } from "./release-contract.mjs";
+import { parseChangelogReleases, parseVersionRegistry } from "./release-contract.mjs";
 
 const OUTPUT_PATH = "docs/pharosville/RUNTIME_FACTS.md";
+const USAGE = [
+  "Usage: node scripts/pharosville/generate-runtime-facts.mjs [--check]",
+  "",
+  `Writes ${OUTPUT_PATH} from repository source.`,
+  "",
+  "  --check     write nothing; exit 1 with the first difference when the file is out of date",
+  "  -h, --help  show this help",
+].join("\n");
 
 function readText(repoRoot, path) {
   return readFileSync(resolve(repoRoot, path), "utf8");
 }
 
-function formatBytes(bytes) {
-  return `${(bytes / 1024).toLocaleString("en-US", { maximumFractionDigits: 0 })} KiB`;
+function listFiles(repoRoot, directory, pattern) {
+  const files = readdirSync(resolve(repoRoot, directory)).filter((file) => pattern.test(file)).sort();
+  if (files.length === 0) throw new Error(`No files matching ${pattern} in ${directory}.`);
+  return files;
+}
+
+function formatHarbourUrls(files) {
+  return files.map((file) => `\`/harbour/${file}\``).join(", ");
 }
 
 function formatPreciseBytes(bytes) {
   const kib = Math.ceil(bytes / 102.4) / 10;
   return `${kib.toFixed(1)} KiB (${bytes.toLocaleString("en-US")} B)`;
+}
+
+/** Removes comments but not `//` inside string literals. */
+function stripComments(source) {
+  return source.replace(
+    /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    (_match, literal) => literal ?? "",
+  );
 }
 
 function matchRequired(source, pattern, label) {
@@ -34,33 +57,16 @@ function parseQuotedArray(source, pattern, label) {
 }
 
 function parseReleaseFacts(repoRoot) {
-  const { latestKey, latestVersion, versions } = parseVersionRegistry(
+  const { latestKey, latestVersion } = parseVersionRegistry(
     readText(repoRoot, "src/content/pharosville-version.ts"),
   );
-
-  const changelogSource = readText(repoRoot, "src/content/pharosville-changelog.ts");
-  const latestEntry = matchRequired(
-    changelogSource,
-    /PHAROSVILLE_CHANGELOG:[\s\S]*?\[\s*{([\s\S]*?)\n\s*},/,
-    "latest changelog entry",
-  )[1];
-  const changelogVersionKey = matchRequired(
-    latestEntry,
-    /version:\s*PHAROSVILLE_RELEASE_VERSIONS\.([A-Za-z0-9_]+)/,
-    "latest changelog version key",
-  )[1];
-
-  return {
-    changelog: {
-      date: matchRequired(latestEntry, /date:\s*"([^"]+)"/, "latest changelog date")[1],
-      id: matchRequired(latestEntry, /id:\s*"([^"]+)"/, "latest changelog id")[1],
-      title: matchRequired(latestEntry, /title:\s*"([^"]+)"/, "latest changelog title")[1],
-      version: versions[changelogVersionKey],
-    },
-    latestKey,
-    latestVersion,
-    versions,
-  };
+  const [changelog] = parseChangelogReleases(readText(repoRoot, "CHANGELOG.md"));
+  if (changelog?.version !== latestVersion) {
+    throw new Error(
+      `CHANGELOG.md's newest release is ${changelog?.version ?? "missing"}, but PHAROSVILLE_LATEST_VERSION is ${latestVersion}.`,
+    );
+  }
+  return { changelog, latestKey, latestVersion };
 }
 
 function parseViewportFacts(repoRoot) {
@@ -112,6 +118,7 @@ function resolveApiPathExpression(apiPathsSource, expression) {
   if (method === "stabilityIndex" && args.trim() === "true") {
     return `${basePath}?detail=true`;
   }
+  if (args.trim()) throw new Error(`Unhandled API path arguments: ${expression}`);
   return basePath;
 }
 
@@ -149,10 +156,13 @@ function parseBundleFacts() {
 }
 
 function parseHarbourFacts(repoRoot) {
-  const systemsSource = readText(repoRoot, "src/harbour/systems.ts");
+  const systemsSource = stripComments(readText(repoRoot, "src/harbour/systems.ts"));
   const registry = matchRequired(systemsSource, /export const SYSTEMS[\s\S]*?=\s*\[([\s\S]*?)\];/, "harbour system registry")[1];
   const systems = [...registry.matchAll(/new\s+([A-Za-z0-9]+)\(/g)].map((match) => match[1]);
-  if (systems.length === 0) throw new Error("Could not parse the Harbour system registry.");
+  const factoryCount = [...registry.matchAll(/=>/g)].length;
+  if (systems.length === 0 || systems.length !== factoryCount) {
+    throw new Error(`Could not parse the Harbour system registry: ${factoryCount} factories, ${systems.length} constructor names.`);
+  }
   const glbs = [
     matchRequired(
       readText(repoRoot, "src/harbour/world/lighthouse-system.ts"),
@@ -166,25 +176,41 @@ function parseHarbourFacts(repoRoot) {
     cells: layout.archipelago?.cells ?? [],
     occlusionBvh: layout.archipelago?.occlusionBvh ?? null,
     fairways: layout.sea?.fairways ?? null,
+    seaMask: layout.sea?.sdf ?? null,
+    portMonuments: listFiles(repoRoot, "public/harbour/ports", /\.glb$/).map((file) => file.replace(/\.glb$/, "")),
   } : null;
   if (archipelago && archipelago.cells.length === 0) throw new Error("Layout v3 declares no archipelago cells.");
-  return { archipelago, glbs, layoutVersion: layout.version, systems };
+  const posters = listFiles(repoRoot, "public/harbour", /^poster-.*\.(?:avif|webp)$/);
+  return {
+    archipelago,
+    dayPosters: posters.filter((file) => !file.startsWith("poster-night-")),
+    glbs,
+    layoutVersion: layout.version,
+    nightPosters: posters.filter((file) => file.startsWith("poster-night-")),
+    systems,
+  };
 }
 
 function parseWorkflowFacts(repoRoot) {
-  const canarySource = readText(repoRoot, ".github/workflows/canary-smoke.yml");
   const deploySource = readText(repoRoot, ".github/workflows/deploy-cloudflare.yml");
   const releaseSource = readText(repoRoot, ".github/workflows/release.yml");
+  const cron = (file) => matchRequired(readText(repoRoot, `.github/workflows/${file}`), /cron:\s*"([^"]+)"/, `${file} cron`)[1];
   const deployJobsBlock = matchRequired(deploySource, /\njobs:\n([\s\S]*)/, "deploy workflow jobs")[1];
   return {
-    canaryCron: matchRequired(canarySource, /cron:\s*"([^"]+)"/, "canary cron")[1],
+    canaryCron: cron("canary-smoke.yml"),
+    codeqlCron: cron("codeql.yml"),
     deployJobs: [...deployJobsBlock.matchAll(/^\s{2}([A-Za-z0-9_-]+):/gm)].map((match) => match[1]),
-    releaseAuditCron: matchRequired(releaseSource, /cron:\s*"([^"]+)"/, "release audit cron")[1],
+    releaseAuditCron: cron("release.yml"),
     releaseDeployDependency: matchRequired(
       releaseSource,
       /workflows:\s*\n\s*- ([^\n]+)/,
       "release deploy workflow dependency",
     )[1].trim(),
+    syncCron: cron("sync-pharos-data.yml"),
+    workflows: listFiles(repoRoot, ".github/workflows", /\.ya?ml$/).map((file) => ({
+      file,
+      name: matchRequired(readText(repoRoot, `.github/workflows/${file}`), /^name:\s*(.+)$/m, `${file} name`)[1].trim(),
+    })),
   };
 }
 
@@ -210,7 +236,7 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
     "- Renderer failure fallback: the first-paint poster stays up with the arrival guide and Pharos links; no alternate renderer",
     "- Runtime media namespace: `/harbour/`",
     `- Latest app version: \`${release.latestVersion}\` (\`${release.latestKey}\`)`,
-    `- Latest changelog entry: \`${release.changelog.id}\` / \`${release.changelog.version}\` / ${release.changelog.date} / ${release.changelog.title}`,
+    `- Latest changelog entry: \`${release.changelog.version}\` / ${release.changelog.date} / ${release.changelog.title}`,
     "",
     "## Viewport Gate",
     "",
@@ -237,11 +263,14 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
       ...harbour.archipelago.cells.map((url) => `- Archipelago cell GLB (\`ArchipelagoSystem\`): \`${url}\``),
       ...(harbour.archipelago.occlusionBvh ? [`- Occlusion BVH (picking/camera occlusion): \`${harbour.archipelago.occlusionBvh}\` (production: Brotli \`.bvh.bin.br\` under \`/harbour/_immutable/\`)`] : []),
       ...(harbour.archipelago.fairways ? [`- Sea fairways map: \`${harbour.archipelago.fairways}\``] : []),
-      "- v3 first-frame preloads: sea SDF and the civic/kit manifests first; fairways, archipelago cells, occlusion BVH and the Pharos at `fetchpriority=low`. The retired v2 island, terrain maps, vegetation instances and groundcover are not shipped.",
+      `- First-frame preloads (\`vite.config.ts\`, \`scripts/harbour/build-asset-registry.mjs\`): \`layout.json\`, \`${harbour.archipelago.seaMask}\`, the civic and kit manifests, \`civic.pack\` and \`kit-lod.pack\` at default priority; fairways, archipelago cells, occlusion BVH and the Pharos at \`fetchpriority=low\`.`,
+      "- After the first fleet frame (`AssetStore.decorationsReady`): `/harbour/archipelago-flora.bin` with `/harbour/flora/vegetation.glb`, and `/harbour/archipelago-groundcover.bin`.",
+      `- Port monuments, also after the first fleet frame: \`/harbour/ports/{${harbour.archipelago.portMonuments.join(",")}}.glb\``,
     ] : []),
     ...harbour.glbs.map((url) => `- Static world GLB: \`${url}\``),
     "- Boat hull kit: `/harbour/kit/manifest.json` and its GLBs; sea mask: `/harbour/sea-sdf.webp` (lossless, shipped as an exact planar-delta transport). Production builds publish first-view media under content-hashed `/harbour/_immutable/` paths (`scripts/harbour/build-asset-registry.mjs`): three indexed packs (eager `kit-lod.pack` and `civic.pack`, deferred `kit-full.pack`), Brotli-encoded over HTTP, cached immutable, with the previous release's files retained.",
-    "- First paint: `/harbour/poster-{960,1600}.{avif,webp}` (an illustration, no live numbers), crossfaded into the first live frame.",
+    `- First paint, day: ${formatHarbourUrls(harbour.dayPosters)} (an illustration, no live numbers), crossfaded into the first live frame.`,
+    `- First paint, night: ${formatHarbourUrls(harbour.nightPosters)}, chosen at the edge by \`functions/index.ts\`.`,
     "",
     "## World Systems",
     "",
@@ -249,41 +278,69 @@ export function buildRuntimeFactsMarkdown({ repoRoot = process.cwd() } = {}) {
     "",
     "## Bundle Budgets",
     "",
-    ...bundle.chunks.map((chunk) => `- ${chunk.label}: raw <= ${formatBytes(chunk.maxRawBytes)}, gzip <= ${formatBytes(chunk.maxGzipBytes)}`),
-    `- Total JS: raw <= ${formatBytes(bundle.totalJs.maxRawBytes)}, gzip <= ${formatBytes(bundle.totalJs.maxGzipBytes)}`,
+    ...bundle.chunks.map((chunk) => `- ${chunk.label}: raw <= ${formatPreciseBytes(chunk.maxRawBytes)}, gzip <= ${formatPreciseBytes(chunk.maxGzipBytes)}`),
+    `- Total JS: raw <= ${formatPreciseBytes(bundle.totalJs.maxRawBytes)}, gzip <= ${formatPreciseBytes(bundle.totalJs.maxGzipBytes)}`,
     `- Audio JS: raw <= ${formatPreciseBytes(bundle.audioJs.maxRawBytes)}, gzip <= ${formatPreciseBytes(bundle.audioJs.maxGzipBytes)}`,
     `- Lazy CSS: raw <= ${formatPreciseBytes(bundle.lazyCss.maxRawBytes)}, gzip <= ${formatPreciseBytes(bundle.lazyCss.maxGzipBytes)}`,
     "",
     "## Workflow Gates",
     "",
+    `- Workflows: ${workflows.workflows.map(({ file, name }) => `\`${file}\` (${name})`).join(", ")}`,
     `- Deploy workflow jobs: ${workflows.deployJobs.map((job) => `\`${job}\``).join(", ")}`,
     `- Canary smoke cron: \`${workflows.canaryCron}\``,
     `- GitHub Release publication follows successful \`${workflows.releaseDeployDependency}\` runs on \`main\``,
     `- GitHub Release audit cron: \`${workflows.releaseAuditCron}\``,
+    `- pharos-watch data sync cron: \`${workflows.syncCron}\``,
+    `- CodeQL cron: \`${workflows.codeqlCron}\`, plus pushes and pull requests to \`main\``,
     "",
   ].join("\n")}\n`;
 }
 
+function describeFirstMismatch(current, next) {
+  const currentLines = current.split("\n");
+  const nextLines = next.split("\n");
+  const index = nextLines.findIndex((line, lineIndex) => line !== currentLines[lineIndex]);
+  const line = index === -1 ? nextLines.length : index;
+  const show = (value) => (value === undefined ? "<end of file>" : value);
+  return [`First difference, line ${line + 1}:`, `- ${show(currentLines[line])}`, `+ ${show(nextLines[line])}`].join("\n");
+}
+
 function main() {
-  const check = process.argv.includes("--check");
+  const { values } = parseArgs({
+    strict: true,
+    allowPositionals: false,
+    options: { check: { type: "boolean" }, help: { type: "boolean", short: "h" } },
+  });
+  if (values.help) {
+    console.log(USAGE);
+    return;
+  }
+
   const repoRoot = process.cwd();
   const outputPath = resolve(repoRoot, OUTPUT_PATH);
   const next = buildRuntimeFactsMarkdown({ repoRoot });
 
-  if (check) {
-    const current = existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "";
-    if (current !== next) {
-      console.error(`${OUTPUT_PATH} is out of date. Run npm run docs:runtime-facts.`);
-      process.exit(1);
-    }
-    console.log(`${OUTPUT_PATH} is up to date.`);
+  if (!values.check) {
+    writeFileSync(outputPath, next);
+    console.log(`Wrote ${OUTPUT_PATH}.`);
     return;
   }
 
-  writeFileSync(outputPath, next);
-  console.log(`Wrote ${OUTPUT_PATH}.`);
+  const current = existsSync(outputPath) ? readFileSync(outputPath, "utf8") : "";
+  if (current !== next) {
+    console.error(`${OUTPUT_PATH} is out of date. Run npm run docs:runtime-facts.`);
+    console.error(describeFirstMismatch(current, next));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(`${OUTPUT_PATH} is up to date.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  }
 }

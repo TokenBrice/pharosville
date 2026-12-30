@@ -27,6 +27,7 @@ export const DOCS_STATIC_CHECKS = [
   { name: "check:viewport-gate", args: ["scripts/check-viewport-gate.mjs"] },
   { name: "check:security-headers:static", args: ["scripts/pharosville/check-security-headers.mjs", "--static"] },
   { name: "check:pharos-watch-sync", args: ["scripts/harbour/sync-check.mjs"] },
+  { name: "check:committed-secrets", args: ["scripts/check-committed-secrets.mjs"] },
 ];
 
 export const STATIC_CHECKS = [
@@ -72,10 +73,16 @@ export async function runStaticChecks({ cwd = process.cwd(), docs = false, check
   for (const result of results) {
     const ok = result.code === 0 && !result.signal;
     const status = ok ? "PASS" : result.signal ? `FAIL (${result.signal})` : `FAIL (exit ${result.code})`;
-    process.stdout.write(`\n> [${status}] ${result.check.name} (node ${result.check.args.join(" ")})\n`);
+    const header = `\n> [${status}] ${result.check.name} (node ${result.check.args.join(" ")})\n`;
+    (ok ? process.stdout : process.stderr).write(header);
     if (result.stdout.length > 0) process.stdout.write(result.stdout);
     if (result.stderr.length > 0) process.stderr.write(result.stderr);
-    if (!ok) failures.push(result);
+    if (!ok) {
+      failures.push(result);
+      if (result.stderr.includes("ERR_MODULE_NOT_FOUND")) {
+        process.stderr.write("Hint: a dependency is missing; run npm ci.\n");
+      }
+    }
   }
   if (failures.length > 0) {
     const names = failures.map((failure) => failure.check.name).join(", ");

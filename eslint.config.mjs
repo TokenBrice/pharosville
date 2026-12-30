@@ -4,9 +4,9 @@
 // react-hooks. Type-info-aware rules (recommended-type-checked) are NOT
 // enabled yet — they require project parsing and are slow/strict; defer.
 //
-// Wave 4 #25 / Round 2 #15 (maint F10): `no-restricted-imports` is now
-// enforced for `shared/**` to mechanically guard the runtime-neutral
-// boundary documented in `shared/AGENTS.md` (no `src/**`, no React/DOM).
+// Wave 4 #25 / Round 2 #15 (maint F10): `no-restricted-imports` guards the
+// runtime-neutral `shared/**` boundary documented in `shared/AGENTS.md` and
+// keeps browser and schema libraries out of the `functions/**` Worker bundle.
 //
 // Note: `npm run lint` runs with `--max-warnings=0`, so rules configured as
 // `"warn"` below still fail the lint gate; the level only marks legacy-cleanup
@@ -30,23 +30,17 @@ export default tseslint.config(
       ".cache/**",
       ".playwright-mcp/**",
       ".worktrees/**",
+      // Agent state, skills and planning scratch: none of it ships.
+      ".agents/**",
       ".claude/**",
-      // P1 renderer spike (agents/2026-10-13-pharosville-reboot): throwaway prototype, never shipped
-      "spikes/**",
+      ".codex/**",
+      ".superpowers/**",
+      "agents/**",
     ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   reactHooks.configs.flat.recommended,
-  {
-    // Stub plugin so `eslint-disable security/...` directives parse without
-    // erroring out. We don't depend on eslint-plugin-security here; the
-    // single in-source directive (shared/lib/stablecoins/schema.ts) is
-    // documentation of intent rather than an active rule.
-    plugins: {
-      security: { rules: { "detect-unsafe-regex": { meta: {}, create: () => ({}) } } },
-    },
-  },
   {
     // Browser + Node globals cover the TS app, the Vite/Wrangler config
     // surface, and the .mjs guard scripts under scripts/.
@@ -93,25 +87,54 @@ export default tseslint.config(
   },
   {
     // Round 2 #15 (maint F10): mechanically enforce the `shared/**` boundary
-    // contract described in `shared/AGENTS.md`. shared/lib/** must be
-    // runtime-neutral — no `src/**` imports, no React/DOM/Worker globals.
-    // Use `@shared/...` aliases from frontend code instead of relative
-    // cross-boundary imports.
-    files: ["shared/**/*.ts", "shared/**/*.tsx"],
+    // contract described in `shared/AGENTS.md`: no `src/**` or `functions/**`
+    // imports at any depth, no React/three/Node modules, no DOM globals.
+    // Frontend code reaches shared modules through `@shared/...`.
+    files: ["shared/**/*.{ts,tsx,mts,mjs}"],
     rules: {
       "no-restricted-imports": [
         "error",
         {
           patterns: [
             {
-              group: ["@/*", "src/*", "../src/*", "../../src/*", "../../../src/*"],
+              regex: "^@/|(?:^|/)(?:src|functions)(?:/|$)",
               message:
-                "shared/** must be runtime-neutral; do not import from src/**.",
+                "shared/** must be runtime-neutral; do not import from src/** or functions/**.",
             },
             {
-              group: ["react", "react-dom", "react/*", "react-dom/*"],
+              regex: "^(?:react|react-dom|three)(?:/|$)",
               message:
-                "shared/** must be runtime-neutral; React imports belong in src/**.",
+                "shared/** must be runtime-neutral; React and three imports belong in src/**.",
+            },
+            {
+              regex: "^node:",
+              message: "shared/** must be runtime-neutral; it also runs in the browser and the Worker.",
+            },
+          ],
+        },
+      ],
+      "no-restricted-globals": [
+        "error",
+        ...["window", "document", "localStorage", "sessionStorage", "navigator"].map((name) => ({
+          name,
+          message: "shared/** must be runtime-neutral; DOM access belongs in src/**.",
+        })),
+      ],
+    },
+  },
+  {
+    // The Worker bundle stays small and DOM-free. Dependency-free `src/**`
+    // leaves (version, error diagnostics, season calendar) are allowed.
+    files: ["functions/**/*.{ts,tsx,mts,mjs}"],
+    ignores: ["functions/**/*.test.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^(?:three|react|react-dom|zod)(?:/|$)",
+              message: "functions/** ships in the Pages Worker; keep three, React and zod out of it.",
             },
           ],
         },

@@ -1,10 +1,16 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import {
+  chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+
+import { ESLint } from "eslint";
 
 import { hardwareGpuLaunchArgs } from "../tests/helpers/playwright-config.ts";
 
@@ -30,10 +36,15 @@ import {
   discoverPharosApiConfig,
   loadWorktreeSharedPharosEnv,
   parseLoosePharosEnvFile,
+  resolveLocalPharosEnv,
 } from "./pharosville/local-api-env.mjs";
+import { writeSharedPharosEnv } from "./pharosville/setup-local-api-key.mjs";
+import { smokeEndpoint } from "./pharosville/smoke-local-api.mjs";
+import { shutdownProcess, waitForHttp } from "./pharosville/smoke-dev-proxy.mjs";
 import {
   changedValidationUpdatesFromPrePushInput,
   chooseValidationLane,
+  collectChangedPaths,
   collectPrePushChangedPaths,
   parseChangedPaths,
   parseGitNameStatusPaths,
@@ -41,11 +52,13 @@ import {
 } from "./pharosville/validate-changed.mjs";
 import {
   parseArgs as parseWorktreeArgs,
+  resolveWorktreePath,
   sanitizeSegment,
 } from "./pharosville/new-worktree.mjs";
 import {
   formatDate,
   sanitizeSlug,
+  writePlanFile,
 } from "./pharosville/new-agent-plan.mjs";
 import {
   parseArgs as parseAgentInitArgs,
@@ -86,6 +99,8 @@ import {
 } from "./pharosville/release-contract.mjs";
 import {
   approvalPolicyForCollaborators,
+  assertSafeBranchName,
+  parseRepositorySlug,
   validateBranchProtection,
   validateBranchRulesetProtection,
 } from "./pharosville/check-branch-protection.mjs";
@@ -94,6 +109,77 @@ import {
   RELEASE_DEPLOY_KEY_TITLE,
   validateReleaseCredentialState,
 } from "./pharosville/check-release-credentials.mjs";
+
+function cleanGitEnv(env = process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([key]) => !key.startsWith("GIT_")));
+}
+// A pre-push hook in a linked worktree exports GIT_DIR, which would aim every fixture `git` below (and subjects such as
+// hasAudioChanges, which read process.env themselves) at the real repository and its index.
+const inheritedEnv = cleanGitEnv();
+for (const key of Object.keys(process.env)) if (!(key in inheritedEnv)) delete process.env[key];
+
+// Fixture repositories also ignore the operator's own git config (signing, hooks, templates).
+const fixtureGitEnv = {
+  ...inheritedEnv,
+  GIT_AUTHOR_EMAIL: "test@example.com",
+  GIT_AUTHOR_NAME: "Test",
+  GIT_COMMITTER_EMAIL: "test@example.com",
+  GIT_COMMITTER_NAME: "Test",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_NOSYSTEM: "1",
+};
+const fixtureGit = (cwd, ...args) => execFileSync("git", args, {
+  cwd, encoding: "utf8", env: fixtureGitEnv, stdio: ["ignore", "pipe", "ignore"],
+}).trim();
+
+function runCommand(command, args, { cwd = process.cwd(), env = inheritedEnv, input = "" } = {}) {
+  return new Promise((done) => {
+    const child = execFile(command, args, { cwd, env, encoding: "utf8" }, (error, stdout, stderr) => {
+      done({ status: error ? error.code : 0, stdout, stderr });
+    });
+    child.stdin.on("error", () => {}); // the command may exit without reading stdin
+    child.stdin.end(input);
+  });
+}
+const runScript = (script, args, options) => runCommand(process.execPath, [resolve("scripts", script), ...args], options);
+
+async function withTempDir(fn) {
+  const directory = mkdtempSync(join(tmpdir(), "pharosville-guard-"));
+  try {
+    return await fn(directory);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
+}
+
+function writeFiles(root, files) {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+}
+
+function writeExecutable(path, lines) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${lines.join("\n")}\n`);
+  chmodSync(path, 0o755);
+}
+
+/** Mirrors this checkout into `root` through symlinks, with `files` written as real files in place of the originals. */
+function overlayCheckout(root, files) {
+  const directories = new Set(["."]);
+  for (const path of Object.keys(files)) {
+    for (let parent = dirname(path); parent !== "."; parent = dirname(parent)) directories.add(parent);
+  }
+  for (const directory of [...directories].sort()) {
+    mkdirSync(join(root, directory), { recursive: true });
+    for (const entry of readdirSync(directory)) {
+      const path = join(directory, entry);
+      if (!directories.has(path) && !(path in files)) symlinkSync(resolve(path), join(root, path));
+    }
+  }
+  writeFiles(root, files);
+}
 
 const neutralValue = ["alpha", "beta", "gamma", "9876543210"].join("_");
 const guardedEnvKeys = [
@@ -129,6 +215,15 @@ function withEnvPatch(patch, fn) {
       }
     }
   }
+}
+
+/** A live-looking child process that never emits, for the smoke-script wait and shutdown helpers. */
+function spawnedStub(state = {}) {
+  return Object.assign(new EventEmitter(), { exitCode: null, pid: process.pid, signalCode: null }, state);
+}
+
+function releaseHeadingOnly(version) {
+  return `# Changelog\n\n## ${version} - 2026-01-01 - Title\n\nNotes.\n`;
 }
 
 function createApiConfigFixture() {
@@ -201,6 +296,37 @@ assert.equal(
   1,
 );
 
+// Every credential below is assembled at runtime so this file passes the scan it tests.
+const credential = ["aB9kL2mN", "4pQ7rS1t", "U5vW8xY3"].join("");
+const labelsFor = (path, text) => findSecretFindingsInText(path, text).map((finding) => finding.label);
+for (const [path, text, label] of [
+  ["config.json", `{"PHAROS_API_KEY": "${credential}"}`, "sensitive assignment (PHAROS_API_KEY)"],
+  ["config.yml", `  PHAROS_API_KEY: ${credential}`, "sensitive assignment (PHAROS_API_KEY)"],
+  ["docs/setup.md", `PHAROS_API_KEY: ${credential}`, "sensitive assignment (PHAROS_API_KEY)"],
+  ["src/example.ts", `const apiKey = \`${credential}\`;`, "sensitive assignment (apiKey)"],
+  ["src/example.ts", `use("${["github", "pat", `11AB_test_${credential}`].join("_")}")`, "GitHub fine-grained token"],
+  ["src/example.ts", `use("${["ghp", `test_${credential}${credential}`].join("_")}")`, "GitHub token"],
+  ["src/example.ts", `use("${["sk", `sample-${credential}${credential}`].join("-")}")`, "OpenAI-style API key"],
+  ["docs/setup.md", `curl -H "${["Authorization: Basic", "dXNlcjpwYXNz"].join(" ")}"`, "basic authorization"],
+  ["docs/setup.md", `curl -H 'X-API-Key: ${credential}'`, "API key header"],
+  ["src/example.ts", `headers.set("X-API-Key", "${credential}")`, "API key header"],
+  ["docs/setup.md", `https://api.example/v1?api_key=${credential}`, "API key in URL"],
+  ["config.json", `{"privateKey": "0x${"ab12".repeat(16)}"}`, "sensitive assignment (privateKey)"],
+]) {
+  assert.deepEqual(labelsFor(path, text), [label], label);
+  assert.equal(findSecretFindingsInText(path, text)[0].snippet.includes(credential), false, `${label} is redacted`);
+}
+for (const [path, text] of [
+  ["data/contracts.json", `{"token": "0x${"ab12".repeat(10)}"}`],
+  ["data/logos.json", '{"idrt-rupiah-token": "/logos/idrt-rupiah-token2.png", "gold-token": "usd1-world-liberty"}'],
+  ["workflow.yml", "PHAROS_API_KEY: ${{ secrets.PHAROS_API_KEY }}"],
+  ["src/example.ts", "const headers = { \"X-API-Key\": env.PHAROS_API_KEY_2, apiKey: config.api_key_2 };"],
+  ["src/example.ts", "const token = `${prefix}-${id}-0001`;"],
+  ["docs/setup.md", "The secret: `RELEASE_TAG_SSH_KEY`, sent as `?api_key=<your-key>`."],
+]) {
+  assert.deepEqual(labelsFor(path, text), [], text);
+}
+
 const markdown = [
   "Run `npm run typecheck`, then `npm run missing-command`, then `npm run -s typecheck`.",
   "See `src/App.tsx:12,18-20`, `docs/example-plan.md`, `agents/scratch-plan.md`, `src/missing.ts:12-18`, and [guide](./guide.md).",
@@ -261,20 +387,21 @@ assert.equal(onboardingCheck.findings.some((finding) => finding.id === "agents-o
 assert.equal(onboardingCheck.findings.some((finding) => finding.id === "claude-canonical-link"), true);
 
 assert.deepEqual(
-  parseChangedPaths(" M README.md\n?? docs/pharosville/AGENT_ONBOARDING.md\nR  docs/a.md -> docs/b.md\n"),
-  ["README.md", "docs/pharosville/AGENT_ONBOARDING.md", "docs/a.md", "docs/b.md"],
+  parseChangedPaths(" M README.md\0?? docs/pharosville/AGENT_ONBOARDING.md\0R  docs/b.md\0docs/a.md\0 M docs/c.md\0"),
+  ["README.md", "docs/pharosville/AGENT_ONBOARDING.md", "docs/b.md", "docs/a.md", "docs/c.md"],
 );
 assert.deepEqual(
-  parseGitNameStatusPaths("A\tdocs/a.md\nD\tsrc/old.ts\nR100\tdocs/old.md\tdocs/new.md\n"),
-  ["docs/a.md", "src/old.ts", "docs/old.md", "docs/new.md"],
+  parseGitNameStatusPaths("A\0docs/a.md\0D\0src/old.ts\0R100\0docs/old.md\0docs/new.md\0M\0docs/café -> tab\t.md\0"),
+  ["docs/a.md", "src/old.ts", "docs/old.md", "docs/new.md", "docs/café -> tab\t.md"],
 );
 assert.equal(chooseValidationLane(["README.md", "docs/pharosville/CURRENT.md"]), "docs");
 assert.equal(chooseValidationLane(["README.md", "src/main.tsx"]), "full");
 assert.equal(chooseValidationLane([]), "none");
+assert.equal(chooseValidationLane(null), "full", "an unknown change set validates everything");
 assert.equal(chooseValidationLane(["AGENTS.md", "CLAUDE.md", "agents/new-plan.md"]), "docs");
 assert.equal(chooseValidationLane(["docs/pharosville/CURRENT.md", "functions/api/[[path]].ts"]), "full");
-assert.equal(chooseValidationLane(parseGitNameStatusPaths("D\tdocs/old.md\n")), "docs");
-assert.equal(chooseValidationLane(parseGitNameStatusPaths("R100\tsrc/old.ts\tdocs/old.md\n")), "full");
+assert.equal(chooseValidationLane(parseGitNameStatusPaths("D\0docs/old.md\0")), "docs");
+assert.equal(chooseValidationLane(parseGitNameStatusPaths("R100\0src/old.ts\0docs/old.md\0")), "full");
 
 const runtimeFactsMarkdown = buildRuntimeFactsMarkdown();
 assert.match(runtimeFactsMarkdown, /^# PharosVille Runtime Facts/);
@@ -284,6 +411,50 @@ assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
 assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
 assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
+assert.match(runtimeFactsMarkdown, /- Harbour lazy chunk: raw <= .* \(1,210,000 B\), gzip <= .* \(400,000 B\)/);
+for (const workflow of readdirSync(".github/workflows")) {
+  assert.equal(runtimeFactsMarkdown.includes(`\`${workflow}\` (`), true, `runtime facts must list ${workflow}`);
+}
+for (const poster of ["poster-960.avif", "poster-night-1600.webp"]) assert.equal(runtimeFactsMarkdown.includes(poster), true, poster);
+
+// Source the generator cannot read faithfully fails instead of producing wrong facts.
+{
+  const read = (path) => readFileSync(path, "utf8");
+  const factsFor = (path, content) => withTempDir((root) => {
+    overlayCheckout(root, { [path]: content });
+    return buildRuntimeFactsMarkdown({ repoRoot: root });
+  });
+  const systemsPath = "src/harbour/systems.ts";
+  const registryPath = "shared/lib/pharosville-endpoint-registry.ts";
+  const patchRegistry = (entry) => read(systemsPath).replace(/(export const SYSTEMS[\s\S]*?=\s*\[)/, `$1\n  ${entry}`);
+  await Promise.all([
+    factsFor(systemsPath, patchRegistry("// () => new RetiredSystem(),\n  /* () => new OtherSystem(), */"))
+      .then((facts) => assert.equal(facts, runtimeFactsMarkdown, "commented-out systems are ignored")),
+    assert.rejects(factsFor(systemsPath, patchRegistry("() => makeSystem(),")), /21 factories, 20 constructor names/),
+    assert.rejects(factsFor("CHANGELOG.md", releaseHeadingOnly("v0.0.1")), /newest release is v0\.0\.1, but PHAROSVILLE_LATEST_VERSION is/),
+    assert.rejects(factsFor("CHANGELOG.md", "# Changelog\n"), /newest release is missing/),
+    assert.rejects(
+      factsFor(registryPath, read(registryPath).replace("API_PATHS.mintBurnFlows()", "API_PATHS.mintBurnFlows({ hours: 24 })")),
+      /Unhandled API path arguments: API_PATHS\.mintBurnFlows\(\{ hours: 24 \}\)/,
+    ),
+  ]);
+
+  await withTempDir(async (root) => {
+    const factsPath = "docs/pharosville/RUNTIME_FACTS.md";
+    const stale = runtimeFactsMarkdown.replace("## API Allowlist", "## Stale Heading");
+    overlayCheckout(root, { [factsPath]: stale });
+    const runFacts = (...args) => runScript("pharosville/generate-runtime-facts.mjs", args, { cwd: root });
+    const [help, typo, inlineValue, positional, check] = await Promise.all([
+      runFacts("--help"), runFacts("--chek"), runFacts("--check=true"), runFacts("check"), runFacts("--check"),
+    ]);
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^Usage: /);
+    for (const rejected of [typo, inlineValue, positional]) assert.equal(rejected.status, 1);
+    assert.equal(check.status, 1);
+    assert.match(check.stderr, /First difference, line \d+:\n- ## Stale Heading\n\+ ## API Allowlist/);
+    assert.equal(readFileSync(join(root, factsPath), "utf8"), stale, "only a flagless run writes");
+  });
+}
 assert.equal(sharedBundleBudgets.desktop.label, "Harbour lazy chunk");
 assert.equal(sharedBundleBudgets.renderer.label, "Three.js renderer chunk");
 assert.equal(sharedBundleBudgets.renderer.required, true);
@@ -458,6 +629,37 @@ for (const retired of ["audio:gate:p1", "audio:gate:p2", "perf:extras", "perf:su
 const docsCheckNames = DOCS_STATIC_CHECKS.map((check) => check.name);
 assert.equal(docsCheckNames.includes("check:security-headers:static"), true);
 assert.equal(docsCheckNames.includes("check:security-headers"), false);
+assert.equal(docsCheckNames.includes("check:committed-secrets"), true, "docs-only changes still get the secret scan");
+{
+  const runChecks = (code) => runCommand(process.execPath, ["--input-type=module", "-e", [
+    'import { runStaticChecks } from "./scripts/run-static-checks.mjs";',
+    `await runStaticChecks({ checks: [{ name: "probe", args: ["--input-type=module", "-e", ${JSON.stringify(code)}] }] });`,
+  ].join("\n")]);
+  const [passed, failed] = await Promise.all([runChecks(""), runChecks('import "pharosville-absent-package"')]);
+  assert.match(passed.stdout, /\[PASS\] probe/);
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /\[FAIL \(exit 1\)\] probe[\s\S]*Hint: a dependency is missing; run npm ci/);
+  assert.equal(failed.stdout.includes("FAIL"), false);
+}
+
+// ESLint import boundaries, probed against the real config.
+{
+  const eslint = new ESLint();
+  const ruleFor = async (filePath, code) => (await eslint.lintText(code, { filePath }))[0].messages[0]?.ruleId ?? null;
+  await Promise.all([
+    ["shared/a/b/c/d/x.ts", 'import "../../../../../src/main";', "no-restricted-imports"],
+    ["shared/lib/x.mjs", 'import "../../functions/index";', "no-restricted-imports"],
+    ["shared/lib/x.mts", 'import "three/webgpu";', "no-restricted-imports"],
+    ["shared/lib/x.ts", "export const width = window.innerWidth;", "no-restricted-globals"],
+    ["shared/lib/x.ts", 'import "./source";', null],
+    ["functions/x.ts", 'import "zod";', "no-restricted-imports"],
+    ["functions/x.ts", 'import "react-dom/server";', "no-restricted-imports"],
+    ["functions/x.ts", 'import "../src/error-diagnostic";', null],
+  ].map(async ([filePath, code, rule]) => assert.equal(await ruleFor(filePath, code), rule, `${filePath}: ${code}`)));
+  for (const scratch of ["agents", ".agents", ".codex", ".superpowers"]) {
+    assert.equal(await eslint.isPathIgnored(`${scratch}/probe.mjs`), true, scratch);
+  }
+}
 for (const check of STATIC_CHECKS) {
   assert.equal(
     packageJson.scripts[check.name],
@@ -763,9 +965,12 @@ assert.match(
   /authors cannot self-approve/,
 );
 const rulesetFixture = {
-  conditions: { ref_name: { include: ["main"] } },
+  conditions: { ref_name: { exclude: [], include: ["refs/heads/main"] } },
+  enforcement: "active",
   name: "Protect main",
   rules: [
+    { type: "deletion" },
+    { type: "non_fast_forward" },
     {
       parameters: {
         required_approving_review_count: 0,
@@ -796,6 +1001,94 @@ assert.match(
   }, "main", soloApprovalPolicy).failures.join("\n"),
   /pull-request rule is missing/,
 );
+for (const type of ["deletion", "non_fast_forward"]) {
+  assert.match(
+    validateBranchRulesetProtection({
+      ...rulesetFixture,
+      rules: rulesetFixture.rules.filter((rule) => rule.type !== type),
+    }, "main", soloApprovalPolicy).failures.join("\n"),
+    new RegExp(`${type} rule is missing`),
+  );
+}
+for (const enforcement of ["disabled", "evaluate", undefined]) {
+  const validation = validateBranchRulesetProtection({ ...rulesetFixture, enforcement }, "main", soloApprovalPolicy);
+  assert.equal(validation.isActive, false);
+  assert.match(validation.failures.join("\n"), /ruleset enforcement is (?:disabled|evaluate|missing), expected active/);
+}
+for (const [refName, branch, expected] of [
+  [{ include: ["refs/heads/main"] }, "main", true],
+  [{ include: ["main"] }, "refs/heads/main", true],
+  [{ include: ["~DEFAULT_BRANCH"] }, "main", true],
+  [{ include: ["~DEFAULT_BRANCH"] }, "release", false],
+  [{ include: ["~ALL"] }, "release", true],
+  [{ include: ["~ALL"], exclude: ["refs/heads/main"] }, "main", false],
+  [{ include: ["refs/heads/release/*"] }, "release/1", true],
+  [{ include: ["refs/heads/release/*"] }, "release/1/fix", false],
+  [{ include: ["refs/heads/**/*"] }, "main", true],
+  [{ include: ["refs/heads/mai."] }, "main", false],
+  [{ include: [] }, "main", false],
+]) {
+  assert.equal(
+    validateBranchRulesetProtection({ ...rulesetFixture, conditions: { ref_name: refName } }, branch, soloApprovalPolicy).isActive,
+    expected,
+    `${JSON.stringify(refName)} on ${branch}`,
+  );
+}
+
+assert.deepEqual(parseRepositorySlug("TokenBrice/pharosville.git"), { owner: "TokenBrice", repo: "pharosville" });
+for (const slug of ["a/b;id", "a/$(id)", "a/b c", "a/b\n", "../..", "a", "a/b/c", ""]) {
+  assert.throws(() => parseRepositorySlug(slug), /Invalid repository/, slug);
+}
+for (const branch of ["main", "feat/x-1", "dependabot/npm/@types+node"]) assertSafeBranchName(branch);
+for (const branch of ["", "-x", "a b", "$(id)", "a'b", "a;b", "a..b", "a\nb"]) {
+  assert.throws(() => assertSafeBranchName(branch), /Invalid branch name/, branch);
+}
+
+// The rulesets fallback reads each ruleset's own endpoint, and hostile arguments never reach a shell or `gh`.
+await withTempDir(async (root) => {
+  const log = join(root, "gh.log");
+  writeExecutable(join(root, "bin/gh"), [
+    "#!/usr/bin/env node",
+    `require("node:fs").appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(" ") + "\\n");`,
+    `const responses = ${JSON.stringify({
+      "/repos/o/r/collaborators?per_page=100": [{ permissions: { admin: true } }],
+      "/repos/o/r/rulesets?per_page=100": [{ id: 7, target: "branch" }, { id: 8, target: "tag" }],
+      "/repos/o/r/rulesets/7": rulesetFixture,
+      "/repos/o/off/collaborators?per_page=100": [{ permissions: { admin: true } }],
+      "/repos/o/off/rulesets?per_page=100": [{ id: 9, target: "branch" }],
+      "/repos/o/off/rulesets/9": { ...rulesetFixture, enforcement: "disabled" },
+    })};`,
+    'if (process.argv[2] === "--version") process.exit(0);',
+    "const response = responses[process.argv[3]];",
+    "if (!response) process.exit(1);",
+    "console.log(JSON.stringify(response));",
+  ]);
+  const env = { ...inheritedEnv, PATH: [join(root, "bin"), process.env.PATH].join(delimiter) };
+  const check = (script, ...args) => runScript(`pharosville/${script}.mjs`, args, { env });
+  const [active, disabled] = await Promise.all([
+    check("check-branch-protection", "--repo", "o/r"),
+    check("check-branch-protection", "--repo", "o/off"),
+  ]);
+  assert.equal(active.status, 0, active.stderr);
+  assert.match(active.stdout, /Active rulesets: Protect main/);
+  assert.equal(disabled.status, 1);
+  assert.match(disabled.stderr, /no active ruleset found for branch main/);
+  assert.equal(readFileSync(log, "utf8").includes("rulesets/8"), false, "tag rulesets are skipped");
+
+  rmSync(log);
+  const marker = join(root, "injected");
+  const hostile = await Promise.all([
+    check("check-branch-protection", "--repo", `o/r;touch ${marker}`),
+    check("check-branch-protection", "--repo", "o/r", "--branch", `$(touch ${marker})`),
+    check("check-release-credentials", "--repo", `o/r;touch ${marker}`),
+  ]);
+  for (const result of hostile) assert.equal(result.status, 1);
+  assert.equal(existsSync(marker), false);
+  assert.equal(existsSync(log), false, "gh is not called with an unvalidated target");
+  const help = await check("check-release-credentials", "--help");
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^Usage: /);
+});
 
 assert.match(packageJson.scripts["test:visual:dist:ci"], /chromium,firefox/);
 assert.match(packageJson.scripts["test:visual:dist:ci"], /--config=playwright\.dist\.config\.ts/);
@@ -824,12 +1117,12 @@ assert.match(packageJson.scripts["check:release-readiness"], /npm run test:visua
   );
 }
 
-assert.deepEqual(parseChangedPaths("AM src/index.ts\n D docs/pharosville/AGENT_ONBOARDING.md\n"), [
+assert.deepEqual(parseChangedPaths("AM src/index.ts\0 D docs/pharosville/AGENT_ONBOARDING.md\0"), [
   "src/index.ts",
   "docs/pharosville/AGENT_ONBOARDING.md",
 ]);
 assert.deepEqual(parseChangedPaths(""), []);
-assert.deepEqual(parseChangedPaths("?? docs/new guide.md\n"), ["docs/new guide.md"]);
+assert.deepEqual(parseChangedPaths("?? docs/new guide.md\0"), ["docs/new guide.md"]);
 
 const zeroSha = "0000000000000000000000000000000000000000";
 const prePushInput = [
@@ -837,7 +1130,7 @@ const prePushInput = [
   `refs/heads/new cccccccccccccccccccccccccccccccccccccccc refs/heads/new ${zeroSha}`,
   "refs/heads/main dddddddddddddddddddddddddddddddddddddddd refs/heads/main eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   `refs/heads/delete ${zeroSha} refs/heads/delete ffffffffffffffffffffffffffffffffffffffff`,
-  `refs/tags/v1 gggggggggggggggggggggggggggggggggggggggg refs/tags/v1 ${zeroSha}`,
+  `refs/tags/v1 1111111111111111111111111111111111111111 refs/tags/v1 ${zeroSha}`,
 ].join("\n");
 assert.equal(parsePrePushUpdates(prePushInput).length, 5);
 assert.deepEqual(
@@ -845,21 +1138,35 @@ assert.deepEqual(
   ["refs/heads/feature", "refs/heads/new"],
 );
 
+assert.equal(parsePrePushUpdates("\n  \n").length, 0);
+assert.equal(
+  parsePrePushUpdates(`:/fix the bug ${"a".repeat(40)} refs/heads/fix ${zeroSha}\n`)[0].localRef,
+  ":/fix the bug",
+);
+for (const malformed of ["garbage", `refs/heads/x ${"a".repeat(40)} refs/heads/x`, `refs/heads/x nope refs/heads/x ${zeroSha}`]) {
+  assert.throws(() => parsePrePushUpdates(`${prePushInput}\n${malformed}`), /Malformed pre-push update line/, malformed);
+}
+
 const diffCalls = [];
 const prePushPaths = collectPrePushChangedPaths(prePushInput, {
   remoteName: "upstream",
   exec(_command, args) {
+    if (args[0] === "cat-file") {
+      assert.deepEqual(args, ["cat-file", "-e", `${"b".repeat(40)}^{commit}`]);
+      return "";
+    }
     if (args[0] === "merge-base") {
       assert.equal(args[2], "upstream/main");
       return "main-base\n";
     }
     if (args[0] === "diff") {
-      diffCalls.push(args.slice(3));
-      if (args[3] === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
-        return "A\tdocs/range.md\nR100\tdocs/old.md\tdocs/new.md\n";
+      assert.deepEqual(args.slice(1, 4), ["--name-status", "-z", "-M"]);
+      diffCalls.push(args.slice(4));
+      if (args[4] === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
+        return "A\0docs/range.md\0R100\0docs/old.md\0docs/new.md\0";
       }
-      if (args[3] === "main-base") {
-        return "D\tsrc/deleted.ts\n";
+      if (args[4] === "main-base") {
+        return "D\0src/deleted.ts\0";
       }
     }
     throw new Error(`Unexpected fake git call: ${args.join(" ")}`);
@@ -872,10 +1179,115 @@ assert.deepEqual(diffCalls, [
 assert.deepEqual(prePushPaths, ["docs/range.md", "docs/old.md", "docs/new.md", "src/deleted.ts"]);
 assert.equal(chooseValidationLane(prePushPaths), "full");
 
+// Against real git: committed work counts, unusual names survive, and an unknown base fails closed.
+await withTempDir(async (root) => {
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  fixtureGit(repo, "init", "-q", "-b", "main");
+  writeFiles(repo, { "docs/a.md": "a\n", "src/a.ts": "a\n" });
+  assert.deepEqual(collectChangedPaths({ cwd: repo }), ["docs/a.md", "src/a.ts"], "unborn HEAD lists the working tree");
+  fixtureGit(repo, "add", ".");
+  fixtureGit(repo, "commit", "-qm", "base");
+  assert.deepEqual(collectChangedPaths({ cwd: repo }), [], "clean main");
+
+  fixtureGit(repo, "checkout", "-qb", "topic");
+  writeFiles(repo, { "docs/café notes.md": "x\n" });
+  fixtureGit(repo, "mv", "src/a.ts", "src/b.ts");
+  fixtureGit(repo, "add", ".");
+  fixtureGit(repo, "commit", "-qm", "topic");
+  writeFiles(repo, { "docs/new dir/draft.md": "x\n" });
+  assert.deepEqual(
+    collectChangedPaths({ cwd: repo }).sort(),
+    ["docs/café notes.md", "docs/new dir/draft.md", "src/a.ts", "src/b.ts"],
+  );
+
+  const tip = fixtureGit(repo, "rev-parse", "HEAD");
+  const push = (remoteSha) => `refs/heads/topic ${tip} refs/heads/topic ${remoteSha}\n`;
+  const unfetched = "1".repeat(40);
+  assert.deepEqual(collectPrePushChangedPaths(push(unfetched), { cwd: repo }), ["docs/café notes.md", "src/a.ts", "src/b.ts"]);
+  fixtureGit(repo, "branch", "-m", "main", "trunk");
+  assert.equal(collectPrePushChangedPaths(push(unfetched), { cwd: repo }), null);
+  assert.equal(collectChangedPaths({ cwd: repo }), null);
+  assert.throws(() => collectChangedPaths({ cwd: root }), /not a git repository/);
+
+  const run = (args, input) => runScript("pharosville/validate-changed.mjs", args, { cwd: repo, input });
+  const [help, malformed, unknownFlag, nothing] = await Promise.all([
+    run(["--help"]), run(["--pre-push"], "garbage\n"), run(["--bogus"]), run(["--pre-push"]),
+  ]);
+  assert.equal(help.status, 0);
+  assert.match(help.stdout, /^Usage: /);
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /^\[validate:changed\] Malformed pre-push update line: "garbage"\n$/, "no stack trace");
+  assert.equal(unknownFlag.status, 1);
+  assert.equal(nothing.status, 0);
+});
+
+// The hook itself, pushed from a linked worktree to a local bare remote with `npm` stubbed out.
+await withTempDir(async (root) => {
+  const [main, linked, remote, npmLog] = ["main", "linked", "remote.git", "npm.log"].map((name) => join(root, name));
+  writeExecutable(join(root, "bin/npm"), [
+    "#!/usr/bin/env bash",
+    `echo "$* GIT_DIR=\${GIT_DIR:-unset}" >> ${JSON.stringify(npmLog)}`,
+  ]);
+  mkdirSync(join(main, ".githooks"), { recursive: true });
+  fixtureGit(root, "init", "-q", "--bare", remote);
+  fixtureGit(main, "init", "-q", "-b", "main");
+  copyFileSync(".githooks/pre-push", join(main, ".githooks/pre-push"));
+  writeFiles(main, { "tracked.txt": "x\n" });
+  fixtureGit(main, "add", ".");
+  fixtureGit(main, "commit", "-qm", "base");
+  fixtureGit(main, "remote", "add", "origin", remote);
+  fixtureGit(main, "config", "core.hooksPath", ".githooks");
+  fixtureGit(main, "worktree", "add", "-q", "-b", "topic", linked);
+
+  const push = async (refspecs, extraEnv = {}) => {
+    rmSync(npmLog, { force: true });
+    const env = { ...fixtureGitEnv, PATH: [join(root, "bin"), process.env.PATH].join(delimiter), ...extraEnv };
+    const result = await runCommand("git", ["push", "--dry-run", "origin", ...refspecs], { cwd: linked, env });
+    return { ...result, npm: existsSync(npmLog) ? readFileSync(npmLog, "utf8").trim() : null };
+  };
+  const changedGate = "run validate:changed -- --pre-push --remote origin GIT_DIR=unset";
+
+  const feature = await push(["topic"]);
+  assert.equal(feature.status, 0, feature.stderr);
+  assert.equal(feature.npm, changedGate);
+  assert.equal(feature.stderr.includes("warning"), false);
+  assert.equal((await push(["topic:main"])).npm, "run validate:deploy-gate GIT_DIR=unset");
+
+  const tag = await push(["HEAD:refs/tags/v1.2.3"]);
+  assert.equal(tag.status, 1);
+  assert.match(tag.stderr, /refs\/tags\/v1\.2\.3 is a release tag/);
+  assert.equal((await push(["HEAD:refs/tags/v1.2.3"], { PHAROSVILLE_ALLOW_MANUAL_TAG_PUSH: "1" })).status, 0);
+  assert.equal((await push(["HEAD:refs/tags/checkpoint"])).status, 0);
+
+  writeFiles(linked, { "untracked.txt": "x\n" });
+  assert.equal((await push(["topic:main"])).status, 0, "untracked files do not block");
+  fixtureGit(linked, "commit", "-q", "--allow-empty", "-m", "ahead");
+  const otherTip = await push(["topic~1:refs/heads/main"]);
+  assert.equal(otherTip.status, 1);
+  assert.match(otherTip.stderr, /refused: refs\/heads\/main receives [0-9a-f]{12}, but the gate validates HEAD/);
+  assert.equal(otherTip.npm, null, "no gate runs for a refused push");
+
+  writeFiles(linked, { "tracked.txt": "changed\n" });
+  const dirtyMain = await push(["topic:main"]);
+  assert.equal(dirtyMain.status, 1);
+  assert.match(dirtyMain.stderr, /refused: tracked files are modified/);
+  const dirtyFeature = await push(["topic"]);
+  assert.equal(dirtyFeature.status, 0);
+  assert.match(dirtyFeature.stderr, /warning: tracked files are modified/);
+  assert.equal(dirtyFeature.npm, changedGate);
+
+  const malformed = await runCommand(join(linked, ".githooks/pre-push"), ["origin"], {
+    cwd: linked, env: fixtureGitEnv, input: "refs/heads/main nope refs/heads/main nope",
+  });
+  assert.equal(malformed.status, 1);
+  assert.match(malformed.stderr, /cannot parse update/);
+});
+
 assert.equal(sanitizeSegment("  Feature Branch 42 "), "feature-branch-42");
 assert.deepEqual(
-  parseWorktreeArgs(["new-branch", "--ref", "main", "--branch", "feat/new", "--install"]),
-  { name: "new-branch", ref: "main", branch: "feat/new", install: true },
+  parseWorktreeArgs(["new-branch", "--ref", "main", "--branch", "feat/new", "--install", "--skip-onboard"]),
+  { name: "new-branch", ref: "main", branch: "feat/new", install: true, skipOnboard: true, help: false },
 );
 assert.equal(parseWorktreeArgs([]), null);
 assert.deepEqual(parseWorktreeArgs(["sandbox"]), {
@@ -883,8 +1295,13 @@ assert.deepEqual(parseWorktreeArgs(["sandbox"]), {
   ref: "HEAD",
   branch: "",
   install: false,
+  skipOnboard: false,
+  help: false,
 });
+assert.equal(parseWorktreeArgs(["--help"]).help, true);
 assert.equal(parseWorktreeArgs(["--ref", "main"]), null);
+assert.equal(parseWorktreeArgs(["sandbox", "--ref", "--install"]), null);
+assert.equal(parseWorktreeArgs(["sandbox", "--branch", "-b"]), null);
 assert.equal(parseWorktreeArgs(["sandbox", "--ref"]), null);
 assert.equal(parseWorktreeArgs(["sandbox", "--branch"]), null);
 assert.equal(parseWorktreeArgs(["sandbox", "--bogus"]), null);
@@ -923,6 +1340,73 @@ assert.equal(parseAgentInitArgs(["--ref", "main"]), null);
 assert.equal(parseAgentInitArgs(["--worktree"]), null);
 assert.equal(parseAgentInitArgs(["--branch", "feat/test"]), null);
 assert.equal(parseAgentInitArgs(["--unknown"]), null);
+assert.equal(parseAgentInitArgs(["--worktree", "--install"]), null);
+assert.equal(parseAgentInitArgs(["sandbox", "--ref", "--skip-smoke"]), null);
+assert.equal(parseAgentInitArgs(["sandbox", "--branch", "--install"]), null);
+
+assert.equal(resolveWorktreePath("/repo", "Feature 42"), resolve("/repo/.worktrees/feature-42"));
+for (const name of [".", "..", "!!!", " .. ", "-..-"]) {
+  assert.throws(() => resolveWorktreePath("/repo", name), /must name a directory inside \.worktrees/, name);
+}
+
+// Worktree bootstrap: the new checkout's own onboarding script runs, once, and the real branch is reported.
+await withTempDir(async (root) => {
+  const log = join(root, "onboard.log");
+  const onboard = (label) => `require("node:fs").appendFileSync(${JSON.stringify(log)}, "${label} " + process.cwd() + "\\n");\n`;
+  const repo = join(root, "repo");
+  const onboardPath = "scripts/pharosville/onboard-agent.mjs";
+  writeFiles(repo, { [onboardPath]: `import { createRequire } from "node:module"; const require = createRequire(import.meta.url);\n${onboard("own")}` });
+  copyFileSync("scripts/pharosville/new-worktree.mjs", join(repo, "scripts/pharosville/new-worktree.mjs"));
+  fixtureGit(repo, "init", "-q", "-b", "main");
+  fixtureGit(repo, "add", ".");
+  fixtureGit(repo, "commit", "-qm", "base");
+  fixtureGit(repo, "branch", "existing");
+  writeFiles(repo, { [onboardPath]: "process.exit(9);\n" });
+
+  const run = (script, ...args) => runScript(`pharosville/${script}.mjs`, args, { cwd: repo, env: fixtureGitEnv });
+  const existing = await run("new-worktree", "one", "--ref", "existing");
+  assert.equal(existing.status, 0, existing.stderr);
+  assert.match(existing.stdout, /- branch: existing\n/);
+  assert.equal(readFileSync(log, "utf8"), `own ${join(repo, ".worktrees/one")}\n`);
+  const detached = await run("new-worktree", "two", "--ref", "HEAD~0", "--skip-onboard");
+  assert.match(detached.stdout, /- branch: \(detached\)\n/);
+
+  rmSync(log);
+  const init = await run("agent-init", "three", "--branch", "feat/three", "--skip-setup-key", "--skip-smoke");
+  assert.equal(init.status, 0, init.stderr);
+  assert.equal(readFileSync(log, "utf8"), `own ${join(repo, ".worktrees/three")}\n`);
+
+  const [traversal, worktreeHelp, initHelp, planHelp, planFlag, onboardCheck] = await Promise.all([
+    run("new-worktree", ".."), run("new-worktree", "--help"), run("agent-init", "--help"), run("new-agent-plan", "--help"),
+    run("new-agent-plan", "slug", "--bogus"),
+    runScript("pharosville/onboard-agent.mjs", [], { cwd: root, env: { ...fixtureGitEnv, GIT_CEILING_DIRECTORIES: dirname(root) } }),
+  ]);
+  assert.equal(traversal.status, 1);
+  for (const help of [worktreeHelp, initHelp, planHelp]) {
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /^Usage:/);
+  }
+  assert.equal(planFlag.status, 1);
+  assert.equal(existsSync(join(repo, "agents")), false, "neither --help nor a bad flag creates a plan");
+  assert.match(onboardCheck.stdout, /- Git worktree: unknown/);
+  assert.match(onboardCheck.stdout, /- Git hooks: not installed \(run `npm run hooks:install`\)/);
+  assert.match(onboardCheck.stdout, /- Dependencies: not installed \(run `npm ci`\)/);
+  assert.match(onboardCheck.stdout, /1\. npm ci\n2\. npm run hooks:install\n/);
+
+  writeFileSync(join(repo, "agents"), "not a directory\n");
+  fixtureGit(repo, "config", "core.hooksPath", ".githooks");
+  const blocked = await run("onboard-agent");
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /agents\/ cannot be used as a scratch directory: a non-directory is in the way/);
+  assert.match(blocked.stdout, /- Git hooks: \.githooks \(installed\)/);
+});
+
+await withTempDir((root) => {
+  const first = writePlanFile(root, "2026-05-01-plan", "first");
+  const second = writePlanFile(root, "2026-05-01-plan", "second");
+  assert.deepEqual([first, second], ["2026-05-01-plan.md", "2026-05-01-plan-2.md"].map((name) => join(root, "agents", name)));
+  assert.equal(readFileSync(first, "utf8"), "first");
+});
 
 const parsedLooseEnv = parseLoosePharosEnvFile("/definitely-missing/pharos.env.local");
 assert.deepEqual(parsedLooseEnv, {});
@@ -1004,9 +1488,44 @@ try {
     PHAROS_API_KEY: undefined,
   }, () => loadWorktreeSharedPharosEnv(apiFixture.worktreeRoot));
   assert.deepEqual(sharedEnv, {
-    PHAROS_API_BASE: "https://shared.example",
+    PHAROS_API_BASE: "https://main.example",
     PHAROS_API_KEY: "shared-key",
   });
+
+  // Main `.env.local` beats the shared file, blank values never override, and later layers win.
+  writeFileSync(apiFixture.mainEnvPath, "PHAROS_API_BASE=\nexport PHAROS_API_KEY=main-key # rotated in May\n");
+  const resolveWith = (processEnv, loadedEnv) => withEnvPatch({
+    FAKE_GIT_COMMON_DIR: apiFixture.commonDir,
+    FAKE_GIT_EXIT_CODE: undefined,
+    PATH: fakePath,
+    PHAROS_API_BASE: undefined,
+    PHAROS_API_KEY: undefined,
+    ...processEnv,
+  }, () => resolveLocalPharosEnv(apiFixture.worktreeRoot, loadedEnv));
+  assert.deepEqual(resolveWith({ PHAROS_API_BASE: "", PHAROS_API_KEY: " " }, { PHAROS_API_BASE: "", PHAROS_API_KEY: "" }), {
+    PHAROS_API_BASE: "https://worktree.example",
+    PHAROS_API_KEY: "main-key",
+  });
+  assert.equal(resolveWith({}, { PHAROS_API_KEY: "loaded-key" }).PHAROS_API_KEY, "loaded-key");
+  assert.equal(resolveWith({ PHAROS_API_KEY: "env-key" }, { PHAROS_API_KEY: "loaded-key" }).PHAROS_API_KEY, "env-key");
+  rmSync(apiFixture.worktreeEnvPath);
+  rmSync(apiFixture.sharedEnvPath);
+  assert.equal(resolveWith({}).PHAROS_API_BASE, "https://api.pharos.watch");
+
+  for (const [line, expected] of [
+    ['export PHAROS_API_KEY="quoted # kept" # note', "quoted # kept"],
+    ["PHAROS_API_KEY=bare#kept # note", "bare#kept"],
+    ["PHAROS_API_KEY= # nothing yet", ""],
+    ["PHAROS_API_KEY: 'yaml-ish'", "yaml-ish"],
+  ]) {
+    writeFileSync(apiFixture.mainEnvPath, `${line}\n`);
+    assert.equal(parseLoosePharosEnvFile(apiFixture.mainEnvPath).PHAROS_API_KEY, expected, line);
+  }
+
+  for (const [base, key] of [["https://a.example\nPHAROS_API_KEY=x", "key"], ["https://a.example", "key\rx"]]) {
+    assert.throws(() => writeSharedPharosEnv(apiFixture.sharedEnvPath, base, key), /must not contain line breaks/);
+  }
+  assert.equal(existsSync(apiFixture.sharedEnvPath), false);
 
   const noGitDiscovered = withEnvPatch({
     FAKE_GIT_COMMON_DIR: undefined,
@@ -1024,8 +1543,72 @@ try {
   apiFixture.cleanup();
 }
 
+// Smoke scripts: a bad body or a stalled response fails, and a finished run leaves no timer holding the process open.
+await withTempDir(async (root) => {
+  const server = createServer((request, response) => {
+    if (request.url === "/plain") return void response.writeHead(200, { "content-type": "text/plain" }).end("hello");
+    response.writeHead(200, { "content-type": "application/json" });
+    if (request.url === "/ok") response.end("{}");
+    else if (request.url === "/truncated") response.end('{"a":');
+    else response.write('{"a":');
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  try {
+    await Promise.all([
+      smokeEndpoint(origin, "key", "/ok").then((result) => assert.equal(result.status, 200)),
+      assert.rejects(smokeEndpoint(origin, "key", "/truncated"), /invalid JSON body/),
+      assert.rejects(smokeEndpoint(origin, "key", "/plain"), /text\/plain/),
+      assert.rejects(smokeEndpoint(origin, "key", "/stalled", 100), { name: "TimeoutError" }),
+      waitForHttp(`${origin}/ok`, { child: spawnedStub(), timeoutMs: 5_000 }),
+      assert.rejects(waitForHttp("http://127.0.0.1:1/", { child: spawnedStub(), timeoutMs: 50 }), /within 50ms/),
+      assert.rejects(
+        waitForHttp("http://127.0.0.1:1/", { child: spawnedStub({ signalCode: "SIGKILL" }), timeoutMs: 5_000 }),
+        /exited before ready \(code=null, signal=SIGKILL\)/,
+      ),
+      shutdownProcess(spawnedStub({ signalCode: "SIGTERM" })),
+    ]);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
+
+  const stubborn = spawn("bash", ["-c", "trap '' TERM; echo ready; sleep 30"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+  await new Promise((ready) => stubborn.stdout.once("data", ready));
+  await shutdownProcess(stubborn, 50);
+  assert.equal(stubborn.signalCode, "SIGKILL");
+
+  // `npm run dev` stand-in: logs an unrelated URL first, then serves the port it was given.
+  writeExecutable(join(root, "serve/npm"), [
+    "#!/usr/bin/env node",
+    'const port = Number(process.argv[process.argv.indexOf("--port") + 1]);',
+    'console.log("see http://127.0.0.1:1/docs for help");',
+    'require("node:http").createServer((_request, response) => response',
+    '  .writeHead(200, { "content-type": "application/json", "x-pharosville-proxy": "1" }).end("{}")).listen(port, "127.0.0.1");',
+  ]);
+  writeExecutable(join(root, "crash/npm"), ["#!/usr/bin/env bash", "echo vite-config-error >&2", "exit 3"]);
+  const smoke = (bin) => runScript("pharosville/smoke-dev-proxy.mjs", [], {
+    env: { ...inheritedEnv, PATH: [join(root, bin), process.env.PATH].join(delimiter), PHAROS_API_KEY: "fixture" },
+  });
+  const startedAt = performance.now();
+  const [served, crashed] = await Promise.all([smoke("serve"), smoke("crash")]);
+  assert.equal(served.status, 0, served.stderr);
+  assert.match(served.stdout, /\[smoke-dev-proxy\] OK/);
+  assert.equal(crashed.status, 1);
+  assert.match(crashed.stderr, /vite-config-error/);
+  assert.match(crashed.stderr, /exited before ready \(code=3/);
+  // The leaked startup timer used to hold a finished run for 30 s.
+  assert.equal(performance.now() - startedAt < 15_000, true, "smoke-dev-proxy exits when it is done");
+});
+
+// `outputs/` is scratch: nothing under an ignored path may be tracked.
+assert.equal(
+  execFileSync("git", ["-c", "core.excludesFile=/dev/null", "ls-files", "-ci", "--exclude-standard"], { encoding: "utf8" }),
+  "",
+);
+
 assert.equal(sanitizeSlug("  My Plan / Scope "), "my-plan-scope");
-assert.equal(formatDate(new Date(Date.UTC(2026, 4, 1))), "2026-05-01");
+assert.equal(formatDate(new Date(2026, 4, 1)), "2026-05-01");
 
 const passingBundle = evaluateBundleBudgets([
   { fileName: "index-a1.js", gzipBytes: 10, rawBytes: 100, type: "js" },
