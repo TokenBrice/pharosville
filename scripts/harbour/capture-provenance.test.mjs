@@ -1,12 +1,24 @@
+import { registerHooks } from "node:module";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
+import { copyFile, symlink, mkdtemp, rm, writeFile, mkdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { compareCaptures } from "../perf/compare.mjs";
 import sharp from "sharp";
 import { classifyGpu, compareProvenance, drainGovernor } from "./capture-provenance.mjs";
-import { captureMatrix, captureUrl, assertEffective, composeSheet } from "./contact-sheet.mjs";
+
+// contact-sheet imports a TypeScript ESM helper in a package with no default module type.
+const typescript = registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    return result.url.endsWith(".ts") ? { ...result, format: "module-typescript" } : result;
+  },
+});
+const { captureMatrix, captureUrl, assertEffective, composeSheet } = await import("./contact-sheet.mjs");
+typescript.deregister();
 
 const receipt = () => ({ gpu: "ANGLE (NVIDIA GeForce RTX 5090, Vulkan)", browser: "Chrome/140", backend: "Vulkan", driver: null,
   buildHash: "build-a", fixtureHash: "fixture-a", viewport: { width: 1600, height: 1000 }, dpr: 1, effectiveState: { hour: 11, quality: "high" } });
@@ -24,6 +36,18 @@ test("comparison requires provenance and matches hardware/browser/fixture/effect
     assert.equal(compareProvenance(receipt(), { ...receipt(), [key]: "different" }).status, "INCOMPATIBLE", key);
   }
 });
+test("provenance ignores receipt field order but compares nested viewport and effective state", () => {
+  const before = { ...receipt(), device: { reducedMotion: false, input: "pointer" } };
+  const after = Object.fromEntries(Object.entries(before).reverse());
+  assert.equal(compareProvenance(before, after).status, "VERIFIED");
+  const changed = {
+    ...after,
+    viewport: { ...before.viewport, width: 1599 },
+    effectiveState: { ...before.effectiveState, hour: 12 },
+  };
+  assert.deepEqual(compareProvenance(before, changed).incompatible.sort(), ["effectiveState", "viewport"]);
+});
+
 test("curated matrix covers the named hours, analytical states and viewports", () => {
   const cases = captureMatrix();
   assert.equal(cases.length, 18);
@@ -85,4 +109,60 @@ test("drains the measured governor queries without counting newer submissions", 
   assert.equal(governor.gpuPendingQueries, 2);
   governor.frameId = 1;
   await assert.rejects(drainGovernor(initial), /Governor replaced/);
+});
+
+test("no-world burst sidecars retain motion and input, excluding provenance requests from the capture", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "pv-burst-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(resolve(root, "harbour"));
+  await mkdir(resolve(root, "perf"));
+  await copyFile(new URL("./shot.mjs", import.meta.url), resolve(root, "harbour/shot.mjs"));
+  for (const file of ["capture-provenance.mjs", "long-tasks.mjs", "console-notices.mjs", "../perf/snapshot-replay.mjs"]) {
+    await symlink(new URL(file, import.meta.url), resolve(root, "harbour", file));
+  }
+  // Run a copy of the CLI with no browser dependency. A second CDP request arrives
+  // when the CLI looks up the checkout, after all three frames have been taken.
+  await writeFile(resolve(root, "harbour/shared-browser.mjs"), `
+    import { EventEmitter } from "node:events";
+    import { writeFile } from "node:fs/promises";
+    const cdp = Object.assign(new EventEmitter(), { send: async () => {} });
+    function request(url) {
+      cdp.emit("Network.requestWillBeSent", { requestId: url, request: { url }, timestamp: 1 });
+      cdp.emit("Network.loadingFinished", { requestId: url, timestamp: 2, encodedDataLength: 42 });
+    }
+    const page = Object.assign(new EventEmitter(), {
+      addInitScript() {}, setViewportSize() {}, bringToFront() {}, waitForTimeout() {}, emulateMedia() {},
+      goto: request, close: async () => {}, screenshot: ({ path }) => writeFile(path, "frame"),
+      evaluate(fn) {
+        const code = String(fn);
+        if (code.includes("getContext")) return { renderer: "NVIDIA", backend: "Vulkan" };
+        if (code.includes("checkout")) {
+          request("https://example.invalid/__pharosville/checkout");
+          return { sourceHash: "build" };
+        }
+        if (code.includes("reducedMotion")) return { input: "pointer", reducedMotion: true };
+        return {};
+      },
+    });
+    export const captureLock = async () => async () => {};
+    export const connectShared = () => ({
+      version: () => "stub",
+      contexts: () => [{ pages: () => [], newPage: () => page, newCDPSession: () => cdp }],
+    });
+  `);
+  await promisify(execFile)(process.execPath, [
+    "harbour/shot.mjs", "--no-world", "--url", "https://example.invalid/", "--log-requests", "--reduced-motion",
+    "--burst", "2", "--out", "view.v1.png", "--json", "report.json",
+  ], { cwd: root, timeout: 5000 });
+  const read = async (file) => JSON.parse(await readFile(resolve(root, file), "utf8"));
+  const report = await read("report.json");
+  assert.deepEqual(report.requests.map((r) => r.url), ["https://example.invalid/"]);
+  assert.equal(report.transferBytes, 42);
+  for (const [i, stem] of ["view.v1", "view.v1-00", "view.v1-01"].entries()) {
+    assert.equal(await readFile(resolve(root, stem + ".png"), "utf8"), "frame");
+    const sidecar = await read(stem + ".provenance.json");
+    assert.deepEqual(sidecar.device, { input: "pointer", reducedMotion: true });
+    assert.equal(sidecar.frameIndex ?? 0, i);
+    assert.equal(sidecar.buildHash, "build");
+  }
 });

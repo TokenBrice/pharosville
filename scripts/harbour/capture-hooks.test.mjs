@@ -1,4 +1,6 @@
-import { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import fs, { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { tmpdir } from "node:os";
@@ -10,9 +12,19 @@ import sharp from "sharp";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { acquireDirLock } from "./shared-browser.mjs";
 import { installFittedPresetHelper, presetPlan } from "./shot.mjs";
-import { auditVisualFile, auditVisualPixels, isAlarmScarletRgb, visualGuardVerdict } from "./check-visual-guards.mjs";
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
-import { fitPresetToAspect, heroPoints } from "../../src/harbour/layout/framing.ts";
+
+// The repository has no package-wide module type. Load these TypeScript dependencies
+// as ESM directly so Node does not try CommonJS first and warn on every test run.
+const typescript = registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    return result.url.endsWith(".ts") ? { ...result, format: "module-typescript" } : result;
+  },
+});
+const { fitPresetToAspect, heroPoints } = await import("../../src/harbour/layout/framing.ts");
+const { auditVisualFile, auditVisualPixels, isAlarmScarletRgb, visualGuardVerdict } = await import("./check-visual-guards.mjs");
+typescript.deregister();
 
 const execFileAsync = promisify(execFile);
 
@@ -94,6 +106,54 @@ test("acquireDirLock serialises concurrent stale-lock recovery and recovers malf
   }
 });
 
+test("a busy stale lock retries a failed rename and respects a contended reaper deadline", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-reaper-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "busy.lock");
+  await mkdir(dir);
+  await writeFile(join(dir, "pid"), "99999999:dead");
+  const rename = fs.rename;
+  let busy = true;
+  const mock = t.mock.method(fs, "rename", async (from, to) => {
+    if (from === dir && busy) {
+      busy = false;
+      throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    }
+    return rename(from, to);
+  });
+  syncBuiltinESMExports();
+  const options = { backoffMs: 1, isAlive: () => false };
+  try {
+    const release = await acquireDirLock(root, "busy", 1000, options);
+    assert.equal(busy, false);
+    await release();
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  await mkdir(dir);
+  await writeFile(join(dir, "pid"), "99999999:dead");
+  await mkdir(join(root, ".busy.lock.reap"));
+  await assert.rejects(acquireDirLock(root, "busy", 10, options), /timed out/);
+});
+
+test("lock ownership protects live PID tokens and rejects nonpositive or empty PIDs", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-owner-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "owner.lock");
+  await mkdir(dir);
+  for (const token of ["123", "123:abcdef"]) {
+    await writeFile(join(dir, "pid"), token);
+    await assert.rejects(acquireDirLock(root, "owner", 0, { isAlive: (pid) => pid === 123 }), /timed out/);
+  }
+  for (const token of ["0", "-123", ":abcdef"]) {
+    await writeFile(join(dir, "pid"), token);
+    const release = await acquireDirLock(root, "owner", 1000, { staleMalformedMs: 0, isAlive: () => true, backoffMs: 1 });
+    await release();
+    await mkdir(dir);
+  }
+});
+
 test("installFittedPresetHelper matches fitted home() semantics by default and honours --raw-preset / overrides", async () => {
   const layout = JSON.parse(await readFile(new URL("../../src/harbour/data/layout.json", import.meta.url), "utf8"));
   const applied = [];
@@ -124,30 +184,28 @@ test("installFittedPresetHelper matches fitted home() semantics by default and h
   assert.deepEqual(win16.__harbourFittedPreset("home"), homePose);
   assert.deepEqual(win16.__harbourFittedPreset("heart"), homePose);
 
-  // Explicit override or different view matches fitPresetToAspect(heart, aspect, heroPoints(layout))
+  // Remove the landing service to exercise the standalone fitting code for every pose.
   const hero = heroPoints(layout);
-  const expectedHeart = fitPresetToAspect(layout.camera.presets.heart, 1.6, hero);
-  const winAtlasUrl = makeWindow(1.6, "?view=atlas");
-  runInNewContext(`(${installFittedPresetHelper.toString()})({ rawPreset: false })`, { window: winAtlasUrl, URLSearchParams, Object, Math, Error });
-  const fittedHeart = winAtlasUrl.__harbourFittedPreset("heart");
-  for (let i = 0; i < 3; i++) assert.ok(Math.abs(fittedHeart.target[i] - expectedHeart.target[i]) < 1e-6, `target[${i}] mismatch: ${fittedHeart.target[i]} vs ${expectedHeart.target[i]}`);
-  assert.ok(Math.abs(fittedHeart.distance - expectedHeart.distance) < 1e-6, `distance mismatch: ${fittedHeart.distance} vs ${expectedHeart.distance}`);
-
-  // Portrait 600x720 matches fitPresetToAspect (including kakemono +6 deg pitch)
-  const expectedPortrait = fitPresetToAspect(layout.camera.presets.heart, 600 / 720, hero);
-  const winPortrait = makeWindow(600 / 720, "?view=atlas");
-  runInNewContext(`(${installFittedPresetHelper.toString()})({ rawPreset: false })`, { window: winPortrait, URLSearchParams, Object, Math, Error });
-  const portraitHeart = winPortrait.__harbourFittedPreset("heart", { apply: true });
-  assert.equal(portraitHeart.pitchDeg, expectedPortrait.pitchDeg);
-  for (let i = 0; i < 3; i++) assert.ok(Math.abs(portraitHeart.target[i] - expectedPortrait.target[i]) < 1e-6, `portrait target[${i}] mismatch`);
-  assert.ok(Math.abs(portraitHeart.distance - expectedPortrait.distance) < 1e-6, `portrait distance mismatch`);
-  assert.equal(applied.length, 1);
-  assert.equal(applied[0].snap, true);
-
-  // Atlas preset fits all islands with pitch >= 64 deg
-  const fittedAtlas = win16.__harbourFittedPreset("atlas");
-  assert.ok(fittedAtlas.pitchDeg >= 64);
-  assert.ok(fittedAtlas.distance > 1200);
+  const presets = Object.entries(layout.camera.presets);
+  assert.equal(presets.length, 5);
+  for (const aspect of [0.6, 600 / 720, 0.999, 1, 1.4, 1.6, 16 / 9, 21 / 9]) {
+    const win = makeWindow(aspect);
+    win.__harbour.ctx.services.delete("home-view");
+    runInNewContext(`(${installFittedPresetHelper.toString()})()`, { window: win, URLSearchParams });
+    for (const [name, pose] of presets) {
+      const expected = fitPresetToAspect(pose, aspect, hero);
+      const actual = win.__harbourFittedPreset(name, { apply: true });
+      for (const key of ["distance", "fovDeg", "pitchDeg", "yawDeg"]) {
+        assert.ok(Math.abs(actual[key] - expected[key]) < 1e-6, `${name} ${aspect} ${key}`);
+      }
+      for (const [i, value] of expected.target.entries()) {
+        assert.ok(Math.abs(actual.target[i] - value) < 1e-6, `${name} ${aspect} target[${i}]`);
+      }
+      assert.equal(applied.at(-1).p, actual);
+      assert.equal(applied.at(-1).snap, true);
+    }
+  }
+  assert.equal(applied.length, 40);
 
   // --raw-preset opts out of fitting and returns the authored preset verbatim
   const winRaw = makeWindow(1.6, "?view=heart");
@@ -204,7 +262,7 @@ test("check-visual-guards audits One Scarlet pixels, 32px ma quiet tiles, HF ene
     assert.ok(Math.abs(audited.scarletPct - 2 / (w * h)) < 1e-12);
     assert.equal(audited.quietTilePct, 0.5);
 
-    const scriptPath = new URL("./check-visual-guards.mjs", import.meta.url).pathname;
+    const scriptPath = fileURLToPath(new URL("./check-visual-guards.mjs", import.meta.url));
     const { stdout: helpOut } = await execFileAsync(process.execPath, [scriptPath, "--help"]);
     assert.match(helpOut, /--fail-scarlet/);
 

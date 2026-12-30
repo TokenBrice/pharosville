@@ -1,7 +1,7 @@
 name: Documentation Issue
 description: Report stale, unclear, or missing docs.
 title: "[Docs] "
-labels: ["docs"]
+labels: ["documentation"]
 body:
   - type: input
     id: document

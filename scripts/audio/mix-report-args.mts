@@ -7,15 +7,33 @@ export const RETIRED_FLAGS: Readonly<Record<string, string>> = {
   "procedural-only": "procedural synthesis is the default now; drop --procedural-only (and pass --hybrid only to preload samples)",
 };
 
-/** Parse `argv` (without node and script); `error` is set when a retired flag appears. */
+const SWITCH_FLAGS = new Set(["hybrid", "wav16", "snapshot", "audit", "allow-native-limiter", "allow-native-air"]);
+const VALUE_FLAGS = new Set(["out", "url", "stage", "label", "scenes", "mute", "wav"]);
+
+/** Parse argv without node/script. Only --wav16 also accepts a path for compatibility. */
 export function parseMixReportArgs(argv: readonly string[]): { args: MixReportArgs; error: string | null } {
   const args: MixReportArgs = {};
+  const fail = (message: string) => ({
+    args, error: `mix-report: ${message}\nUsage: mix-report.mjs [--hybrid] [--scenes name,...] [--out path] [--wav path] [--wav16] [--snapshot] [--audit]`,
+  });
   for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (!a.startsWith("--")) continue;
-    const n = argv[i + 1];
-    if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
+    const match = /^--([^=]+)(?:=(.*))?$/.exec(argv[i]);
+    if (!match) return fail(`unexpected argument ${argv[i]}`);
+    const [, flag, inline] = match;
+    if (Object.hasOwn(RETIRED_FLAGS, flag)) return fail(`--${flag} is retired: ${RETIRED_FLAGS[flag]}`);
+    if (!SWITCH_FLAGS.has(flag) && !VALUE_FLAGS.has(flag)) return fail(`unknown flag --${flag}`);
+    if (Object.hasOwn(args, flag)) return fail(`duplicate --${flag}`);
+    const next = argv[i + 1];
+    const hasValue = next !== undefined && !next.startsWith("-");
+    if (SWITCH_FLAGS.has(flag) && !(flag === "wav16" && (inline !== undefined || hasValue))) {
+      if (inline !== undefined || hasValue) return fail(`--${flag} is a switch and takes no value`);
+      args[flag] = true;
+      continue;
+    }
+    const value = inline ?? (hasValue ? argv[++i] : "");
+    if (!value.trim()) return fail(`--${flag} requires a value`);
+    if (flag === "scenes" && value.split(",").some((name) => !name.trim())) return fail("--scenes requires a comma-separated list of names");
+    args[flag] = value;
   }
-  const retired = Object.keys(RETIRED_FLAGS).find((flag) => flag in args);
-  return { args, error: retired ? `mix-report: --${retired} is retired: ${RETIRED_FLAGS[retired]}` : null };
+  return { args, error: null };
 }
