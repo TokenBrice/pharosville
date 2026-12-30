@@ -14,7 +14,7 @@
  * `--encode-only` re-encodes the existing master (outputs/og-card/, uncommitted) without a capture.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -49,15 +49,19 @@ const COMPOSE = `(async () => {
 })()`;
 
 mkdirSync(dirname(values.master), { recursive: true });
-const report = values["encode-only"] ? { evalResult: "composed", gpu: "(master re-encoded)" } : JSON.parse(execFileSync("node", [
+const report = values["encode-only"] ? { evalResult: "composed", gpu: "(master re-encoded)" } : JSON.parse(execFileSync(process.execPath, [
   resolve(root, "scripts/harbour/shot.mjs"), "--url", `${values.base.replace(/\/$/, "")}/?t=12`, "--out", values.master,
   "--width", "1200", "--height", "630", "--screen", "390x844", "--no-world", "--seconds", "0", "--wait", "1500",
   "--eval", COMPOSE, "--eval-wait", "300",
 ], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }));
 if (report.evalResult !== "composed") throw new Error(`og-card: composition failed (${report.evalResult})`);
 // 128 colours, dithered: the size of the card it replaces (a social crawler's fetch, never a visitor's first frame)
-execFileSync("pngquant", ["--force", "--speed", "1", "--strip", "--output", values.out, "128", values.master]);
-execFileSync("oxipng", ["-o", "4", "--strip", "safe", "--quiet", values.out]);
+const staged = `${values.out}.${process.pid}.tmp.png`;
+try {
+  execFileSync("pngquant", ["--force", "--speed", "1", "--strip", "--output", staged, "128", values.master]);
+  execFileSync("oxipng", ["-o", "4", "--strip", "safe", "--quiet", staged]);
+  renameSync(staged, values.out);
+} finally { rmSync(staged, { force: true }); }
 
 const bytes = statSync(values.out).size;
 const ceiling = JSON.parse(readFileSync(resolve(root, "scripts/perf/budgets.json"), "utf8")).media?.["/og-card.png"];

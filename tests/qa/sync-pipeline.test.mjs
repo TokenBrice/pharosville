@@ -1,11 +1,14 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import sharp from "sharp";
 import { expect, it } from "vitest";
-import { planLogos } from "../../scripts/harbour/sync-logos.mjs";
+import { logoTarget, losslessLogo, planLogos, safeSubpath } from "../../scripts/harbour/sync-logos.mjs";
+import { loadRegistry, loadReservesDomain } from "../../scripts/harbour/sync-source.mjs";
+import { buildRuntimeActiveIds } from "../../scripts/harbour/sync-runtime.mjs";
 import { planBrandColors } from "../../scripts/harbour/sync-brand-colors.mjs";
 import { retainAssets } from "../../scripts/harbour/retain-assets.mjs";
 
@@ -60,8 +63,8 @@ async function fixture({ onTestFinished }) {
   });
   const sync = () => cli("pharos-watch", "--source", source, "--payload", "none");
   const check = () => cli("check");
-  const plan = (rasterHashes = {}) => planLogos({ root, source, registry: [], redirects: {}, payloadCoins: null, rasterHashes });
-  return { root, source, sync, check, plan };
+  const plan = (rasterHashes = {}, payloadCoins = null) => planLogos({ root, source, registry: [], redirects: {}, payloadCoins, rasterHashes });
+  return { root, source, cli, sync, check, plan };
 }
 
 it("projects canonical active IDs, sanitizes yard data, and leaves the second sync byte-stable", async (t) => {
@@ -168,3 +171,305 @@ it("does not stamp a failed media write and converges on retry", async (t) => {
   expect(await readFile(blocked, "utf8")).toBe(svg("#3989ba"));
   expect((await sync()).stdout).toContain("already in sync");
 });
+
+/** Every file under `dir` with its bytes, for "nothing changed" assertions. */
+async function tree(dir) {
+  const entries = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((entry) => entry.isFile());
+  return Object.fromEntries(await Promise.all(entries.map(async (entry) => {
+    const path = join(entry.parentPath, entry.name);
+    return [path, (await readFile(path)).toString("base64")];
+  })));
+}
+/** A 32 px PNG with enough repetition that its lossless WebP is the smaller file. */
+const png = (color) => sharp(Buffer.from(svg(color))).png({ compressionLevel: 0 }).toBuffer();
+
+it("contains every logo path", () => {
+  expect(safeSubpath("/base", "/logos/a.png")).toBe("/base/logos/a.png");
+  for (const rel of ["/../a.png", "/logos/../../a.png", "../a.png", "/logos\\..\\a.png", "/a\0.png", "/", "", null, ["/logos/a.png"]]) {
+    expect(safeSubpath("/base", rel), String(rel)).toBeNull();
+  }
+  expect(logoTarget("/repo", "/logos/a.png")).toBe("/repo/public/logos/a.png");
+  expect(logoTarget("/repo", "/logos/lossless.json")).toBe("/repo/public/logos/lossless.json");
+  for (const p of ["/logos/cemetery/a.png", "/logos/../a.png", "/logos/notes.txt", "/index.html", undefined]) {
+    expect(logoTarget("/repo", p), String(p)).toBeNull();
+  }
+});
+
+it("never reads a cemetery logo or a symlink from outside the source's public/", async (t) => {
+  const { source, plan } = await fixture(t);
+  await put(source, "secret.svg", svg("red"));
+  await put(source, "public/logos/cemetery/ok.svg", svg("blue"));
+  await symlink(join(source, "secret.svg"), join(source, "public/logos/cemetery/link.svg"));
+  await symlink(join(source, "secret.svg"), join(source, "public/logos/core-link.svg"));
+  await put(source, "data/logos.json", { linked: "/logos/core-link.svg" });
+  const row = (symbol, logo) => ({ symbol, name: `${symbol} coin`, logo });
+  await put(source, "shared/data/dead-stablecoins.json", [
+    row("AAA", "../../../secret.svg"), row("BBB", "/logos/cemetery/../../../secret.svg"), row("CCC", "link.svg"), row("DDD", "ok.svg"),
+  ]);
+  const payload = ["AAA", "BBB", "CCC", "DDD"].map((symbol, i) => ({ id: `${i + 1}`, symbol, name: `${symbol} coin` }));
+  const result = await plan({}, payload);
+  expect(result.logos).toEqual({ 4: "/logos/4-ok.svg" });
+  expect([...result.writes.keys()].sort()).toEqual(["/logos/4-ok.svg", "/logos/lossless.json"]);
+  expect(result.payloadMissing).toEqual(["1 AAA", "2 BBB", "3 CCC"]);
+  expect(result.rejected.join("\n")).toMatch(/secret\.svg: cemetery logo is outside[^]*resolves outside public/);
+});
+
+it("retires only its own alternates, whatever lossless.json names", async (t) => {
+  const { root, sync, check, plan } = await fixture(t);
+  await sync();
+  const outside = join(root, "data/logos.json"), core = join(root, "public/logos/core.svg");
+  await put(root, "public/keep.lossless.webp", "keep");
+  await put(root, "public/logos/gone.png.lossless.webp", "stale");
+  await put(root, "public/logos/lossless.json", {
+    a: "/logos/../../data/logos.json", b: "../../data/logos.json", c: "/keep.lossless.webp", d: "/logos/core.svg",
+    e: "/logos/../keep.lossless.webp", f: 7, g: "/logos/gone.png.lossless.webp", h: "/logos/absent.png.lossless.webp",
+  });
+  expect((await plan()).deletes).toEqual(["/logos/absent.png.lossless.webp", "/logos/gone.png.lossless.webp"]);
+  const before = [await readFile(outside, "utf8"), await readFile(core, "utf8")];
+  await sync(); // the absent file is not an error
+  await check();
+  expect([await readFile(outside, "utf8"), await readFile(core, "utf8")]).toEqual(before);
+  expect(await readFile(join(root, "public/keep.lossless.webp"), "utf8")).toBe("keep");
+  await expect(readFile(join(root, "public/logos/gone.png.lossless.webp"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("rejects duplicate coin ids by file, and never lists an active id twice", async (t) => {
+  const { source } = await fixture(t);
+  await put(source, `${registry}/coins/other.json`, { id: "core", symbol: "C2", name: "Core again" });
+  await expect(loadRegistry(source)).rejects.toThrow(/Duplicate stablecoin id "core" in coins\/core\.json and coins\/other\.json/);
+  await put(source, `${registry}/domains/reserves/a.json`, { id: "core" });
+  await put(source, `${registry}/domains/reserves/core.json`, {});
+  await expect(loadReservesDomain(source)).rejects.toThrow(/Duplicate stablecoin id "core"/);
+  const coins = ["x", "x", "y"].map((id) => ({ id, name: id, symbol: id }));
+  expect(JSON.parse(buildRuntimeActiveIds(coins, ["y", "y"], { listingClassById: {} }))).toEqual(["y", "x"]);
+});
+
+it("refuses a corrupt oversized vector and renders one over a PNG whose origin is not recorded", async (t) => {
+  const { root, source, plan } = await fixture(t);
+  await put(source, "public/logos/core.svg", "<svg broken" + " ".repeat(270_000));
+  const refused = await plan();
+  expect(refused.rejected).toEqual([expect.stringMatching(/core\.svg: cannot be rasterised/)]);
+  expect(refused.logos).toEqual({ yard: "/logos/yard.svg" });
+
+  await put(source, "public/logos/core.svg", svg("#112233") + " ".repeat(270_000));
+  await writeFile(join(root, "public/logos/core.png"), await png("red")); // the source used to ship a PNG of this name
+  const { writes, rasterHashes } = await plan();
+  const fresh = writes.get("/logos/core.png");
+  expect(fresh).toBeDefined();
+  await writeFile(join(root, "public/logos/core.png"), fresh);
+  expect((await plan()).writes.has("/logos/core.png")).toBe(false); // same pixels: no churn, hash or not
+  expect((await plan(rasterHashes)).writes.has("/logos/core.png")).toBe(false);
+});
+
+it("keeps an unchanged original's exact alternate and replaces a wrong one", async (t) => {
+  const { root, source, sync, plan } = await fixture(t);
+  await put(source, "data/logos.json", { yard: "/logos/yard.png", core: "/logos/core.png" });
+  for (const [name, color] of [["yard", "#3989ba"], ["core", "#777777"]]) await writeFile(join(source, `public/logos/${name}.png`), await png(color));
+  await sync();
+  const alternate = join(root, "public/logos/core.png.lossless.webp");
+  expect(Object.keys(await read(root, "public/logos/lossless.json"))).toEqual(["/logos/core.png", "/logos/yard.png"]);
+
+  // exact, but not the encoder's own output: a re-encode would write it again
+  const other = await sharp(await png("#777777")).webp({ lossless: true, exact: true, effort: 0 }).withXmp("<x/>").toBuffer();
+  await writeFile(alternate, other);
+  expect((await plan()).writes.size).toBe(0);
+  const wrong = (await losslessLogo("/logos/core.png", await png("#777778"))).bytes;
+  await writeFile(alternate, wrong);
+  const repaired = (await plan()).writes.get("/logos/core.png.lossless.webp");
+  expect((await sharp(repaired).ensureAlpha().raw().toBuffer()).subarray(0, 3)).toEqual(Buffer.from([0x77, 0x77, 0x77]));
+});
+
+it("publishes media before the books that name it, whole files only", async (t) => {
+  const { root, sync, check } = await fixture(t);
+  await sync();
+  const before = await tree(root);
+  // the last book in the order cannot be replaced: the media and earlier books are whole, the stamp is not moved
+  const cards = join(root, `${registry}/social-cards.json`);
+  await rm(cards);
+  await mkdir(cards);
+  await expect(sync()).rejects.toMatchObject({ code: 1 });
+  await rm(cards, { recursive: true });
+  await sync();
+  await check();
+  expect(await tree(root)).toEqual(before);
+
+  // a book that cannot be staged stops the run before any rename
+  const fresh = await fixture(t);
+  await rm(join(fresh.root, "src/harbour/data"), { recursive: true });
+  await expect(fresh.sync()).rejects.toMatchObject({ code: 1 });
+  expect(await readdir(join(fresh.root, "public/logos"))).toEqual([]);
+  expect(await read(fresh.root, "data/logos.json")).toEqual({});
+});
+
+it("validates the whole plan before writing, and refuses options it does not know", async (t) => {
+  const { root, sync, cli, source } = await fixture(t);
+  await put(root, "data/logos.json", { ghost: "/logos/ghost.svg" });
+  const before = await tree(root);
+  await expect(sync()).rejects.toMatchObject({ code: 1, stderr: expect.stringMatching(/ghost\.svg does not exist[^]*/) });
+  expect(await tree(root)).toEqual(before);
+  await expect(cli("pharos-watch", "--source", source, "--payloda", "none")).rejects.toMatchObject({ stderr: expect.stringContaining("--payloda") });
+  await expect(cli("pharos-watch", "--repo=--upload-pack=x")).rejects.toMatchObject({ stderr: expect.stringContaining("Invalid --repo") });
+});
+
+it("removes its clone when git fails", async (t) => {
+  const { root, cli } = await fixture(t);
+  await expect(cli("pharos-watch", "--repo", join(root, "absent.git"), "--payload", "none")).rejects.toMatchObject({ code: 1 });
+  expect((await readdir(join(root, ".."))).sort()).toEqual(["source", "target"]);
+});
+
+it("applies an override to a coin whose colour and logo did not change", async (t) => {
+  const { root, sync, cli, source } = await fixture(t);
+  await sync();
+  await put(root, "data/brand-color-overrides.json", { core: "#010203|#040506" });
+  await sync();
+  expect((await read(root, "data/brand-colors.json")).core).toBe("#010203|#040506");
+  expect((await sync()).stdout).toContain("already in sync");
+
+  // removing it keeps the colour until the coin is recomputed
+  await rm(join(root, "data/brand-color-overrides.json"));
+  await sync();
+  expect((await read(root, "data/brand-colors.json")).core).toBe("#010203|#040506");
+  await cli("pharos-watch", "--source", source, "--payload", "none", "--recompute", "core");
+  expect((await read(root, "data/brand-colors.json")).core).toBe("#777777|#777777");
+
+  await put(root, "data/brand-color-overrides.json", { core: "red" });
+  await expect(sync()).rejects.toMatchObject({ stderr: expect.stringMatching(/brand-color-overrides\.json.*core/) });
+});
+
+it("gives a white-only logo a slate livery and still skips an empty one", async (t) => {
+  const { root } = await fixture(t);
+  const writes = new Map([["/logos/white.svg", Buffer.from(svg("#ffffff"))], ["/logos/empty.svg", Buffer.from(svg("none"))]]);
+  const logos = { white: "/logos/white.svg", empty: "/logos/empty.svg" };
+  const result = await planBrandColors({ root, before: {}, logos, writes });
+  expect(result.colors).toEqual({ white: "#3a4654|#5c6b7a" });
+  expect(result.skipped).toEqual(["empty (no usable pixels)"]);
+});
+
+it("fails retention closed without a live registry unless the deployment is declared initial", async (t) => {
+  const { root } = await fixture(t);
+  const current = { version: 1, release: "a".repeat(24), files: [] };
+  await put(root, "asset-registry.json", current);
+  const html = () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
+  const missing = () => new Response(null, { status: 404 });
+  const retain = (respond, options) => retainAssets(root, "https://example.invalid", async (_url, init) => {
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+    return respond();
+  }, options);
+  for (const respond of [html, missing]) {
+    await expect(retain(respond)).rejects.toThrow(/registry missing.*--allow-initial/);
+    await expect(retain(respond, { allowInitial: true })).resolves.toBeUndefined();
+  }
+  await expect(retain(() => new Response("{", { headers: { "content-type": "application/json" } }), { allowInitial: true })).rejects.toThrow(/Invalid live asset registry/);
+  await expect(retain(() => Response.json(null))).rejects.toThrow(/Invalid live asset registry/);
+
+  // a dist/ that still holds an older generation is refused, before anything is fetched or written
+  await put(root, `harbour/_immutable/${"c".repeat(24)}/old.bin.br`, "old");
+  for (const live of [current, { ...current, release: "b".repeat(24) }]) {
+    await expect(retain(() => Response.json(live))).rejects.toThrow(/older asset registry generation/);
+  }
+  expect(await read(root, "asset-registry.json")).toEqual(current);
+});
+
+it("fails the emblem build on an undecodable or empty logo and keeps a white mark visible", async ({ onTestFinished }) => {
+  const base = await mkdtemp(join(tmpdir(), "pv-emblems-"));
+  onTestFinished(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "a #b"); // a path that is not its own URL
+  for (const dir of ["scripts/harbour", "assets/harbour", "public/harbour"]) await mkdir(join(root, dir), { recursive: true });
+  await symlink(join(repo, "node_modules"), join(root, "node_modules"));
+  const script = join(root, "scripts/harbour/build-emblems.mjs");
+  await copyFile(join(repo, "scripts/harbour/build-emblems.mjs"), script);
+  const build = () => run(process.execPath, [script], { timeout: 20_000 });
+  const mark = (fill) => `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M4 4h24v8H4z" fill="${fill}"/></svg>`;
+  await put(root, "public/logos/a.svg", mark("#ffffff"));
+  await put(root, "public/logos/b.svg", mark("#2255aa"));
+  for (const [name, body] of [["bad.png", "invalid image"], ["empty.svg", mark("none")]]) {
+    await put(root, `public/logos/${name}`, body);
+    await put(root, "data/logos.json", { a: "/logos/a.svg", c: `/logos/${name}` });
+    await expect(build()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(name) });
+    expect(await readdir(join(root, "public/harbour"))).toEqual([]);
+    expect(await readdir(join(root, "assets/harbour"))).toEqual([]);
+  }
+  await put(root, "data/logos.json", { a: "/logos/a.svg", b: "/logos/b.svg", twin: "/logos/b.svg" });
+  await build();
+  expect((await read(root, "public/harbour/emblems.json")).ids).toEqual({ a: 0, b: 1, twin: 1 });
+  expect((await readdir(join(root, "public/harbour"))).sort()).toEqual(["emblems.avif", "emblems.json", "emblems.webp"]);
+  const { data, info } = await sharp(join(root, "assets/harbour/emblems.png")).raw().toBuffer({ resolveWithObject: true });
+  const at = (x, y) => [...data.subarray((y * info.width + x) * info.channels, (y * info.width + x) * info.channels + 3)];
+  expect(at(64, 64)).toEqual([255, 255, 255]); // the white mark
+  expect(at(64, 10)).toEqual([0x21, 0x2b, 0x3a]); // on ink
+  expect(at(128 + 64, 10)).toEqual([255, 255, 255]); // any other mark stays on white
+});
+
+it("writes wreck capacities in the manifest's own format and fails on what it cannot count", async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-wrecks-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  const kit = "public/harbour/kit", script = join(root, "scripts/harbour/wreck-capacity.mjs");
+  await mkdir(dirname(script), { recursive: true });
+  for (const file of ["wreck-capacity.mjs", "glb-json.mjs"]) await copyFile(join(repo, "scripts/harbour", file), join(root, "scripts/harbour", file));
+  const capacity = (...args) => run(process.execPath, [script, ...args]);
+  const shipped = await readFile(join(repo, kit, "manifest.json"), "utf8");
+  const manifest = JSON.parse(shipped);
+  const [first, second] = manifest.wreck_kit.items;
+  for (const item of [first, second]) await mkdir(join(root, kit), { recursive: true }).then(() => copyFile(join(repo, kit, item.file), join(root, kit, item.file)));
+  manifest.wreck_kit.items = [first, second];
+  const expected = `${JSON.stringify(manifest, null, 2)}\n`;
+  first.capacity = { full: { vertices: 1, indices: 1 } };
+  const stale = { ...manifest, wreck_kit: { ...manifest.wreck_kit, items: [first, { ...second, capacity: undefined }] } };
+  await put(root, `${kit}/manifest.json`, `${JSON.stringify(stale, null, 2)}\n`);
+  await expect(capacity("--check")).rejects.toMatchObject({ stderr: expect.stringContaining(`Stale wreck capacity: ${first.id}, ${second.id}`) });
+  await capacity();
+  expect(JSON.parse(await readFile(join(root, kit, "manifest.json"), "utf8"))).toEqual(JSON.parse(expected));
+  await capacity("--check");
+  await put(root, `${kit}/manifest.json`, { hulls: [] });
+  await expect(capacity()).rejects.toMatchObject({ stderr: expect.stringContaining("has no wreck_kit items") });
+});
+
+const python = await run("python3", ["-c", "import fcntl"]).then(() => true, () => false);
+it.skipIf(!python)("Blender exporters publish staged files whole and never lose a parallel manifest update", async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-exporters-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "outputs/harbour"), { recursive: true });
+  // The exporters need Blender; their publishing helpers do not. Load those from each file and drive them for real.
+  await writeFile(join(root, "probe.py"), `
+import ast, contextlib, fcntl, json, os, shutil, struct, sys
+ROOT, script, step = sys.argv[1:4]
+names = {'check_glb', 'install', 'manifest_lock', 'canonical', 'write_manifest'}
+tree = ast.parse(open(script, encoding='utf-8').read())
+exec(compile(ast.Module([n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], []), script, 'exec'))
+path = os.path.join(ROOT, 'manifest.json')
+if step == 'merge':
+    for i in range(20):
+        with manifest_lock():
+            M = json.load(open(path, encoding='utf-8'))
+            M[f'{os.path.basename(os.path.dirname(script))}-{i}'] = [i + 0.0, -0.0, 0.5]
+            write_manifest(path, M)
+elif step == 'install':
+    p = lambda n: os.path.join(ROOT, n)
+    try:
+        install([(p('new-a'), p('a')), (p('missing'), p('b'))])
+    except FileNotFoundError:
+        print('refused')
+elif step == 'check':
+    check_glb(sys.argv[4])
+`);
+  const blender = (name) => join(repo, "scripts/harbour/blender", name, name === "ports" ? "build_ports.py" : "export.py");
+  const probe = (name, ...args) => run("python3", ["-I", join(root, "probe.py"), root, blender(name), ...args]);
+  await put(root, "manifest.json", "{}\n");
+  await Promise.all(["hulls", "titans", "wrecks"].map((name) => probe(name, "merge")));
+  const text = await readFile(join(root, "manifest.json"), "utf8"), merged = JSON.parse(text);
+  expect(Object.keys(merged)).toHaveLength(60);
+  expect(text).toBe(`${JSON.stringify(merged, null, 2)}\n`);
+
+  for (const name of ["pharos", "titans", "hulls", "civic", "wrecks", "ports"]) {
+    for (const [file, body] of [["a", "shipped a"], ["b", "shipped b"], ["new-a", "new"]]) await put(root, file, body);
+    expect((await probe(name, "install")).stdout, name).toBe("refused\n");
+    expect([await readFile(join(root, "a"), "utf8"), await readFile(join(root, "b"), "utf8")], name).toEqual(["shipped a", "shipped b"]);
+    expect((await readdir(root)).filter((file) => file.endsWith(".tmp")), name).toEqual([]);
+  }
+  const glb = await readFile(join(repo, "public/harbour/kit/dinghy.glb"));
+  await writeFile(join(root, "cut.glb"), glb.subarray(0, -4));
+  for (const name of ["pharos", "titans", "hulls", "civic", "wrecks"]) {
+    await probe(name, "check", join(repo, "public/harbour/kit/dinghy.glb"));
+    await expect(probe(name, "check", join(root, "cut.glb")), name).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("nothing was published") });
+  }
+}, 20_000);

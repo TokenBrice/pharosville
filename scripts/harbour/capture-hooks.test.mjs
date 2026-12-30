@@ -1,4 +1,4 @@
-import fs, { mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import fs, { copyFile, mkdtemp, mkdir, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { fileURLToPath } from "node:url";
 import { execFile } from "node:child_process";
@@ -10,8 +10,9 @@ import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import sharp from "sharp";
 import { observeLongTasks } from "./long-tasks.mjs";
-import { acquireDirLock } from "./shared-browser.mjs";
-import { installFittedPresetHelper, presetPlan } from "./shot.mjs";
+import { acquireDirLock, captureLock } from "./shared-browser.mjs";
+import { capturePaths, requireSnapshot } from "./capture-provenance.mjs";
+import { installFittedPresetHelper, parseShotArgs, presetPlan } from "./shot.mjs";
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 
 // The repository has no package-wide module type. Load these TypeScript dependencies
@@ -154,6 +155,123 @@ test("lock ownership protects live PID tokens and rejects nonpositive or empty P
   }
 });
 
+test("a stale lock that cannot be moved times out instead of spinning", { timeout: 5000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-ebusy-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const dir = join(root, "stuck.lock");
+  await mkdir(dir);
+  await writeFile(join(dir, "pid"), "99999999:dead");
+  const rename = fs.rename;
+  let attempts = 0;
+  const mock = t.mock.method(fs, "rename", async (from, to) => {
+    if (from !== dir) return rename(from, to);
+    attempts++;
+    throw Object.assign(new Error("busy"), { code: "EBUSY" });
+  });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(acquireDirLock(root, "stuck", 60, { backoffMs: 20, isAlive: () => false }), (error) => {
+      assert.equal(error.code, "LOCK_TIMEOUT");
+      assert.equal(error.cause.code, "EBUSY");
+      return true;
+    });
+    assert.ok(attempts >= 1 && attempts <= 5, `${attempts} attempts`);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(root), ["stuck.lock"]);
+});
+
+test("a lock PID is a whole number, and debris of killed contenders is swept", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-debris-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "x.lock"));
+  await writeFile(join(root, "x.lock/pid"), "1234foo"); // not PID 1234
+  const past = new Date(Date.now() - 10 * 60_000);
+  for (const name of [".x.lock.tmp.1.a", ".x.lock.trash.1.a", ".x.lock.tmp.2.fresh", ".y.lock.tmp.1.a"]) {
+    await mkdir(join(root, name));
+    if (!name.endsWith("fresh")) await utimes(join(root, name), past, past);
+  }
+  const release = await acquireDirLock(root, "x", 1000, { staleMalformedMs: 0, isAlive: () => true, backoffMs: 1 });
+  await release();
+  assert.deepEqual((await readdir(root)).sort(), [".x.lock.tmp.2.fresh", ".y.lock.tmp.1.a"]);
+});
+
+test("captureLock waits only for a busy slot, in a private directory", { timeout: 5000 }, async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "pv-capture-lock-"));
+  t.after(() => rm(base, { recursive: true, force: true }));
+  const root = join(base, "root");
+  await mkdir(root, { mode: 0o755 });
+  const release = await captureLock("standard", { root });
+  assert.equal((await stat(root)).mode & 0o777, 0o700);
+  await assert.rejects(captureLock("standard", { root, timeoutMs: 0 }), { code: "LOCK_TIMEOUT" });
+  await release();
+  // a root that can never hold a lock fails at once, not after fifteen minutes
+  await writeFile(join(base, "file"), "");
+  await assert.rejects(captureLock("standard", { root: join(base, "file/root") }), { code: "ENOTDIR" });
+});
+
+test("a missing Chrome is a clean skip that releases its locks", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-no-chrome-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "harbour"));
+  await mkdir(join(root, "node_modules/playwright"), { recursive: true });
+  await writeFile(join(root, "node_modules/playwright/package.json"), '{"type":"module","exports":"./index.js"}');
+  await writeFile(join(root, "node_modules/playwright/index.js"), 'export const chromium = { connectOverCDP: async () => { throw new Error("none"); } };');
+  await symlink(fileURLToPath(new URL("../perf", import.meta.url)), join(root, "perf"));
+  const locks = join(root, "locks");
+  const source = await readFile(new URL("./shared-browser.mjs", import.meta.url), "utf8");
+  const patched = source.replace('"/var/tmp/harbour-capture"', JSON.stringify(locks));
+  assert.notEqual(patched, source);
+  await writeFile(join(root, "harbour/shared-browser.mjs"), patched);
+  await writeFile(join(root, "harbour/chrome-path.mjs"), `export const CHROME_PATH = ${JSON.stringify(join(root, "absent/chrome"))};`);
+  for (const file of ["shader-matrix.mjs", "shader-matrix-core.mts", "capture-provenance.mjs", "shot.mjs", "long-tasks.mjs", "console-notices.mjs"]) {
+    const url = new URL(`./${file}`, import.meta.url);
+    if (["shader-matrix.mjs", "shot.mjs"].includes(file)) await copyFile(url, join(root, "harbour", file));
+    else await symlink(fileURLToPath(url), join(root, "harbour", file));
+  }
+  for (const args of [["shader-matrix.mjs"], ["shot.mjs", "--out", "x.png"]]) {
+    const failure = await execFileAsync(process.execPath, [join(root, "harbour", args[0]), ...args.slice(1)], { cwd: root, timeout: 10_000 }).catch((e) => e);
+    assert.equal(failure.code, 78, `${args[0]}: ${failure.stderr}`);
+    assert.match(failure.stderr, /SKIP: .*operator Chrome could not start.*ENOENT/);
+    assert.deepEqual(await readdir(locks), [], args[0]);
+  }
+});
+
+test("snapshot replay serves null-body statuses and scenario steps, which the capture tools accept", async () => {
+  const responses = Object.fromEntries([204, 304].map((status) => [`/api/${status}`, { status, body: "" }]));
+  for (const snapshot of [{ epoch: 1, responses }, { epoch: 1, steps: [{ atMs: 0, responses }] }]) {
+    assert.equal(requireSnapshot(snapshot), snapshot);
+    const window = { fetch: async () => "network" };
+    runInNewContext(`(${replaySnapshot.toString()})(${JSON.stringify(snapshot)})`, { window, location: { href: "http://localhost/", origin: "http://localhost" }, URL, Headers, Response, performance });
+    for (const status of [204, 304]) assert.equal((await window.fetch(`/api/${status}`)).status, status);
+  }
+  for (const bad of [null, {}, { epoch: 1 }, { epoch: 1, responses: [] }, { epoch: 1, steps: [] }, { epoch: 1, steps: [{ atMs: 0 }] }]) {
+    assert.throws(() => requireSnapshot(bad), /requires responses/);
+  }
+  assert.throws(() => requireSnapshot({ responses }), /requires epoch/);
+  assert.throws(() => requireSnapshot({ responses, epoch: null }), /requires epoch/);
+  requireSnapshot({ responses }, "5");
+});
+
+test("shot flags are strict and capture names never collide", () => {
+  const parse = (...args) => ({ ...parseShotArgs(args) });
+  assert.deepEqual(parse("--url=http://x/", "--burst", "2", "--cold"), { url: "http://x/", burst: "2", cold: true });
+  assert.deepEqual(parse("--warm-seed", "--cold"), { "warm-seed": "1800", cold: true });
+  assert.deepEqual(parse("--warm-seed", "50"), { "warm-seed": "50" });
+  for (const args of [["--reducd-motion"], ["stray"], ["--width"], ["--width", "wide"], ["--width", "0"], ["--burst", "1.5"], ["--wait="],
+    ["--seconds=-1"], ["--screen", "390"], ["--no-world", "--warm-seed", "5"]]) assert.throws(() => parse(...args), Error, args.join(" "));
+  for (const out of ["/o/frame.png", "/o/frame.PNG", "/o/a.png.png"]) {
+    const paths = capturePaths(out);
+    const names = [0, 1, 2].flatMap((i) => [paths.image(i), paths.sidecar(i)]);
+    assert.equal(new Set(names).size, 6);
+    assert.equal(names[0], out);
+    assert.ok(names.every((name, i) => (i % 2 ? /\.provenance\.json$/ : /\.png$/i).test(name)));
+  }
+  assert.throws(() => capturePaths("/o/frame"), /must end in \.png/);
+});
+
 test("installFittedPresetHelper matches fitted home() semantics by default and honours --raw-preset / overrides", async () => {
   const layout = JSON.parse(await readFile(new URL("../../src/harbour/data/layout.json", import.meta.url), "utf8"));
   const applied = [];
@@ -292,6 +410,16 @@ test("check-visual-guards audits One Scarlet pixels, 32px ma quiet tiles, HF ene
     assert.deepEqual(visualGuardVerdict([{ scarletPct: 0.5, quietTilePct: 1 }], { maxScarlet: 0.0001 }), { passed: false, scarletPassed: false, quietPassed: true, exitCode: 0 });
     assert.equal(visualGuardVerdict([{ scarletPct: 0.5, quietTilePct: 1 }], { maxScarlet: 0.0001, failScarlet: true }).exitCode, 1);
     assert.equal(visualGuardVerdict([{ scarletPct: 0, quietTilePct: 0.1 }], { maxScarlet: 0.0001, minQuiet: 0.33 }).exitCode, 1);
+
+    // A mask that selects nothing audits nothing, and must not pass
+    const none = join(root, "none.png");
+    await sharp(Buffer.alloc(w * h), { raw: { width: w, height: h, channels: 1 } }).png().toFile(none);
+    await assert.rejects(execFileAsync(process.execPath, [scriptPath, "--mask", none, pngPath]), (error) => error.code === 1 && /selects no pixels/.test(error.stderr));
+    // --min-quiet: half the tiles are quiet
+    const { stdout: quietOut } = await execFileAsync(process.execPath, [scriptPath, "--min-quiet", "0.5", pngPath]);
+    assert.equal(JSON.parse(quietOut).quietPassed, true);
+    await assert.rejects(execFileAsync(process.execPath, [scriptPath, "--min-quiet", "0.6", pngPath]), (error) => error.code === 1 && JSON.parse(error.stdout).quietPassed === false);
+    await assert.rejects(execFileAsync(process.execPath, [scriptPath, "--min-quiet", "much", pngPath]), /Invalid --min-quiet/);
 
     // With --fail-scarlet --max-scarlet 0.0001, exits non-zero with passed: false
     let failedCode = 0;

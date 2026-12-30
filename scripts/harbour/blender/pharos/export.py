@@ -15,9 +15,10 @@ Runtime -> public/harbour/lighthouse.glb (EXT_meshopt_compression) + lighthouse.
            zopfli: export with --no-compress, then `npm run harbour:compress` writes the missing sibling.
 The GLB is authored at the platform centre, unrotated; the runtime stands it at layout.pharos (or the
 'pharos' landmark) and turns it by that rotationY / headingRad. Nodes: see pharos_geo.py.
-Every export asserts the anchors the runtime reads (contract() below) before it writes anything public.
+Every export asserts the anchors the runtime reads (contract() below) before it writes anything public. The meshopt GLB
+and its .gz are made and checked beside the raw one, then renamed into place; a failed compression publishes nothing.
 """
-import sys, os, json, subprocess, gzip
+import sys, os, json, subprocess, gzip, shutil, struct
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
@@ -160,6 +161,31 @@ def palette_check(objs):
     return n
 
 
+def check_glb(path):
+    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
+    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
+    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
+        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
+
+
+def install(pairs):
+    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
+    full disk leaves every shipped file whole."""
+    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    try:
+        for src, _, tmp in temps:
+            shutil.copyfile(src, tmp)
+        for _, dst, tmp in temps:
+            os.replace(tmp, dst)
+    finally:
+        for _, _, tmp in temps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
 reset_scene()
 root, info = geo.build()
 root['runtime'] = ('pharos: rotate node "mirror" about up (beam along its +Z); "lantern" = fire height (beam origin); '
@@ -192,14 +218,20 @@ bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True,
                           export_image_format='NONE', export_animations=False)
 nodes = {o.name: gl(o.matrix_world.translation) for o in objs if o.type == 'EMPTY'}
 out = OUT or os.path.join(PUB, 'lighthouse.glb')
-r = subprocess.run(['npx', '--yes', '@gltf-transform/cli@4.1.1', 'meshopt', raw, out], capture_output=True, text=True, timeout=600, cwd=ROOT)
+staged = os.path.join(RAW, stem + '.staged.glb')
+r = subprocess.run(['npx', '--yes', '@gltf-transform/cli@4.1.1', 'meshopt', raw, staged], capture_output=True, text=True, timeout=600, cwd=ROOT)
 if r.returncode != 0:
     print('MESHOPT failed', r.stderr[-800:])
-    import shutil; shutil.copy(raw, out)
+    raise SystemExit(1)
+check_glb(staged)
+published = [(staged, out)]
 if '--no-compress' not in ARGV:
-    data = open(out, 'rb').read()
-    with open(out + '.gz', 'wb') as fh:
+    with open(staged, 'rb') as fh:
+        data = fh.read()
+    with open(staged + '.gz', 'wb') as fh:
         fh.write(gzip.compress(data, 9, mtime=0))
+    published.append((staged + '.gz', out + '.gz'))
+install(published)
 bbox = None
 ms = [o for o in objs if o.type == 'MESH']
 if ms:

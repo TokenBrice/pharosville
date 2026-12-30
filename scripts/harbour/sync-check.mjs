@@ -6,6 +6,7 @@
  * 30 days: run `npm run sync:pharos-watch -- --source <pharos-watch checkout>` (docs/pharosville/OPERATIONS.md).
  * Also FAILS when the synced Listing Policy 2.0 catalogs (`listing-policy.json`, `runtime-active-ids.json`,
  * `runtime-slim.json`, `social-cards.json`, `prelaunch.json`) violate structural or cross-file invariants.
+ * The sync runs the same rules (validateSyncedCatalogs) over its planned files before it writes any of them.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
@@ -18,7 +19,13 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const PUBLIC_DIR = resolve(ROOT, "public");
 const MAX_AGE_DAYS = 30;
 const SYNC_COMMAND = "`npm run sync:pharos-watch -- --source <pharos-watch checkout>`";
-const readJson = (rel) => JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
+const readRepoJson = (rel) => JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
+/** Whether a root-relative URL names a file inside public/; `..` may not climb out of it. */
+const onDisk = (p) => {
+  if (typeof p !== "string" || !p.startsWith("/")) return false;
+  const file = resolve(PUBLIC_DIR, `.${p}`);
+  return file.startsWith(PUBLIC_DIR + sep) && existsSync(file);
+};
 const SLUG_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 function checkUniqueSlugArray(value, label, errors) {
@@ -35,25 +42,24 @@ function checkUniqueSlugArray(value, label, errors) {
   return seen;
 }
 
-function main() {
+/**
+ * Every structural and cross-file rule for the vendored files.
+ * @param {{ readJson: (rel: string) => any, hasFile: (url: string) => boolean }} o where the files come from: the checkout,
+ *   or a sync's plan laid over it
+ * @returns {{ errors: string[], logos: Record<string, string>, book: any, activeIds: string[], policy: any }}
+ */
+export function validateSyncedCatalogs({ readJson, hasFile }) {
   const errors = [];
-  /** Whether a root-relative URL names a file inside public/; `..` may not climb out of it. */
-  const onDisk = (p) => {
-    if (typeof p !== "string" || !p.startsWith("/")) return false;
-    const file = resolve(PUBLIC_DIR, `.${p}`);
-    return file.startsWith(PUBLIC_DIR + sep) && existsSync(file);
-  };
-
   const logos = readJson("data/logos.json");
-  for (const [id, p] of Object.entries(logos)) if (!onDisk(p)) errors.push(`data/logos.json ${id} → ${p} does not exist in public/`);
+  for (const [id, p] of Object.entries(logos)) if (!hasFile(p)) errors.push(`data/logos.json ${id} → ${p} does not exist in public/`);
   for (const [id, p] of Object.entries(readJson("src/harbour/model/cemetery-logos.json"))) {
-    if (!onDisk(p)) errors.push(`src/harbour/model/cemetery-logos.json ${id} → ${p} does not exist in public/`);
+    if (!hasFile(p)) errors.push(`src/harbour/model/cemetery-logos.json ${id} → ${p} does not exist in public/`);
   }
   const book = readJson("src/harbour/data/prelaunch.json");
   const listed = new Set(Object.values(logos));
   for (const c of book.coins ?? []) {
     if (c.logo == null) continue;
-    if (!onDisk(c.logo)) errors.push(`src/harbour/data/prelaunch.json ${c.id} → ${c.logo} does not exist in public/`);
+    if (!hasFile(c.logo)) errors.push(`src/harbour/data/prelaunch.json ${c.id} → ${c.logo} does not exist in public/`);
     else if (!listed.has(c.logo)) errors.push(`src/harbour/data/prelaunch.json ${c.id} → ${c.logo} is not registered in data/logos.json`);
   }
   if (book.count !== (book.coins ?? []).length) errors.push(`src/harbour/data/prelaunch.json count ${book.count} ≠ ${(book.coins ?? []).length} coins`);
@@ -63,15 +69,6 @@ function main() {
     if (book.phases?.[phase] !== phases[phase]) {
       errors.push(`src/harbour/data/prelaunch.json phases.${phase} is ${book.phases?.[phase] ?? "missing"}, but ${phases[phase] ?? 0} coins are in that phase`);
     }
-  }
-
-  let stamp = null;
-  try { stamp = readJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }
-  const age = stamp?.syncedAt ? Math.floor((Date.now() - Date.parse(`${stamp.syncedAt}T00:00:00Z`)) / 86_400_000) : null;
-  if (age === null || Number.isNaN(age)) {
-    console.warn(`WARN pharos-watch sync stamp missing: run ${SYNC_COMMAND}`);
-  } else if (age > MAX_AGE_DAYS) {
-    console.warn(`WARN pharos-watch data last changed by a sync ${age} days ago (${stamp.syncedAt}, source ${String(stamp.commit).slice(0, 12)}): run ${SYNC_COMMAND} (no diff simply means it is still current)`);
   }
 
   // Validate Listing Policy 2.0 catalog
@@ -266,6 +263,21 @@ function main() {
     }
   } catch {
     errors.push(`${SOCIAL_CARDS_PATH} is missing or invalid JSON: run ${SYNC_COMMAND}`);
+  }
+
+  return { errors, logos, book, activeIds, policy };
+}
+
+function main() {
+  const { errors, logos, book, activeIds, policy } = validateSyncedCatalogs({ readJson: readRepoJson, hasFile: onDisk });
+
+  let stamp = null;
+  try { stamp = readRepoJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }
+  const age = stamp?.syncedAt ? Math.floor((Date.now() - Date.parse(`${stamp.syncedAt}T00:00:00Z`)) / 86_400_000) : null;
+  if (age === null || Number.isNaN(age)) {
+    console.warn(`WARN pharos-watch sync stamp missing: run ${SYNC_COMMAND}`);
+  } else if (age > MAX_AGE_DAYS) {
+    console.warn(`WARN pharos-watch data last changed by a sync ${age} days ago (${stamp.syncedAt}, source ${String(stamp.commit).slice(0, 12)}): run ${SYNC_COMMAND} (no diff simply means it is still current)`);
   }
 
   if (errors.length) {

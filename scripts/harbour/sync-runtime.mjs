@@ -32,11 +32,12 @@ export function buildRuntimeActiveIds(
     ids.push(id);
   }
   if (classById) {
-    const extra = coins
-      .filter((coin) => coin && typeof coin.id === "string" && !seen.has(coin.id) && isActive(coin))
-      .map((coin) => coin.id)
-      .sort(sortAsc);
-    ids.push(...extra);
+    const extra = coins.filter((coin) => coin && typeof coin.id === "string" && isActive(coin)).map((coin) => coin.id).sort(sortAsc);
+    for (const id of extra) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+    }
   }
   return `${JSON.stringify(ids, null, 1)}\n`;
 }
@@ -70,7 +71,8 @@ export function buildRuntimeSlim(
     orderedIds.push(id);
   }
   if (classById) {
-    for (const id of coins.map((c) => c?.id).filter((id) => typeof id === "string" && !seen.has(id)).sort(sortAsc)) {
+    for (const id of coins.map((c) => c?.id).filter((id) => typeof id === "string").sort(sortAsc)) {
+      if (seen.has(id)) continue;
       seen.add(id);
       orderedIds.push(id);
     }

@@ -1,9 +1,11 @@
 /**
  * BRAND COLOURS (unified into `npm run sync:pharos-watch`): slug-keyed logos → data/brand-colors.json "#primary|#secondary".
  * The heuristic is scripts/pharosville/extract-brand-colors.mjs's (saturation-weighted hue histogram, grey fallback,
- * livery-safe lightness clamp, OKLab distance guard, data/brand-color-overrides.json wins), but it decodes with sharp
- * instead of a browser, and it is INCREMENTAL: only ids that are new, whose logo moved, or whose logo bytes changed in
- * this sync are (re)derived. Every other entry is kept verbatim, so a sync never churns colours it did not need to touch.
+ * livery-safe lightness clamp, OKLab distance guard), but it decodes with sharp instead of a browser, and it is
+ * INCREMENTAL: only ids that are new, whose logo moved, or whose logo bytes changed in this sync are (re)derived. Every
+ * other entry is kept verbatim, so a sync never churns colours it did not need to touch. data/brand-color-overrides.json
+ * always wins, verbatim, over a derived or an existing colour; after removing an override, `--recompute <id,...|all>`
+ * derives the coin again.
  * A library step of scripts/harbour/sync-pharos-watch.mjs; it writes nothing itself.
  */
 import { readFile } from "node:fs/promises";
@@ -16,6 +18,8 @@ const MIN_OKLAB_DISTANCE = 0.055;
 const GUARD_LIGHTNESS_STEP = 0.05;
 const GUARD_MAX_ATTEMPTS = 8;
 const HUE_BUCKETS = 12;
+/** Ink and slate for a logo drawn only in the white or black the histogram ignores as framing. */
+const MONOCHROME = { primary: "#3a4654", secondary: "#5c6b7a" };
 export const BRAND_ENTRY = /^#[0-9a-f]{6}\|#[0-9a-f]{6}$/;
 
 function rgbToHsl(r, g, b) {
@@ -72,8 +76,10 @@ function oklabDistance(x, y) {
 function dominantColors(pixels) {
   const buckets = Array.from({ length: HUE_BUCKETS }, () => ({ weight: 0, r: 0, g: 0, b: 0 }));
   const grey = { weight: 0, r: 0, g: 0, b: 0 };
+  let opaque = false;
   for (let i = 0; i < pixels.length; i += 4) {
     if (pixels[i + 3] < 200) continue;
+    opaque = true;
     const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
     const { h, s, l } = rgbToHsl(r, g, b);
     if (l > 0.93 || l < 0.07) continue; // ignore white/black framing
@@ -89,7 +95,7 @@ function dominantColors(pixels) {
   const ranked = buckets.filter((k) => k.weight > 0).sort((a, b) => b.weight - a.weight);
   const toHex = (acc) => rgbToHex({ r: acc.r / acc.weight, g: acc.g / acc.weight, b: acc.b / acc.weight });
   if (ranked.length === 0) {
-    if (grey.weight <= 0) return null;
+    if (grey.weight <= 0) return opaque ? MONOCHROME : null;
     const g = toHex(grey);
     return { primary: g, secondary: g };
   }
@@ -114,14 +120,24 @@ async function pixelsOf(buf) {
 }
 
 /**
- * @param {{ root: string, before: Record<string, string>, logos: Record<string, string>, writes: Map<string, Buffer> }} o
+ * @param {{ root: string, before: Record<string, string>, logos: Record<string, string>, writes: Map<string, Buffer>, recompute?: string[] | "all" }} o
  * @returns {Promise<{ before: Record<string, string>, colors: Record<string, string>, derived: string[], skipped: string[] }>}
  */
-export async function planBrandColors({ root, before, logos, writes }) {
+export async function planBrandColors({ root, before, logos, writes, recompute = [] }) {
   const current = JSON.parse(await readFile(join(root, "data/brand-colors.json"), "utf8"));
-  const overrides = JSON.parse(await readFile(join(root, "data/brand-color-overrides.json"), "utf8").catch(() => "{}"));
+  const overrides = JSON.parse(await readFile(join(root, "data/brand-color-overrides.json"), "utf8")
+    .catch((err) => { if (err.code === "ENOENT") return "{}"; throw err; }));
+  const invalid = Object.keys(overrides).filter((id) => typeof overrides[id] !== "string" || !BRAND_ENTRY.test(overrides[id]));
+  if (invalid.length) throw new Error(`data/brand-color-overrides.json: not "#rrggbb|#rrggbb" (lower case): ${invalid.join(", ")}`);
   const ids = Object.keys(logos).filter((id) => !/^\d+$/.test(id)).sort();
-  const todo = ids.filter((id) => !current[id] || before[id] !== logos[id] || writes.has(logos[id]));
+  const unknown = recompute === "all" ? [] : recompute.filter((id) => !ids.includes(id));
+  if (unknown.length) throw new Error(`--recompute: no slug logo for ${unknown.join(", ")}`);
+  const todo = ids.filter((id) => !current[id] || before[id] !== logos[id] || writes.has(logos[id])
+    || recompute === "all" || recompute.includes(id));
+  // an override applies to every coin that has a colour or a logo, whether or not this sync touched it
+  for (const id of Object.keys(overrides)) {
+    if (overrides[id] !== current[id] && (Object.hasOwn(current, id) || Object.hasOwn(logos, id)) && !todo.includes(id)) todo.push(id);
+  }
 
   const fresh = {};
   const skipped = [];

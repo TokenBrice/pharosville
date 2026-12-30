@@ -23,7 +23,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { CHROME_PATH } from "./chrome-path.mjs";
 
@@ -48,7 +48,11 @@ const HEADLESS_GPU = process.platform === "linux" && process.env.HARBOUR_HEADED 
   : [];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** EPERM means the process exists and belongs to someone else: its lock is live. */
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (error) { return error?.code === "EPERM"; } };
+/** Debris of contenders killed between making a private directory and renaming or removing it. */
+const LOCK_DEBRIS_MS = 5 * 60_000;
+const lockTimeout = (message, cause) => Object.assign(new Error(message, { cause }), { code: "LOCK_TIMEOUT" });
 
 async function tryConnect(port) {
   try { return await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 3000 }); } catch { return null; }
@@ -57,13 +61,20 @@ async function tryConnect(port) {
 /** Read the owner PID (format `pid` or `pid:token`) from a lock directory; 0 when missing or malformed. */
 async function readLockOwner(dir) {
   const raw = (await readFile(`${dir}/pid`, "utf8").catch(() => "")).trim();
-  const pid = Number.parseInt(raw.split(":")[0] ?? "", 10);
-  return Number.isInteger(pid) && pid > 0 ? pid : 0;
+  const pid = Number(/^([1-9]\d*)(?::[0-9a-z]+)?$/i.exec(raw)?.[1] ?? 0);
+  return Number.isSafeInteger(pid) ? pid : 0;
 }
 
 async function lockAgeMs(dir) {
   const st = await stat(dir).catch(() => null);
   return st ? Math.max(0, Date.now() - st.mtimeMs) : -1;
+}
+
+async function sweepLockDebris(root, name) {
+  for (const entry of await readdir(root).catch(() => [])) {
+    if (!["tmp", "trash", "reaped"].some((kind) => entry.startsWith(`.${name}.lock.${kind}.`))) continue;
+    if (await lockAgeMs(`${root}/${entry}`) >= LOCK_DEBRIS_MS) await rm(`${root}/${entry}`, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 /**
@@ -75,6 +86,8 @@ async function lockAgeMs(dir) {
  * - Stale recovery (dead PID, or malformed/missing PID older than `staleMalformedMs`) is serialised
  *   under an exclusive `${dir}.reap` `mkdir` mutex and re-checks ownership before moving `dir` aside,
  *   so two contenders observing the same dead PID can never delete a newly acquired live lock.
+ * - Running out of time, whether the owner is live or its stale directory cannot be moved (EBUSY), rejects with
+ *   code LOCK_TIMEOUT; any other failure (EACCES, ENOSPC, ...) is thrown as it is.
  */
 export async function acquireDirLock(root, name, timeoutMs, opts = {}) {
   const isAlive = opts.isAlive ?? alive;
@@ -84,6 +97,7 @@ export async function acquireDirLock(root, name, timeoutMs, opts = {}) {
   const reapDir = `${root}/.${name}.lock.reap`;
   const deadline = Date.now() + timeoutMs;
   await mkdir(root, { recursive: true });
+  await sweepLockDebris(root, name);
   const isStale = async () => {
     const owner = await readLockOwner(dir);
     if (owner > 0) return { owner, stale: !isAlive(owner) };
@@ -116,39 +130,55 @@ export async function acquireDirLock(root, name, timeoutMs, opts = {}) {
     } catch (error) {
       if (!["EEXIST", "ENOTEMPTY", "ENOTDIR"].includes(error?.code)) throw error;
       const check = await isStale();
+      let blocked = error;
       if (check.stale) {
         let reaping = false;
         try {
           await mkdir(reapDir);
           reaping = true;
         } catch (reapErr) {
-          if (reapErr?.code === "EEXIST") {
-            const reapAge = await lockAgeMs(reapDir);
-            if (reapAge >= 30_000) await rm(reapDir, { recursive: true, force: true });
-          }
+          if (reapErr?.code !== "EEXIST") throw reapErr;
+          const reapAge = await lockAgeMs(reapDir);
+          if (reapAge >= 30_000) await rm(reapDir, { recursive: true, force: true });
         }
         if (reaping) {
+          let cleared = true;
           try {
             const recheck = await isStale();
             if (recheck.stale) {
               const trash = `${root}/.${name}.lock.reaped.${process.pid}.${randomBytes(6).toString("hex")}`;
-              await rename(dir, trash).catch(() => {});
+              // ENOENT: the owner released it first. Anything else leaves the directory there: wait, up to the deadline.
+              await rename(dir, trash).catch((renameErr) => {
+                if (renameErr?.code !== "ENOENT") { cleared = false; blocked = renameErr; }
+              });
               await rm(trash, { recursive: true, force: true });
             }
           } finally {
             await rm(reapDir, { recursive: true, force: true });
           }
-          continue;
+          if (cleared) continue;
         }
       }
-      if (Date.now() >= deadline) throw new Error(`timed out waiting for lock ${name} (held by pid ${check.owner})`, { cause: error });
+      if (Date.now() >= deadline) throw lockTimeout(`timed out waiting for lock ${name} (held by pid ${check.owner})`, blocked);
       await sleep(typeof backoffMs === "function" ? backoffMs() : backoffMs);
     }
   }
 }
 
-async function lock(name, timeoutMs) {
-  return acquireDirLock(ROOT, name, timeoutMs);
+/** The lock root also holds the browser profiles: private to this user, and never a path someone else planted. */
+async function lock(name, timeoutMs, root = ROOT) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const st = await lstat(root);
+  if (process.getuid && st.uid !== process.getuid()) throw new Error(`${root} belongs to another user`);
+  if (st.mode & 0o077) await chmod(root, 0o700);
+  return acquireDirLock(root, name, timeoutMs);
+}
+
+/** Close tabs orphaned by a killed capture: they keep rendering and skew GPU timings. Call it with the capture lock held. */
+export async function closeStaleTabs(context) {
+  for (const stale of context.pages()) {
+    if (stale.url() !== "about:blank") await Promise.race([stale.close().catch(() => {}), sleep(2000)]);
+  }
 }
 
 /** Connect to the profile's persistent browser, starting it once if needed. */
@@ -171,21 +201,28 @@ export async function connectShared(profileName = "standard") {
       ...profile.flags,
       "about:blank",
     ], { detached: true, stdio: "ignore" });
+    let failure = null;
+    child.once("error", (error) => { failure = error; }); // a missing binary (ENOENT) is reported here, never thrown by spawn
     child.unref();
-    for (let i = 0; i < 80 && !browser; i++) { await sleep(250); browser = await tryConnect(profile.port); }
+    for (let i = 0; i < 80 && !browser && !failure; i++) { await sleep(250); browser = await tryConnect(profile.port); }
+    if (failure) throw Object.assign(new Error(`operator Chrome could not start (${CHROME_PATH}): ${failure.message}`, { cause: failure }), { code: failure.code });
     if (!browser) throw new Error(`shared capture browser (${profileName}) did not start on :${profile.port}`);
     return browser;
   } finally { await release(); }
 }
 
 /** Serialise captures across all agents/processes (one foreground tab, honest frame timings). */
-export async function captureLock(profileName = "standard") {
+export async function captureLock(profileName = "standard", { root = ROOT, timeoutMs = 15 * 60_000 } = {}) {
   if (!PROFILES[profileName]) throw new Error(`unknown capture profile: ${profileName}`);
   // ONE capture at a time: background tabs get throttled (1 fps, ghosted frames), measured 2026-10-14.
-  const deadline = Date.now() + 15 * 60_000;
+  const deadline = Date.now() + timeoutMs;
   for (;;) {
-    try { return await lock("capture-global-0", 0); } catch { /* slot busy */ }
-    if (Date.now() > deadline) throw new Error(`timed out waiting for a ${profileName} capture slot`);
+    let busy;
+    try { return await lock("capture-global-0", 0, root); } catch (error) {
+      if (error?.code !== "LOCK_TIMEOUT") throw error; // no permission, no space: waiting cannot help
+      busy = error;
+    }
+    if (Date.now() >= deadline) throw lockTimeout(`timed out waiting for a ${profileName} capture slot`, busy);
     await sleep(300 + Math.random() * 300);
   }
 }

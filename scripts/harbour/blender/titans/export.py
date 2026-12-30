@@ -5,6 +5,8 @@
 Raw GLBs -> outputs/harbour/titans/raw/
 Runtime  -> public/harbour/kit/titan_<coin>.glb (+ _lod) with EXT_meshopt_compression, and their .glb.gz twins
 Manifest -> public/harbour/kit/manifest.json (merged locally; Wave 3 integration regenerates the committed manifest & packs).
+A ship over its budget or dimensions stops the run before compression, and one that lost its _AO in outputs/harbour/titans/staged/
+stops it before anything is published: public/ changes only when every gate has passed.
 """
 import sys
 import os
@@ -12,6 +14,9 @@ import json
 import struct
 import subprocess
 import importlib
+import contextlib
+import fcntl
+import shutil
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -38,8 +43,10 @@ from tt_titans import (  # noqa: E402
 
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 RAW = os.path.join(ROOT, 'outputs', 'harbour', 'titans', 'raw')
+STAGED = os.path.join(ROOT, 'outputs', 'harbour', 'titans', 'staged')
 KIT = os.path.join(ROOT, 'public', 'harbour', 'kit')
 os.makedirs(RAW, exist_ok=True)
+os.makedirs(STAGED, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -100,6 +107,7 @@ def compress(src, dst):
     if r.returncode != 0:
         print('COMPRESS FAIL', dst, r.stderr[-800:])
         raise SystemExit(1)
+    check_glb(dst)
     with open(dst + '.gz', 'wb') as f:
         f.write(subprocess.run(['gzip', '-9', '-n', '-c', dst], check=True, capture_output=True).stdout)
 
@@ -115,6 +123,57 @@ def verify_glb_ao(path):
         if any('_AO' in p.get('attributes', {}) for p in m.get('primitives', [])):
             has_ao.append(m.get('name', '?'))
     return has_ao
+
+
+def check_glb(path):
+    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
+    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
+    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
+        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
+
+
+def install(pairs):
+    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
+    full disk leaves every shipped file whole."""
+    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    try:
+        for src, _, tmp in temps:
+            shutil.copyfile(src, tmp)
+        for _, dst, tmp in temps:
+            os.replace(tmp, dst)
+    finally:
+        for _, _, tmp in temps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+@contextlib.contextmanager
+def manifest_lock():
+    """Held around every read-merge-write of the shared kit/manifest.json, so parallel exporters keep each other's entries.
+    Build and compress outside it."""
+    with open(os.path.join(ROOT, 'outputs', 'harbour', '.kit-manifest.lock'), 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)    # released when the file closes, a crash included
+        yield
+
+
+def canonical(v):
+    """Numbers as JSON.stringify writes them (3, not 3.0; never -0)."""
+    if isinstance(v, dict):
+        return {k: canonical(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [canonical(x) for x in v]
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
+def write_manifest(path, M):
+    """The kit manifest's own format (JSON.stringify(m, null, 2) + newline): a round trip leaves other lanes' bytes alone."""
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(json.dumps(canonical(M), indent=2, ensure_ascii=False) + '\n')
+    os.replace(tmp, path)
 
 
 hulls, lods, report, dim_errors = [], [], [], []
@@ -171,47 +230,49 @@ for fname, cls, loa, beam, tr, bdg in report:
 over = [r for r in report if r[4] > r[5]]
 print('OVER BUDGET:', over)
 print('DIM ERRORS:', dim_errors)
+if over or dim_errors:
+    raise SystemExit(1)
 
 if COMPRESS:
     ao_missing = []
     for fname, *_ in report:
         src = os.path.join(RAW, fname)
-        dst = os.path.join(KIT, fname)
+        dst = os.path.join(STAGED, fname)
         compress(src, dst)
         if not fname.endswith('_lod.glb'):
             ao_meshes = verify_glb_ao(dst)
             if not {'hull', 'deck', 'mast'}.issubset(set(ao_meshes)):
                 ao_missing.append((fname, ao_meshes))
     for e in hulls + lods:
-        e['kb'] = round(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
-    tot_glb = sum(os.path.getsize(os.path.join(KIT, e['file'])) for e in hulls + lods)
-    tot_gz = sum(os.path.getsize(os.path.join(KIT, e['file'] + '.gz')) for e in hulls + lods)
+        e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+    tot_glb = sum(os.path.getsize(os.path.join(STAGED, e['file'])) for e in hulls + lods)
+    tot_gz = sum(os.path.getsize(os.path.join(STAGED, e['file'] + '.gz')) for e in hulls + lods)
     print(f'COMPRESSED TOTAL ({len(hulls)} full + {len(lods)} LOD): {tot_glb / 1024:.1f} KB meshopt GLB | {tot_gz / 1024:.1f} KB .glb.gz')
     print('AO VERIFICATION (missing hull/deck/mast _AO in meshopt GLB):', ao_missing)
 
-    mpath = os.path.join(KIT, 'manifest.json')
-    with open(mpath) as f:
-        M = json.load(f)
-    done = {e['id'] for e in hulls}
-    M['hulls'] = [h for h in M.get('hulls', []) if h['id'] not in done] + hulls
-    M['lods'] = [h for h in M.get('lods', []) if h['id'] not in done] + lods
-    T = M.get('titans', {}).get('coins', {})
-    T.update({e['coin']: e['id'] for e in hulls})
-    M['titans'] = dict(
-        generator='scripts/harbour/blender/titans/export.py (lookdev: scripts/harbour/blender/titans/lineup.py)',
-        note='Top-10 classical hero ships for the majors, appended to "hulls"/"lods" with family "titan" (never picked '
-             'by a peg family). For all Titans, rig "syracusia" identifies the shared construction template. '
-             'Each hull’s look describes its silhouette, including the RLUSD trireme. '
-             'Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
-             'They keep their own paint: no _PAINT regions and a painted (not _BRAND) boot-top; pennants and sail '
-             'covers still take the brand colour; static hull/deck/mast carry E15 BVHTree _AO. Runtime map: src/harbour/fleet/titans.ts.',
-        coins=T,
-    )
-    with open(mpath, 'w') as f:
-        json.dump(M, f, indent=1)
-    print('manifest merged', mpath)
     if ao_missing:
         raise SystemExit(2)
 
-if over or dim_errors:
-    raise SystemExit(1)
+    mpath = os.path.join(KIT, 'manifest.json')
+    files = [name for fname, *_ in report for name in (fname, fname + '.gz')]
+    with manifest_lock():
+        with open(mpath, encoding='utf-8') as f:
+            M = json.load(f)
+        for sec, built in (('hulls', hulls), ('lods', lods)):
+            new = {e['id']: e for e in built}    # rebuilt ships keep their places, so --only moves nothing
+            M[sec] = [new.pop(e['id'], e) for e in M.get(sec, [])] + list(new.values())
+        T = M.get('titans', {}).get('coins', {})
+        T.update({e['coin']: e['id'] for e in hulls})
+        M['titans'] = dict(
+            generator='scripts/harbour/blender/titans/export.py (lookdev: scripts/harbour/blender/titans/lineup.py)',
+            note='Top-10 classical hero ships for the majors, appended to "hulls"/"lods" with family "titan" (never picked '
+                 'by a peg family). For all Titans, rig "syracusia" identifies the shared construction template. '
+                 'Each hull’s look describes its silhouette, including the RLUSD trireme. '
+                 'Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
+                 'They keep their own paint: no _PAINT regions and a painted (not _BRAND) boot-top; pennants and sail '
+                 'covers still take the brand colour; static hull/deck/mast carry E15 BVHTree _AO. Runtime map: src/harbour/fleet/titans.ts.',
+            coins=T,
+        )
+        install([(os.path.join(STAGED, name), os.path.join(KIT, name)) for name in files])
+        write_manifest(mpath, M)
+    print('manifest merged', mpath)

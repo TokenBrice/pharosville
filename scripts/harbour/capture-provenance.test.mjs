@@ -46,6 +46,12 @@ test("provenance ignores receipt field order but compares nested viewport and ef
     effectiveState: { ...before.effectiveState, hour: 12 },
   };
   assert.deepEqual(compareProvenance(before, changed).incompatible.sort(), ["effectiveState", "viewport"]);
+  // nested fields in another order are the same reading; another motion preference or input kind is not
+  const flipped = { ...before, viewport: { height: 1000, width: 1600 }, device: { input: "pointer", reducedMotion: false, platform: "other" } };
+  assert.equal(compareProvenance(before, flipped).status, "VERIFIED");
+  for (const device of [{ reducedMotion: true, input: "pointer" }, { reducedMotion: false, input: "touch" }, undefined]) {
+    assert.deepEqual(compareProvenance(before, { ...before, device }).incompatible, ["device"]);
+  }
 });
 
 test("curated matrix covers the named hours, analytical states and viewports", () => {
@@ -162,6 +168,7 @@ test("no-world burst sidecars retain motion and input, excluding provenance requ
         const code = String(fn);
         if (code.includes("getContext")) return { renderer: "NVIDIA", backend: "Vulkan" };
         if (code.includes("checkout")) {
+          page.emit("console", { type: () => "error", text: () => "Failed to load resource: 404" });
           request("https://example.invalid/__pharosville/checkout");
           return { sourceHash: "build" };
         }
@@ -175,14 +182,21 @@ test("no-world burst sidecars retain motion and input, excluding provenance requ
       contexts: () => [{ pages: () => [], newPage: () => page, newCDPSession: () => cdp }],
     });
   `);
-  await promisify(execFile)(process.execPath, [
+  const shoot = (out) => promisify(execFile)(process.execPath, [
     "harbour/shot.mjs", "--no-world", "--url", "https://example.invalid/", "--log-requests", "--reduced-motion",
-    "--burst", "2", "--out", "view.v1.png", "--json", "report.json",
+    "--burst", "2", "--out", out, "--json", "report.json",
   ], { cwd: root, timeout: 5000 });
+  // an upper-case extension keeps every image apart from its sidecar; any other is refused before a capture
+  await shoot("upper.PNG");
+  for (const file of ["upper.PNG", "upper-00.png", "upper-01.png"]) assert.equal(await readFile(resolve(root, file), "utf8"), "frame");
+  for (const stem of ["upper", "upper-00", "upper-01"]) JSON.parse(await readFile(resolve(root, stem + ".provenance.json"), "utf8"));
+  await assert.rejects(shoot("frame"), (error) => error.code === 2 && /must end in \.png/.test(error.stderr));
+  await shoot("view.v1.png");
   const read = async (file) => JSON.parse(await readFile(resolve(root, file), "utf8"));
   const report = await read("report.json");
   assert.deepEqual(report.requests.map((r) => r.url), ["https://example.invalid/"]);
   assert.equal(report.transferBytes, 42);
+  assert.deepEqual(report.consoleErrors, []);
   for (const [i, stem] of ["view.v1", "view.v1-00", "view.v1-01"].entries()) {
     assert.equal(await readFile(resolve(root, stem + ".png"), "utf8"), "frame");
     const sidecar = await read(stem + ".provenance.json");

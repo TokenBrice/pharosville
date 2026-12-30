@@ -5,8 +5,10 @@
 
 Raw GLBs -> outputs/harbour/civic/raw/ (scratch)
 Runtime  -> public/harbour/civic/<file>.glb (EXT_meshopt_compression) + public/harbour/civic/manifest.json
+Every GLB is compressed and checked in outputs/harbour/civic/staged/ first; only a complete set is published.
+--no-compress publishes nothing: its manifest goes to outputs/harbour/civic/raw/manifest.json.
 """
-import sys, os, json, math, subprocess
+import sys, os, json, math, subprocess, contextlib, fcntl, shutil, struct
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -18,8 +20,10 @@ from cv_build import BUILDERS, FOOT
 
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 RAW = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'raw')
+STAGED = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'staged')
 OUT = os.path.join(ROOT, 'public', 'harbour', 'civic')
-os.makedirs(RAW, exist_ok=True); os.makedirs(OUT, exist_ok=True)
+for d in (RAW, STAGED, OUT):
+    os.makedirs(d, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -140,10 +144,53 @@ def compress(src, dst):
     if r.returncode != 0:
         print('COMPRESS FAIL', dst, r.stderr[-800:])
         raise SystemExit(1)
+    check_glb(dst)
+
+
+def check_glb(path):
+    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
+    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
+    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
+        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
+
+
+def install(pairs):
+    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
+    full disk leaves every shipped file whole."""
+    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    try:
+        for src, _, tmp in temps:
+            shutil.copyfile(src, tmp)
+        for _, dst, tmp in temps:
+            os.replace(tmp, dst)
+    finally:
+        for _, _, tmp in temps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+@contextlib.contextmanager
+def manifest_lock():
+    """Held around every read-merge-write of civic/manifest.json, so parallel exporters keep each other's entries.
+    Build and compress outside it."""
+    with open(os.path.join(ROOT, 'outputs', 'harbour', '.civic-manifest.lock'), 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)    # released when the file closes, a crash included
+        yield
+
+
+def write_manifest(path, M):
+    """The civic manifest's own format: one-space indent, no final newline."""
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        json.dump(M, f, indent=1)
+    os.replace(tmp, path)
 
 
 MAN_PATH = os.path.join(OUT, 'manifest.json')
-MANIFEST = json.load(open(MAN_PATH)) if (ONLY and os.path.exists(MAN_PATH)) else dict(
+MANIFEST = dict(
     version=1,
     style='Classical harbour - civic kit (Ptolemaic Alexandria: stoas, temple fronts, terracotta, painted polychromy, bronze)',
     generator='scripts/harbour/blender/civic/export.py (lookdev: scripts/harbour/blender/civic/lineup.py)',
@@ -182,11 +229,19 @@ for r in report:
     print(f'EXPORT {r[0]:36s} tris={r[1]:6d} budget={r[2]:6d} {"OVER" if r[1] > r[2] else "ok"}')
 if COMPRESS:
     for r in report:
-        compress(os.path.join(RAW, r[0]), os.path.join(OUT, r[0]))
-    for k, e in MANIFEST['kinds'].items():
-        p = os.path.join(OUT, e['file'])
-        if os.path.exists(p):
-            e['kb'] = round(os.path.getsize(p) / 1024, 1)
-with open(MAN_PATH, 'w') as f:
-    json.dump(MANIFEST, f, indent=1)
-print('manifest written', MAN_PATH)
+        compress(os.path.join(RAW, r[0]), os.path.join(STAGED, r[0]))
+    for e in MANIFEST['kinds'].values():
+        e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+    with manifest_lock():
+        if ONLY and os.path.exists(MAN_PATH):    # merge the rebuilt kinds into the manifest as it stands now
+            with open(MAN_PATH, encoding='utf-8') as f:
+                M = json.load(f)
+            M['kinds'].update(MANIFEST['kinds'])
+        else:
+            M = MANIFEST
+        install([(os.path.join(STAGED, r[0]), os.path.join(OUT, r[0])) for r in report])
+        write_manifest(MAN_PATH, M)
+    print('manifest written', MAN_PATH)
+else:
+    write_manifest(os.path.join(RAW, 'manifest.json'), MANIFEST)
+    print('raw export only; scratch manifest', os.path.join(RAW, 'manifest.json'))

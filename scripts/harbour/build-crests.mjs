@@ -22,11 +22,12 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const ROOT = resolve(new URL("../..", import.meta.url).pathname);
+const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const OUT = join(ROOT, "public/harbour");
 const ASSETS = join(ROOT, "assets/harbour");
 const tmp = await mkdtemp(join(tmpdir(), "harbour-crests-"));

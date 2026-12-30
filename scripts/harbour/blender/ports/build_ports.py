@@ -41,9 +41,10 @@ Contract (checked by contract() before anything public is written, re-checked on
     base colour passes !isAlarmScarlet() (src/harbour/world/woodblock-palette.ts ALARM_SCARLET_BAND) AND the warm-hue
     guard (src/harbour/fleet/livery.ts SCARLET_GUARD: H >= 36 deg or HSL S <= 0.44).
 Pipeline: Blender glTF export (outputs/harbour/ports/<slug>.raw.glb) -> scripts/harbour/meshopt.mjs (the repo's locked
-EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling.
+EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling. All of it
+happens in outputs/harbour/ports/; public/ changes only once every monument of the run has passed.
 """
-import sys, os, math, json, random, subprocess, struct
+import sys, os, math, json, random, subprocess, struct, shutil
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
@@ -1382,6 +1383,21 @@ def verify_glb(slug, path):
     return dict(tris_glb=tris, bytes=size, validator=dict(errors=val['errors'], warnings=val['warnings']))
 
 
+def install(pairs):
+    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
+    full disk leaves every shipped file whole."""
+    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    try:
+        for src, _, tmp in temps:
+            shutil.copyfile(src, tmp)
+        for _, dst, tmp in temps:
+            os.replace(tmp, dst)
+    finally:
+        for _, _, tmp in temps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
 def export(slug, root):
     os.makedirs(RAW, exist_ok=True)
     os.makedirs(PUB, exist_ok=True)
@@ -1396,14 +1412,14 @@ def export(slug, root):
                               export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
                               export_materials='EXPORT', export_normals=True, export_texcoords=True,
                               export_image_format='NONE', export_animations=False)
-    out = os.path.join(PUB, f'{slug}.glb')
+    out = os.path.join(RAW, f'{slug}.glb')
     r = subprocess.run(['node', 'scripts/harbour/meshopt.mjs', raw, out, 'high'], capture_output=True, text=True,
                        timeout=600, cwd=ROOT)
     assert r.returncode == 0, f'meshopt failed: {r.stderr[-800:]}'
+    rep = verify_glb(slug, out)
     if not NO_GZ:
         with open(out + '.gz', 'wb') as fh:
             subprocess.run(['gzip', '-9', '-n', '-c', out], stdout=fh, check=True)
-    rep = verify_glb(slug, out)
     rep.update(bytes_gz=None if NO_GZ else os.path.getsize(out + '.gz'), kb_raw=round(os.path.getsize(raw) / 1024, 1))
     return rep
 
@@ -1423,6 +1439,8 @@ def main():
         report[slug] = info
         print('PORT_MONUMENT', slug, json.dumps(info))
     os.makedirs(RAW, exist_ok=True)
+    files = [f'{slug}.glb{ext}' for slug in report for ext in (('',) if NO_GZ else ('', '.gz'))]
+    install([(os.path.join(RAW, f), os.path.join(PUB, f)) for f in files])
     json.dump(report, open(os.path.join(RAW, 'ports.export.json'), 'w'), indent=1)
     print('PORT_MONUMENTS_OK', json.dumps({s: (r['tris'], r['bytes'], r['bytes_gz']) for s, r in report.items()}))
 

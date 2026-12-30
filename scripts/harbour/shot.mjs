@@ -6,7 +6,7 @@
  * Refuses software frames; no window is opened on the operator's desktop.
  *
  * Usage:
- *   node scripts/harbour/shot.mjs --url http://localhost:5190/harbour.html --out agents/.../x.png
+ *   node scripts/harbour/shot.mjs --url http://localhost:5173/ --out outputs/harbour/x.png
  *     [--width 1600 --height 1000] [--dpr 1] [--wait 4000] [--seconds 5]
  *     [--eval "js"]         run in page after load, before measuring (e.g. set time of day); a JSON-able
  *                           return value (a Promise is awaited) is reported as `evalResult`
@@ -66,13 +66,14 @@
  */
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 import { createHash } from "node:crypto";
-import { classifyGpu, drainGovernor } from "./capture-provenance.mjs";
+import { capturePaths, classifyGpu, drainGovernor, requireSnapshot } from "./capture-provenance.mjs";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { captureLock, connectShared } from "./shared-browser.mjs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
 /**
  * Installs `window.__harbourFittedPreset(name, overrides)` inside the capture page so `--preset`, `--eval` and
@@ -253,29 +254,46 @@ export function presetPlan(args) {
   return { apply, preset: typeof args.preset === "string" ? args.preset : "home", raw: !!args["raw-preset"] };
 }
 
-function parseArgs(argv) {
-  const out = {};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (!a.startsWith("--")) continue;
-    const key = a.slice(2);
-    const next = argv[i + 1];
-    if (next === undefined || next.startsWith("--")) out[key] = true;
-    else { out[key] = next; i++; }
+const FLAGS = {
+  boolean: ["help", "paced", "uncapped", "touch", "log-requests", "no-world", "cold", "igpu", "reduced-motion", "human", "waterfall", "fitted", "raw-preset", "cdp"],
+  string: ["url", "out", "eval", "json", "snapshot", "fixture-hash", "screen", "throttle", "init-script", "init-script-file", "profile", "frame-eval", "preset"],
+  // [minimum, whole number]
+  number: { width: [1, true], height: [1, true], dpr: [0.1], wait: [0], seconds: [0], burst: [0, true], interval: [0], timeout: [1],
+    "cpu-throttle": [1], "ready-timeout": [1], "warm-seed": [0], "eval-wait": [0], epoch: [-Infinity], seed: [-Infinity] },
+};
+/** Strict flags: an unknown one, a missing value or an unusable number throws. Values stay strings, as typed. */
+export function parseShotArgs(argv) {
+  // --warm-seed may stand alone, for its default settle
+  const args = argv.flatMap((arg, i) => (arg === "--warm-seed" && (argv[i + 1] === undefined || argv[i + 1].startsWith("--")) ? [arg, "1800"] : [arg]));
+  const { values } = parseArgs({ args, options: Object.fromEntries([
+    ...FLAGS.boolean.map((flag) => [flag, { type: "boolean" }]),
+    ...[...FLAGS.string, ...Object.keys(FLAGS.number)].map((flag) => [flag, { type: "string" }]),
+  ]) });
+  for (const [flag, [min, whole]] of Object.entries(FLAGS.number)) {
+    const raw = values[flag], n = Number(raw);
+    if (raw !== undefined && (!raw.trim() || !Number.isFinite(n) || n < min || (whole && !Number.isInteger(n)))) throw new Error(`Invalid --${flag}: ${raw}`);
   }
-  return out;
+  if (values.screen !== undefined && !/^[1-9]\d*x[1-9]\d*$/.test(values.screen)) throw new Error(`Invalid --screen: ${values.screen} (expected WxH)`);
+  if (values["no-world"] && values["warm-seed"] !== undefined) throw new Error("--no-world and --warm-seed conflict: the warm-up waits for a mounted world");
+  return values;
 }
 
 async function main() {
-const args = parseArgs(process.argv.slice(2));
+const usage = (error) => { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); };
+let args;
+try { args = parseShotArgs(process.argv.slice(2)); } catch (error) { usage(error); }
 if (args.help) {
   console.log((await readFile(new URL(import.meta.url), "utf8")).split("/**")[1].split("*/")[0].replace(/^ \* ?/gm, ""));
   process.exit(0);
 }
-let presetStep;
-try { presetStep = presetPlan(args); } catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(2); }
-const url = args.url ?? "http://localhost:5190/";
+const url = args.url ?? "http://localhost:5173/";
 const outPath = resolve(args.out ?? "outputs/harbour/shot.png");
+let presetStep, paths;
+try {
+  presetStep = presetPlan(args);
+  paths = capturePaths(outPath);
+  if (args.json && resolve(args.json) === outPath) throw new Error("--json and --out name the same file");
+} catch (error) { usage(error); }
 const width = Number(args.width ?? 1600);
 const height = Number(args.height ?? 1000);
 const dpr = Number(args.dpr ?? 1);
@@ -292,14 +310,35 @@ const THROTTLES = {
 const throttle = args.throttle ? THROTTLES[args.throttle] : null;
 if (args.throttle && !throttle) { console.error(`unknown --throttle ${args.throttle} (known: ${Object.keys(THROTTLES).join(", ")})`); process.exit(2); }
 const releaseCapture = await captureLock(profileName);
-const browser = await connectShared(profileName);
+// From here on every way out releases the lock.
+let page, finishing = false;
+async function finish(code = 0) {
+  if (finishing) return;
+  finishing = true;
+  // Close our tab before releasing: another capture must not observe or close a still-rendering tab.
+  setTimeout(() => process.exit(code), 3000).unref?.();
+  await Promise.race([page?.close().catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
+  await releaseCapture().catch(() => {});
+  process.exit(code);
+}
+// A hung capture must never hold the shared lock: hard-stop after --timeout seconds (default 240).
+const HARD_TIMEOUT = setTimeout(() => { console.error("shot.mjs: hard timeout, releasing the capture lock"); void finish(124); }, Number(args.timeout ?? Math.max(240, seconds + waitMs / 1000 + 180)) * 1000);
+HARD_TIMEOUT.unref?.();
+for (const ev of ["unhandledRejection", "uncaughtException"]) process.on(ev, (err) => { console.error(err); void finish(1); });
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) process.on(signal, () => void finish(code));
+let browser;
+try { browser = await connectShared(profileName); } catch (error) {
+  if (error?.code !== "ENOENT") throw error;
+  console.error(`SKIP: ${error.message}`);
+  await finish(78);
+}
 const context = browser.contexts()[0] ?? await browser.newContext();
 // Captures are serialised by the lock, so any page still open now was orphaned by a killed or timed-out
 // capture and would keep rendering in the background, skewing GPU numbers. Close it (keep about:blank).
 for (const stale of context.pages()) {
   if (stale.url() !== "about:blank") await Promise.race([stale.close().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
 }
-const page = await context.newPage();
+page = await context.newPage();
 await page.addInitScript(observeLongTasks);
 await page.addInitScript(installFittedPresetHelper, { rawPreset: !!args["raw-preset"] });
 await page.setViewportSize({ width, height });
@@ -320,31 +359,20 @@ if (emulateMetrics) {
 if (args.touch || args.cdp) await page.exposeFunction("__cdp", (method, params) => cdp.send(method, params));
 if (args["reduced-motion"]) await page.emulateMedia({ reducedMotion: "reduce" });
 await page.bringToFront();
-let finishing = false;
-async function finish(code = 0) {
-  if (finishing) return;
-  finishing = true;
-  // Close our tab before releasing: another capture must not observe or close a still-rendering tab.
-  setTimeout(() => process.exit(code), 3000).unref?.();
-  await Promise.race([page.close().catch(() => {}), new Promise((r) => setTimeout(r, 2500))]);
-  await releaseCapture().catch(() => {});
-  process.exit(code);
-}
-// A hung capture must never hold the shared lock: hard-stop after --timeout seconds (default 240).
-const HARD_TIMEOUT = setTimeout(() => { console.error("shot.mjs: hard timeout, releasing the capture lock"); void finish(124); }, Number(args.timeout ?? Math.max(240, seconds + waitMs / 1000 + 180)) * 1000);
-HARD_TIMEOUT.unref?.();
-for (const ev of ["unhandledRejection", "uncaughtException"]) process.on(ev, (err) => { console.error(err); void finish(1); });
+// The capture's own record: closed before the build is identified, whose fetches are not the page's load.
+let recording = true;
 const consoleErrors = [], browserNotices = [];
-page.on("console", (msg) => { if (msg.type() === "error" || msg.type() === "warning") (isBrowserNotice(msg.text()) ? browserNotices : consoleErrors).push(`[${msg.type()}] ${msg.text()}`.slice(0, 400)); });
-page.on("pageerror", (err) => consoleErrors.push(`[pageerror] ${String(err).slice(0, 400)}`));
+page.on("console", (msg) => { if (recording && (msg.type() === "error" || msg.type() === "warning")) (isBrowserNotice(msg.text()) ? browserNotices : consoleErrors).push(`[${msg.type()}] ${msg.text()}`.slice(0, 400)); });
+page.on("pageerror", (err) => { if (recording) consoleErrors.push(`[pageerror] ${String(err).slice(0, 400)}`); });
 const navigations = [];
 page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) navigations.push({ url: frame.url(), ms: Date.now() - navWallMs }); });
 const requests = [];
 let navWallMs = Date.now();
 // on-the-wire bytes of the page target (CDP), always tracked: cheap and needed for load measurement
 let wireBytes = 0;
+const onNetwork = (event, record) => cdp.on(`Network.${event}`, (e) => { if (recording) record(e); });
 await cdp.send("Network.enable");
-cdp.on("Network.loadingFinished", (e) => { wireBytes += e.encodedDataLength ?? 0; });
+onNetwork("loadingFinished", (e) => { wireBytes += e.encodedDataLength ?? 0; });
 if (args.cold) {
   await cdp.send("Network.clearBrowserCache");
   await cdp.send("Storage.clearDataForOrigin", { origin: new URL(url).origin, storageTypes: "all" });
@@ -370,7 +398,7 @@ let wfT0 = null;
 let requestT0 = null;
 const networkStatus = new Map();
 const requestRows = new Map();
-cdp.on("Network.responseReceivedExtraInfo", (e) => {
+onNetwork("responseReceivedExtraInfo", (e) => {
   networkStatus.set(e.requestId, e.statusCode);
   const w = waterfall.get(e.requestId);
   if (w) Object.assign(w, { networkStatus: e.statusCode, status: e.statusCode });
@@ -378,34 +406,34 @@ cdp.on("Network.responseReceivedExtraInfo", (e) => {
   if (r) Object.assign(r, { networkStatus: e.statusCode, status: e.statusCode });
 });
 if (args.waterfall) {
-  cdp.on("Network.requestWillBeSent", (e) => {
+  onNetwork("requestWillBeSent", (e) => {
     if (wfT0 === null) wfT0 = e.timestamp;
     waterfall.set(e.requestId, { url: e.request.url.replace(/^https?:\/\/[^/]+/, ""), fullUrl: e.request.url, type: e.type, priority: e.request.initialPriority, start: e.timestamp });
   });
-  cdp.on("Network.responseReceived", (e) => {
+  onNetwork("responseReceived", (e) => {
     const w = waterfall.get(e.requestId); if (!w) return;
     const h = Object.fromEntries(Object.entries(e.response.headers ?? {}).map(([k, v]) => [k.toLowerCase(), v]));
     Object.assign(w, { status: networkStatus.get(e.requestId) ?? e.response.status, networkStatus: networkStatus.get(e.requestId) ?? null, responseStatus: e.response.status, resp: e.timestamp, cc: h["cache-control"] ?? null, enc: h["content-encoding"] ?? null, ct: h["content-type"] ?? null, cached: e.response.fromDiskCache || e.response.fromMemoryCache || false, proto: e.response.protocol });
   });
-  cdp.on("Network.loadingFinished", (e) => { const w = waterfall.get(e.requestId); if (w) Object.assign(w, { end: e.timestamp, wire: e.encodedDataLength }); });
-  cdp.on("Network.loadingFailed", (e) => { const w = waterfall.get(e.requestId); if (w) Object.assign(w, { end: e.timestamp, failed: e.errorText }); });
+  onNetwork("loadingFinished", (e) => { const w = waterfall.get(e.requestId); if (w) Object.assign(w, { end: e.timestamp, wire: e.encodedDataLength }); });
+  onNetwork("loadingFailed", (e) => { const w = waterfall.get(e.requestId); if (w) Object.assign(w, { end: e.timestamp, failed: e.errorText }); });
 }
 if (args["log-requests"]) {
-  cdp.on("Network.requestWillBeSent", (e) => {
+  onNetwork("requestWillBeSent", (e) => {
     requestT0 ??= e.timestamp;
     const entry = { url: e.request.url, type: e.type, status: null, bytes: null, startMs: Math.round((e.timestamp - requestT0) * 1000) };
     requestRows.set(e.requestId, entry);
     requests.push(entry);
   });
-  cdp.on("Network.responseReceived", (e) => {
+  onNetwork("responseReceived", (e) => {
     const r = requestRows.get(e.requestId);
     if (r) Object.assign(r, { status: networkStatus.get(e.requestId) ?? e.response.status, responseStatus: e.response.status });
   });
-  cdp.on("Network.loadingFinished", (e) => {
+  onNetwork("loadingFinished", (e) => {
     const r = requestRows.get(e.requestId);
     if (r) Object.assign(r, { bytes: e.encodedDataLength, endMs: Math.round((e.timestamp - requestT0) * 1000) });
   });
-  cdp.on("Network.loadingFailed", (e) => {
+  onNetwork("loadingFailed", (e) => {
     const r = requestRows.get(e.requestId);
     if (r) Object.assign(r, { status: "failed", failed: e.errorText, bytes: 0 });
   });
@@ -422,17 +450,16 @@ if (!args.human) await page.addInitScript(() => { Object.defineProperty(Navigato
 let fixtureHash = args["fixture-hash"] ?? null;
 if (args.snapshot) {
   const text = await readFile(resolve(args.snapshot), "utf8"), snapshot = JSON.parse(text);
-  if (!snapshot.responses || typeof snapshot.responses !== "object") throw new Error("Snapshot requires responses");
+  requireSnapshot(snapshot, args.epoch);
   fixtureHash = createHash("sha256").update(text).digest("hex");
   await page.addInitScript(replaySnapshot, snapshot);
-  if (!Number.isFinite(Number(args.epoch ?? snapshot.epoch))) throw new Error("Snapshot requires epoch or --epoch");
   await page.addInitScript(pinCaptureClock, { epoch: Number(args.epoch ?? snapshot.epoch), seed: Number(args.seed ?? 20261019) });
 }
 if (args["init-script-file"]) await page.addInitScript({ path: resolve(args["init-script-file"]) });
 if (args["warm-seed"]) {
   await page.goto(url, { waitUntil: "load", timeout: Number(args["ready-timeout"] ?? 60) * 1000 });
   await page.waitForFunction(() => window.__harbour && window.__harbourStats?.firstFrameMs != null, null, { timeout: Number(args["ready-timeout"] ?? 60) * 1000 });
-  await page.waitForTimeout(Number(args["warm-seed"] === true ? 1800 : args["warm-seed"]));
+  await page.waitForTimeout(Number(args["warm-seed"]));
   await page.goto("about:blank", { waitUntil: "load" });
   waterfall.clear(); networkStatus.clear(); requestRows.clear(); wfT0 = requestT0 = null; wireBytes = 0;
   requests.length = consoleErrors.length = browserNotices.length = navigations.length = 0;
@@ -467,9 +494,9 @@ async function captureWithoutWorld() {
   const burst = Number(args.burst ?? 0);
   for (let i = 0; i < burst; i++) {
     await page.waitForTimeout(Number(args.interval ?? 600));
-    await frame(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.png`), i + 1);
+    await frame(paths.image(i + 1), i + 1);
   }
-  const capturedRequests = args["log-requests"] ? [...requests] : null;
+  recording = false;
   const captureViewport = await page.evaluate(() => ({
     width: innerWidth, height: innerHeight,
     backingWidth: Math.round(innerWidth * devicePixelRatio), backingHeight: Math.round(innerHeight * devicePixelRatio),
@@ -480,15 +507,15 @@ async function captureWithoutWorld() {
     url, out: outPath, viewport: `${width}x${height}@${dpr}${args.touch ? " touch" : ""}`, world: false, gpu, provenance,
     navigations, consoleErrors: consoleErrors.slice(0, 20), browserNotices: browserNotices.slice(0, 20),
     ...(evalResult === undefined ? {} : { evalResult }),
-    ...(capturedRequests ? {
-      apiRequests: capturedRequests.filter((r) => new URL(r.url).pathname.startsWith("/api/")).map((r) => r.url),
-      transferBytes: capturedRequests.reduce((sum, r) => sum + (r.bytes ?? 0), 0),
-      requests: capturedRequests,
+    ...(args["log-requests"] ? {
+      apiRequests: requests.filter((r) => new URL(r.url).pathname.startsWith("/api/")).map((r) => r.url),
+      transferBytes: requests.reduce((sum, r) => sum + (r.bytes ?? 0), 0),
+      requests,
     } : {}),
   };
   console.log(JSON.stringify(report, null, 1));
-  await writeFile(outPath.replace(/\.png$/, "") + ".provenance.json", JSON.stringify(provenance, null, 2));
-  for (let i = 0; i < burst; i++) await writeFile(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.provenance.json`), JSON.stringify({ ...provenance, frameIndex: i + 1 }, null, 2));
+  await writeFile(paths.sidecar(), JSON.stringify(provenance, null, 2));
+  for (let i = 0; i < burst; i++) await writeFile(paths.sidecar(i + 1), JSON.stringify({ ...provenance, frameIndex: i + 1 }, null, 2));
   if (args.json) { await mkdir(dirname(resolve(args.json)), { recursive: true }); await writeFile(resolve(args.json), JSON.stringify(report, null, 1)); }
   await finish(0);
 }
@@ -620,7 +647,7 @@ async function beforeCapture(index) {
 // override and returns device pixels (a --dpr 2 frame is 2× the viewport). Playwright's page.screenshot re-applies the
 // context's own DPR-1 metrics, which silently dropped every --dpr 2 capture back to DPR 1.
 async function capture(path) {
-  if (!emulateMetrics) return page.screenshot({ path });
+  if (!emulateMetrics) return page.screenshot({ path, type: "png" });
   const { data } = await cdp.send("Page.captureScreenshot", { format: "png" });
   await writeFile(path, Buffer.from(data, "base64"));
 }
@@ -630,8 +657,9 @@ const burst = Number(args.burst ?? 0);
 for (let i = 0; i < burst; i++) {
   await page.waitForTimeout(Number(args.interval ?? 600));
   await beforeCapture(i + 1);
-  await capture(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.png`));
+  await capture(paths.image(i + 1));
 }
+recording = false;
 // Build identification is outside the timed window and uses the serving checkout or fetched build bytes.
 async function collectBaseProvenance(gpu, fallbackBackend) {
   const build = await page.evaluate(async () => {
@@ -694,8 +722,8 @@ const report = {
   } : {}),
 };
 console.log(JSON.stringify(report, null, 1));
-await writeFile(outPath.replace(/\.png$/, "") + ".provenance.json", JSON.stringify(provenance, null, 2));
-for (let i = 0; i < burst; i++) await writeFile(outPath.replace(/\.png$/, `-${String(i).padStart(2, "0")}.provenance.json`), JSON.stringify({ ...baseProvenance, ...captureStates[i + 1], frameIndex: i + 1 }, null, 2));
+await writeFile(paths.sidecar(), JSON.stringify(provenance, null, 2));
+for (let i = 0; i < burst; i++) await writeFile(paths.sidecar(i + 1), JSON.stringify({ ...baseProvenance, ...captureStates[i + 1], frameIndex: i + 1 }, null, 2));
 if (args.json) { await mkdir(dirname(resolve(args.json)), { recursive: true }); await writeFile(resolve(args.json), JSON.stringify(report, null, 1)); }
 await finish(0);
 }

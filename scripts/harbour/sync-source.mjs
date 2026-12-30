@@ -31,14 +31,21 @@ export async function loadListingDecisions(source) {
   return JSON.parse(await readFile(join(source, "shared/data/stablecoins/listing-decisions.json"), "utf8"));
 }
 
+/** One file per coin id: a second claim is an authoring mistake upstream, never two rows (or a silent last-wins). */
+function claimId(fileOf, id, file) {
+  if (fileOf.has(id)) throw new Error(`Duplicate stablecoin id "${id}" in ${fileOf.get(id)} and ${file}`);
+  fileOf.set(id, file);
+}
+
 export async function loadReservesDomain(source) {
   const dir = join(source, "shared/data/stablecoins/domains/reserves");
   const files = (await readdir(dir)).filter((f) => f.endsWith(".json")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const byId = new Map();
+  const byId = new Map(), fileOf = new Map();
   for (const f of files) {
     const parsed = JSON.parse(await readFile(join(dir, f), "utf8"));
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       const id = typeof parsed.id === "string" && parsed.id ? parsed.id : f.slice(0, -".json".length);
+      claimId(fileOf, id, `domains/reserves/${f}`);
       byId.set(id, parsed);
     }
   }
@@ -48,10 +55,12 @@ export async function loadReservesDomain(source) {
 export async function loadRegistry(source) {
   const dir = join(source, "shared/data/stablecoins/coins");
   const files = (await readdir(dir)).filter((f) => f.endsWith(".json")).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  const rows = [];
+  const rows = [], fileOf = new Map();
   for (const f of files) {
     const coin = JSON.parse(await readFile(join(dir, f), "utf8"));
-    if (coin && typeof coin === "object") rows.push({ ...coin, flags: { ...coin.flags, pegCurrency: coin.flags?.pegCurrency ?? "USD" } });
+    if (!coin || typeof coin !== "object") continue;
+    if (coin.id !== undefined) claimId(fileOf, coin.id, `coins/${f}`);
+    rows.push({ ...coin, flags: { ...coin.flags, pegCurrency: coin.flags?.pegCurrency ?? "USD" } });
   }
   return rows;
 }

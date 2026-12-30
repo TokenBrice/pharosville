@@ -5,8 +5,10 @@ The fleet is the classical one (hb_ancient.ANCIENT_VARIANTS, restyle P7b); hb_hu
 
 Raw GLBs  -> outputs/harbour/hulls/raw/   (scratch, also used by the lineup renders)
 Runtime   -> public/harbour/kit/<file>.glb (EXT_meshopt_compression) + public/harbour/kit/manifest.json
+Every GLB is compressed and checked in outputs/harbour/hulls/staged/ first; only a complete set is published.
+--no-compress publishes nothing: its manifest goes to outputs/harbour/hulls/raw/manifest.json.
 """
-import sys, os, json, subprocess
+import sys, os, json, subprocess, contextlib, fcntl, shutil, struct
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -22,8 +24,10 @@ from hb_bake import bake_boat_ao
 
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
 RAW = os.path.join(ROOT, 'outputs', 'harbour', 'hulls', 'raw')
+STAGED = os.path.join(ROOT, 'outputs', 'harbour', 'hulls', 'staged')
 KIT = os.path.join(ROOT, 'public', 'harbour', 'kit')
-os.makedirs(RAW, exist_ok=True); os.makedirs(KIT, exist_ok=True)
+for d in (RAW, STAGED, KIT):
+    os.makedirs(d, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -123,6 +127,58 @@ def compress(src, dst):
     if r.returncode != 0:
         print('COMPRESS FAIL', dst, r.stderr[-800:])
         raise SystemExit(1)
+    check_glb(dst)
+
+
+def check_glb(path):
+    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
+    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
+    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
+        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
+
+
+def install(pairs):
+    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
+    full disk leaves every shipped file whole."""
+    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    try:
+        for src, _, tmp in temps:
+            shutil.copyfile(src, tmp)
+        for _, dst, tmp in temps:
+            os.replace(tmp, dst)
+    finally:
+        for _, _, tmp in temps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+
+
+@contextlib.contextmanager
+def manifest_lock():
+    """Held around every read-merge-write of the shared kit/manifest.json, so parallel exporters keep each other's entries.
+    Build and compress outside it."""
+    with open(os.path.join(ROOT, 'outputs', 'harbour', '.kit-manifest.lock'), 'w') as f:
+        fcntl.flock(f, fcntl.LOCK_EX)    # released when the file closes, a crash included
+        yield
+
+
+def canonical(v):
+    """Numbers as JSON.stringify writes them (3, not 3.0; never -0)."""
+    if isinstance(v, dict):
+        return {k: canonical(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [canonical(x) for x in v]
+    return int(v) if isinstance(v, float) and v.is_integer() else v
+
+
+def write_manifest(path, M):
+    """The kit manifest's own format (JSON.stringify(m, null, 2) + newline): a round trip leaves other lanes' bytes alone."""
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(json.dumps(canonical(M), indent=2, ensure_ascii=False) + '\n')
+    os.replace(tmp, path)
 
 
 report = []
@@ -178,12 +234,8 @@ for r in report:
     print(f'EXPORT {r[0]:36s} tris={r[1]:5d} budget={r[2]:5d} sec={r[3]:2d} {"OVER" if r[1] > r[2] else "ok"}{ao_s}')
 print('OVER BUDGET:', over)
 
-if COMPRESS:
-    for r in report:
-        compress(os.path.join(RAW, r[0]), os.path.join(KIT, r[0]))
-    for sec in ('hulls', 'lods', 'props'):
-        for e in MANIFEST[sec]:
-            e['kb'] = round(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
+
+
 def keep_foreign(prev, manifest):
     """A full run rebuilds only this script's hulls, LODs and props. The other generators' work in the same manifest
     survives it: the wreck kit (wrecks/export.py) and the Titans (titans/export.py: their "titans" section and their
@@ -205,24 +257,37 @@ def keep_foreign(prev, manifest):
         manifest[sec] = merged + list(new.values())
 
 
-if not ONLY:
-    mp = os.path.join(KIT, 'manifest.json')
-    if os.path.exists(mp):
-        with open(mp) as f:
-            prev = json.load(f)
-        keep_foreign(prev, MANIFEST)
-    with open(mp, 'w') as f:
-        json.dump(MANIFEST, f, indent=1)
-    print('manifest written', mp)
-elif COMPRESS:
-    # --only: merge the rebuilt hull / LOD entries into the existing manifest (titans, props and the wreck kit untouched)
-    mp = os.path.join(KIT, 'manifest.json')
-    with open(mp) as f:
+def merged_manifest(path):
+    """What this run makes of the manifest as it stands now; read it with the lock held."""
+    if not os.path.exists(path):
+        if ONLY:
+            raise SystemExit(f'--only merges into {path}, which does not exist')
+        return MANIFEST
+    with open(path, encoding='utf-8') as f:
         cur = json.load(f)
+    if not ONLY:
+        keep_foreign(cur, MANIFEST)
+        return MANIFEST
+    # --only: the rebuilt hull / LOD entries in their places (titans, props and the wreck kit untouched)
     for sec in ('hulls', 'lods'):
         new = {e['id']: e for e in MANIFEST[sec]}
         cur[sec] = [new.pop(e['id'], e) for e in cur[sec]] + list(new.values())
     cur['anchors'] = MANIFEST['anchors']
-    with open(mp, 'w') as f:
-        json.dump(cur, f, indent=1)
-    print('manifest merged', mp)
+    return cur
+
+
+if COMPRESS:
+    for r in report:
+        compress(os.path.join(RAW, r[0]), os.path.join(STAGED, r[0]))
+    for sec in ('hulls', 'lods', 'props'):
+        for e in MANIFEST[sec]:
+            e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+    mp = os.path.join(KIT, 'manifest.json')
+    with manifest_lock():
+        M = merged_manifest(mp)
+        install([(os.path.join(STAGED, r[0]), os.path.join(KIT, r[0])) for r in report])
+        write_manifest(mp, M)
+    print('manifest merged' if ONLY else 'manifest written', mp)
+else:
+    write_manifest(os.path.join(RAW, 'manifest.json'), MANIFEST)
+    print('raw export only; scratch manifest', os.path.join(RAW, 'manifest.json'))
