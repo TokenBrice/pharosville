@@ -11,9 +11,9 @@ Monitoring, incidents, `/_log` reports and KV live in
 
 - Pages project: `pharosville`; production branch: `main`; build output: `dist`.
 - `wrangler.toml` sets the public `PHAROS_API_BASE` and governs the project's
-  bindings, including any KV namespace; the dashboard shows them read-only.
-  `CLIENT_ERROR_KV` is a commented stanza there until the operator completes the
-  one-time [KV binding step](#bind-client_error_kv-once).
+  bindings, including the `CLIENT_ERROR_KV` namespace (`pharosville-client-errors`,
+  30-day TTL); the dashboard shows them read-only. See the
+  [KV binding notes](#bind-client_error_kv-once).
 - `functions/api/[[path]].ts` proxies allowlisted reads and holds the
   server-side `PHAROS_API_KEY` binding.
 - `functions/index.ts` serves `/`: it rewrites the social-card text for a
@@ -149,16 +149,17 @@ client error reports, and KV durability with its canary readback.
 
 ### Bind `CLIENT_ERROR_KV` once
 
-Client error reports reach only the live tail until this is done. Afterwards they
-persist for 30 days.
+`wrangler.toml` binds `CLIENT_ERROR_KV` to the `pharosville-client-errors`
+namespace (30-day TTL). To replace or re-provision it:
 
 1. Run `npx wrangler kv namespace create pharosville-client-errors` and note the id.
-2. Uncomment the `[[kv_namespaces]]` stanza in `wrangler.toml` with that id and
-   merge it to `main`. The active `wrangler.toml` makes dashboard bindings
-   read-only, so the binding cannot be added there. Never commit a placeholder
-   id: `wrangler pages deploy` would fail.
-3. Add the repository secrets `CF_KV_READ_TOKEN`, `CLIENT_ERROR_KV_NAMESPACE_ID`
-   and `CLOUDFLARE_READBACK_ACCOUNT_ID`, then dispatch the canary.
+2. Update the `[[kv_namespaces]]` `id` in `wrangler.toml` and merge it to `main`.
+   The active `wrangler.toml` makes dashboard bindings read-only, so the binding
+   cannot be changed there. Never commit a placeholder id: `wrangler pages deploy`
+   would fail.
+3. Keep the repository secrets `CF_KV_READ_TOKEN`, `CLIENT_ERROR_KV_NAMESPACE_ID`
+   and `CLOUDFLARE_READBACK_ACCOUNT_ID` aligned with that namespace, then dispatch
+   the canary.
 
 [OBSERVABILITY.md](./OBSERVABILITY.md#operator-action--bind-kv-for-durability)
 has the token scope, verification and read commands.

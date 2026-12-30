@@ -81,7 +81,7 @@ apply them. Confirm them in GitHub rather than assuming they are in place.
 | Setting | Required state | Confirm |
 | --- | --- | --- |
 | `main` branch protection | `validate`, `visual` and `world` are required status checks | `npm run check:branch-protection` |
-| Dependabot alerts | Enabled | `gh api repos/TokenBrice/pharosville/vulnerability-alerts` returns 204, not 404 |
+| Dependabot alerts | Disabled by operator choice (enabling alerts requires enabling GitHub Dependency Graph) | `gh api repos/TokenBrice/pharosville/vulnerability-alerts` returns 404 (204 if enabled) |
 | `production` environment | Deployment branches restricted to `main` | `gh api repos/TokenBrice/pharosville/environments/production` |
 | Cloudflare deploy secrets | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist only in the `production` environment | `gh secret list --env production`, and neither name in `gh secret list` |
 

@@ -245,9 +245,9 @@ public route to save an operator a CLI call they are already authenticated for.
 
 ### Operator action — bind KV for durability
 
-This is a one-time step and **has not been done yet**: `wrangler.toml` carries the stanza commented
-out. Without the binding the Function still works and still logs; the reports just
-vanish when the tail closes. One namespace makes them survive 30 days.
+`wrangler.toml` binds `CLIENT_ERROR_KV` to the `pharosville-client-errors` KV namespace so
+reports survive 30 days once deployed. Without a binding the Function still works and logs to the
+live tail only. To provision or replace the namespace:
 
 1. Create the namespace and note the id it prints:
 
@@ -255,8 +255,8 @@ vanish when the tail closes. One namespace makes them survive 30 days.
    npx wrangler kv namespace create pharosville-client-errors
    ```
 
-2. Uncomment the stanza in `wrangler.toml` with that id, through a reviewed pull request. The binding
-   name **must** be `CLIENT_ERROR_KV`, and a placeholder id breaks `wrangler pages deploy`:
+2. Set the `[[kv_namespaces]]` stanza in `wrangler.toml` to that id through a reviewed pull request.
+   The binding name **must** be `CLIENT_ERROR_KV`, and a placeholder id breaks `wrangler pages deploy`:
 
    ```toml
    [[kv_namespaces]]
