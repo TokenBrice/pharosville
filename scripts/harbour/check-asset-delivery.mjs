@@ -12,8 +12,8 @@ import { pathToFileURL } from "node:url";
 import { brotliDecompressSync } from "node:zlib";
 
 const CONCURRENCY = 8;
-/** Waits before each `--http` attempt: a new deployment can take a while to reach the production hostname. */
-export const HTTP_RETRY_DELAYS_MS = [0, 5_000, 15_000];
+/** Waits before each `--http` attempt (45 s total): a new deployment can take ~25–30 s to reach the production hostname. */
+export const HTTP_RETRY_DELAYS_MS = [0, 5_000, 15_000, 25_000];
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 
 async function loadExpected(dist) {
