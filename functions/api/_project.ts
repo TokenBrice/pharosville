@@ -151,6 +151,24 @@ const PROJECTORS: Record<PharosVilleApiEndpointKey, (payload: ProjectionJson) =>
   mintBurn: projectMintBurn,
 };
 
+const ENVELOPES: Record<PharosVilleApiEndpointKey, (payload: JsonObject) => boolean> = {
+  stablecoins: (payload) => Array.isArray(payload.peggedAssets),
+  chains: (payload) => Array.isArray(payload.chains),
+  stability: (payload) => Array.isArray(payload.history),
+  pegSummary: (payload) => Array.isArray(payload.coins),
+  stress: (payload) => isObject(payload.signals),
+  safetyGrades: (payload) => Array.isArray(payload.grades),
+  mintBurn: (payload) => Array.isArray(payload.hourly),
+};
+
+/**
+ * Whether a parsed 200 is the endpoint's answer at all. Only the top level counts: a malformed row inside a recognised
+ * envelope stays, so client validation can reject it.
+ */
+export function isEndpointEnvelope(key: PharosVilleApiEndpointKey, payload: ProjectionJson): boolean {
+  return isObject(payload) && !payload.error && ENVELOPES[key](payload);
+}
+
 export function endpointProjector(key: PharosVilleApiEndpointKey): (payload: ProjectionJson) => ProjectionJson {
   return PROJECTORS[key];
 }

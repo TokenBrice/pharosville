@@ -41,6 +41,18 @@ function dexLiquidity(payload: ProjectionJson): ProjectionJson {
 }
 
 const PROJECTORS = { depegEvents, stablecoinReserves, dexLiquidity };
+const ENVELOPES: Record<PanelEndpointKey, (payload: JsonObject) => boolean> = {
+  depegEvents: (payload) => Array.isArray(payload.events),
+  stablecoinReserves: (payload) => typeof payload.stablecoinId === "string",
+  // A map keyed by coin id has no field of its own to recognise it by.
+  dexLiquidity: (payload) => Object.keys(payload).some((id) => id === "_meta" || RUNTIME_ACTIVE_IDS.has(id)),
+};
+
+/** The panel counterpart of `isEndpointEnvelope`. */
+export function isPanelEnvelope(key: PanelEndpointKey, payload: ProjectionJson): boolean {
+  return isObject(payload) && !payload.error && ENVELOPES[key](payload);
+}
+
 export function panelEndpointProjector(key: PanelEndpointKey): (payload: ProjectionJson) => ProjectionJson {
   return PROJECTORS[key];
 }

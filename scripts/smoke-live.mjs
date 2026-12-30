@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Usage: node scripts/smoke-live.mjs [--url <origin>] [--timeout-ms <ms>] [--strict-freshness]
+// Usage: node scripts/smoke-live.mjs [--url <origin>] [--timeout-ms <ms>] [--strict-freshness] [--help]
 //
 // --receipt FILE --sha FULL_SHA  optional canonical smoke/build identity receipt
 // --url / SMOKE_UI_URL           origin to smoke (default https://pharosville.pharos.watch)
@@ -20,7 +20,9 @@ import { dirname, resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
+import { SECURITY_HEADER_DEFINITIONS } from "./pharosville/check-security-headers.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -31,37 +33,48 @@ const {
 } = require("../shared/lib/pharosville-smoke-matrix.ts");
 const { CRON_INTERVALS_CLIENT } = require("../shared/lib/cron-intervals-client.ts");
 
-const args = process.argv.slice(2);
-let baseUrl = process.env.SMOKE_UI_URL ?? "https://pharosville.pharos.watch";
-let timeoutMs = Number(process.env.SMOKE_TIMEOUT_MS ?? 10_000);
-let receiptPath, sourceSha;
-let strictFreshness = process.env.SMOKE_STRICT_FRESHNESS === "1";
+const { hasStaleWarning } = require("../shared/lib/warning-header.ts");
 
-for (let index = 0; index < args.length; index += 1) {
-  if (args[index] === "--url" && args[index + 1]) {
-    baseUrl = args[index + 1];
-    index += 1;
-  } else if (args[index] === "--timeout-ms" && args[index + 1]) {
-    timeoutMs = Number(args[index + 1]);
-    index += 1;
-  } else if (args[index] === "--receipt" && args[index + 1]) {
-    receiptPath = resolve(args[++index]);
-  } else if (args[index] === "--sha" && args[index + 1]) {
-    sourceSha = args[++index];
-  } else if (args[index] === "--strict-freshness") {
-    strictFreshness = true;
-  }
+const USAGE = `Usage: node scripts/smoke-live.mjs [options]
+
+  --url <origin>        origin to smoke (SMOKE_UI_URL, default https://pharosville.pharos.watch)
+  --timeout-ms <ms>     per-request timeout (SMOKE_TIMEOUT_MS, default 10000)
+  --strict-freshness    fail on warning-tier findings too (SMOKE_STRICT_FRESHNESS=1)
+  --receipt <file>      write a smoke/build identity receipt
+  --sha <full sha>      source revision recorded in the receipt
+  -h, --help            print this and exit`;
+
+/** Throws on an unknown flag, a missing value or a positional: a typo in `--strict-freshness` must not run a weaker smoke. */
+export function parseSmokeArgs(argv, env = {}) {
+  const { values } = parseArgs({
+    args: argv,
+    strict: true,
+    options: {
+      url: { type: "string" },
+      "timeout-ms": { type: "string" },
+      "strict-freshness": { type: "boolean" },
+      receipt: { type: "string" },
+      sha: { type: "string" },
+      help: { type: "boolean", short: "h" },
+    },
+  });
+  const timeoutMs = Number(values["timeout-ms"] ?? (env.SMOKE_TIMEOUT_MS || 10_000));
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error(`Invalid smoke timeout: ${values["timeout-ms"] ?? env.SMOKE_TIMEOUT_MS}`);
+  const base = new URL(values.url ?? (env.SMOKE_UI_URL || "https://pharosville.pharos.watch"));
+  base.pathname = "/";
+  base.search = "";
+  base.hash = "";
+  return {
+    base,
+    timeoutMs,
+    help: values.help ?? false,
+    receiptPath: values.receipt && resolve(values.receipt),
+    sourceSha: values.sha,
+    strictFreshness: values["strict-freshness"] ?? env.SMOKE_STRICT_FRESHNESS === "1",
+  };
 }
 
-if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-  throw new Error(`Invalid smoke timeout: ${timeoutMs}`);
-}
-
-const base = new URL(baseUrl);
-base.pathname = "/";
-base.search = "";
-base.hash = "";
-const enforceSecurityHeaders = base.protocol === "https:";
+const enforcesSecurityHeaders = ({ base }) => base.protocol === "https:";
 
 function isRecord(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -76,51 +89,12 @@ function assertArray(value, label, { nonEmpty = false } = {}) {
   if (nonEmpty) assert(value.length > 0, `${label} must not be empty`);
 }
 
-const REQUIRED_SECURITY_HEADERS = [
-  {
-    name: "strict-transport-security",
-    validate: (value) => /max-age=\d+/.test(value),
-  },
-  {
-    name: "content-security-policy",
-    validate: (value) => /default-src\s+'self'/.test(value) && /frame-ancestors\s+'none'/.test(value),
-  },
-  {
-    name: "cross-origin-opener-policy",
-    validate: (value) => /same-origin/i.test(value),
-  },
-  {
-    name: "cross-origin-resource-policy",
-    validate: (value) => /same-origin/i.test(value),
-  },
-  {
-    name: "permissions-policy",
-    validate: (value) => /autoplay=\(\)/i.test(value),
-  },
-  {
-    name: "x-content-type-options",
-    validate: (value) => /nosniff/i.test(value),
-  },
-  {
-    name: "x-frame-options",
-    validate: (value) => /deny/i.test(value),
-  },
-  {
-    name: "referrer-policy",
-    validate: (value) => /strict-origin-when-cross-origin/i.test(value),
-  },
-];
-
-function assertSecurityHeaders(response, path) {
-  if (!enforceSecurityHeaders) return;
-  for (const { name, validate } of REQUIRED_SECURITY_HEADERS) {
-    const value = response.headers.get(name);
-    if (!value) {
-      throw new Error(`${path} missing security header: ${name}`);
-    }
-    if (!validate(value)) {
-      throw new Error(`${path} has invalid ${name}: ${value}`);
-    }
+export function assertSecurityHeaders(headers, path) {
+  for (const [name, { findings }] of Object.entries(SECURITY_HEADER_DEFINITIONS)) {
+    const value = headers.get(name);
+    if (!value) throw new Error(`${path} missing security header: ${name}`);
+    const problems = findings(value, { document: !path.startsWith("/api/") });
+    if (problems.length > 0) throw new Error(`${path} has invalid ${name} (${problems.join(", ")}): ${value}`);
   }
 }
 
@@ -128,7 +102,7 @@ function assertNumber(value, label) {
   assert(typeof value === "number" && Number.isFinite(value), `${label} must be a finite number`);
 }
 
-async function smokeFetch(path, init = {}) {
+async function smokeFetch({ base, timeoutMs }, path, init = {}) {
   const url = new URL(path, base);
   try {
     return await fetch(url, {
@@ -148,17 +122,17 @@ async function smokeFetch(path, init = {}) {
   }
 }
 
-async function expectOk(path, init) {
-  const response = await smokeFetch(path, init);
+async function expectOk(options, path) {
+  const response = await smokeFetch(options, path);
   if (!response.ok) {
-    throw new Error(`${new URL(path, base).toString()} returned ${response.status}`);
+    throw new Error(`${new URL(path, options.base).toString()} returned ${response.status}`);
   }
-  assertSecurityHeaders(response, path);
+  if (enforcesSecurityHeaders(options)) assertSecurityHeaders(response.headers, path);
   return response;
 }
 
-async function expectJson(path) {
-  const response = await expectOk(path);
+async function expectJson(options, path) {
+  const response = await expectOk(options, path);
   const proxyMarker = response.headers.get("x-pharosville-proxy");
   assert(proxyMarker === "1", `${path} is missing x-pharosville-proxy: 1`);
 
@@ -170,10 +144,10 @@ async function expectJson(path) {
   return { json, response };
 }
 
-async function expectBlocked(path, expectedStatuses, init) {
-  const response = await smokeFetch(path, init);
+async function expectBlocked(options, path, expectedStatuses, init) {
+  const response = await smokeFetch(options, path, init);
   if (!expectedStatuses.includes(response.status)) {
-    throw new Error(`${new URL(path, base).toString()} should be blocked with ${expectedStatuses.join("/")} but got ${response.status}`);
+    throw new Error(`${new URL(path, options.base).toString()} should be blocked with ${expectedStatuses.join("/")} but got ${response.status}`);
   }
 }
 
@@ -296,9 +270,14 @@ Object.assign(producerIntervalsByKey, {
 // projected body no longer carries the upstream top-level timestamp. Only the endpoints that ship
 // an `_meta` envelope get the status/ageSeconds half of the check.
 const metaUpdatedAt = (json) => json._meta?.updatedAt;
+/** The older of the reading and its last successful sync: either alone can look fresh while the other has stopped. */
+const reservesUpdatedAt = (json) => {
+  const times = [json.liveAt, json.sync?.lastSuccessAt].filter(Number.isFinite);
+  return times.length > 0 ? Math.min(...times) : undefined;
+};
 const freshnessSourcesByPath = {
   "/api/depeg-events?stablecoin=usdc-circle&limit=30": { key: "depegEvents", readUpdatedAt: metaUpdatedAt },
-  "/api/stablecoin-reserves/usdc-circle": { key: "stablecoinReserves", readUpdatedAt: (json) => typeof json.sync?.lastSuccessAt === "number" ? Math.min(json.liveAt, json.sync.lastSuccessAt) : json.liveAt, maxAgeSec: 8 * 3600 },
+  "/api/stablecoin-reserves/usdc-circle": { key: "stablecoinReserves", readUpdatedAt: reservesUpdatedAt, maxAgeSec: 8 * 3600 },
   "/api/dex-liquidity": { key: "dexLiquidity", readUpdatedAt: (json) => json["usdc-circle"]?.updatedAt ?? metaUpdatedAt(json) },
   "/api/stablecoins": { key: "stablecoins", readUpdatedAt: metaUpdatedAt },
   "/api/chains": { key: "chains", readUpdatedAt: (json) => json.updatedAt ?? metaUpdatedAt(json) },
@@ -309,11 +288,21 @@ const freshnessSourcesByPath = {
   "/api/mint-burn-flows": { key: "mintBurn", readUpdatedAt: (json) => json.updatedAt ?? metaUpdatedAt(json) },
 };
 
+// This clock and the producer's may disagree by this much before a publication time counts as invalid.
+const CLOCK_SKEW_SEC = 30;
+
 export function findFreshnessProblems(path, json, freshness, nowSec, headers) {
   const budgetSec = freshness.maxAgeSec ?? freshness.producerIntervalSec * FRESHNESS_INTERVAL_MULTIPLIER;
+  const budget = `the ${budgetSec}s budget (${freshness.maxAgeSec != null
+    ? `explicit ${budgetSec}s override`
+    : `${FRESHNESS_INTERVAL_MULTIPLIER}x the ${freshness.producerIntervalSec}s producer interval`})`;
+  const meta = isRecord(json._meta) ? json._meta : null;
+  const isReserves = freshness.key === "stablecoinReserves";
   const problems = [];
-  if (/(?:^|,\s*)110\b/.test(headers?.get("warning") ?? "")) problems.push(`${path} is a stale last-good response (Warning 110)`);
-  if (freshness.key === "stablecoinReserves") {
+  if ([headers?.get("warning"), meta?.warning].some((warning) => typeof warning === "string" && hasStaleWarning(warning))) {
+    problems.push(`${path} is a stale last-good response (Warning 110)`);
+  }
+  if (isReserves) {
     if (json.mode === "live-stale" || json.sync?.stale) problems.push(`${path} reports stale reserve sync`);
     if (json.mode !== "live" || json.estimated || json.provenance?.freshnessMode !== "verified") {
       problems.push(`${path} reserve freshness is unverified (${json.mode})`);
@@ -321,35 +310,32 @@ export function findFreshnessProblems(path, json, freshness, nowSec, headers) {
     }
   }
 
-  let updatedAt = freshness.readUpdatedAt(json);
-  if (freshness.key !== "stablecoinReserves") {
-    const ageHeader = (name) => {
-      const raw = headers?.get(name);
-      const value = raw == null || !raw.trim() ? NaN : Number(raw);
-      return Number.isFinite(value) && value >= 0 ? value : null;
-    };
-    const dataAge = ageHeader("x-data-age");
-    if (dataAge != null) updatedAt = Math.min(typeof updatedAt === "number" ? updatedAt : Infinity, nowSec - dataAge);
-    if (typeof updatedAt === "number") updatedAt -= ageHeader("age") ?? 0;
-  }
-  if (typeof updatedAt !== "number" || !Number.isFinite(updatedAt)) {
-    problems.push(`${path} exposes no publication timestamp to age-check`);
-  } else {
-    const ageSec = Math.round(nowSec - updatedAt);
-    if (updatedAt < 0 || ageSec < 0) problems.push(`${path} exposes an invalid publication timestamp`);
-    if (ageSec > budgetSec) {
-      problems.push(`${path} was published ${ageSec}s ago, over the ${budgetSec}s budget (${FRESHNESS_INTERVAL_MULTIPLIER}x the ${freshness.producerIntervalSec}s producer interval)`);
-    }
-  }
+  // Two independent measures, as in `shared/lib/source-freshness.ts`. A publication time already spans the CDN's share;
+  // a reported age was counted when the response left the producer, so `Age` is added to that one only.
+  const updatedAt = freshness.readUpdatedAt(json);
+  const dated = Number.isFinite(updatedAt);
+  const wallAge = dated ? nowSec - updatedAt : null;
+  if (dated && (updatedAt < 0 || wallAge < -CLOCK_SKEW_SEC)) problems.push(`${path} exposes an invalid publication timestamp`);
 
-  const meta = json._meta;
-  if (isRecord(meta)) {
-    if (meta.status !== "fresh" && meta.status !== "degraded") {
-      problems.push(`${path} reports _meta.status ${JSON.stringify(meta.status)}`);
-    }
-    if (typeof meta.ageSeconds === "number" && Number.isFinite(meta.ageSeconds) && meta.ageSeconds > budgetSec) {
-      problems.push(`${path} reports _meta.ageSeconds ${Math.round(meta.ageSeconds)}, over the ${budgetSec}s budget`);
-    }
+  const ageHeader = (name) => {
+    const raw = headers?.get(name);
+    const value = raw == null || !raw.trim() ? NaN : Number(raw);
+    return Number.isFinite(value) && value >= 0 ? value : null;
+  };
+  const metaAge = Number.isFinite(meta?.ageSeconds) && meta.ageSeconds >= 0 ? meta.ageSeconds : null;
+  // The header dates the relayed row; a reserve reading is only as fresh as its own `liveAt` and sync.
+  const dataAge = isReserves ? null : ageHeader("x-data-age");
+  const reportedAge = metaAge === null && dataAge === null ? null : Math.max(metaAge ?? 0, dataAge ?? 0) + (ageHeader("age") ?? 0);
+
+  if (!dated && (isReserves || reportedAge === null)) problems.push(`${path} exposes no publication timestamp to age-check`);
+  const effectiveAge = Math.round(Math.max(0, wallAge ?? 0, reportedAge ?? 0));
+  if (effectiveAge > budgetSec) {
+    problems.push((wallAge ?? 0) >= (reportedAge ?? 0)
+      ? `${path} was published ${effectiveAge}s ago, over ${budget}`
+      : `${path} reports ${(metaAge ?? -1) >= (dataAge ?? -1) ? `_meta.ageSeconds ${Math.round(metaAge)}` : `X-Data-Age ${Math.round(dataAge)}`}, ${effectiveAge}s with its CDN Age, over ${budget}`);
+  }
+  if (meta && meta.status !== "fresh" && meta.status !== "degraded") {
+    problems.push(`${path} reports _meta.status ${JSON.stringify(meta.status)}`);
   }
 
   return problems;
@@ -402,6 +388,22 @@ export function reportAvailabilityWarnings(warnings, strict, log = console.error
   return `${warnings.length} availability warning(s)`;
 }
 
+/** Prints every tier before a strict failure, so the first one cannot hide what the others found. */
+export function reportWarnings({ availability, payloads, freshness }, strict, log = console.error) {
+  const failures = [];
+  const tier = (report, findings) => {
+    try {
+      return report(findings, strict, log);
+    } catch (error) {
+      failures.push(error.message.replace(/^\[smoke-live] /, ""));
+      return "";
+    }
+  };
+  const summary = [tier(reportAvailabilityWarnings, availability), tier(reportFreshness, freshness), tier(reportPayloadWarnings, payloads)];
+  if (failures.length > 0) throw new Error(`[smoke-live] ${failures.join("; ")}`);
+  return summary.join(", ");
+}
+
 export const endpointChecks = [...PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS, ...PHAROSVILLE_SMOKE_PANEL_ENDPOINTS].map((path) => {
   const validate = endpointValidatorsByPath[path];
   if (!validate) {
@@ -438,19 +440,26 @@ async function mapPool(items, limit, worker) {
   return results;
 }
 
-async function main() {
-  const root = await expectOk("/");
+async function writeReceipt({ receiptPath, base, sourceSha }, status, details) {
+  if (!receiptPath) return;
+  const receipt = { schemaVersion: 1, tool: "smoke-live", date: new Date().toISOString(), status, origin: base.href, sha: sourceSha ?? null, ...details };
+  await mkdir(dirname(receiptPath), { recursive: true });
+  await writeFile(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+}
+
+async function smoke(options) {
+  const { base, strictFreshness } = options;
+  const root = await expectOk(options, "/");
   const rootContentType = root.headers.get("content-type") ?? "";
   assert(rootContentType.includes("text/html"), `/ returned non-HTML content-type: ${rootContentType || "missing"}`);
 
-  const nowSec = Date.now() / 1000;
   const endpointResults = await mapPool(endpointChecks, PROBE_CONCURRENCY, async (endpoint) => {
     try {
-      const { json, response } = await expectJson(endpoint.path);
+      const { json, response } = await expectJson(options, endpoint.path);
       return {
         availability: [],
         payload: endpoint.validate(json) ?? [],
-        freshness: findFreshnessProblems(endpoint.path, json, endpoint.freshness, nowSec, response.headers),
+        freshness: findFreshnessProblems(endpoint.path, json, endpoint.freshness, Date.now() / 1000, response.headers),
       };
     } catch (error) {
       if (!endpoint.warningOnly) throw error;
@@ -467,35 +476,41 @@ async function main() {
   const payloadWarnings = endpointResults.flatMap((result) => result.payload);
 
   await mapPool(PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS, PROBE_CONCURRENCY, async (blocked) => {
-    await expectBlocked(blocked.path, blocked.statuses, blocked.init);
+    await expectBlocked(options, blocked.path, blocked.statuses, blocked.init);
   });
 
-  const availability = reportAvailabilityWarnings(availabilityWarnings, strictFreshness);
-  const payloads = reportPayloadWarnings(payloadWarnings, strictFreshness);
-  const freshness = reportFreshness(freshnessProblems, strictFreshness);
-  if (receiptPath) {
-    const registry = await expectOk("/asset-registry.json");
+  const summary = reportWarnings({ availability: availabilityWarnings, payloads: payloadWarnings, freshness: freshnessProblems }, strictFreshness);
+  if (options.receiptPath) {
+    const registry = await expectOk(options, "/asset-registry.json");
     assert((registry.headers.get("content-type") ?? "").includes("json"), "Missing asset registry identity");
     const digest = (text) => createHash("sha256").update(text).digest("hex");
     const registryText = await registry.text();
     const identity = { documentHash: digest(await root.text()), assetRegistryHash: digest(registryText) };
-    const receipt = { schemaVersion: 1, tool: "smoke-live", date: new Date().toISOString(), status: "PASS", origin: base.href, sha: sourceSha ?? null,
-      headers: Object.fromEntries(REQUIRED_SECURITY_HEADERS.map(({ name }) => [name, root.headers.get(name)])), headerStatus: enforceSecurityHeaders ? "PASS" : "SKIP", registryRelease: JSON.parse(registryText).release ?? null,
+    await writeReceipt(options, "PASS", {
+      headers: Object.fromEntries(Object.keys(SECURITY_HEADER_DEFINITIONS).map((name) => [name, root.headers.get(name)])), headerStatus: enforcesSecurityHeaders(options) ? "PASS" : "SKIP", registryRelease: JSON.parse(registryText).release ?? null,
       identity, buildHash: digest(JSON.stringify(identity)),
       endpointCount: endpointChecks.length, blockedVariants: PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS.length,
-      strictFreshness, availabilityWarnings, freshnessProblems, payloadWarnings };
-    await mkdir(dirname(receiptPath), { recursive: true });
-    await writeFile(receiptPath, JSON.stringify(receipt, null, 2) + "\n");
+      strictFreshness, availabilityWarnings, freshnessProblems, payloadWarnings });
   }
-  console.log(`[smoke-live] ${base.toString()} OK (${endpointChecks.length} endpoints, ${PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS.length} blocked variants, ${availability}, ${freshness}, ${payloads})`);
+  console.log(`[smoke-live] ${base.toString()} OK (${endpointChecks.length} endpoints, ${PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS.length} blocked variants, ${summary})`);
+}
+
+async function main() {
+  const options = parseSmokeArgs(process.argv.slice(2), process.env);
+  if (options.help) {
+    console.log(USAGE);
+    return;
+  }
+  try {
+    await smoke(options);
+  } catch (error) {
+    await writeReceipt(options, "FAIL", { error: error.message });
+    throw error;
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(async (error) => {
-    if (receiptPath) {
-      await mkdir(dirname(receiptPath), { recursive: true });
-      await writeFile(receiptPath, JSON.stringify({ schemaVersion: 1, tool: "smoke-live", date: new Date().toISOString(), status: "FAIL", origin: base.href, sha: sourceSha ?? null, error: error.message }, null, 2) + "\n");
-    }
+  main().catch((error) => {
     console.error(error);
     process.exitCode = 1;
   });

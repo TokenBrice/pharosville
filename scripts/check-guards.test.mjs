@@ -92,9 +92,13 @@ import {
 } from "./check-viewport-gate.mjs";
 import {
   REQUIRED_PERMISSIONS_POLICY_FEATURES,
+  SECURITY_HEADER_DEFINITIONS,
   SELF_ONLY_PERMISSIONS_POLICY_FEATURES,
+  parseCloudflareHeaders,
   validateCsp,
+  validateFunctionHeaders,
   validatePermissionsPolicy,
+  validateStaticHeadersText,
 } from "./pharosville/check-security-headers.mjs";
 import {
   compareGithubReleaseState,
@@ -683,6 +687,76 @@ test("content security policies", () => {
   }
   assert.ok(validateCsp(`${documentCsp}; script-src 'self'`).some((finding) => finding.includes("duplicate")));
   assert.ok(validateCsp(`${documentCsp}; worker-src https://example.com`).length > 0);
+  // What a document needs is not thereby allowed on the JSON proxy.
+  assert.deepEqual(validateCsp(documentCsp, { document: false }), [
+    "img-src uses unapproved source blob:",
+    "script-src uses unapproved source 'wasm-unsafe-eval'",
+  ]);
+});
+
+test("static security headers", () => {
+  const shipped = readFileSync(resolve("public/_headers"), "utf8");
+  assert.deepEqual(validateStaticHeadersText(shipped), []);
+  const findingsFor = (text) => validateStaticHeadersText(text).join("\n");
+  const swap = (from, to) => {
+    assert.ok(shipped.includes(from), from);
+    return shipped.replace(from, to);
+  };
+
+  // Each of these shipped a weaker response than the file seemed to promise, and passed.
+  for (const [label, text, expected] of [
+    ["colon-less line", swap("  X-Frame-Options: DENY", "  X-Frame-Options: DENY\n  Security policy"), /line \d+ is not a route.*Security policy/],
+    ["colon-less line outside a route", `stray\n${shipped}`, /line 1 is not a route/],
+    ["empty value", swap("X-Frame-Options: DENY", "X-Frame-Options:"), /line \d+ is not a route/],
+    ["detached CSP", `${shipped}\n/\n  ! Content-Security-Policy\n`, /^\/ detaches CSP/m],
+    ["detached in the root block", swap("  X-Frame-Options: DENY", "  X-Frame-Options: DENY\n  ! X-Frame-Options"), /^\/\* detaches X-Frame-Options/m],
+    ["sub-route override", `${shipped}\n/embed\n  X-Frame-Options: SAMEORIGIN\n`, /^\/embed X-Frame-Options: must be DENY/m],
+    ["unindented sub-route override", `${shipped}\n/embed\nContent-Security-Policy: default-src *\n`, /^\/embed CSP: default-src uses wildcard/m],
+    ["duplicate header", swap("  X-Frame-Options: DENY", "  X-Frame-Options: ALLOWALL\n  X-Frame-Options: DENY"), /^\/\* repeats x-frame-options/m],
+    ["duplicate route block", `${shipped}\n/*\n  Referrer-Policy: strict-origin-when-cross-origin\n`, /^\/\* repeats referrer-policy/m],
+    ["missing header", swap("  X-Content-Type-Options: nosniff\n", ""), /^\/\* missing X-Content-Type-Options/m],
+    ["undecodable glb", swap("  Content-Type: model/gltf-binary\n  Content-Encoding: br", "  Content-Type: model/gltf-binary"), /\*\.glb\.br content-encoding must be "br", found none/],
+    ["missing pack block", swap("/harbour/_immutable/:hash/*.pack.br", "/harbour/_immutable/:hash/*.pak.br"), /\*\.pack\.br content-type must be/],
+    ["uncached chunks", swap("/assets/*\n  Cache-Control: public, max-age=31536000, immutable", "/assets/*\n  Cache-Control: public, max-age=60"), /^\/assets\/\* cache-control must be/m],
+    ["pinned registry", swap("/asset-registry.json\n  Cache-Control: public, max-age=0, must-revalidate", "/asset-registry.json\n  Cache-Control: public, max-age=31536000, immutable"), /^\/asset-registry\.json is a stable name/m],
+  ]) assert.match(findingsFor(text), expected, label);
+
+  // Callers that serve the file still get one value per header, without detach lines.
+  const parsed = parseCloudflareHeaders("/a\n  X-One: 1\n  X-One: 2\n  ! X-Two\n/b\n  X-Three: a:b\n");
+  assert.deepEqual([...parsed].map(([route, headers]) => [route, [...headers]]), [["/a", [["x-one", "2"]]], ["/b", [["x-three", "a:b"]]]]);
+});
+
+test("security header values are matched whole", () => {
+  const findings = (name, value) => SECURITY_HEADER_DEFINITIONS[name].findings(value);
+  for (const [name, good, bad] of [
+    ["strict-transport-security", ["max-age=31536000; includeSubDomains; preload", "Max-Age=63072000; PRELOAD; includesubdomains"],
+      ["max-age=0; includeSubDomains; preload", "max-age=31535999; includeSubDomains; preload", "max-age=31536000", "max-age=31536000; preload", "x-max-age=31536000; includeSubDomains; preload", "max-age=31536000; max-age=0; includeSubDomains; preload"]],
+    ["cross-origin-opener-policy", ["same-origin"], ["same-origin-allow-popups", "unsafe-none"]],
+    ["cross-origin-resource-policy", ["same-origin"], ["same-site", "not-same-origin"]],
+    ["x-content-type-options", ["nosniff"], ["nosniff, sniff"]],
+    ["x-frame-options", ["DENY", "deny"], ["ALLOW-FROM https://deny.evil", "SAMEORIGIN"]],
+    ["referrer-policy", ["strict-origin-when-cross-origin"], ["unsafe-url, strict-origin-when-cross-origin"]],
+  ]) {
+    for (const value of good) assert.deepEqual(findings(name, value), [], `${name}: ${value}`);
+    for (const value of bad) assert.ok(findings(name, value).length > 0, `${name}: ${value}`);
+  }
+});
+
+test("the Pages Functions repeat the static security policy", () => {
+  const staticText = readFileSync(resolve("public/_headers"), "utf8");
+  const read = (path) => readFileSync(resolve("functions", path), "utf8");
+  const sources = { shared: read("_shared.ts"), api: read("api/[[path]].ts"), log: read("_log.ts") };
+  assert.deepEqual(validateFunctionHeaders(sources, staticText), []);
+  for (const [key, from, to, expected] of [
+    ["shared", '  "cross-origin-opener-policy": "same-origin",\n', "", /_shared\.ts cross-origin-opener-policy differs/],
+    ["shared", "camera=()", "camera=(self)", /_shared\.ts permissions-policy differs/],
+    ["api", "img-src 'self' data:", "img-src 'self' data: blob:", /\[\[path\]\]\.ts CSP: img-src uses unapproved source blob:/],
+    ["log", "default-src 'none'", "default-src 'self'", /_log\.ts CSP must be/],
+    ["log", '"no-store"', '"public, max-age=60"', /_log\.ts cache-control must be no-store/],
+  ]) {
+    assert.ok(sources[key].includes(from), from);
+    assert.match(validateFunctionHeaders({ ...sources, [key]: sources[key].replace(from, to) }, staticText).join("\n"), expected);
+  }
 });
 
 test("permissions policy", () => {
@@ -706,6 +780,14 @@ test("permissions policy", () => {
     assert.deepEqual(validatePermissionsPolicy(stayPolicy.replace("camera=()", "camera=(self)")), [
       "camera must be denied with ()",
     ]);
+    assert.deepEqual(validatePermissionsPolicy(`${stayPolicy}, hid=(), bluetooth=(self)`), []);
+    for (const [entry, finding] of [
+      ["bluetooth=*", "bluetooth must be denied with () or self-only with (self)"],
+      ['bluetooth=(self "https://example.com")', "bluetooth must be denied with () or self-only with (self)"],
+      ["camera=*", "duplicate camera"],
+      ["bluetooth", 'malformed entry "bluetooth"'],
+      ["", 'malformed entry ""'],
+    ]) assert.deepEqual(validatePermissionsPolicy(`${stayPolicy}, ${entry}`), [finding], entry);
   }
 });
 

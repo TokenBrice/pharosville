@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { onRequest } from "./_log";
+import { BASE_SECURITY_RESPONSE_HEADERS } from "./_shared";
 
 interface KvCall {
   key: string;
@@ -11,10 +12,11 @@ function makeContext(body: BodyInit | null, init?: {
   env?: { CLIENT_ERROR_KV?: { put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void> } };
   headers?: HeadersInit;
   method?: string;
+  path?: string;
 }) {
   return {
     ...(init?.env ? { env: init.env } : {}),
-    request: new Request("https://pharosville.pharos.watch/_log", {
+    request: new Request(`https://pharosville.pharos.watch${init?.path ?? "/_log"}`, {
       body,
       headers: {
         "content-type": "application/json",
@@ -154,6 +156,36 @@ describe("client log function", () => {
     // taken by an outside response nor mistaken for a served one.
     expect(url.pathname).toBe("/_log");
     expect(url.searchParams.get("rate-limit")).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("spends one budget whichever way the route is spelled", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const store = stubEdgeCache();
+    const post = (path: string) => onRequest(makeContext(JSON.stringify({ category: "render" }), { path }));
+    expect((await post("/_log")).status).toBe(204);
+    expect((await post("/_log/")).status).toBe(429);
+    expect(store.size).toBe(1);
+  });
+
+  it("accepts the report and says so when the rate limit cannot be read", async () => {
+    const logSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.stubGlobal("caches", { default: { match: async () => { throw new TypeError("cache offline"); }, put: async () => {} } });
+    expect((await onRequest(makeContext(JSON.stringify({ category: "render" })))).status).toBe(204);
+    const lines = logSpy.mock.calls.map(([line]) => String(line));
+    expect(lines.find((line) => line.startsWith("PHAROSVILLE_EDGE_CACHE_FAILED "))).toContain("log-rate-limit-read");
+    expect(lines.some((line) => line.startsWith("PHAROSVILLE_CLIENT_ERROR "))).toBe(true);
+  });
+
+  it("carries every security header on acceptance and refusal, and names the allowed method", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const accepted = await onRequest(makeContext(JSON.stringify({ category: "render" })));
+    const refused = await onRequest(makeContext(null, { method: "GET" }));
+    expect(refused.headers.get("allow")).toBe("POST");
+    for (const response of [accepted, refused]) {
+      for (const [name, value] of Object.entries(BASE_SECURITY_RESPONSE_HEADERS)) expect(response.headers.get(name), name).toBe(value);
+      expect(response.headers.get("cross-origin-opener-policy")).toBe("same-origin");
+      expect(response.headers.get("content-security-policy")).toContain("default-src 'none'");
+    }
   });
 
   it("says so out loud when the rate-limit write cannot land", async () => {

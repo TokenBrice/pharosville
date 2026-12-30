@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import type { Miniflare } from "miniflare";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { PHAROSVILLE_PROJECTION_EPOCH } from "../shared/lib/pharosville-endpoint-registry";
 import { BASE_SECURITY_RESPONSE_HEADERS } from "./_shared";
 
 /**
@@ -37,8 +38,8 @@ const COMPATIBILITY_DATE = readFileSync(fileURLToPath(new URL("../wrangler.toml"
   .match(/^compatibility_date\s*=\s*"([^"]+)"/m)![1]!;
 
 /**
- * Pages' file routing in miniature, plus one probe that round-trips a response through `caches.default`. It settles
- * `waitUntil` work before answering, so a test never races a cache write.
+ * Pages' file routing in miniature, plus probes that round-trip a response through `caches.default`, read a stored entry's
+ * headers and evict one. It settles `waitUntil` work before answering, so a test never races a cache write.
  */
 const WORKER = `
 import * as api from "./api/[[path]]";
@@ -53,6 +54,8 @@ export default {
       const stored = await caches.default.match(key);
       return Response.json(Object.fromEntries(stored.headers));
     }
+    if (pathname === "/__stored") return Response.json(Object.fromEntries((await caches.default.match(new Request(await request.text()))).headers));
+    if (pathname === "/__evict") return Response.json(await caches.default.delete(new Request(await request.text())));
     const route = pathname.startsWith("/api/") ? api : pathname === "/_log" ? log : home;
     const waiting = [];
     const response = await route.onRequest({
@@ -69,6 +72,7 @@ describe.skipIf(!WORKERD)("Pages Functions under workerd", () => {
   let mf: Miniflare;
   let upstream: { url: string; key: string | null }[] = [];
   let logs: string[] = [];
+  let answer: () => { status?: number; body: unknown; delayMs?: number };
 
   beforeAll(async () => {
     // imported here, not at the top: Miniflare throws on import where the platform has no workerd binary
@@ -87,15 +91,17 @@ describe.skipIf(!WORKERD)("Pages Functions under workerd", () => {
       serviceBindings: {
         ASSETS: () => new EdgeResponse(SHELL_HTML, { headers: { "content-type": "text/html; charset=utf-8", etag: '"shell"' } }),
       },
-      outboundService: (request) => {
+      outboundService: async (request) => {
         upstream.push({ url: request.url, key: request.headers.get("x-api-key") });
-        return EdgeResponse.json({ chains: [], globalChange7dPct: 1 });
+        const { status = 200, body, delayMs = 0 } = answer();
+        await new Promise((done) => setTimeout(done, delayMs));
+        return EdgeResponse.json(body, { status });
       },
     }));
     await mf.ready;
   }, 60_000);
   afterAll(async () => { await mf?.dispose(); });
-  beforeEach(() => { upstream = []; logs = []; });
+  beforeEach(() => { upstream = []; logs = []; answer = () => ({ body: { chains: [], globalChange7dPct: 1 } }); });
 
   const get = (path: string, init: { method?: string; headers?: Record<string, string>; body?: string } = {}) => mf.dispatchFetch(`${ORIGIN}${path}`, init);
   const expectBaseHeaders = (headers: { get(name: string): string | null }) => {
@@ -130,6 +136,44 @@ describe.skipIf(!WORKERD)("Pages Functions under workerd", () => {
       expect(JSON.stringify([...response.headers])).not.toContain(API_KEY);
     }
     expect(`${body}${logs.join("")}`).not.toContain(API_KEY);
+  });
+
+  it("keeps a failed refresh's stale stamp through caches.default, where Warning 110 alone is lost", async () => {
+    const path = "/api/peg-summary";
+    answer = () => ({ body: { coins: [] } });
+    await (await get(path)).text();
+    const evicted = await get("/__evict", { method: "POST", body: `${ORIGIN}/api/__projection/${PHAROSVILLE_PROJECTION_EPOCH}${path}` });
+    expect(await evicted.json()).toBe(true);
+
+    answer = () => ({ status: 503, body: { error: "down" } });
+    const first = await get(path);
+    expect(first.headers.get("warning")).toBeNull();
+    expect(first.headers.get("x-pharos-revalidating")).toBe("1");
+    await first.text();
+    expect(upstream).toHaveLength(2);
+    expect(logs.some((line) => line.includes("PHAROSVILLE_PROXY_OUTCOME") && line.includes("upstream-5xx"))).toBe(true);
+
+    // straight from the store, where no isolate's own memory of the failure can supply the warning
+    const stored = await get("/__stored", { method: "POST", body: `${ORIGIN}/api/__last-good/api/__projection/${PHAROSVILLE_PROJECTION_EPOCH}${path}` });
+    const headers = await stored.json() as Record<string, string>;
+    expect(headers["x-pharosville-stale"]).toBe("1");
+    expect(headers.warning).toBeUndefined();
+
+    const second = await get(path);
+    expect(second.status).toBe(200);
+    expect(second.headers.get("warning")).toBe('110 - "Response is stale"');
+    expect(second.headers.get("x-pharosville-stale")).toBeNull();
+    expect(await second.json()).toEqual({ coins: [] });
+  });
+
+  it("lets concurrent cold requests share one upstream call across request contexts", async () => {
+    answer = () => ({ body: { signals: {} }, delayMs: 150 });
+    const responses = await Promise.all(Array.from({ length: 4 }, () => get("/api/stress-signals")));
+    for (const response of responses) {
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ signals: {} });
+    }
+    expect(upstream).toHaveLength(1);
   });
 
   it("refuses unlisted paths and the reserved cache prefixes without calling upstream", async () => {

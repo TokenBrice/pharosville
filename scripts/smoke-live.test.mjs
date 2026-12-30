@@ -1,15 +1,23 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createServer } from "node:http";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   FRESHNESS_INTERVAL_MULTIPLIER,
+  assertSecurityHeaders,
   endpointChecks,
   findFreshnessProblems,
   parseProducerIntervalsByKey,
+  parseSmokeArgs,
   reportAvailabilityWarnings,
   reportFreshness,
   reportPayloadWarnings,
+  reportWarnings,
 } from "./smoke-live.mjs";
+import { REQUIRED_PERMISSIONS_POLICY_FEATURES, SELF_ONLY_PERMISSIONS_POLICY_FEATURES } from "./pharosville/check-security-headers.mjs";
 
 const now = Date.UTC(2026, 10, 9, 12) / 1000;
 const depeg = endpointChecks.find(({ path }) => path.startsWith("/api/depeg-events"));
@@ -38,6 +46,13 @@ test("stablecoin reserves: shape and freshness", () => {
   assert.ok(findFreshnessProblems(reserves.path, { ...backing, liveAt: now - 28_801 }, reserves.freshness, now).some((p) => p.includes("28800s budget")));
   assert.ok(findFreshnessProblems(reserves.path, { ...backing, sync: { stale: true } }, reserves.freshness, now).some((p) => p.includes("stale reserve sync")));
   assert.ok(findFreshnessProblems(reserves.path, { ...backing, mode: "curated-fallback", estimated: true }, reserves.freshness, now).some((p) => p.includes("unverified")));
+  const sync = { stale: false, lastSuccessAt: now - 60 };
+  for (const [change, expected] of [
+    [{ liveAt: undefined, sync }, []],
+    [{ liveAt: null, sync: { ...sync, lastSuccessAt: now - 28_801 } }, [`${reserves.path} was published 28801s ago, over the 28800s budget (explicit 28800s override)`]],
+    [{ sync: { stale: false } }, []],
+    [{ liveAt: undefined }, [`${reserves.path} exposes no publication timestamp to age-check`]],
+  ]) assert.deepEqual(findFreshnessProblems(reserves.path, { ...backing, ...change }, reserves.freshness, now, new Headers({ "x-data-age": "1" })), expected);
   assert.throws(() => reserves.validate({ ...backing, displayUrl: "http://example.com" }));
   assert.throws(() => reserves.validate({ ...backing, stablecoinId: "another-coin" }));
 });
@@ -106,6 +121,92 @@ test("publication age and _meta against the freshness budget", () => {
   );
 
   assert.equal(FRESHNESS_INTERVAL_MULTIPLIER, 3);
+});
+
+test("CDN residence, reported ages and clock skew", () => {
+  const source = { producerIntervalSec: 900, readUpdatedAt: (json) => json.updatedAt };
+  const problems = (json, headers) => findFreshnessProblems("/api/chains", json, source, now, new Headers(headers));
+  const reason = "over the 2700s budget (3x the 900s producer interval)";
+  for (const [label, json, headers, expected] of [
+    ["a publication time already spans the CDN's share", { updatedAt: now - 2000 }, { age: "800" }, []],
+    ["a reported age does not", { updatedAt: now - 60, _meta: { status: "fresh", ageSeconds: 2690 } }, { age: "30" },
+      [`/api/chains reports _meta.ageSeconds 2690, 2720s with its CDN Age, ${reason}`]],
+    ["the older reported age counts", { _meta: { status: "fresh", ageSeconds: 10 } }, { "x-data-age": "2600", age: "200" },
+      [`/api/chains reports X-Data-Age 2600, 2800s with its CDN Age, ${reason}`]],
+    ["the older measure counts", { updatedAt: now - 2800 }, { "x-data-age": "5" }, [`/api/chains was published 2800s ago, ${reason}`]],
+    ["small skew", { updatedAt: now + 1 }, {}, []],
+    ["skew at the limit", { updatedAt: now + 30 }, {}, []],
+    ["a future publication", { updatedAt: now + 31 }, {}, ["/api/chains exposes an invalid publication timestamp"]],
+    ["a negative publication", { updatedAt: -1 }, { "x-data-age": "5" }, ["/api/chains exposes an invalid publication timestamp", `/api/chains was published ${now + 1}s ago, ${reason}`]],
+    ["Age alone dates nothing", {}, { age: "5" }, ["/api/chains exposes no publication timestamp to age-check"]],
+    ["quoted 110", { updatedAt: now }, { warning: '299 - "code, 110 rows"' }, []],
+    ["metadata 110", { updatedAt: now, _meta: { status: "fresh", ageSeconds: 0, warning: '110 - "Response is stale"' } }, {}, ["/api/chains is a stale last-good response (Warning 110)"]],
+  ]) assert.deepEqual(problems(json, headers), expected, label);
+});
+
+test("command line", async () => {
+  const parsed = parseSmokeArgs(["--url", "https://example.com/x?y#z", "--timeout-ms", "5", "--strict-freshness", "--sha", "abc"], {});
+  assert.deepEqual([parsed.base.href, parsed.timeoutMs, parsed.strictFreshness, parsed.sourceSha, parsed.receiptPath, parsed.help],
+    ["https://example.com/", 5, true, "abc", undefined, false]);
+  const fromEnv = parseSmokeArgs([], { SMOKE_UI_URL: "http://127.0.0.1:1", SMOKE_TIMEOUT_MS: "7", SMOKE_STRICT_FRESHNESS: "1" });
+  assert.deepEqual([fromEnv.base.href, fromEnv.timeoutMs, fromEnv.strictFreshness], ["http://127.0.0.1:1/", 7, true]);
+  const defaults = parseSmokeArgs([]);
+  assert.deepEqual([defaults.base.href, defaults.timeoutMs, defaults.strictFreshness], ["https://pharosville.pharos.watch/", 10_000, false]);
+  for (const argv of [["--strict-freshnes"], ["--url"], ["--url", "--strict-freshness"], ["extra"], ["--timeout-ms", "0"], ["--timeout-ms", "soon"], ["--url", "nope"]]) {
+    assert.throws(() => parseSmokeArgs(argv, {}), undefined, argv.join(" "));
+  }
+
+  // Neither help nor a typo reaches the network.
+  let requests = 0;
+  const server = createServer((_request, response) => { requests += 1; response.end(); });
+  await once(server.listen(0, "127.0.0.1"), "listening");
+  try {
+    const run = async (...argv) => {
+      const child = spawn(process.execPath, [fileURLToPath(new URL("./smoke-live.mjs", import.meta.url)), ...argv], {
+        env: { ...process.env, SMOKE_UI_URL: `http://127.0.0.1:${server.address().port}` }, stdio: ["ignore", "pipe", "pipe"],
+      });
+      const output = { stdout: "", stderr: "" };
+      for (const stream of ["stdout", "stderr"]) child[stream].on("data", (chunk) => { output[stream] += chunk; });
+      const [code] = await once(child, "close");
+      return { code, ...output };
+    };
+    const [help, typo] = await Promise.all([run("--help"), run("--strict-freshnes")]);
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /--strict-freshness/);
+    assert.equal(help.stderr, "");
+    assert.equal(typo.code, 1);
+    assert.match(typo.stderr, /--strict-freshnes'/);
+    assert.equal(requests, 0);
+  } finally {
+    server.close();
+  }
+});
+
+test("strict mode prints every tier before failing", () => {
+  const findings = { availability: ["no grades"], payloads: ["no coins"], freshness: ["old chains"] };
+  withGithubActions(undefined, () => {
+    const log = [];
+    assert.throws(() => reportWarnings(findings, true, (line) => log.push(line)), (error) => (
+      error.message === "[smoke-live] 1 unavailable enrichment feed(s) under --strict-freshness; 1 stale endpoint(s) under --strict-freshness; 1 payload warning(s) under --strict-freshness"
+    ));
+    for (const finding of ["- no grades", "- no coins", "- old chains"]) assert.ok(log.includes(finding), finding);
+    assert.equal(reportWarnings(findings, false, () => {}), "1 availability warning(s), 1 freshness warning(s), 1 payload warning(s)");
+  });
+});
+
+test("live security headers follow the shared policy", () => {
+  const document = {
+    "strict-transport-security": "max-age=31536000; includeSubDomains; preload",
+    "content-security-policy": "default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data: blob:; style-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'",
+    "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin",
+    "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "strict-origin-when-cross-origin",
+    "permissions-policy": REQUIRED_PERMISSIONS_POLICY_FEATURES.map((name) => `${name}=${SELF_ONLY_PERMISSIONS_POLICY_FEATURES.includes(name) ? "(self)" : "()"}`).join(", "),
+  };
+  assert.doesNotThrow(() => assertSecurityHeaders(new Headers(document), "/"));
+  assert.throws(() => assertSecurityHeaders(new Headers(document), "/api/chains"), /\/api\/chains has invalid content-security-policy .*blob:/);
+  assert.throws(() => assertSecurityHeaders(new Headers({ ...document, "strict-transport-security": "max-age=0" }), "/"), /invalid strict-transport-security/);
+  const { "x-frame-options": _omitted, ...missing } = document;
+  assert.throws(() => assertSecurityHeaders(new Headers(missing), "/"), /missing security header: x-frame-options/);
 });
 
 test("producer intervals are parsed from the endpoint registry", () => {
