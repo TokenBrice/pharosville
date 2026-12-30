@@ -2944,6 +2944,9 @@ test("media containers", () => {
   assert.deepEqual(findMediaFileProblems("/logos/hidden-end.svg", Buffer.from(validSvg.replace("</svg>", "<!-- </svg> -->"))), [
     "SVG is truncated: no closing </svg> tag",
   ]);
+  assert.deepEqual(findMediaFileProblems("/logos/open-comment.svg", Buffer.from(`${validSvg}\n<!-- unclosed`)), [
+    "SVG is truncated: no closing </svg> tag",
+  ]);
 
   const webpBody = Buffer.concat([
     Buffer.from("RIFF", "latin1"),

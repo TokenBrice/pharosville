@@ -72,6 +72,14 @@ describe("comparison folio truth table", () => {
     expect(rows.find((r) => r.startsWith("Safety grade,"))).toContain("'@ALERT");
   });
 
+  it("escapes backslashes, pipes and line breaks in Markdown cells", () => {
+    const m = model();
+    m.boats[0].symbol = "A\\|B\r\nC";
+    const t = compareTable(m, [{ kind: "ship", id: m.boats[0].id }], TRUTH_NOW);
+    const md = compareMarkdown(t);
+    expect(md).toContain("| Reading | A\\\\\\|B C |");
+  });
+
   it("computes HHI on renormalised positive shares only", () => {
     expect(hhi([50, 50])).toBe(5000);
     expect(hhi([1, 0, -3, NaN])).toBe(10000);

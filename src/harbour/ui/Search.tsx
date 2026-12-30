@@ -21,6 +21,18 @@ const COMPACT = "(max-width: 960px)";
 /** The bottom corners (Ports, the instruments row): a 14 px inset and a 38 px row at most; the card stops 12 px above. */
 const BOTTOM_CORNERS = 52;
 
+function readViewport() {
+  const v = typeof window !== "undefined" ? window.visualViewport : null;
+  const top = v?.offsetTop ?? 0, height = v?.height ?? innerHeight;
+  return {
+    left: v?.offsetLeft ?? 0,
+    top,
+    width: v?.width ?? innerWidth,
+    height: Math.min(height, innerHeight - BOTTOM_CORNERS - top),
+    compact: typeof matchMedia === "function" && matchMedia(COMPACT).matches,
+  };
+}
+
 interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string; boat?: Boat }
 
 /** '/' search: a compact chart-paper field over coins, harbours and landmarks; ↑/↓ choose, Enter sails there. */
@@ -109,7 +121,7 @@ function SearchBox({ shown, entered, model, onClose }: { shown: boolean; entered
     }
     return out;
   }, [model, store]);
-  const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight, compact: false }));
+  const [viewport, setViewport] = useState(readViewport);
   const browsing = !q.trim();
   const parsed = useMemo(() => parseSearch(q), [q]);
   const filterNotes = useMemo(() => {
@@ -140,11 +152,7 @@ function SearchBox({ shown, entered, model, onClose }: { shown: boolean; entered
   useEffect(() => {
     const v = window.visualViewport;
     // the visual viewport (a pinch, an on-screen keyboard) bounds the card; so do the bottom corners, while they show in it
-    const update = () => {
-      const top = v?.offsetTop ?? 0, height = v?.height ?? innerHeight;
-      setViewport({ left: v?.offsetLeft ?? 0, top, width: v?.width ?? innerWidth, height: Math.min(height, innerHeight - BOTTOM_CORNERS - top),
-        compact: typeof matchMedia === "function" && matchMedia(COMPACT).matches });
-    };
+    const update = () => setViewport(readViewport());
     update(); v?.addEventListener("resize", update); v?.addEventListener("scroll", update); addEventListener("resize", update);
     return () => { v?.removeEventListener("resize", update); v?.removeEventListener("scroll", update); removeEventListener("resize", update); };
   }, []);

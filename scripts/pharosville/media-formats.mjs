@@ -261,6 +261,26 @@ function findAvifProblems(bytes) {
 const SVG_ROOT_PATTERN = /<svg\b[^>]*>/i;
 const EMBEDDED_RASTER_PATTERN = /data:image\/(?:png|jpe?g|gif|webp|bmp|tiff);base64,\s*([A-Za-z0-9+/=\s]+)/gi;
 
+/** Checks whether `text` ends with a closing `</svg>` tag outside XML comments. */
+function endsWithSvgClose(text) {
+  let lastNonComment = "";
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf("<!--", i);
+    if (start < 0) {
+      const tail = text.slice(i).trimEnd();
+      if (tail) lastNonComment = tail;
+      break;
+    }
+    const before = text.slice(i, start).trimEnd();
+    if (before) lastNonComment = before;
+    const end = text.indexOf("-->", start + 4);
+    if (end < 0) return false;
+    i = end + 3;
+  }
+  return /<\/svg\s*>$/i.test(lastNonComment);
+}
+
 function findSvgProblems(bytes) {
   const text = bytes.toString("utf8");
 
@@ -282,7 +302,7 @@ function findSvgProblems(bytes) {
 
   const problems = [];
   // Comments may legally follow the root element.
-  if (!rootTag.endsWith("/>") && !/<\/svg\s*>\s*$/i.test(text.replace(/<!--[\s\S]*?-->/g, ""))) {
+  if (!rootTag.endsWith("/>") && !endsWithSvgClose(text)) {
     problems.push("SVG is truncated: no closing </svg> tag");
   }
   const hasViewBox = /\bviewBox\s*=\s*["'][^"']*\d/i.test(rootTag);

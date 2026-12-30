@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { StoreContext } from "./hooks";
 import { Search } from "./Search";
@@ -96,4 +97,13 @@ it("leaves composition to the IME and ignores clicks during the closing fade", (
   expect(option.closest("[inert]")).toBeTruthy();
   fireEvent.click(option);
   expect(select).not.toHaveBeenCalled();
+});
+
+it("anchors to the corner on initial render at compact widths before effects run", () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 960px)", addEventListener() {}, removeEventListener() {} }));
+  fixture = accessFixture();
+  fixture.store.set({ searchOpen: true, model: fixture.model });
+  const html = renderToStaticMarkup(<StoreContext.Provider value={fixture.store}><Search onClose={() => {}} /></StoreContext.Provider>);
+  expect(html).toContain('data-anchor="corner"');
+  expect(html).toContain("left:12px");
 });

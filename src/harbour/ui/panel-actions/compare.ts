@@ -114,7 +114,7 @@ export function compareTable(model: HarbourModel | null, subjects: readonly Comp
   return { columns, sources, generatedAtMs: nowMs, link: `https://pharosville.pharos.watch/${cmp ? `?cmp=${cmp}` : ""}` };
 }
 
-const mdCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+const mdCell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 const cite = (c: CompareCell) => c.source ? `${c.text} [${c.source}]` : c.text;
 
 /** A Markdown citation: the aligned table, then every source with its freshness and update time, then the link. */
