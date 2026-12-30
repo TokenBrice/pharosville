@@ -1,13 +1,12 @@
 import { optionalLazy } from "./OptionalLazy";
 import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import { CAUSE_META } from "@shared/lib/cause-of-death";
-import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/obituary";
-import { anniversaryToday, worldToday } from "../model/anniversary";
+import { deadRecords } from "../model/obituary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
 import { ChainSplit, chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
-import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, wreckFormLine, type Whereabouts } from "./facts";
-import { age, bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
-import { coverageLabel, hasObservations, observedEmpty, installedData, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
+import { FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, officeLine, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, type Whereabouts } from "./facts";
+import { chainConcentration } from "./concentration";
+import { age, bps, change7d, supplyChange, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
+import { isAlertBand, coverageLabel, hasObservations, observedEmpty, installedData, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
 import { psiObservations, psiChange, psiRange } from "./charts";
 import { truthCopy } from "./truth-copy";
@@ -24,21 +23,19 @@ const STAGE_WORD = { keel: "keel", ribs: "frames", planked: "planks", painted: "
 import { stormTrend } from "../weather/director";
 import { usePresence, useStore, useSticky, useUISlice } from "./hooks";
 import { getLayout, getLighthouse, titanName, type PickHit } from "./services";
-import { footprintBounds, frameSubject, usableSpace } from "./camera-moves";
 import { nextPort, selectPlace, SET_PIECES, shortPort } from "./PortolanStrip";
-import * as THREE from "three";
 import type { HarbourUIStore } from "./store";
 import { DEV_OVERRIDE_KEYS } from "../readings/bind";
 import { DayBook } from "./DayBook";
 const DecorativeCalendar = optionalLazy<object>(() => import("./DecorativeCalendar").then((m) => ({ default: m.DecorativeCalendar })));
 import { usePanelSpace } from "./panel-space";
-import { guideStopFor } from "./Guide";
+import { guideStopFor } from "./guide-stop";
 import { CoinReadings } from "./coin-readings/CoinReadings";
-import { MortalityAtlas } from "./Ledger";
+import { ObituaryPanel, WreckPanel } from "./panels/WreckPanels";
+import { Head, OutLink, PlaceLink, Scenery, Sec, type PanelProps as P } from "./panels/PanelParts";
 import { HarbourReports } from "./harbour-report/HarbourReports";
 import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
 import { CompareAction } from "./panel-actions/CompareAction";
-import { AudioRite } from "./harbour-report/AudioRite";
 
 const VesselSpecimen = optionalLazy(() => import("./VesselSpecimen"));
 const Explain = optionalLazy(() => import("./PanelExplainers"));
@@ -96,32 +93,6 @@ export function SidePanel({ onClose }: { onClose: () => void }) {
       </div>
     </aside>
   );
-}
-
-interface HeadProps { kicker: string; title: string; sub?: ReactNode; where?: string; logo?: ReactNode; actions?: ReactNode; titleRef: React.RefObject<HTMLHeadingElement | null> }
-/**
- * The top folio plate (above the fold): an engraved double neatline with kento registration corners (harbour-ui.css
- * `.hb-panel-head`), the indigo seal at the kicker, the subject's crest, a monumental title and, promoted out of any
- * disclosure, the subject's spatial actions (Follow her, Show voyage, Prev / Next; Next port, View fleet).
- */
-function Head({ kicker, title, sub, where, logo, actions, titleRef }: HeadProps) {
-  return (
-    <header className="hb-panel-head">
-      <span className="hb-kicker hb-sc"><PharosSeal className="hb-folio-seal" />{kicker}</span>
-      <div className="hb-title-row">
-        {logo}
-        <div>
-          <h2 id="hb-panel-title" className="hb-title" data-long={title.length > 10 ? (title.length > 13 ? "2" : "1") : undefined} tabIndex={-1} ref={titleRef}>{title}</h2>
-          {(sub || where) && <div className="hb-sub">{sub}{sub && where && " · "}{where && <em>{where}</em>}</div>}
-        </div>
-      </div>
-      {actions && <div className="hb-folio-actions" role="group" aria-label={`${title}: actions`}>{actions}</div>}
-    </header>
-  );
-}
-
-function Scenery({ children }: { children: ReactNode }) {
-  return <details className="hb-scenery hb-sec"><summary>How this appears in the harbour</summary>{children}</details>;
 }
 
 /** The sources a record reads, in the order the folio prints them. */
@@ -185,19 +156,6 @@ function PanelSources({ hit }: { hit: PickHit }) {
   );
 }
 
-function Sec({ title, children }: { title: string; children: ReactNode }) {
-  return <section className="hb-sec"><h3 className="hb-sec-h hb-sc">{title}</h3>{children}</section>;
-}
-
-function PlaceLink({ id, label, note, top = 10 }: { id: string; label: string; note: string; top?: number }) {
-  const store = useStore();
-  return <ul className="hb-list hb-stops" style={{ marginTop: top }}><li><button type="button" className="hb-row" onClick={() => store.select({ kind: "landmark", id })}><span><b>{label}</b><em>{note}</em></span><span className="hb-num" aria-hidden="true">→</span></button></li></ul>;
-}
-
-function OutLink({ href, children, sr = "opens in a new tab" }: { href: string; children: ReactNode; sr?: string }) {
-  return <a className="hb-out" href={href} target="_blank" rel="noopener noreferrer">{children}<span aria-hidden="true"> ↗</span><span className="hb-sr"> ({sr})</span></a>;
-}
-
 const fundsWord = (n: number) => `${n} tokenized ${n === 1 ? "fund" : "funds"}`;
 
 function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
@@ -224,7 +182,7 @@ function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObje
     case "storm-mast": return <StormPanel model={model} titleRef={titleRef} />;
     case "wreck-cove": return <WreckPanel model={model} titleRef={titleRef} />;
     case "far-ports": return <FarPortsPanel model={model} titleRef={titleRef} />;
-    case "the-roads": return <RoadsPanel titleRef={titleRef} />;
+    case "the-roads": return <RedPassagePanel titleRef={titleRef} />;
     case "harbourmaster": return <HarbourmasterPanel titleRef={titleRef} />;
     case "chartroom": return <ChartRoomPanel model={model} titleRef={titleRef} />;
     case "keeperslog": return <KeepersLogPanel model={model} titleRef={titleRef} />;
@@ -251,13 +209,8 @@ const VARIANT_KIND_LABEL: Record<string, string> = {
 const changeVal = (v: number | null) => <b className={v == null ? "" : v > 0.0005 ? "hb-up" : v < -0.0005 ? "hb-down" : ""}>{v == null ? "Comparison unavailable." : pctChange(v)}</b>;
 
 function SupplyReading({ b, model }: { b: Boat; model: HarbourModel | null }) {
-  const prev = (amount: number | null | undefined) => {
-    if (b.supply == null || amount == null || amount <= 0) return null;
-    const change = b.supply / amount - 1;
-    return Number.isFinite(change * 100) ? change : null;
-  };
   const fund = isTokenizedFund(b);
-  const day = prev(b.supplyPrevDay), week = prev(b.supplyPrevWeek), month = prev(b.supplyPrevMonth);
+  const day = supplyChange(b.supply, b.supplyPrevDay), week = change7d(b), month = supplyChange(b.supply, b.supplyPrevMonth);
   return <>
     {b.supply == null
       ? <p className="hb-empty">{b.partialSupply ? "Partial reporting. Total unavailable." : "Unavailable."} Hull size is a placeholder.</p>
@@ -468,38 +421,12 @@ function VesselActions({ b, w }: { b: Boat; w: Whereabouts }) {
     {!reduced && <button type="button" className="hb-folio-act" aria-pressed={following} aria-label={following ? "Following her" : "Follow her"} onClick={() => store.setFollow(following ? null : b.id)}>
       <kbd aria-hidden="true">F</kbd>{following ? "Following" : "Follow her"}
     </button>}
-    {voyage && <button type="button" className="hb-folio-act" aria-pressed={voyageActive} onClick={() => { if (typeof store.showVesselVoyage === "function") store.showVesselVoyage(b.id); else showVoyage(store, b, w); }}>Show voyage</button>}
+    {voyage && <button type="button" className="hb-folio-act" aria-pressed={voyageActive} onClick={() => store.showVesselVoyage(b.id)}>Show voyage</button>}
     <span className="hb-folio-step">
       <button type="button" className="hb-folio-act" aria-label="Previous ship" onClick={() => store.stepHull(-1)}><kbd aria-hidden="true">[</kbd>Prev</button>
       <button type="button" className="hb-folio-act" aria-label="Next ship" onClick={() => store.stepHull(1)}>Next<kbd aria-hidden="true">]</kbd></button>
     </span>
   </>;
-}
-
-/**
- * Show voyage: one framing that holds the vessel and the harbours of her simulated circuit, beside the open folio
- * (its measured rectangle is kept clear). Ports of call are reported supply by chain, not observed transfers.
- */
-function showVoyage(store: HarbourUIStore, b: Boat, w: Whereabouts): void {
-  const L = getLayout(store.ctx);
-  const pts: Array<[number, number]> = [];
-  const at = store.picking.worldPosition({ kind: "boat", id: b.id });
-  if (at) pts.push([at[0], at[2]]);
-  for (const stop of circuitStops(b, w)) {
-    const pier = stop.chain ? L?.piers.find((p) => p.chain === stop.chain) : null;
-    for (const s of pier?.segments ?? []) pts.push(s.a, s.b);
-  }
-  const bounds = footprintBounds(pts, 30);
-  if (!bounds) return;
-  const { rig, camera, renderer } = store.ctx;
-  const width = renderer.domElement.clientWidth || innerWidth, height = renderer.domElement.clientHeight || innerHeight;
-  const sheet = document.querySelector(".hb-panel")?.getBoundingClientRect();
-  const space = usableSpace(width, height, sheet && sheet.width ? [{ left: sheet.left, right: sheet.right, top: sheet.top, bottom: sheet.bottom }] : []);
-  store.stopAutomation();
-  store.moveTo(frameSubject(bounds, space, width, height, {
-    target: bounds.center, distance: Math.max(rig.distance, 300), fovDeg: camera.fov,
-    pitchDeg: Math.max(THREE.MathUtils.radToDeg(rig.pitch), 24), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
-  }));
 }
 
 /**
@@ -556,8 +483,6 @@ function CircuitSec({ b, w }: { b: Boat; w: Whereabouts }) {
 }
 
 // ------------------------------------------------------------------ landmarks
-
-type P = { model: HarbourModel | null; titleRef: React.RefObject<HTMLHeadingElement | null> };
 
 function PharosPanel({ model, titleRef }: P) {
   const store = useStore();
@@ -676,7 +601,7 @@ function StormPanel({ model, titleRef }: P) {
   const wx = store.ctx.services.get("weather");
   const trend = stormTrend(wx?.state.front ?? null);
   const recovered = wx?.recoveryLine ?? null;
-  const alerts = (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked" && (b.dews === "ALERT" || b.dews === "WARNING" || b.dews === "DANGER"))
+  const alerts = (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked" && isAlertBand(b.dews))
     .sort((a, b) => (b.dewsScore ?? 0) - (a.dewsScore ?? 0));
   const w = model?.readings.weather;
   return (
@@ -697,122 +622,6 @@ function StormPanel({ model, titleRef }: P) {
         <p className="hb-why">{STATION_RULE}</p>
         <p className="hb-caption">{BOAT_SIGNALS_RULE}</p>
         </Scenery>
-      </div>
-    </>
-  );
-}
-
-// ------------------------------------------------------------------ Wreck Cove: the register of the dead
-
-type CoveSort = "newest" | "oldest" | "peak" | "name";
-const COVE_SORTS: Array<[CoveSort, string]> = [["newest", "Newest"], ["oldest", "Oldest"], ["peak", "Peak cap"], ["name", "A–Z"]];
-/** The list's sort and filter outlive the panel (an obituary and back finds the list as it was left). */
-const coveView: { sort: CoveSort; family: CauseFamily | null } = { sort: "newest", family: null };
-
-/** A dead coin's hit: its wreck in the cove, or the payload hull lying wrecked (the sim beaches those). */
-export function wreckHit(store: HarbourUIStore, id: string): PickHit {
-  return store.boat(id)?.state === "wrecked" ? { kind: "boat", id } : { kind: "wreck", id };
-}
-
-function WreckPanel({ model, titleRef }: P) {
-  const store = useStore();
-  const [sort, setSort] = useState<CoveSort>(coveView.sort);
-  const [family, setFamily] = useState<CauseFamily | null>(coveView.family);
-  useEffect(() => { coveView.sort = sort; coveView.family = family; }, [sort, family]);
-  const recs = deadRecords();
-  const all = (model?.readings.wrecks ?? []).map((w) => ({ w, r: recs.get(w.id) ?? null }));
-  const counts = new Map<CauseFamily, number>();
-  for (const { w } of all) counts.set(w.family, (counts.get(w.family) ?? 0) + 1);
-  const rows = all.filter(({ w }) => !family || w.family === family).sort((a, b) =>
-    sort === "peak" ? (b.w.peakMcap ?? -1) - (a.w.peakMcap ?? -1)
-      : sort === "name" ? a.w.symbol.localeCompare(b.w.symbol, "en", { sensitivity: "base" })
-        : sort === "oldest" ? a.w.deathDate.localeCompare(b.w.deathDate) : b.w.deathDate.localeCompare(a.w.deathDate));
-  const fam = family ? FAMILIES[family] : null;
-  return (
-    <>
-      <Head kicker="Sea zone · the cove" title="Wreck Cove" sub={`${all.length} wrecks, one for every stablecoin that died`} titleRef={titleRef} />
-      <div className="hb-panel-body">
-
-        {all.filter(({ w }) => anniversaryToday(w.deathDate, worldToday())).map(({ w }) => <p key={w.id} className="hb-caption">{w.symbol} died on this day in {w.deathDate.slice(0, 4)}: anniversary today.</p>)}
-        <Sec title="How they died">
-          <div className="hb-chips" role="group" aria-label="Show one cause of death">
-            {FAMILY_ORDER.filter((f) => counts.get(f)).map((f) => (
-              <button key={f} type="button" className="hb-chip" aria-pressed={family === f} onClick={() => setFamily(family === f ? null : f)}>
-                <i style={{ background: FAMILIES[f].ink }} aria-hidden="true" />{FAMILIES[f].name}<b className="hb-num">{counts.get(f)}</b>
-              </button>
-            ))}
-          </div>
-          <MortalityAtlas wrecks={model?.readings.wrecks ?? []} />
-          <p className="hb-caption">{fam ? <>{fam.name}: each lies {fam.form}. <button type="button" className="hb-textbtn" onClick={() => setFamily(null)}>Show all</button></> : FAMILY_ORDER.map((f) => `${FAMILIES[f].name}: ${FAMILIES[f].form}.`).join(" ")}</p>
-        </Sec>
-        <p className="hb-caption">{WRECK_RULE} {WREATH_RULE} {ANNIVERSARY_RULE}</p>
-        <AudioRite label="Hear the Unplayed Names" start={async (ctx, caption) => {
-          const rite = await import("../audio/unplayed-names");
-          return rite.performMemorial(ctx, rite.memorialScore(model?.readings.wrecks ?? [], store.getSnapshot().reducedMotion), caption);
-        }} />
-        <Sec title={`The wrecks · ${rows.length}`}>
-          <div className="hb-sorts" role="group" aria-label="Sort the wrecks">
-            {COVE_SORTS.map(([k, label]) => <button key={k} type="button" aria-pressed={sort === k} onClick={() => setSort(k)}>{label}</button>)}
-          </div>
-          <ul className="hb-list hb-wrecks">
-            {rows.map(({ w, r }) => (
-              <li key={w.id}>
-                <button type="button" className="hb-row" onClick={() => store.select(wreckHit(store, w.id))}>
-                  <span className="hb-wreck-name"><Logo src={r?.logo ?? null} label={w.symbol} color="var(--fill-wreck)" size={20} /><b>{w.symbol}</b><em>{w.name !== w.symbol ? w.name : ""}</em></span>
-                  <span className="hb-num">{sort === "peak" ? money(w.peakMcap) : wreckDate(w.deathDate)}</span>
-                  <span className="hb-wreck-line">{family && r?.epitaph ? <span className="hb-wreck-epitaph">{quoted(r.epitaph)}</span>
-                    : <span className="hb-band" style={{ "--band": FAMILIES[w.family].ink } as React.CSSProperties}>{FAMILIES[w.family].name}</span>}
-                    <span className="hb-wreck-meta">{sort === "peak" ? wreckDate(w.deathDate) : w.peakMcap ? `peak ${money(w.peakMcap)}` : "peak not recorded"}</span></span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </Sec>
-        <p className="hb-caption" style={{ marginTop: 14 }}><OutLink href="https://pharos.watch/cemetery/">The full cemetery on pharos.watch</OutLink></p>
-        <Scenery>
-        <p className="hb-why">Each wreck is one dead coin. Its size is the peak market cap it reached; its form tells how it died. The twenty largest have their posts on the memorial above the tide line, lit at dusk.</p>
-        </Scenery>
-      </div>
-    </>
-  );
-}
-
-/** One dead coin's obituary, in the chart-paper voice: its lived dates, peak, cause, epitaph, story and sources. */
-function externalSource(raw: string | null | undefined): URL | null {
-  if (!raw) return null;
-  try {
-    const url = new URL(raw);
-    return url.protocol === "https:" && !url.username && !url.password ? url : null;
-  } catch { return null; }
-}
-
-export function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }) {
-  const r = deadRecords().get(id);
-  if (!r) return <Head kicker="In memoriam" title={id} sub="not in the register of the dead" titleRef={titleRef} />;
-  const fam = FAMILIES[r.family];
-  const source = externalSource(r.sourceUrl);
-  const filed = (CAUSE_META as Record<string, { label: string } | undefined>)[r.cause]?.label ?? causeName(r.cause);
-  return (
-    <>
-      <Head kicker="In memoriam · Wreck Cove" title={r.symbol} sub={r.name !== r.symbol ? r.name : `a ${pegName(r.pegCurrency)} stablecoin`}
-        logo={<Logo src={r.logo} label={r.symbol} color="var(--fill-wreck)" />} titleRef={titleRef} />
-      <div className="hb-panel-body">
-        {r.epitaph && <p className="hb-obit-epitaph">{quoted(r.epitaph)}</p>}
-        <div className="hb-where">Lies in Wreck Cove, {wreckFormLine(r.family, r.peakMcap)}</div>
-        <dl className="hb-dl hb-obit-dl" style={{ marginTop: 12 }}>
-          <dt>Lived</dt><dd>{r.born ? <>{r.born} – {wreckDate(r.deathDate)}</> : <>† {wreckDate(r.deathDate)}<em> · launch not recorded</em></>}</dd>
-          <dt>Peak market cap</dt><dd>{r.peakMcap ? money(r.peakMcap) : <em>not recorded</em>}</dd>
-          <dt>Cause of death</dt><dd><span className="hb-band" style={{ "--band": fam.ink } as React.CSSProperties}>{fam.name}</span>{filed.toLowerCase() !== fam.name.toLowerCase() ? <em> · filed as {filed.toLowerCase()}</em> : null}</dd>
-          <dt>Pegged to</dt><dd>{pegName(r.pegCurrency)}</dd>
-        </dl>
-        <Sec title="Obituary"><p className="hb-obit">{obituaryText(r.obituary)}</p></Sec>
-        {source && (
-          <Sec title="Sources">
-            <p className="hb-obit-src"><a href={source.href} target="_blank" rel="noopener noreferrer">{r.sourceLabel ?? source.hostname}<span aria-hidden="true"> ↗</span><span className="hb-sr"> (source, opens in a new tab)</span></a></p>
-          </Sec>
-        )}
-        <p className="hb-caption" style={{ marginTop: 16 }}><OutLink href={r.pharosUrl}>Its grave on pharos.watch</OutLink></p>
-        <PlaceLink id="wreck-cove" label="Wreck Cove" note="every wreck, by date, cause and peak" />
       </div>
     </>
   );
@@ -898,8 +707,8 @@ const FLEET_TOP = 5, OTHER_HOLDINGS_END = 12;
 function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
   const store = useStore();
   const h = model?.harbours.find((x) => x.chain === chain);
-  const visitors = (model?.boats ?? []).filter(isCoreBoat).map((b) => ({ b, usd: b.chainShares.find((c) => c.chain === chain)?.usd ?? 0 }))
-    .filter((x) => x.usd > 0).sort((a, b) => b.usd - a.usd);
+  const { visitors, index } = chainConcentration(model?.boats ?? [], chain);
+  visitors.sort((a, b) => b.usd - a.usd);
   const chainRow = installedData(store, model, "chains")?.chains.find((c) => c.name === chain);
   const week = model?.readings.chainRows?.find((row) => row.name === chain)?.change7dPct;
   const officeState = store.ctx.services.get("readings")?.offices?.[chain];
@@ -930,9 +739,9 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
             {model && <p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p>}
             {/* the health score is a chain comparison too: it reads the foot above the 24 h · 7 d · 30 d, printed once */}
             <Sec title="Concentration">
-              {visitors.length && h.supplyUsd > 0 ? <dl className="hb-dl">
-                <dt>Largest coin</dt><dd>{visitors[0].b.symbol} {share(visitors[0].usd / h.supplyUsd)}</dd>
-                <dt>Herfindahl index</dt><dd>{Math.round(visitors.reduce((sum, { usd }) => sum + (usd / h.supplyUsd) ** 2, 0) * 10000)}<em> / 10,000</em></dd>
+              {index != null ? <dl className="hb-dl">
+                {h.supplyUsd > 0 && <><dt>Largest coin</dt><dd>{visitors[0].b.symbol} {share(visitors[0].usd / h.supplyUsd)}</dd></>}
+                <dt>Herfindahl index</dt><dd>{index}<em> / 10,000</em></dd>
               </dl> : <p className="hb-caption">Concentration unavailable.</p>}
               <p className="hb-caption">Shares of the chain’s tracked supply: the sum of core stablecoins reported on {chain}, not its whole economy.</p>
             </Sec>
@@ -1140,12 +949,11 @@ function YardCoinPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }
 
 // ------------------------------------------------------------------ P6: sea zones and civic buildings
 
-function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
+function RedPassagePanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   useUISlice((s) => s.tick); // re-render on tick: boats come and go
   const here = store.boatsInZone("the-roads") ?? [];
-  // the v3 archipelago's "roads" polygon is the Red Passage strait; older harbours keep Ethereum's outer mooring field
-  if (getLayout(store.ctx)?.version === 3) return (
+  return (
     <>
       <Head kicker="Sea zone · strait" title="The Red Passage" sub="the central shipping strait" titleRef={titleRef} />
       <div className="hb-panel-body">
@@ -1158,23 +966,6 @@ function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
         <Scenery>
         <p className="hb-why">The Red Passage is the central shipping strait beneath the Heptastadion Arch, linking Grand Harbour and the archipelago. A boat listed here is crossing it on her simulated course; the strait holds no reading of its own.</p>
         <p className="hb-caption">Know it by the open water under the arch’s lantern-hung central span.</p>
-        </Scenery>
-      </div>
-    </>
-  );
-  return (
-    <>
-      <Head kicker="Sea zone · anchorage" title="The Roads" sub="the outer mooring field" titleRef={titleRef} />
-      <div className="hb-panel-body">
-
-        <Sec title={`In the Roads now · ${here.length}`}>
-          {here.length ? <BoatList rows={here.slice(0, 12).map((b) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{whereLine(b, store.whereaboutsOf(b.id))}</em></>, value: supplyFigure(b) }))} />
-            : <p className="hb-empty">No boat lies in the Roads just now.</p>}
-          {here.length > 12 && <p className="hb-caption">and {here.length - 12} more.</p>}
-        </Sec>
-        <Scenery>
-        <p className="hb-why">Ethereum holds more small hulls than its piers can berth, so the rest ride to swing moorings here, in the lee of the breakwater. A boat in the Roads is still in Ethereum’s harbour.</p>
-        <p className="hb-caption">Know it by the field of mooring buoys beyond the town, every bow into the wind.</p>
         </Scenery>
       </div>
     </>

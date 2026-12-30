@@ -4,7 +4,7 @@ import { useStore, useUISlice } from "./hooks";
 import { qualificationCopy, readingSentence } from "./source-state";
 import { isCoreBoat, isTokenizedFund, type EndpointKey } from "../model/types";
 import type { PickHit } from "./services";
-import { guideStopFor } from "./store";
+import { guideStopFor } from "./guide-stop";
 
 /** The Shoals stop: how a coin aground prints (P1-15 Moonlit Shoals: every slot inverts, >= 3:1 on the moonlit plate). */
 export const SHOALS_PLATE = "A coin aground prints as a dark, inverted hull on the pale reef, by day and by moonlight. The reef charts 20 berths and finds more on a bad day.";
@@ -18,8 +18,6 @@ const STOPS: Array<{ title: string; body: string; target: string; sources: Endpo
   { title: "Weather: early warning", body: `${STATION_RULE} ${BOAT_SIGNALS_RULE} ${WEATHER_MOMENTS}`, target: "storm-mast", sources: ["stablecoins", "stress"] },
   { title: "The Keeper’s Log: freshness", body: `Fog means stale data. ${FOG_GUIDE} As the fog thickens, the ink outlines may also print a pixel out of register, like a woodblock slipped off its marks.`, target: "keeperslog", sources: [] },
 ];
-/** The stop that explains a selection: one rule, shared with the store (which glides the camera to each stop). */
-export { guideStopFor };
 
 /** Mount beside the help sheet; it remains silent until startGuide() is explicitly called (each stop then glides there). */
 export function Guide() {

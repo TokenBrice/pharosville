@@ -12,8 +12,8 @@
  */
 export type Palette = "day" | "dusk" | "night";
 
-export const NIGHT_ON = 0.55;
-export const NIGHT_OFF = 0.45;
+const NIGHT_ON = 0.55;
+const NIGHT_OFF = 0.45;
 export const DUSK_ON = 0.45;
 export const DUSK_OFF = 0.3;
 
@@ -64,7 +64,7 @@ export function registerPaletteTokens(): void {
  * day, 10:1 and up at night on every ground, with 1 px rules (harbour-ui.css) and no sheen or grain. Night stays dark
  * paper, so the fire still owns the night; the alarm and categorical inks are the clock palette's own.
  */
-export const PROOF_QUERY = "(prefers-contrast: more)";
+const PROOF_QUERY = "(prefers-contrast: more)";
 const PROOF_DAY: Record<string, string> = {
   "--paper": "#fbf8f1", "--ink": "#000000", "--ink-2": "#1a1a1a", "--ink-3": "#2e2e2e", "--brass-ink": "#3d3320", "--rule": "#333333",
   "--neat": "var(--rule)", "--edge": "var(--rule)", "--sheen-hi": "transparent", "--sheen-lo": "transparent", "--grain": "none",

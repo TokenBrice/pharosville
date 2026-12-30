@@ -1,9 +1,10 @@
+import { formatUtcMs } from "./format";
 import type { PresentationStatus } from "./presentation";
 import type { EndpointTruth } from "../model/types";
 
 export type ReadingName = "Supply" | "Chain comparisons" | "PSI" | "Peg readings" | "Stress readings" | "Safety grades" | "Flow readings" | "Depeg events" | "Reserves" | "DEX liquidity";
 type Truth = Pick<EndpointTruth, "state" | "reason" | "sourceUpdatedAtMs">;
-export type TruthCopyInput =
+type TruthCopyInput =
   | { kind: "reading"; reading: ReadingName; truth: Truth; coveragePct?: number }
   | { kind: "retained-heading" }
   | { kind: "watch"; waiting: boolean }
@@ -40,8 +41,7 @@ export function truthCopy(input: TruthCopyInput): string {
     case "reading": {
       const { reading, truth } = input;
       const stamp = truth.sourceUpdatedAtMs;
-      const dated = stamp != null && Number.isFinite(stamp) && stamp >= 0 && !Number.isNaN(new Date(stamp).getTime());
-      const asOf = dated ? new Date(stamp).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC") : null;
+      const asOf = stamp != null && stamp >= 0 ? formatUtcMs(stamp, "seconds", "") : null;
       const sentence = truth.state === "stale"
         ? `${reading}: stale. ${asOf ? `Last observed ${asOf}.` : "Source freshness is unverified."}`
         : truth.state === "current" && asOf ? `${reading}: current. Updated ${asOf}.`

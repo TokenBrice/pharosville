@@ -40,8 +40,8 @@ export function chainLogo(chain: string): string | null {
 }
 
 /** Validated categorical inks on chart paper (dataviz validator: CVD ≥ 11, contrast ≥ 3:1), per palette: harbour-ui.css --c1…--c5. */
-export const CHAIN_INKS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
-export const OTHER_INK = "var(--c-other)";
+const CHAIN_INKS = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"];
+const OTHER_INK = "var(--c-other)";
 
 export const DEWS_INK: Record<DewsBand, string> = { CALM: "#3f8a5e", WATCH: "#b0912e", ALERT: "#c0702a", WARNING: "#b5382b", DANGER: "#7e1f2a" };
 export const PSI_INK: Record<string, string> = { BEDROCK: "#3f8a5e", STEADY: "#6f9a4a", TREMOR: "#b0912e", FRACTURE: "#c0702a", CRISIS: "#b5382b", MELTDOWN: "#7e1f2a" };

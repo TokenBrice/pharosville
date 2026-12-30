@@ -4,19 +4,12 @@ import type { PsiArchiveDay } from "../model/types";
 import { useUISlice } from "./hooks";
 import { MINUS } from "./format";
 import {
-  ARCHIVE_INK, ARCHIVE_UNRECORDED, archiveStamp, bandLine, componentRows, methodologyBreaks, PLAY_MS, playStep, scrollProfile, spanLine,
+  ARCHIVE_PROOF_STYLE, ARCHIVE_INK, ARCHIVE_UNRECORDED, archiveStamp, bandLine, componentRows, methodologyBreaks, PLAY_MS, playStep, scrollProfile, spanLine,
   stepIndex, utcDay,
 } from "./temporal-scroll";
 
 const W = 560, H = 96;
 const signed = (v: number) => `${v < 0 ? MINUS : "+"}${Math.abs(v).toFixed(2)}`;
-/** Warm archival proof paper with a complete light-ink token set (holds >= 7:1 contrast even in Night palette). */
-export const ARCHIVE_PROOF_STYLE = {
-  background: "#efe4cc", color: "#221d16",
-  "--paper": "#efe4cc", "--paper-2": "#e6d8bc", "--paper-3": "#dccaa8", "--face": "#f7efe1",
-  "--ink": "#221d16", "--ink-2": "#3b342a", "--ink-3": "#504639", "--brass-ink": "#58421b",
-  "--rule": "#8a7a5f", "--neat": "#5b4a7a", "--edge": "#7d6d52", "--link": "#22466b", "--focus": "#5b4a7a",
-} as React.CSSProperties;
 const STAMP = "#5b4a7a";
 
 /**

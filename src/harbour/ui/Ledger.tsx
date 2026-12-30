@@ -3,11 +3,11 @@ import { FAMILIES, FAMILY_ORDER } from "../model/obituary";
 import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourModel } from "../model/types";
 import { coinNet, type CoinFlow } from "./flow-copy";
 import { ANNIVERSARY_RULE, BOATS_GUIDE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, landmarkFact, CEREMONY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, PRINT_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, REEF_FLARE_LINE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, BY_EAR, epitaphOf, FAR_PORTS_LINE, STATION_RULE, stationFact, wreckDate } from "./facts";
-import { bps, causeName, money, pctChange, supplyFigure, pegName, share, titleCase } from "./format";
+import { bps, causeName, change7d, money, pctChange, supplyFigure, pegName, share, titleCase } from "./format";
 import { Freshness, Logo, stamped } from "./bits";
 import { isCompactCurrent, observedEmpty, readingSentence, qualificationCopy, READING_NAMES, sourceTruth } from "./source-state";
 import { truthCopy } from "./truth-copy";
-import { wreckHit } from "./Panel";
+import { MortalityAtlas, wreckHit } from "./panels/WreckPanels";
 import { usePanelSpace } from "./panel-space";
 import { LEDGER_TABS, LEDGER_PANES_MIN_PX, clearCoinFilters, matchesCoinFilters, newLedgerContext, type LedgerTab } from "./ledger-state";
 import type { PickHit } from "./services";
@@ -308,7 +308,6 @@ const readBtn = (store: ReturnType<typeof useStore>, hit: PickHit, text: string,
 
 /** An explicit marker, never a coerced zero. */
 const unavailable = <V,>(v: V | null | undefined, f: (v: V) => string) => v == null ? <em>Unavailable</em> : f(v);
-const weekChange = (b: Boat) => b.supply != null && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
 const COIN_SOURCES = ["stablecoins", "pegSummary", "stress", "safetyGrades", "mintBurn"] as const;
 
 /**
@@ -341,7 +340,7 @@ function Coins({ model }: { model: HarbourModel | null }) {
   const cols = useMemo<Col<Boat>[]>(() => [
     { key: "symbol", label: "Coin", get: (b) => b.symbol, cell: (b) => <>{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)} <em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></> },
     { key: "supply", label: filters.chain ? "Chain supply" : "Supply", num: true, get: (b) => filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? null : b.supply, cell: (b) => filters.chain ? money(b.chainShares.find((c) => c.chain === filters.chain)?.usd) : supplyFigure(b) },
-    { key: "w", priority: 2, label: "7d %", num: true, get: (b) => weekChange(b), cell: (b) => unavailable(weekChange(b), pctChange) },
+    { key: "w", priority: 2, label: "7d %", num: true, get: change7d, cell: (b) => unavailable(change7d(b), pctChange) },
     { key: "net", priority: 2, label: "24h Net", num: true, get: (b) => nets.get(b.id) ?? null, cell: (b) => unavailable(nets.get(b.id), (v) => money(v, { signed: true })) },
     { key: "peg", priority: 3, label: "Peg", get: (b) => pegName(b.pegType) },
     { key: "dev", wrap: true, label: "Deviation", num: true, get: (b) => b.pegDeviationBps, cell: (b) => <span className={b.activeDepeg ? "hb-down" : ""}>{b.pegDeviationBps == null ? truthCopy({ kind: "absent-row", reading: "peg" }) : bps(b.pegDeviationBps)}</span> },
@@ -456,32 +455,4 @@ function Wrecks({ model }: { model: HarbourModel | null }) {
     locateCol(store, (w) => w.name, (w) => w.symbol, (w) => wreckHit(store, w.id)),
   ], [store]);
   return <><MortalityAtlas wrecks={model?.readings.wrecks ?? []} /><SortTable hitOf={hitOf} rows={model?.readings.wrecks ?? []} cols={cols} rowKey={(w) => w.id} caption="The grey hulks of Wreck Cove." initial={{ key: "date", dir: -1 }} filterOf={wreckFilterOf} noun="wrecks" /></>;
-}
-
-/**
- * The Mortality Atlas: an engraved year × cause-family grid of the bundled register of the dead, each cell shaded by
- * its count, with its table twin. Recorded peaks are summed only where recorded: an unrecorded peak is not zero.
- */
-export function MortalityAtlas({ wrecks }: { wrecks: HarbourModel["readings"]["wrecks"] }) {
-  // every year from the first death to the last, so a year without a death reads as an empty cell, not a gap
-  const dated = wrecks.map((w) => Number(w.deathDate.slice(0, 4))).filter(Number.isInteger);
-  if (!dated.length) return null;
-  const first = Math.min(...dated), years = Array.from({ length: Math.max(...dated) - first + 1 }, (_, i) => String(first + i));
-  const grid = FAMILY_ORDER.map((f) => years.map((y) => wrecks.filter((w) => w.family === f && w.deathDate.startsWith(y)).length));
-  const max = Math.max(1, ...grid.flat()), cw = 206 / years.length, every = Math.ceil(years.length / 9);
-  const peaks = (ws: typeof wrecks) => ws.filter((w) => w.peakMcap != null && w.peakMcap > 0).map((w) => w.peakMcap!);
-  return <figure style={{ margin: "8px 0" }}>
-    <svg viewBox="0 0 300 84" style={{ display: "block", width: "100%" }} role="img" aria-label={`Wrecks by year of death and cause: ${wrecks.length} from ${years[0]} to ${years[years.length - 1]}, darker cells hold more. Values in the table that follows.`}>
-      {years.map((y, j) => j % every ? null : <text key={y} x={92 + (j + 0.5) * cw} y="8" fontSize="7" textAnchor="middle" fill="currentColor">{`’${y.slice(2)}`}</text>)}
-      {FAMILY_ORDER.map((f, i) => <g key={f}>
-        <text x="88" y={20 + i * 12} fontSize="7" textAnchor="end" fill="currentColor">{FAMILIES[f].name}</text>
-        {grid[i].map((n, j) => <rect key={j} x={92 + j * cw + 0.5} y={12 + i * 12} width={cw - 1} height="11" fill={n ? "currentColor" : "none"} fillOpacity={0.12 + 0.68 * n / max} stroke="currentColor" strokeWidth="0.4" strokeDasharray={n ? undefined : "1 1.5"}><title>{`${FAMILIES[f].name}, ${years[j]}: ${n}`}</title></rect>)}
-      </g>)}
-    </svg>
-    <figcaption className="hb-caption">Peak market cap recorded for {peaks(wrecks).length} of {wrecks.length} wrecks; an unrecorded peak is not zero.</figcaption>
-    <details><summary>View values</summary><table className="hb-table"><caption>Wrecks by cause and year of death</caption>
-      <thead><tr><th scope="col"><span className="hb-sc">Cause</span></th><th scope="col" className="r"><span className="hb-sc">Wrecks</span></th><th scope="col"><span className="hb-sc">By year</span></th><th scope="col" className="r"><span className="hb-sc">Recorded peak</span></th></tr></thead>
-      <tbody>{FAMILY_ORDER.map((f, i) => { const ws = wrecks.filter((w) => w.family === f), p = peaks(ws); return <tr key={f}><th scope="row">{FAMILIES[f].name}</th><td className="r">{ws.length}</td><td className="hb-wrap">{years.flatMap((y, j) => grid[i][j] ? [`${y}: ${grid[i][j]}`] : []).join(" · ") || "None"}</td><td className="r hb-wrap">{p.length ? `${money(p.reduce((a, b) => a + b, 0))} (${p.length} of ${ws.length} recorded)` : "Not recorded"}</td></tr>; })}</tbody>
-    </table></details>
-  </figure>;
 }

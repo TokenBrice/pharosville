@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../hooks";
-import { createRiteContext, type RitePerformance, type RiteStart } from "./AudioRite";
+import { createRiteContext, type RitePerformance, type RiteStart } from "./rite-context";
 
 /**
  * The rite's player (lazy): a live caption for every sound, the transcript so far, and a Stop button (Escape stops

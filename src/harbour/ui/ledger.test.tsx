@@ -4,6 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
+import { compareTable } from "./panel-actions/compare";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
 import { panelFixture } from "./__fixtures__/store";
@@ -208,6 +209,21 @@ describe("two-way dependence and the Mortality Atlas (P1-D)", () => {
 });
 
 describe("coin ↔ chain dependence in the folio (P1-D)", () => {
+  it("matches the comparison HHI for mixed holdings, ignoring funds and wrecks", () => {
+    const b = f.model.boats[0];
+    f.model.boats.push(
+      { ...b, id: "another", chainShares: [{ chain: "Ethereum", usd: 3e9, share: 1 }] },
+      { ...b, id: "wreck", state: "wrecked" },
+      { ...b, id: "fund", listingClass: "tokenized-fund" },
+    );
+    render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
+    act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
+    const index = screen.getByText("Herfindahl index").nextSibling?.textContent;
+    expect(index).toBe("6250 / 10,000");
+    const [chain] = compareTable(f.model, [{ kind: "chain", id: "ethereum" }], TRUTH_NOW).columns;
+    expect(chain.cells.spread.text).toBe(`2 coins · HHI ${index}`);
+  });
+
   it("reads each chain both ways on the vessel and the chain's concentration on its harbour, naming the denominator", () => {
     const b = f.model.boats[0];
     f.model.harbours = [{ ...f.model.harbours[0], supplyUsd: 4e9 }];
@@ -217,7 +233,7 @@ describe("coin ↔ chain dependence in the folio (P1-D)", () => {
     expect(within(both).getByRole("rowheader", { name: "Ethereum" }).closest("tr")!.textContent).toBe("Ethereum100%25%");
     act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
     expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe(`${b.symbol} 25%`);
-    expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("625 / 10,000");
+    expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("10000 / 10,000");
     expect(screen.getByText(/the sum of core stablecoins reported on Ethereum, not its whole economy/)).toBeTruthy();
     const peek = screen.getByRole("button", { name: "Peek harbour" });
     expect(peek.getAttribute("aria-pressed")).toBe("false");

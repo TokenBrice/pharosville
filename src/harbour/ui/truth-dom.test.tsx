@@ -30,7 +30,7 @@ const { state, services, store } = vi.hoisted(() => {
   } };
 });
 vi.mock("./hooks", () => ({
-  useStore: () => store, useUI: () => state,
+  useStore: () => store,
   useUISlice: (select: (s: UIState) => unknown) => useSyncExternalStore(store.subscribe, () => select(state as UIState)),
   touchFirst: () => false, usePresence: (open: boolean) => [open, open], useSticky: (value: unknown) => value,
 }));

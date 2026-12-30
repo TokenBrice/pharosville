@@ -4,7 +4,7 @@ import { COMPARE_LIMIT, parseCompareSearch, withCompareSearch, type CompareSubje
  * The comparison tray: up to three subjects held for the lazy Comparison Folio, mirrored into `?cmp=` (only that
  * parameter is rewritten; `sel`, `chart` and everything else stay as the store wrote them).
  */
-export interface CompareTray { subjects: CompareSubject[]; open: boolean; dropped: number }
+interface CompareTray { subjects: CompareSubject[]; open: boolean; dropped: number }
 let state: CompareTray = { subjects: [], open: false, dropped: 0 };
 const fns = new Set<() => void>();
 const same = (a: CompareSubject, b: CompareSubject) => a.id === b.id && (a.kind === b.kind || !!a.bare || !!b.bare);

@@ -80,7 +80,7 @@ export async function withProvenance(blob: Blob, receiptJson: string): Promise<B
 
 // ------------------------------------------------------------------ the tiled Ōban capture
 
-export type PrintTile = (ox: number, oy: number, scale: number) => void;
+type PrintTile = (ox: number, oy: number, scale: number) => void;
 /** Each tile overlaps its neighbours by this share of a tile, then is cropped back, so seams never show the edge. */
 export const TILE_OVERLAP = 0.04;
 

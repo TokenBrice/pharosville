@@ -9,7 +9,7 @@ import type { Boat } from "../model/types";
 import { cullLabels } from "./cull";
 import { overlaps } from "./measurements";
 import { allocationLine, boatFact, circuitStops, landmarkFact, PANEL_LANDMARKS, whereabouts, whyHere } from "./facts";
-import { bps, money, pctChange, pegName, share, vesselKind } from "./format";
+import { bps, change7d, formatUtcMs, money, pctChange, pegName, share, vesselKind } from "./format";
 import { searchCoins } from "./search";
 
 const coin = (symbol: string, name: string, supply: number) => ({ id: symbol.toLowerCase(), symbol, name, supply });
@@ -34,6 +34,23 @@ describe("search", () => {
 });
 
 describe("format", () => {
+  it("preserves chart, archive and caption UTC precision and missing-time labels", () => {
+    const stamp = Date.UTC(2026, 11, 31, 23, 59, 58, 999);
+    expect(formatUtcMs(stamp)).toBe("2026-12-31 23:59:58 UTC");
+    expect(formatUtcMs(stamp, "minutes")).toBe("2026-12-31 23:59 UTC");
+    expect(formatUtcMs(stamp, "plain")).toBe("2026-12-31 23:59:58");
+    for (const missing of [null, undefined, NaN, Infinity, 1e16]) {
+      expect(formatUtcMs(missing)).toBe("unverified");
+      expect(formatUtcMs(missing, "seconds", "time unverified")).toBe("time unverified");
+    }
+  });
+  it("distinguishes zero supply from missing or unusable weekly comparisons", () => {
+    expect(change7d({ supply: 0, supplyPrevWeek: 100 })).toBe(-1);
+    expect(change7d({ supply: 100, supplyPrevWeek: 80 })).toBe(0.25);
+    expect(change7d({ supply: null, supplyPrevWeek: 100 })).toBeNull();
+    expect(change7d({ supply: 100, supplyPrevWeek: 0 })).toBeNull();
+    expect(change7d({ supply: 100 })).toBeNull();
+  });
   it("money", () => {
     expect(money(184.09e9)).toBe("$184.1B");
     expect(money(4.213e9)).toBe("$4.21B");

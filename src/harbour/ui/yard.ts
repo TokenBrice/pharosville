@@ -24,7 +24,7 @@ export const PHASE_NAME: Record<LaunchPhase, string> = {
   announced: "Announced", testnet: "Testnet", auditing: "Auditing", beta: "Beta", "launching-soon": "Launching soon", launched: "Launched",
 };
 /** Construction stage on the slip, by phase (D20: keel → ribs → planking → painted → rigged). */
-export type HullStage = "keel" | "ribs" | "planked" | "painted" | "rigged";
+type HullStage = "keel" | "ribs" | "planked" | "painted" | "rigged";
 export const STAGE_OF: Record<LaunchPhase, HullStage> = {
   announced: "keel", testnet: "ribs", auditing: "planked", beta: "painted", "launching-soon": "rigged", launched: "rigged",
 };
@@ -149,7 +149,7 @@ export function installYardBook(rows: readonly unknown[]): void {
  * The 'civic' service, read structurally (src/harbour/civic). Any of these may be absent; the UI never
  * assumes more than it finds.
  */
-export interface CivicLike {
+interface CivicLike {
   yard?: {
     coins?: unknown[];
     /** World position of a coin's hull on its slip / berth. */

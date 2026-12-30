@@ -2,14 +2,14 @@ import { useState } from "react";
 import type { Boat } from "../model/types";
 import { money, share } from "./format";
 
-export type AtlasLayer = "holdings" | "ports" | "dwell";
-export const ATLAS_LAYERS: ReadonlyArray<[AtlasLayer, string, string]> = [
+type AtlasLayer = "holdings" | "ports" | "dwell";
+const ATLAS_LAYERS: ReadonlyArray<[AtlasLayer, string, string]> = [
   ["holdings", "1 · Raw chain holdings", "Reported supply by chain (the stablecoins reading), as a share of this coin’s chain-attributed supply."],
   ["ports", "2 · Qualifying port allocations", "Chains large enough to keep a pier become ports of call; smaller holdings fold into the Far Ports. Weights renormalised after the fold."],
   ["dwell", "3 · Simulated harbour dwell & berth", "Rounded port weights give each stop a share of simulated docked time. Sailing order is the simulator’s; it is not a bridge transfer."],
 ];
 
-export interface AtlasRow { label: string; holdings: number | null; holdingsUsd: number | null; ports: number | null; dwell: number | null }
+interface AtlasRow { label: string; holdings: number | null; holdingsUsd: number | null; ports: number | null; dwell: number | null }
 
 /** One registered row per place, so the three tracing sheets line up: chain → port of call → dwell share. */
 export function atlasRows(b: Boat): AtlasRow[] {

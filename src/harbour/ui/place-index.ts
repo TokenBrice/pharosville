@@ -10,7 +10,7 @@ import { edgeSubject } from "./edge-subject";
  * island's harbour mouth, beyond its pier gate, and looks back at the berths and the island behind them.
  */
 import { resolveChainId } from "@shared/lib/chains";
-import { parseSubject, parseSubjectUrl, type SubjectLink } from "@shared/lib/selection-link";
+import { canonicalPlaceId, parseSubject, parseSubjectUrl, SUBJECT_ALIASES, type SubjectLink } from "@shared/lib/selection-link";
 import { altitudeAt } from "../engine/camera-rig";
 import type { CameraAltitudeKnot, HarbourLayout, IslandV3, Vec2 } from "../layout/types";
 import { archipelagoIslands, chainIslands, civicPlots, placeName, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
@@ -18,7 +18,7 @@ import type { PickHit } from "./services";
 
 /** A selection (the store's PickHit): what a destination opens and frames. */
 export type Selection = PickHit;
-export type PlaceKind = "harbour" | "island" | "district" | "landmark" | "zone";
+type PlaceKind = "harbour" | "island" | "district" | "landmark" | "zone";
 
 export interface PlaceBounds { minX: number; maxX: number; minZ: number; maxZ: number; radius: number; maxY: number }
 
@@ -52,10 +52,10 @@ export interface PlaceEntry {
 
 /** The eight chain harbours round the arc, west to east, then the civic set pieces and the named waters. */
 export const ARC_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid L1"] as const;
-export const PLACE_ORDER = ["pharos", "civic-acropolis", "stroll-garden", "heptastadion-arch", "shoals", "far-ports", "wreck-cove", "reserve-anchorage", "the-roads"] as const;
+const PLACE_ORDER = ["pharos", "civic-acropolis", "stroll-garden", "heptastadion-arch", "shoals", "far-ports", "wreck-cove", "reserve-anchorage", "the-roads"] as const;
 
 /** Share of the view's shorter half-extent a landing fills with the place's bounding sphere. */
-export const FOCUS_FILL = 0.6;
+const FOCUS_FILL = 0.6;
 /**
  * A chain harbour lands this close (m): an intimate, heroic harbour view low on the altitude curve, never so far out
  * that the Atlas tier (its cartouches and suyari clouds, atlasMix) starts to show inside a single harbour.
@@ -63,7 +63,6 @@ export const FOCUS_FILL = 0.6;
 export const HARBOUR_FOCUS_RANGE: readonly [number, number] = [300, 520];
 const DEFAULT_FOV = 37;
 
-const deg = (r: number) => r * 180 / Math.PI;
 const rad = (d: number) => d * Math.PI / 180;
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
@@ -94,7 +93,7 @@ const islandPoints = (isl: IslandV3): Vec2[] => isl.land.flatMap((p) => p?.outer
  * The landing distance that fits a sphere of `radius` to `fill` of the shorter half-view, with the field of view
  * the altitude curve gives at that distance (a few fixed-point steps: the fov itself depends on the distance).
  */
-export function focusDistanceFor(radius: number, knots: readonly CameraAltitudeKnot[] | undefined, min = 95, max = 1280, fill = FOCUS_FILL): { distance: number; pitchRad: number; fovDeg: number } {
+function focusDistanceFor(radius: number, knots: readonly CameraAltitudeKnot[] | undefined, min = 95, max = 1280, fill = FOCUS_FILL): { distance: number; pitchRad: number; fovDeg: number } {
   let d = Math.min(max, Math.max(min, radius / (fill * Math.tan(rad(DEFAULT_FOV) / 2))));
   let fov = DEFAULT_FOV;
   for (let i = 0; i < 4 && knots?.length; i++) {
@@ -261,15 +260,12 @@ function acropolisHolds(isl: IslandV3, p: CivicPlot): boolean {
   return p.position[0] >= b.min[0] - 2 && p.position[0] <= b.max[0] + 2 && p.position[2] >= b.min[2] - 2 && p.position[2] <= b.max[2] + 2;
 }
 
-/** Place ids that answer as landmarks but have no panel of their own in facts.ts (the new inspectable set pieces). */
-export const PLACE_ALIASES: Readonly<Record<string, string>> = { "pharos-crag": "pharos", passage: "the-roads" };
-
 /** The entry a selection lands on (a harbour by its chain; a landmark by its id or alias), or null. */
 export function placeFor(index: readonly PlaceEntry[], hit: Selection | null | undefined): PlaceEntry | null {
   if (!hit) return null;
   if (hit.kind === "harbour") return index.find((e) => e.kind === "harbour" && e.chain === hit.id) ?? null;
   if (hit.kind !== "landmark") return null;
-  const id = PLACE_ALIASES[hit.id] ?? hit.id;
+  const id = hit.id === "pharos-crag" ? "pharos" : canonicalPlaceId(hit.id);
   return index.find((e) => e.subject.kind === "landmark" && e.subject.id === id) ?? null;
 }
 
@@ -298,49 +294,22 @@ export function acropolisSide(L: HarbourLayout | null, x: number, z: number, mar
   return eth && inBounds(eth.bounds, x, z, margin) ? "harbour" : "acropolis";
 }
 
-/** Yaw (degrees) of an entry, for presets. */
-export const facingDeg = (e: PlaceEntry): number => deg(e.harbourFacingYawRad);
-
 // ------------------------------------------------------------------ deep-link aliases
 
-const ALIAS_KINDS = { coin: "ship", ship: "ship", chain: "chain", place: "place" } as const;
-const ID_RE = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
-
-/**
- * The subject a URL asks for: the canonical `?sel=` (or legacy fragment) first, else one of the friendly aliases
- * `?coin=` / `?ship=` (a ship), `?chain=` (a chain harbour) or `?place=` (a landmark). An alias with an id the
- * canonical form could not carry is an invalid link (the notice answers), never silently ignored.
- */
+/** Shared URL parsing owns alias precedence and chart intent. Only the UI knows the edge result and chain names. */
 export function parseSubjectAliases(loc: { search: string; hash: string }): SubjectLink {
   const base = parseSubjectUrl(loc);
-  const query = new URLSearchParams(loc.search);
-  // Consume the edge's validated alias resolution (functions/index.ts data-pv-sel) when no canonical ?sel= was given
-  if (!query.has("sel") && typeof document !== "undefined") {
-    const edgeRaw = edgeSubject(document.getElementById("pv-shared-subject"), loc.search);
-    const edge = edgeRaw ? parseSubject(edgeRaw) : null;
-    if (edge && (base.alias || query.has("coin") || query.has("ship") || query.has("chain") || query.has("place"))) {
-      return { subject: edge, chart: base.chart, obsolete: false, invalid: false, alias: base.alias ?? (query.has("coin") ? "coin" : query.has("ship") ? "ship" : query.has("chain") ? "chain" : "place") };
-    }
+  if (!base.alias) return base;
+  if (typeof document !== "undefined") {
+    const edge = parseSubject(edgeSubject(document.getElementById("pv-shared-subject"), loc.search));
+    if (edge) return { ...base, subject: edge, obsolete: false, invalid: false };
   }
-  if (base.alias) {
-    if (base.alias === "chain") {
-      const raw = (base.subject?.id ?? query.get("chain") ?? "").trim();
-      const id = resolveChainId(raw) ?? resolveChainId(slug(raw).replace(/-/g, " ")) ?? slug(raw);
-      const ok = id.length > 0 && id.length <= 120 && ID_RE.test(id);
-      return { subject: ok ? { kind: "chain", id } : null, chart: base.chart, obsolete: false, invalid: !ok, alias: "chain" };
-    }
-    return base;
-  }
-  if (query.has("sel") || base.subject || base.invalid || base.obsolete) return base;
-  for (const key of Object.keys(ALIAS_KINDS) as Array<keyof typeof ALIAS_KINDS>) {
-    if (!query.has(key)) continue;
-    const raw = (query.get(key) ?? "").trim();
-    // a chain by its canonical key, its display name or a slug of it ("Hyperliquid L1", "hyperliquid-l1" → hyperliquid)
-    const id = key === "chain" ? resolveChainId(raw) ?? resolveChainId(slug(raw).replace(/-/g, " ")) ?? slug(raw) : raw.toLowerCase();
-    const ok = id.length > 0 && id.length <= 120 && ID_RE.test(id);
-    return { subject: ok ? { kind: ALIAS_KINDS[key], id } : null, chart: base.chart, obsolete: false, invalid: !ok, alias: key };
-  }
-  return base;
+  if (base.alias !== "chain") return base;
+  // A display name or slug ("Hyperliquid L1", "hyperliquid-l1") may also name a harbour.
+  const raw = (base.subject?.id ?? new URLSearchParams(loc.search).get("chain") ?? "").trim();
+  const id = resolveChainId(raw) ?? resolveChainId(slug(raw).replace(/-/g, " ")) ?? slug(raw);
+  const subject = id.length <= 120 ? parseSubject(`chain.${id}`) : null;
+  return { ...base, subject, invalid: !subject };
 }
 
 /** True when the URL names a subject (canonical or alias): the arrival should hand the camera to that swoop. */
@@ -350,4 +319,4 @@ export function hasDeepLink(loc: { search: string; hash: string }): boolean {
 }
 
 /** The alias parameters a canonical `sel` replaces. */
-export const SUBJECT_ALIAS_PARAMS = Object.keys(ALIAS_KINDS);
+export const SUBJECT_ALIAS_PARAMS = Object.keys(SUBJECT_ALIASES);

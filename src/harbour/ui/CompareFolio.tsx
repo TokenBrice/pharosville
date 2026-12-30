@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { CompareSubject } from "@shared/lib/selection-link";
+import { formatUtcMs, saveBlob } from "./format";
 import { useStore, useUISlice } from "./hooks";
 import { useReadingNow } from "./source-state";
 import { columnKey, COMPARE_METRICS, compareCsv, compareFile, compareMarkdown, compareTable, type CompareCell } from "./panel-actions/compare";
@@ -24,7 +25,7 @@ export function CompareHost() {
   return tray.open && tray.subjects.length > 0 ? <CompareFolio subjects={tray.subjects} dropped={tray.dropped} /> : null;
 }
 
-const utc = (ms: number | null) => ms != null && Number.isFinite(new Date(ms).getTime()) ? `${new Date(ms).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")} UTC` : "time unverified";
+const utc = (ms: number | null) => formatUtcMs(ms, "seconds", "time unverified");
 
 function Cell({ cell }: { cell: CompareCell }) {
   return <td className="hb-wrap" data-state={cell.state}>
@@ -80,11 +81,8 @@ export default function CompareFolio({ subjects, dropped = 0 }: { subjects: Comp
     }
   };
   const download = () => {
-    const url = URL.createObjectURL(new Blob([compareCsv(table)], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = url; a.download = compareFile(table, "csv"); a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 4000);
-    setStatus(`CSV saved as ${a.download}.`);
+    const file = saveBlob(new Blob([compareCsv(table)], { type: "text/csv;charset=utf-8" }), compareFile(table, "csv"));
+    setStatus(`CSV saved as ${file}.`);
   };
   return (
     <section className="hb-compare hb-paper hb-neat" role="region" aria-labelledby="hb-compare-title"

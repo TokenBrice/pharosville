@@ -7,11 +7,11 @@ import { presentationCopy, type PresentationStatus } from "./presentation";
 import { readingSentence, sourceTruth, READING_NAMES } from "./source-state";
 import type { PickHit } from "./services";
 import { truthCopy } from "./truth-copy";
-import { money, titleCase } from "./format";
+import { formatUtcMs, money, titleCase } from "./format";
 import { alertCoins } from "./watch";
 
 /** The print's decorative light, named from the scene clock (never a reading). */
-export type LightMood = "Dawn" | "Noon" | "Golden Dusk" | "Night";
+type LightMood = "Dawn" | "Noon" | "Golden Dusk" | "Night";
 
 export interface PostcardReceipt {
   readonly capturedAtMs: number;
@@ -111,7 +111,7 @@ export function postcardCaption(receipt: PostcardReceipt) {
   // each line with its own gap flag: a stale or missing feed prints in the stale ink on its own line (P3-09), never
   // a calm receipt, and never the whole receipt dimmed for one feed
   const rows: Array<[string, boolean]> = [
-    [`Picture captured ${d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}.`, false],
+    [`Picture captured ${formatUtcMs(receipt.capturedAtMs)}.`, false],
     [`Decorative scene time: ${pad(Math.floor(mins / 60) % 24)}:${pad(mins % 60)} local.`, false],
     [psiLine ?? "PSI: unavailable.", !psiLine || receipt.sources.stability?.state !== "current"],
     [marketLine(receipt), receipt.activeAlerts == null || receipt.offPegCount == null || receipt.trackedSupplyUsd == null],
@@ -137,7 +137,7 @@ export function plateNumber(receipt: Pick<PostcardReceipt, "fleetRevision" | "ca
 }
 
 /** The plate's paper follows the print's decorative light, as the overlay's does: low-sun dusk (and dawn) paper, night paper. */
-export type PrintPalette = "day" | "dusk" | "night";
+type PrintPalette = "day" | "dusk" | "night";
 export const printPalette = (mood: LightMood): PrintPalette => mood === "Night" ? "night" : mood === "Noon" ? "day" : "dusk";
 
 /** A soft, irregular paper edge: the deckle of hand-made washi (seeded, so every print is the same sheet). */

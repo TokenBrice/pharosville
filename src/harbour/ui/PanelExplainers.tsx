@@ -43,7 +43,7 @@ function Bars({ rows, max, label }: { rows: Array<{ key: string; label: ReactNod
 }
 
 /** The score is 100 less what each component costs (the trend can add points back), on one shared scale. */
-export function PsiComponents({ c, score }: { c: PsiComponentsReading; score: number }) {
+function PsiComponents({ c, score }: { c: PsiComponentsReading; score: number }) {
   const all = ([
     ["severity", "Severity", "how far off peg stressed coins trade", c.severity == null ? null : -c.severity],
     ["breadth", "Breadth", "how much supply is off peg", c.breadth == null ? null : -c.breadth],

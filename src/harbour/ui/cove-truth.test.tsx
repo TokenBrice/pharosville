@@ -6,7 +6,7 @@ import type { DeadStablecoin } from "@shared/types/market";
 import { isHero } from "../fleet/wreck-forms";
 import { deadSummaries, FAMILIES, installDeadRecords } from "../model/obituary";
 import { WRECK_RULE, wreckFormLine } from "./facts";
-import { ObituaryPanel } from "./Panel";
+import { ObituaryPanel } from "./panels/WreckPanels";
 import { StoreContext } from "./hooks";
 import { panelFixture } from "./__fixtures__/store";
 

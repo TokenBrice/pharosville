@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Guide, guideStopFor, SHOALS_PLATE, WEATHER_MOMENTS } from "./Guide";
+import { guideStopFor } from "./guide-stop";
+import { Guide, SHOALS_PLATE, WEATHER_MOMENTS } from "./Guide";
 import { HarbourUI } from "./App";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";

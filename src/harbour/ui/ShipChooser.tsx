@@ -1,7 +1,6 @@
 import { useNativeDialog } from "./use-native-dialog";
 import { useStore } from "./hooks";
 import { titanName, type PickHit } from "./services";
-import "./camera-controls.css";
 
 export function ShipChooser({ choices }: { choices: PickHit[] }) {
   const store = useStore(), dialog = useNativeDialog();

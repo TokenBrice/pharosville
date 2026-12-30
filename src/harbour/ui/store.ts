@@ -35,6 +35,7 @@ import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
 import { RouteLine, type Itinerary } from "../fleet/route-line";
 import { landmarkHover } from "../world/landmark-hover";
+import { guideStopFor } from "./guide-stop";
 import { preloadDetails } from "./details";
 import { PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "../sim/sim";
 import { ensureMotionService, getCove, getLayout, getModel, getSim, sameHit, type MotionService, type PickHit, type PickingService } from "./services";
@@ -93,8 +94,8 @@ export interface UIState {
 export interface LoupeNote { key: string; hit: PickHit; label: string; detail: string }
 /** P2-C the loupe's radius (CSS px) and how many subjects it letters at most; notes refresh at this period (ms). */
 export const LOUPE_RADIUS_PX = 110;
-export const LOUPE_NOTES_MAX = 4;
-export const LOUPE_NOTES_MS = 250;
+const LOUPE_NOTES_MAX = 4;
+const LOUPE_NOTES_MS = 250;
 /** P2-C how long the "Resume following" slip waits before it leaves by itself (ms). */
 export const RESUME_FOLLOW_MS = 12000;
 /** P2-C wake.ts ARRIVAL_EVENT, repeated so the overlay never imports the arrival chunk (tested equal). */
@@ -102,24 +103,15 @@ export const ARRIVAL_EVENT_NAME = "pv:arrival-anchor";
 /** P2-C proof lens names (the polite line). */
 const PROOF_LABEL: Readonly<Record<ProofLens, string>> = { full: "Full colour", sumi: "Sumi-zuri", aizuri: "Aizuri-e" };
 
-export type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
+type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
 /** One level of the focus stack: what it is called and what selecting it opens (null: the whole archipelago). */
-export interface FocusCrumb { level: FocusLevel; label: string; subject: PickHit | null }
+interface FocusCrumb { level: FocusLevel; label: string; subject: PickHit | null }
 const ARCHIPELAGO: FocusCrumb = { level: "archipelago", label: "Archipelago", subject: null };
 
 /** Guide stop (0…4) → where its glide lands: the Pharos, Ethereum Harbour, the Shoals, the Storm Station, the Atlas. */
-export const GUIDE_FLIGHTS: ReadonlyArray<PickHit | "atlas"> = [
+const GUIDE_FLIGHTS: ReadonlyArray<PickHit | "atlas"> = [
   { kind: "landmark", id: "pharos" }, { kind: "harbour", id: "Ethereum" }, { kind: "landmark", id: "shoals" }, { kind: "landmark", id: "storm-mast" }, "atlas",
 ];
-
-/** The guide stop that explains a selection (the panel's "How to read this"), or null. */
-export function guideStopFor(hit: PickHit): number | null {
-  if (hit.kind === "boat" || hit.kind === "harbour") return 1;
-  if (hit.kind !== "landmark") return null;
-  return hit.id === "pharos" || hit.id === "chartroom" ? 0
-    : hit.id === "far-ports" || hit.id === "the-roads" || hit.id === "registry" || hit.id === "warehouse" || hit.id === "reserve-anchorage" ? 1
-      : hit.id === "shoals" ? 2 : hit.id === "storm-mast" ? 3 : hit.id === "keeperslog" ? 4 : null;
-}
 
 /**
  * Close framing for a vessel (m) by hull class: the sail stands tall beside the panel, bigger hulls a little further
@@ -142,11 +134,8 @@ const TAP_SLOP_PX = TOUCH_COMMIT_PX;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_SLOP_PX = 40;
 
-/** Right-hand panel footprint (width + margins) the camera keeps clear when it flies to a selection. */
-export const PANEL_CLEARANCE_PX = 392;
-/** Below this viewport width the panel is a bottom sheet (harbour-ui.css) of at most this share of the height. */
-export const SHEET_BELOW_PX = 900;
-export const SHEET_FRACTION = 0.5;
+/** Below this viewport width the panel is a bottom sheet (harbour-ui.css). */
+const SHEET_BELOW_PX = 900;
 
 /** Arrow / WASD pan speed (screen px/s) and the +/− zoom step. */
 const KEY_PAN_PX_S = 520;
@@ -157,12 +146,12 @@ const KEY_ZOOM = 1.25;
  */
 export const FOLLOW_OMEGA = 1.7;
 /** A chain harbour lands with this soft tilt δ above the altitude curve (degrees): a heroic look down into the basin. */
-export const HARBOUR_TILT_DEG = 4;
+const HARBOUR_TILT_DEG = 4;
 /** The watch frames each subject from this far (m). */
 const WATCH_DIST = 260;
 
 /** One place, one id: a landmark pick under an alias id (the Red Passage's "passage") answers as its canonical place. */
-export const canonicalHit = <T extends PickHit | null>(hit: T): T =>
+const canonicalHit = <T extends PickHit | null>(hit: T): T =>
   hit?.kind === "landmark" && canonicalPlaceId(hit.id) !== hit.id ? { ...hit, id: canonicalPlaceId(hit.id) } : hit;
 
 /** The pick a watch stop frames and pins: its ship, landmark or harbour (a view of the whole archipelago pins none). */

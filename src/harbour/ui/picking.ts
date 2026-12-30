@@ -35,15 +35,15 @@ const coveHits: Array<{ m: CoveMarkLike; score: number }> = [];
 /** A yard hull's tag height above its cradle (m): small keels, no rig yet. */
 const YARD_TOP = 7;
 /** 07-M6: the decorative harbour tug's hover id (places.ts names it, facts.ts says it carries no data). */
-export const HARBOUR_TUG = "harbour-tug";
+const HARBOUR_TUG = "harbour-tug";
 /**
  * Atlas altitude (camera distance, m) above which places (islands, harbours, set pieces, named waters) answer
  * before ships: up there a hull is a 3 px fleck and the visitor is pointing at geography. Below it ships win, as
  * they always have.
  */
-export const ATLAS_PICK_M = 400;
+const ATLAS_PICK_M = 400;
 /** Even at Atlas, a ship hit squarely on a hull at least this many px in radius still wins over the place under it. */
-export const SHIP_PRIORITY_PX = 6;
+const SHIP_PRIORITY_PX = 6;
 
 /**
  * P2-C the Chart Lens (P2-A draws it): which reading the chart foregrounds. "off" is the plain chart; the store hands the
@@ -59,10 +59,10 @@ export function worldChartLens(lens: ChartLens): "grade" | "tide" | "flow" | "ch
 }
 
 /** P2-C the water lettering's hover cue eases in and out at this rate (1/s); a cut under reduced motion. */
-export const LETTER_HOVER_RATE = 8;
+const LETTER_HOVER_RATE = 8;
 
 /** What the hover tag can say about a hovered island, harbour or district: its bounds, live vessels and reported share. */
-export interface PlaceHoverInfo {
+interface PlaceHoverInfo {
   label: string;
   bounds: PlaceBounds;
   /** Vessels inside the place's footprint right now (the sim pose); null without a sim. */

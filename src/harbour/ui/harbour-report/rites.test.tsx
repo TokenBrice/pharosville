@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportFixture } from "../../__fixtures__/report";
 import { StoreContext } from "../hooks";
 import type { HarbourUIStore, UIState } from "../store";
-import { AudioRite, type RitePerformance } from "./AudioRite";
+import type { RitePerformance } from "./rite-context";
+import { AudioRite } from "./AudioRite";
 import { DayBook } from "../DayBook";
 import { browserObservation, READING_KEY, serializeObservation } from "./digest";
 

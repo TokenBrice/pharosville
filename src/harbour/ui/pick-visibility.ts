@@ -26,7 +26,7 @@ export const PICK_OCCLUSION_TOLERANCE = 0.05;
  * and the arch deck, roofs: rays pass cleanly beneath an open arch) when the world provides one, else the
  * legacy island height field.
  */
-export interface OcclusionSources {
+interface OcclusionSources {
   occlusion?: OcclusionBVH | null | undefined;
   ground?: GroundLike | null | undefined;
 }

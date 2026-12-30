@@ -9,9 +9,9 @@ import { HERO_CAP, isHero } from "../fleet/wreck-forms";
 import type { CauseFamily } from "./cemetery-classify";
 import { bps, money, monthYear, pctChange, share, supplyFigure, titleCase } from "./format";
 import { flowValued, flowWindow, grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN } from "./flow-copy";
-import { hasObservations, observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";
+import { isAlertBand, hasObservations, observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";
 
-export type WhereKind = "alongside" | "moored" | "casting-off" | "sailing" | "outing" | "shoals" | "wreck" | "far" | "reserve" | "route-unavailable" | "unknown";
+type WhereKind = "alongside" | "moored" | "casting-off" | "sailing" | "outing" | "shoals" | "wreck" | "far" | "reserve" | "route-unavailable" | "unknown";
 export interface Whereabouts {
   kind: WhereKind;
   place: string | null;
@@ -28,10 +28,10 @@ const FAR_PORTS = "the Far Ports";
 export const FAR_PORTS_LINE = "Far Ports can group smaller holdings, chains without a pier and supply with no reported chain allocation.";
 export const STATION_RULE = "The station repeats the supply-weighted stress band: Calm, no shapes; Watch, one cone; Alert, two cones; Warning, two cones and one drum; Danger, two cones and two drums with a red pennant.";
 export const BOAT_SIGNALS_RULE = "The five highest-scoring Alert-or-worse coins may fly a masthead signal: Alert, a cone; Warning, a drum; Danger, a cone and a drum. Early warning, not a depeg.";
-export { BY_EAR, SOUND_DECORATIVE, SOUND_FLOW, SOUND_FOG, SOUND_PHAROS, SOUND_SURF, SOUND_WEATHER } from "../audio/legend";
+export { BY_EAR, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF } from "../audio/legend";
 
 /** The renderer hoists the first N shapes: cone, cone, drum, drum. */
-export function stationLine(band: DewsBand | null): string {
+function stationLine(band: DewsBand | null): string {
   const mast = mastForBand(band);
   if (mast.cones == null || band == null) return "Station: unavailable.";
   const shapes = ["no shapes", "one cone", "two cones", "two cones and one drum", "two cones and two drums"][mast.cones];
@@ -122,7 +122,7 @@ export function whereLine(b: Boat, w: Whereabouts): string {
 /** DA-04: the words for a hoisted masthead signal (hover and panel say the same). */
 export const SIGNAL_HOISTED = "signal hoisted: early warning, not a depeg";
 /** A signal on a coin that IS off peg: the depeg is told by the Shoals, never by the signal. */
-export const SIGNAL_HOISTED_DEPEG = "signal hoisted: early warning; the Shoals tell the depeg";
+const SIGNAL_HOISTED_DEPEG = "signal hoisted: early warning; the Shoals tell the depeg";
 const signalWords = (b: Boat) => (b.activeDepeg ? SIGNAL_HOISTED_DEPEG : SIGNAL_HOISTED);
 const SHAPE_WORDS: Record<StormSignalShape, string> = { cone: "a cone", drum: "a drum", "cone+drum": "a cone and a drum" };
 
@@ -132,7 +132,7 @@ export const REEF_FLARE_LINE = "The beacon\u2019s fire flares three times when a
 /** DA-07 Boat panel line. */
 export const MAIDEN_LINE = "new to the register this week";
 /** DA-07 hover: the bunting she is dressed in, in the panel's words. */
-export const MAIDEN_HOVER = `dressed overall: ${MAIDEN_LINE}`;
+const MAIDEN_HOVER = `dressed overall: ${MAIDEN_LINE}`;
 /** Hover for a coin launched during this visit, dressed for her first circuit (M8d: "launched today"). */
 export const LAUNCH_HOVER = "Dressed overall: joined the tracked register this visit.";
 
@@ -145,7 +145,7 @@ export function boatFact(b: Boat, w: Whereabouts): string {
 /** DA-04 Boat panel line, or null when she flies no signal and is not at Alert or worse. */
 export function stormSignalLine(b: Boat, stressCurrent: boolean): string | null {
   if (b.stormSignal) return `${SHAPE_WORDS[b.stormSignal]} at the masthead, ${signalWords(b)}`;
-  if (stressCurrent && (b.dews === "ALERT" || b.dews === "WARNING" || b.dews === "DANGER")) return "none at the masthead: only the five worst early-warning scores hoist one";
+  if (stressCurrent && isAlertBand(b.dews)) return "none at the masthead: only the five worst early-warning scores hoist one";
   return null;
 }
 
@@ -190,7 +190,7 @@ export function whyHere(b: Boat, w: Whereabouts): string {
   return holding + remainder + single + out;
 }
 
-export interface StopRow {
+interface StopRow {
   name: string;
   chain: string | null;
   /** Approximate fraction of docked time, excluding sailing. */
@@ -236,7 +236,7 @@ export function seaGapLine(m: HarbourModel | null): string | null {
 }
 
 /** Optional live counts a landmark tag can quote. */
-export interface PlaceCounts { yard?: number | undefined; roads?: number | undefined }
+interface PlaceCounts { yard?: number | undefined; roads?: number | undefined }
 
 /** Landmark tag facts. Decorative buildings say so, in italics (the caller styles `decorative`). */
 export function landmarkFact(id: string, m: HarbourModel | null, underWay: number | null, counts: PlaceCounts = {}): { fact: string; decorative?: boolean } {

@@ -1,3 +1,4 @@
+import { isAlertBand } from "./source-state";
 /** Fuzzy search over coins, harbours (chains) and landmarks. Pure; the ranking favours what a reader means by a ticker. */
 import { bySupply } from "../model/supply";
 
@@ -21,9 +22,9 @@ function subsequenceScore(q: string, s: string): number {
 }
 
 /** Scores ≥ STRONG are exact, prefix or word-start matches; anything weaker is only offered when nothing strong is. */
-export const STRONG = 600;
+const STRONG = 600;
 
-export function scoreCoin(query: string, c: Searchable): number {
+function scoreCoin(query: string, c: Searchable): number {
   const q = query.trim().toLowerCase();
   if (!q) return 0;
   const sym = c.symbol.toLowerCase(), name = c.name.toLowerCase();
@@ -61,13 +62,12 @@ export function searchCoins<T extends Searchable>(query: string, coins: readonly
 }
 
 /** The vessel facts a structured token reads (a Boat satisfies it). */
-export interface TokenSubject {
+interface TokenSubject {
   activeDepeg: boolean; dews: string | null; grade: string | null; pegType: string; rig: string;
   chainShares: ReadonlyArray<{ chain: string; usd: number }>;
 }
-export type SearchEndpoint = "stablecoins" | "pegSummary" | "stress" | "safetyGrades";
+type SearchEndpoint = "stablecoins" | "pegSummary" | "stress" | "safetyGrades";
 type Test = (b: TokenSubject) => boolean;
-const ALERT_BANDS = new Set(["ALERT", "WARNING", "DANGER"]);
 const PEG_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
   ["gold", ["gold", "xau"]], ["xau", ["gold", "xau"]],
   ["silver", ["silver", "xag"]], ["xag", ["silver", "xag"]],
@@ -76,7 +76,7 @@ const PEG_ALIASES: ReadonlyMap<string, readonly string[]> = new Map([
 const normPeg = (pegType: string) => pegType.replace(/^pegged/i, "").toLowerCase();
 const WORDS = new Map<string, { test: Test; sources: readonly SearchEndpoint[] }>([
   ["offpeg", { test: (b) => b.activeDepeg, sources: ["stablecoins", "pegSummary"] }],
-  ["alert", { test: (b) => !!b.dews && ALERT_BANDS.has(b.dews), sources: ["stablecoins", "stress"] }],
+  ["alert", { test: (b) => isAlertBand(b.dews), sources: ["stablecoins", "stress"] }],
 ]);
 const KEYED = new Map<string, (v: string) => { test: Test; sources: readonly SearchEndpoint[] } | null>([
   ["grade", (v) => /^[a-f]$/.test(v) ? { test: (b) => b.grade?.[0]?.toLowerCase() === v, sources: ["stablecoins", "safetyGrades"] } : null],

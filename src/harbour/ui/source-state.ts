@@ -1,7 +1,14 @@
 import type { HarbourUIStore } from "./store";
 import { useSyncExternalStore } from "react";
+import { asDewsBand, DEWS_LEVEL } from "../model/readings";
 import { isTokenizedFund, type EndpointKey, type EndpointTruth, type HarbourModel, type HarbourPayloads } from "../model/types";
 import { truthCopy, type ReadingName } from "./truth-copy";
+
+/** Individual stress signals, independent of the supply-weighted weather. */
+export function isAlertBand(value: string | null | undefined): boolean {
+  const band = asDewsBand(value);
+  return band != null && DEWS_LEVEL[band] >= DEWS_LEVEL.ALERT;
+}
 
 export const READING_NAMES: Record<EndpointKey, ReadingName> = {
   stablecoins: "Supply", chains: "Chain comparisons", stability: "PSI", pegSummary: "Peg readings",
@@ -48,7 +55,7 @@ export function isCompactCurrent(model: HarbourModel | null, key: EndpointKey): 
 }
 
 /** Partial observations must stay distinguishable from complete coverage after rounding. */
-export function coveragePercent(share: number): number {
+function coveragePercent(share: number): number {
   return share === 1 ? 100 : Math.min(99.99, Number((share * 100).toFixed(2)));
 }
 

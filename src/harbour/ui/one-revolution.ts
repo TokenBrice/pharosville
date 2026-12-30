@@ -1,3 +1,4 @@
+import { formatUtcMs } from "./format";
 import type { ConditionBand, PsiArchiveDay } from "../model/types";
 import type { VisitMark } from "./harbour-report/digest";
 import { ARCHIVE_INK, ARCHIVE_UNRECORDED, utcDay } from "./temporal-scroll";
@@ -11,13 +12,12 @@ import { ARCHIVE_INK, ARCHIVE_UNRECORDED, utcDay } from "./temporal-scroll";
 export const COLOPHON = "ARCHIVE / COMPOSITE — NOT A SINGLE LIVE FRAME";
 export const REVOLUTION_SIZE = { w: 1200, h: 360, foot: 64 } as const;
 
-export interface RevolutionStrip { date: number; x: number; w: number; score: number; band: ConditionBand | null; ink: string; horizon: number; label: string }
-export interface RevolutionTick { savedAt: number; x: number; score: number; label: string; comparable: boolean }
+interface RevolutionStrip { date: number; x: number; w: number; score: number; band: ConditionBand | null; ink: string; horizon: number; label: string }
+interface RevolutionTick { savedAt: number; x: number; score: number; label: string; comparable: boolean }
 export interface RevolutionPlan { strips: RevolutionStrip[]; ticks: RevolutionTick[]; fromMs: number | null; toMs: number | null }
 
 const DAY_S = 86400;
 const DAY_MS = 86400_000;
-const iso = (ms: number) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 
 /**
  * Lay the strips (one equal slit per recorded UTC calendar day, oldest left, latest row per UTC day if duplicated)
@@ -54,7 +54,7 @@ export function revolutionPlan(days: readonly PsiArchiveDay[], marks: readonly V
     const frac = Math.max(0, Math.min(1, (m.savedAt - dk * DAY_MS) / DAY_MS));
     ticks.push({
       savedAt: m.savedAt, x: (idx + frac) * slit, score: m.psi.score, comparable: m.psi.complete,
-      label: `Visit ${iso(m.savedAt)} · PSI ${m.psi.score.toFixed(1)}${m.psi.complete ? "" : " (qualified)"}`,
+      label: `Visit ${formatUtcMs(m.savedAt, "minutes")} · PSI ${m.psi.score.toFixed(1)}${m.psi.complete ? "" : " (qualified)"}`,
     });
   }
   return { strips, ticks, fromMs, toMs };
@@ -64,7 +64,7 @@ export function revolutionPlan(days: readonly PsiArchiveDay[], marks: readonly V
 export function revolutionColophon(plan: RevolutionPlan, composedAtMs: number, freshness: string): string[] {
   const span = plan.fromMs == null || plan.toMs == null ? "no recorded days" : `${utcDay(plan.fromMs / 1000)} → ${utcDay(plan.toMs / 1000 - 86400)} UTC`;
   return [COLOPHON, `${plan.strips.length} recorded days · ${span} · ${plan.ticks.length} remembered ${plan.ticks.length === 1 ? "visit" : "visits"}`,
-    `Composed ${iso(composedAtMs)} · PSI source: ${freshness}`];
+    `Composed ${formatUtcMs(composedAtMs, "minutes")} · PSI source: ${freshness}`];
 }
 
 export function revolutionFileName(plan: RevolutionPlan): string {

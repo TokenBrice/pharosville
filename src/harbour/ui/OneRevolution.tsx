@@ -3,14 +3,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import type { PsiArchiveDay } from "../model/types";
 import { parseRing, LEGACY_READING_KEY, READING_KEY, type VisitMark } from "./harbour-report/digest";
 import { paintRevolution, revolutionColophon, revolutionFileName, revolutionPlan, REVOLUTION_SIZE, type RevolutionPlan } from "./one-revolution";
-import { bandLine } from "./temporal-scroll";
-
-const ARCHIVE_PROOF_STYLE = {
-  background: "#efe4cc", color: "#221d16",
-  "--paper": "#efe4cc", "--paper-2": "#e6d8bc", "--paper-3": "#dccaa8", "--face": "#f7efe1",
-  "--ink": "#221d16", "--ink-2": "#3b342a", "--ink-3": "#504639", "--brass-ink": "#58421b",
-  "--rule": "#8a7a5f", "--neat": "#5b4a7a", "--edge": "#7d6d52", "--link": "#22466b", "--focus": "#5b4a7a",
-} as React.CSSProperties;
+import { saveBlob } from "./format";
+import { ARCHIVE_PROOF_STYLE, bandLine } from "./temporal-scroll";
 
 function rememberedMarks(nowMs: number): VisitMark[] {
   try { return parseRing(localStorage.getItem(READING_KEY) ?? localStorage.getItem(LEGACY_READING_KEY), nowMs)?.marks ?? []; } catch { return []; }
@@ -47,12 +41,8 @@ export default function OneRevolution({ days, freshness, onClose }: { days: read
     if (!snap) return;
     canvas.current?.toBlob?.((blob) => {
       if (!blob) { setNote("The print could not be saved."); return; }
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = revolutionFileName(snap.plan);
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-      setNote(`Saved ${a.download}.`);
+      const file = saveBlob(blob, revolutionFileName(snap.plan));
+      setNote(`Saved ${file}.`);
     }, "image/png");
   };
   return (

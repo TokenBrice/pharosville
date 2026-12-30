@@ -30,8 +30,9 @@ import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
 import { isCoreBoat, type DewsBand, type EndpointKey, type HarbourModel } from "../model/types";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { harbourFact, landmarkFact, seaGapLine, stationFact } from "./facts";
-import { coverageLabel, hasObservations, readingCoverage } from "./source-state";
-import { money } from "./format";
+import { DEWS_LEVEL } from "../model/readings";
+import { isAlertBand, coverageLabel, hasObservations, readingCoverage } from "./source-state";
+import { money, titleCase } from "./format";
 import { PLACE_NAME } from "./places";
 
 export const WATCH_MOVER_MIN_USD = 1e6;
@@ -41,7 +42,7 @@ export const WATCH_DWELL_S = 20;
 export const LONG_WATCH_DWELL_S = 45;
 
 /** The Shoals are a stop of their own from this many boats off peg (one is the depeg stop's ship). */
-export const WATCH_SHOALS_MIN = 2;
+const WATCH_SHOALS_MIN = 2;
 
 export interface WatchCoin {
   id: string; symbol: string; supply: number | null; activeDepeg: boolean; pegDeviationBps: number | null; prevDay: number | null; maiden: boolean;
@@ -49,9 +50,9 @@ export interface WatchCoin {
   dews?: DewsBand | null; dewsScore?: number | null;
 }
 /** A qualified live condition: a stop exists only while its reading holds. */
-export type WatchCondition = "mover" | "depeg" | "launch" | "pharos" | "shoals" | "station" | "anniversary" | "alert";
+type WatchCondition = "mover" | "depeg" | "launch" | "pharos" | "shoals" | "station" | "anniversary" | "alert";
 /** A condition, or a timeless vantage filling the Eight Views. */
-export type WatchReason = WatchCondition | "vantage";
+type WatchReason = WatchCondition | "vantage";
 /**
  * A ship (`id` = coin id) or a landmark (`id` = its landmark id, `name` = its place name). `hakkeiTitle`: the stop's
  * print title among the Eight Views (HAKKEI_TITLE), present on every ranked stop since a stop exists only while its
@@ -63,7 +64,7 @@ export interface WatchStop {
   view?: "waterline" | "atlas";
 }
 /** The landmark stops a reading supports now (watchLandmarks), each already in its tag's words. */
-export type WatchLandmarks = Partial<Record<"pharos" | "shoals" | "station" | "anniversary", string>>;
+type WatchLandmarks = Partial<Record<"pharos" | "shoals" | "station" | "anniversary", string>>;
 
 /** The Eight Views of PharosVille: one woodblock print title per watch station, printed only at a live stop. */
 export const HAKKEI_TITLE: Readonly<Record<WatchCondition, string>> = {
@@ -77,15 +78,11 @@ export const HAKKEI_TITLE: Readonly<Record<WatchCondition, string>> = {
   alert: "Storm Pennant under a Clear Sky",
 };
 
-/** DEWS bands at Alert or worse, worst first. */
-export const ALERT_BANDS: readonly DewsBand[] = ["DANGER", "WARNING", "ALERT"];
-const bandRank = (b: DewsBand | null | undefined) => (b ? ALERT_BANDS.indexOf(b) : -1);
 /** The coins at DEWS Alert or worse, worst first (band, then score, then supply), from any list carrying bands. */
 export function alertCoins<T extends { id: string; dews?: DewsBand | null; dewsScore?: number | null; supply?: number | null }>(coins: readonly T[]): T[] {
-  return coins.filter((c) => bandRank(c.dews) >= 0).sort((a, b) => bandRank(a.dews) - bandRank(b.dews)
+  return coins.filter((c) => isAlertBand(c.dews)).sort((a, b) => DEWS_LEVEL[b.dews!] - DEWS_LEVEL[a.dews!]
     || (b.dewsScore ?? -1) - (a.dewsScore ?? -1) || (b.supply ?? -1) - (a.supply ?? -1) || a.id.localeCompare(b.id));
 }
-const titleCase = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
 
 const LANDMARK_ID = { pharos: "pharos", shoals: "shoals", station: "storm-mast", anniversary: "wreck-cove" } as const;
 const landmarkStop = (reason: keyof typeof LANDMARK_ID, line: string): WatchStop =>
@@ -140,7 +137,7 @@ export function watchSources(model: HarbourModel | null, nowMs: number): { fleet
   return { fleet: currentSource(model, "stablecoins", nowMs), peg: currentSource(model, "pegSummary", nowMs) };
 }
 /** Current stress (DEWS) readings, aged like the others. */
-export const stressCurrent = (model: HarbourModel | null, nowMs: number): boolean => currentSource(model, "stress", nowMs);
+const stressCurrent = (model: HarbourModel | null, nowMs: number): boolean => currentSource(model, "stress", nowMs);
 
 /** Wreck Cove's line on a dead coin's anniversary, in the panel's words; null when no recorded death falls today. */
 export function anniversaryLine(model: HarbourModel | null, today: Date): string | null {
@@ -202,7 +199,7 @@ export const VANTAGES: ReadonlyArray<{ title: string; stop: Omit<WatchStop, "rea
  * it, `third` the subject on the left (−1) or right (+1) third, `towardLight` the lens turned to the sun (the moon at
  * night) so the subject stands against the lit sky. The Arch and the Atlas keep their named views (stop.view).
  */
-export interface HakkeiPose {
+interface HakkeiPose {
   target?: readonly [number, number, number]; distance?: number; pitchDeg?: number; yawDeg?: number; fovDeg?: number;
   lift?: number; third?: -1 | 1; towardLight?: boolean;
 }
@@ -375,7 +372,7 @@ export function eightViews(model: HarbourModel | null, nowMs: number, today: Dat
  * WATCH_BREATH_PERIOD_S sine, easing in over its first 4 s (render-only, the rig's breath; zero under reduced motion,
  * which the store never calls it under). A Long Watch breathes slower.
  */
-export const WATCH_BREATH_PERIOD_S = 24;
+const WATCH_BREATH_PERIOD_S = 24;
 export const WATCH_BREATH_K = 0.012;
 const WATCH_BREATH_M = 1.6;
 export function watchBreath(dwellS: number, out: { k: number; dx: number; dz: number }, long = false): typeof out {
@@ -393,7 +390,7 @@ export function watchBreath(dwellS: number, out: { k: number; dx: number; dz: nu
  * the fleet is ready: the Pharos (market stability), the largest live flagship, then the Shoals, or Stroll Garden when
  * current peg readings show no coin off peg. Nothing without current fleet readings; a flagship only from them.
  */
-export type ArrivalAnchor = { hit: { kind: "landmark" | "boat"; id: string }; name: string; line: string };
+type ArrivalAnchor = { hit: { kind: "landmark" | "boat"; id: string }; name: string; line: string };
 export function arrivalAnchors(model: HarbourModel | null, nowMs: number): ArrivalAnchor[] {
   const sources = watchSources(model, nowMs);
   if (!model || !sources.fleet) return [];
@@ -416,7 +413,7 @@ export function arrivalAnchors(model: HarbourModel | null, nowMs: number): Arriv
 
 /** Idle breath: starts after this much stillness (s), one breath per period (s), ±3 % distance. */
 export const IDLE_AFTER_S = 180;
-export const BREATH_PERIOD_S = 90;
+const BREATH_PERIOD_S = 90;
 export const BREATH_K = 0.03;
 /** Ground drift amplitude of the breath (m): a few metres round home. */
 const BREATH_M = 4;

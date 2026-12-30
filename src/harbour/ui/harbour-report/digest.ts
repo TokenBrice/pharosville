@@ -153,7 +153,7 @@ export interface VisitMark {
 }
 const MarkSchema = z.tuple([time, z.tuple([ObservationSchema.shape.psi.shape.score, identity, z.boolean(), time]), z.tuple([z.number().finite().nonnegative(), index, index]), identity, z.array(id).max(1000)]);
 const RingSchema = z.object({ v: z.literal(2), last: z.unknown(), marks: z.array(z.unknown()).catch([]) }).strict();
-export interface ReadingRing { last: BrowserObservation | null; marks: VisitMark[] }
+interface ReadingRing { last: BrowserObservation | null; marks: VisitMark[] }
 
 export function visitMark(r: BrowserObservation): VisitMark {
   const complete = r.supply.filter((x) => x.usd != null);
@@ -218,7 +218,7 @@ export function shoalsChange(previous: BrowserObservation, current: BrowserObser
 
 const DAY = 86400e3;
 /** The unobserved interval between the two readings, said plainly: nothing in between was recorded. */
-export function gapSentence(previous: BrowserObservation, current: BrowserObservation, dates: ReportSentence["inputs"] = []): ReportSentence {
+function gapSentence(previous: BrowserObservation, current: BrowserObservation, dates: ReportSentence["inputs"] = []): ReportSentence {
   const days = (current.savedAt - previous.savedAt) / DAY;
   const span = days >= 1 ? `${days.toFixed(1)} days` : `${Math.max(0, Math.round(days * 24))} hours`;
   return { text: `${span} between the two readings. This browser recorded nothing in between, so this compares two moments, not the path between them.`,

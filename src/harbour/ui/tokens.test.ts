@@ -10,7 +10,6 @@ import { PALETTE_TOKENS, proofInks, type Palette } from "./palette";
 const ui = uiCss();
 const sound = readCss("../audio/sound-toggle.css", import.meta.url);
 const popover = readCss("../audio/sound-popover.css", import.meta.url);
-const chooser = readCss("./camera-controls.css", import.meta.url);
 const tokens = (decls: Map<string, string>) => new Map([...decls].filter(([k]) => k.startsWith("--")));
 const day = ruleRaw(".hb-ui");
 const DAY = tokens(rule(".hb-ui"));
@@ -49,7 +48,7 @@ describe("Pilot's Chart tokens", () => {
     expect(stripped).not.toMatch(LITERAL);
     expect(sound).not.toMatch(LITERAL);
     expect(popover).not.toMatch(LITERAL);
-    expect(chooser).not.toMatch(LITERAL);
+    expect(rule(".hb-ship-chooser .hb-control").get("margin-top")).toBe("var(--s3)");
   });
 
   it("redefines every palette colour for the night bridge and only known tokens in every palette block", () => {
@@ -65,7 +64,7 @@ describe("Pilot's Chart tokens", () => {
   it("sets type only in the eight steps", () => {
     const steps = [...DAY].filter(([k]) => k.startsWith("--fs-")).map(([k, v]) => `${k.slice(5)} ${v}`);
     expect(steps).toEqual(["cap 11.5px", "note 13.5px", "small 14.5px", "body 16px", "lead 17.5px", "h3 21px", "title 30px", "title-long 26px", "display 38px"]);
-    for (const sheet of [ui.replace(day, ""), sound, popover, chooser]) {
+    for (const sheet of [ui.replace(day, ""), sound, popover]) {
       const sizes = [...sheet.matchAll(/font(?:-size)?:\s*([^;}]+)/g)].map((m) => m[1]).filter((v) => /\d(?:px|em|rem)\b/.test(v.replace(/var\([^)]*\)/g, "")));
       expect(sizes).toEqual([]);
     }

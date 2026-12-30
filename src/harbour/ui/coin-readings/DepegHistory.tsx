@@ -1,4 +1,5 @@
 import { validObservationDate } from "@shared/lib/dated-observations";
+import { formatUtcMs } from "../format";
 import { useId } from "react";
 import { useReadingNow } from "../source-state";
 import type { PanelPayload } from "@shared/types/pharosville-panels";
@@ -6,8 +7,7 @@ import type { PanelPayload } from "@shared/types/pharosville-panels";
 function EventTime({ seconds }: { seconds: number }) {
   const date = new Date(seconds * 1000);
   if (Number.isNaN(date.getTime())) return <>(date unavailable)</>;
-  const iso = date.toISOString();
-  return <time dateTime={iso}>{iso.replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}</time>;
+  return <time dateTime={date.toISOString()}>{formatUtcMs(date.getTime())}</time>;
 }
 
 function duration(start: number, end: number) {

@@ -1,43 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { isCoreBoat, type Boat, type DewsBand, type HarbourModel } from "../model/types";
-import { buildHarbourDispatch } from "./dispatch";
+import { readDispatch } from "./dispatch";
 import { bps, titleCase } from "./format";
 import { useStore, useUISlice } from "./hooks";
-import { hasObservations, readingSentence, sourceTruth } from "./source-state";
+import { readingSentence } from "./source-state";
 import { stamped } from "./bits";
 import type { PickHit } from "./services";
 
-const SEVERITY: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
 /** How many named rows each register of the expanded dispatch lists before it hands on to its station. */
 const ROWS = 6;
-
-export interface Dispatch {
-  /** The PSI, only while its source is current and the lantern is lit. */
-  psi: { score: number; band: string | null } | null;
-  /** Coins at Alert or worse, worst first; null when the stress reading is not current (never a calm default). */
-  alerts: Boat[] | null;
-  /** Coins observed off peg (the Shoals), furthest first; null when the peg reading is not current. */
-  depegs: Boat[] | null;
-  /** The one vessel the line offers to inspect: the furthest off peg, else the worst early warning. */
-  lead: Boat | null;
-}
-
-/**
- * The opening frame's live reading, from the installed model alone (no request, no invented figure). Each register
- * speaks only while its own source is current; a stale or unavailable reading is left to the corner's state word
- * and the Keeper's Log rather than printed as if it were today's.
- */
-export function readDispatch(model: HarbourModel | null): Dispatch {
-  const core = (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked");
-  const current = (k: Parameters<typeof sourceTruth>[1]) => sourceTruth(model, k).state === "current";
-  const p = model?.readings.psi;
-  const psi = p?.lit && !p.stale && p.score != null && Number.isFinite(p.score) && current("stability") ? { score: p.score, band: p.band ?? null } : null;
-  const alerts = current("stablecoins") && current("stress") && hasObservations(model, "stress") ? core.filter((b) => b.dews && SEVERITY[b.dews] >= SEVERITY.ALERT)
-    .sort((a, b) => SEVERITY[b.dews!] - SEVERITY[a.dews!] || (b.dewsScore ?? 0) - (a.dewsScore ?? 0)) : null;
-  const depegs = current("stablecoins") && current("pegSummary") && (hasObservations(model, "pegSummary") || core.some((b) => b.activeDepeg)) ? core.filter((b) => b.activeDepeg)
-    .sort((a, b) => Math.abs(b.pegDeviationBps ?? 0) - Math.abs(a.pegDeviationBps ?? 0)) : null;
-  return { psi, alerts, depegs, lead: depegs?.[0] ?? alerts?.[0] ?? null };
-}
 
 /**
  * The Live Harbour Dispatch (top-left, under the colophon): one whisper-quiet line of the highest-salience live
@@ -60,13 +30,12 @@ export function DispatchSlip() {
     return () => document.removeEventListener("pointerdown", away);
   }, [open]);
   const d = readDispatch(model);
-  const full = buildHarbourDispatch(model);
-  const extras = (full?.entries ?? []).filter((e) => e.kind === "flow" || e.kind === "voyage");
   if (!d.psi && !d.alerts && !d.depegs) return null;
   const go = (hit: PickHit) => { setOpen(false); store.select(hit); };
   const offPeg = d.depegs?.length ?? 0, alerts = d.alerts?.length ?? 0;
+  const score = d.psi?.score.toFixed(1);
   const parts = [
-    d.psi && `PSI ${d.psi.score.toFixed(1)}`,
+    d.psi && `PSI ${score}`,
     d.alerts && `${alerts} ${alerts === 1 ? "coin" : "coins"} at Alert or worse`,
     offPeg > 0 && `${offPeg} off peg`,
   ].filter(Boolean).join(", ");
@@ -76,7 +45,7 @@ export function DispatchSlip() {
       <div className="hb-dispatch-row">
         <button ref={line} type="button" className="hb-dispatch-line" aria-expanded={open} aria-controls={folioId}
           aria-label={`Harbour dispatch: ${parts}.`} onClick={() => setOpen((o) => !o)}>
-          {d.psi && <span>PSI <b className="hb-num">{d.psi.score.toFixed(1)}</b></span>}
+          {d.psi && <span>PSI <b className="hb-num">{score}</b></span>}
           {d.alerts && <span><b className="hb-num">{alerts}</b> {alerts === 1 ? "alert" : "alerts"}</span>}
           {offPeg > 0 && <span className="hb-down"><b className="hb-num">{offPeg}</b> off peg</span>}
           <svg viewBox="0 0 8 16" width="8" height="16" aria-hidden="true"><path d="M1.5 6.5L4 9l2.5-2.5" /></svg>
@@ -113,15 +82,15 @@ export function DispatchSlip() {
             <section>
               <h3 className="hb-sc">The beacon</h3>
               <ul className="hb-list"><li><button type="button" className="hb-row" onClick={() => go({ kind: "landmark", id: "pharos" })}>
-                <span><b>Pharos Stability Index</b>{d.psi.band && <em> {titleCase(d.psi.band)}</em>}</span><span className="hb-num">{d.psi.score.toFixed(1)}</span>
+                <span><b>Pharos Stability Index</b>{d.psi.band && <em> {titleCase(d.psi.band)}</em>}</span><span className="hb-num">{score}</span>
               </button></li></ul>
               <p className="hb-caption">{stamped(readingSentence(model, "stability"))}</p>
             </section>
           )}
-          {extras.length > 0 && (
+          {d.extras.length > 0 && (
             <section>
               <h3 className="hb-sc">Flows &amp; voyages</h3>
-              <ul className="hb-list">{extras.map((e) => (
+              <ul className="hb-list">{d.extras.map((e) => (
                 <li key={e.id}><button type="button" className="hb-row" onClick={() => go(e.target)}>
                   <span><b>{e.headline}</b> <em>{e.detail}</em></span>
                 </button></li>

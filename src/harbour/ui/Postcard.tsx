@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { parseSubjectUrl, PROOF_LENSES, restrikeUrl, type ProofLens, type RestrikePose } from "@shared/lib/selection-link";
+import { saveBlob } from "./format";
 import { useStore } from "./hooks";
 import type { HarbourUIStore } from "./store";
 import { composePostcard, emboss, OBAN_MAX_PX, postcardCaption, type EmbossSpot, type PostcardFrame, type PostcardReceipt } from "./postcard";
@@ -265,10 +266,8 @@ export function Postcard() {
       if (!blob || !valid(id)) { if (valid(id)) setNotice("The diptych could not be set."); return; }
       const sealed = await press.withProvenance(blob, card.json) ?? blob;
       if (!valid(id)) return;
-      const url = URL.createObjectURL(sealed), a = document.createElement("a");
-      a.href = url; a.download = card.file.replace(/\.png$/, "-diptych.png"); a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 4000);
-      setNotice(`Diptych saved as ${a.download}.`);
+      const file = saveBlob(sealed, card.file.replace(/\.png$/, "-diptych.png"));
+      setNotice(`Diptych saved as ${file}.`);
     } catch { if (valid(id)) setNotice("The diptych could not be set."); }
   };
 

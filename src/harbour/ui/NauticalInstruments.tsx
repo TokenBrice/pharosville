@@ -29,29 +29,15 @@ export const LIGHT_STOPS: ReadonlyArray<{ id: LightPreset; label: string; time: 
   { id: "dusk", label: "Red Passage Dusk", time: "18:48", hour: LIGHT_PREVIEW_HOURS.dusk },
   { id: "night", label: "Lantern Night", time: "22:00", hour: LIGHT_PREVIEW_HOURS.night },
 ];
-export const LIGHT_PREVIEW_CAPTION = LIGHT_PREVIEW_LABEL;
+const LIGHT_PREVIEW_CAPTION = LIGHT_PREVIEW_LABEL;
 
-/** A pinned `?t=` hour (gate frames) the Live clock returns to, captured before the first preview. */
-let pinnedBefore: number | null | undefined;
 /** The preview in force across remounts (the size gate can unmount the overlay; the clock keeps its pin). */
 let previewPreset: LightPreset = "live";
 
 /** Hand the chosen preset/hour to the wiring (the App's callback, or the engine clock) and remember it for a remount. */
 function previewLight(store: HarbourUIStore, stop: (typeof LIGHT_STOPS)[number], onLightPreview?: ((hour: number | null) => void) | undefined): void {
   previewPreset = stop.id;
-  if (onLightPreview) onLightPreview(stop.hour); else applyLightPreview(store, stop.hour, stop.id);
-}
-
-/** Default light wiring: use engine/time-of-day.ts setLightPreview when available, falling back to setHour. */
-export function applyLightPreview(store: HarbourUIStore, hour: number | null, preset?: LightPreset): void {
-  const tod = store.ctx?.timeOfDay as { pinned?: number | null; setHour?: (h: number | null) => void; setLightPreview?: (p: LightPreset) => void } | undefined;
-  if (typeof tod?.setLightPreview === "function") {
-    const resolved = preset ?? (LIGHT_STOPS.find((s) => s.hour === hour)?.id ?? (hour == null ? "live" : null));
-    if (resolved) { tod.setLightPreview(resolved); return; }
-  }
-  if (typeof tod?.setHour !== "function") return;
-  if (pinnedBefore === undefined) pinnedBefore = tod.pinned ?? null;
-  tod.setHour(hour ?? pinnedBefore);
+  if (onLightPreview) onLightPreview(stop.hour); else store.ctx.timeOfDay.setLightPreview(stop.id);
 }
 
 /** Log-distance span of the vernier: from the closest stop (or the rig's floor) to the farthest (or its ceiling). */

@@ -10,11 +10,6 @@ export function useStore(): HarbourUIStore {
   return s;
 }
 
-export function useUI(): UIState {
-  const s = useStore();
-  return useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot);
-}
-
 /** Subscribe to one slice; the component re-renders only when that slice changes (by identity). */
 export function useUISlice<T>(select: (s: UIState) => T): T {
   const s = useStore();
