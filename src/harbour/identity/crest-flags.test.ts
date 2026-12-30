@@ -7,7 +7,7 @@ import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
 import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const site = { x: 3, y: 12, z: -7, rect: [0, 0, 1, 1] as [number, number, number, number], phase: 0.8, scale: 1.65 };
 
@@ -199,9 +199,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define texture2D texture
 `;
     const { src } = frag();
-    for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${src}`), name).toBe("");
-    }
+    expect(compileGlslBatch([["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]].map(([name, defs]) => (
+      { name: `${name}.frag`, src: `#version 300 es\n${defs}${PRE}${src}` }
+    )))).toEqual(["", "", ""]);
   });
 });
 
@@ -289,13 +289,6 @@ describe("the Heliograph finials (P2-B)", () => {
   });
 
   it.skipIf(!GLSLANG)("compiles under glslangValidator (GLSL ES 3.00)", () => {
-    const VERT = `precision highp float;\nprecision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-    const FRAG = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;\n`;
-    expect(compileGlsl("helio.vert", `#version 300 es\n${VERT}${HELIO_VERT}`)).toBe("");
-    expect(compileGlsl("helio.frag", `#version 300 es\n${FRAG}${HELIO_FRAG}`)).toBe("");
+    expect(compileGlslProgram(`#version 300 es${GLSL3_VERT_PREFIX}${HELIO_VERT}`, `#version 300 es${GLSL3_FRAG_PREFIX}${HELIO_FRAG}`, { link: true })).toBe("");
   });
 });

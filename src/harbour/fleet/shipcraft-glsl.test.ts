@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { FLEET_MOTION_GLSL, GUST_LAG_PER_M, GUST_LAG_PER_ROLE, REEF_FURL, YARD_BRACE_MAX } from "./fleet-motion-glsl";
 import { compileFleetShader } from "./fleet-test-harness";
 import { DEPTH_VERT_PARS, FLEET_DATA_TEXELS, STENCIL_NAV, STENCIL_PAR, VERT_PARS } from "./shaders/pose";
@@ -66,8 +66,10 @@ describe("P2-A shipcraft in the fleet's shaders", () => {
 
 describe.skipIf(!GLSLANG)("P2-A the fleet's pose and print chunks compile under glslangValidator (GLSL ES 3.00)", () => {
   it("compiles the colour pose, the depth pose and the print", () => {
-    expect(compileGlsl("fleet-pose.vert", `${VERT_PREFIX}uniform float uTime;\n${VERT_PARS}\nvoid main() { hbFleetPose(vec3(0.0), vec3(0.0, 1.0, 0.0)); gl_Position = vec4(0.0); }\n`), "pose").toBe("");
-    expect(compileGlsl("fleet-depth.vert", `${VERT_PREFIX}${DEPTH_VERT_PARS}\nvoid main() { gl_Position = vec4(hbFleetPoseP(vec3(0.0)), 1.0); }\n`), "depth").toBe("");
-    expect(compileGlsl("fleet-print.frag", `${FRAG_PREFIX}${FRAG_PARS}\nvoid main() { vec3 c = vec3(0.5); hbFleetColor(c); pc_fragColor = vec4(c, 1.0); }\n`), "print").toBe("");
+    expect(compileGlslBatch([
+      { name: "fleet-pose.vert", src: `${VERT_PREFIX}uniform float uTime;\n${VERT_PARS}\nvoid main() { hbFleetPose(vec3(0.0), vec3(0.0, 1.0, 0.0)); gl_Position = vec4(0.0); }\n` },
+      { name: "fleet-depth.vert", src: `${VERT_PREFIX}${DEPTH_VERT_PARS}\nvoid main() { gl_Position = vec4(hbFleetPoseP(vec3(0.0)), 1.0); }\n` },
+      { name: "fleet-print.frag", src: `${FRAG_PREFIX}${FRAG_PARS}\nvoid main() { vec3 c = vec3(0.5); hbFleetColor(c); pc_fragColor = vec4(c, 1.0); }\n` },
+    ])).toEqual(["", "", ""]);
   });
 });

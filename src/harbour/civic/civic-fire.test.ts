@@ -13,7 +13,7 @@ import { MINT_GLOW_WB, MINT_SMOKE_GRAIN, MintWorks } from "./mint";
 import { PharosFire, WB_RIBBON_PHAROS } from "../beam/fire";
 import { INK_RIBBON_CACHE_KEY, INK_RIBBON_EDGE_INK_MAX, INK_RIBBON_FRAG, INK_RIBBON_UNDER, INK_RIBBON_VERT } from "../beam/shaders/ink-ribbon";
 import { FLAME_STOPS_WOODBLOCK } from "../beam/shaders/flame";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 /**
  * Law 4 on the v3 civic fires (P1-12 ratio ladder): against the finished beacon B (WB_FINISHED_BEACON), the composited
@@ -338,10 +338,12 @@ describe.skipIf(!GLSLANG)("the v3 civic fire programs compile under glslangValid
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
   it("the hono civic flame (vertex + fragment), embers and glints", () => {
-    expect(compileGlsl("flame.vert", VERT + CIVIC_FLAME_VERT)).toBe("");
-    for (const [name, src] of [["flame", FLAME_FRAG_WOODBLOCK], ["ember", EMBER_FRAG_WOODBLOCK], ["glint", GLINT_FRAG_WOODBLOCK]] as const) {
-      expect(compileGlsl(`${name}.frag`, FRAG + src), name).toBe("");
-    }
+    expect(compileGlslBatch([
+      { name: "flame.vert", src: VERT + CIVIC_FLAME_VERT },
+      { name: "flame.frag", src: FRAG + FLAME_FRAG_WOODBLOCK },
+      { name: "ember.frag", src: FRAG + EMBER_FRAG_WOODBLOCK },
+      { name: "glint.frag", src: FRAG + GLINT_FRAG_WOODBLOCK },
+    ])).toEqual(["", "", "", ""]);
   });
 });
 

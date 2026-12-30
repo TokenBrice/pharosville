@@ -7,16 +7,28 @@ export type ParamEvent =
   | { kind: "curve"; time: number; dur: number; curve: Float32Array };
 
 /** What a param reads its computed `value` at: its owning context's clock (a browser reports the value at currentTime). */
-export interface ParamClock { readonly currentTime: number }
+export interface ParamClock { readonly currentTime: number; readonly strict?: boolean }
 const UNOWNED: ParamClock = { currentTime: 0 };
+
+/** Real Web Audio takes no NaN or Infinity (TypeError) and no negative time (RangeError); a strict context refuses them too. */
+function finite(owner: ParamClock, what: string, ...values: number[]) {
+  if (owner.strict && !values.every(Number.isFinite)) throw new TypeError(`${what}: the provided value is non-finite (${values.join(", ")})`);
+}
+function atTime(owner: ParamClock, what: string, time: number) {
+  finite(owner, what, time);
+  if (owner.strict && time < 0) throw new RangeError(`${what}: the time ${time} is negative`);
+}
 
 export class FakeParam {
   events: ParamEvent[] = [];
   /** `clock` is the owning node's context; never a shared clock, so interleaved contexts each read their own time. */
   constructor(private base: number, private readonly clock: ParamClock = UNOWNED) {}
   get value(): number { return this.events.length ? this.at(this.clock.currentTime) : this.base; }
-  set value(v: number) { this.base = v; }
+  set value(v: number) { finite(this.clock, "value", v); this.base = v; }
   private add(e: ParamEvent) {
+    atTime(this.clock, e.kind, e.time);
+    if (e.kind === "curve") finite(this.clock, e.kind, e.dur, ...e.curve);
+    else finite(this.clock, e.kind, e.value, ...(e.kind === "target" ? [e.tau] : []));
     for (const c of this.events) {
       if (c.kind === "curve" && e.time > c.time && e.time < c.time + c.dur) throw new Error("NotSupportedError: event inside a curve");
       if (e.kind === "curve" && c.time >= e.time && c.time < e.time + e.dur) throw new Error("NotSupportedError: curve over an event");
@@ -33,7 +45,7 @@ export class FakeParam {
   }
   setTargetAtTime(value: number, time: number, tau: number) { return this.add({ kind: "target", time, value, tau }); }
   setValueCurveAtTime(curve: Float32Array, time: number, dur: number) { return this.add({ kind: "curve", time, dur, curve: Float32Array.from(curve) }); }
-  cancelScheduledValues(time: number) { this.events = this.events.filter((e) => e.time < time); return this; }
+  cancelScheduledValues(time: number) { atTime(this.clock, "cancelScheduledValues", time); this.events = this.events.filter((e) => e.time < time); return this; }
   /** Approximate Web Audio automation value at `t`. */
   at(t: number): number {
     let v = this.base, lastT = 0, target: { value: number; tau: number; t0: number; v0: number } | null = null;
@@ -69,11 +81,17 @@ export class FakeParam {
 
 export class FakeNode {
   readonly out = new Set<unknown>();
+  /** Whole-node `disconnect()` calls; `disconnect(dest)` drops one edge and is listed in `dropped`. */
   disconnects = 0;
+  readonly dropped: unknown[] = [];
   readonly ports: [unknown, number, number][] = [];
   constructor(readonly ctx: FakeContext, readonly kind: string) { ctx.nodes.push(this); }
   connect<T>(dest: T, output = 0, input = 0): T { this.ports.push([dest, output, input]); this.out.add(dest); return dest; }
-  disconnect() { this.disconnects++; this.out.clear(); }
+  disconnect(dest?: unknown) {
+    if (dest === undefined) { this.disconnects++; this.out.clear(); return; }
+    if (!this.out.delete(dest) && this.ctx.strict) throw new Error("InvalidAccessError: the given destination is not connected");
+    this.dropped.push(dest);
+  }
 }
 
 export class FakeGain extends FakeNode { readonly gain = new FakeParam(1, this.ctx); }
@@ -84,8 +102,8 @@ export class FakePanner extends FakeNode { readonly pan = new FakeParam(0, this.
 export class FakeDelay extends FakeNode { readonly delayTime = new FakeParam(0, this.ctx); }
 export class FakeSource extends FakeNode {
   started: number | null = null; stoppedAt: number | null = null; offset = 0; onended: (() => void) | null = null; ended = false;
-  start(t = 0, offset = 0) { if (this.started !== null) throw new Error("InvalidStateError: started twice"); this.started = t; this.offset = offset; }
-  stop(t = 0) { if (this.started === null) throw new Error("InvalidStateError: not started"); this.stoppedAt = t; }
+  start(t = 0, offset = 0) { if (this.started !== null) throw new Error("InvalidStateError: started twice"); atTime(this.ctx, "start", t); atTime(this.ctx, "start offset", offset); this.started = t; this.offset = offset; }
+  stop(t = 0) { if (this.started === null) throw new Error("InvalidStateError: not started"); atTime(this.ctx, "stop", t); this.stoppedAt = t; }
   end() { if (this.ended || this.started === null) return; this.ended = true; this.onended?.(); }
 }
 export class FakeOsc extends FakeSource {
@@ -109,7 +127,10 @@ export class FakeContext {
   readonly nodes: FakeNode[] = [];
   readonly waves: { re: Float32Array; im: Float32Array }[] = [];
   readonly destination: FakeGain;
-  constructor(readonly sampleRate = 48000) {
+  /** `strict` (opt-in) refuses non-finite values and times, negative times and unknown disconnects, as a browser does. */
+  readonly strict: boolean;
+  constructor(readonly sampleRate = 48000, { strict = false }: { strict?: boolean } = {}) {
+    this.strict = strict;
     this.destination = new FakeGain(this, "destination");
   }
   createGain() { return new FakeGain(this, "gain"); }
@@ -127,6 +148,18 @@ export class StereoContext extends FakeContext {
   createChannelSplitter() { return new FakeNode(this, "splitter"); }
   createChannelMerger() { return new FakeNode(this, "merger"); }
   createDelay() { return new FakeDelay(this, "delay"); }
+}
+/** A context whose `resume()` / `suspend()` stay pending until the test calls `settle()`, to hold a race open. */
+export class DeferredContext extends FakeContext {
+  state: "suspended" | "running" = "suspended";
+  private readonly pending: (() => void)[] = [];
+  private defer(state: "suspended" | "running") {
+    return new Promise<void>((resolve) => { this.pending.push(() => { this.state = state; resolve(); }); });
+  }
+  resume() { return this.defer("running"); }
+  suspend() { return this.defer("suspended"); }
+  /** Settles every pending call in order. */
+  settle() { for (const done of this.pending.splice(0)) done(); }
 }
 
 export const asAc = (c: FakeContext) => c as unknown as BaseAudioContext;

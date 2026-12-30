@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { daySeed, directorInput } from "../music";
 import { LAYER_C_HARM_RANGE, LayerCPlanner, type LayerCContext } from "./layer-c";
 import { CORE_MOVEMENTS } from "./movements-core";
@@ -278,9 +278,13 @@ const coverage = (notes: readonly ScheduledNote[], total: number, combined = fal
   spanCoverage(notes, total, (n) => n.layer === "B2" || (combined && (n.layer === "B1" || n.layer === "C")));
 
 describe("seven movements in the director: 4 seasons × 4 hours", () => {
-  const runs = SEASONS.map((s) => run(s.seed, s.inputAt, s.name));
-  const all = runs.flatMap((r) => r.notes);
-  const fg = all.filter((n) => n.isForeground);
+  // simulated in a hook, not at collection: a filtered run that skips this suite never pays for it
+  let runs: ReturnType<typeof run>[] = [];
+  let fg: ScheduledNote[] = [];
+  beforeAll(() => {
+    runs = SEASONS.map((s) => run(s.seed, s.inputAt, s.name));
+    fg = runs.flatMap((r) => r.notes).filter((n) => n.isForeground);
+  }, 60_000);
   const share = (...voices: string[]): number => fg.filter((n) => voices.includes(n.voice)).length / fg.length;
 
   it("covers all four moods", () => {
@@ -567,7 +571,10 @@ function maByMovement(runs: readonly FullRun[], withC: boolean): Map<string, num
 }
 
 describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, stale data", () => {
-  const runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
+  let runs: FullRun[] = [];
+  beforeAll(() => {
+    runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
+  }, 60_000);
 
   it("keeps Layer C in the current key or chord, clear of air rubs and stale movements", () => {
     for (const r of runs) {

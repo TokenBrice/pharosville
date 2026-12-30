@@ -1,5 +1,7 @@
+import { act } from "@testing-library/react";
 import * as THREE from "three";
 import "./DetailPanels";
+import { preloadDetails } from "./details";
 import { CameraRig } from "../engine/camera-rig";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { Engine } from "../engine/engine";
@@ -10,6 +12,19 @@ import type { HarbourPayloads } from "../model/types";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { HarbourUIStore } from "./store";
+
+/**
+ * Run `fn` (a render, or an event that reveals the lazy detail layers) in an async act that also settles them.
+ *
+ * Once an earlier test has resolved the shared `preloadDetails()` promise, React 19 has tagged it fulfilled, and a fresh
+ * mount's `lazy()` then replays forever inside a synchronous `act()` flush: that flush never yields the microtask that
+ * would settle it, so the test (or its cleanup) hangs. Awaiting the preload inside the act yields it.
+ */
+export async function actWithDetails<T>(fn: () => T | Promise<T>): Promise<T> {
+  let result!: T;
+  await act(async () => { result = await fn(); await preloadDetails(); });
+  return result;
+}
 
 /** Actual UI store and projected readings, with no renderer, requests or running world. */
 export function accessFixture() {

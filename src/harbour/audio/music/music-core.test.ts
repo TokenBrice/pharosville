@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { VOICE_CAP, VOICE_LANES, type VoiceLane } from "../engine/mix";
 import { makeRng } from "../engine/rng";
 import { VoicePool } from "../engine/voices";
@@ -377,10 +377,15 @@ describe("music director: rests and cuts", () => {
 });
 
 describe("music director: 2 seeds × 4 hours", () => {
-  const runs = SCENARIOS.map((s) => ({ ...s, result: simulate(s.seed, SEC, s.inputAt) }));
+  // simulated in a hook, not at collection: a filtered run that skips this suite never pays for it
+  let results: DirectorSimResult[] = [];
+  beforeAll(() => { results = SCENARIOS.map((s) => simulate(s.seed, SEC, s.inputAt)); }, 60_000);
 
-  for (const { name, result } of runs) {
+  for (const [index, { name }] of SCENARIOS.entries()) {
     describe(name, () => {
+      let result: DirectorSimResult;
+      beforeAll(() => { result = results[index]!; });
+
       it("stays in the chapter key or chord without low seconds or voice overflow", () => {
         expect(result.notes.length).toBeGreaterThan(1000);
         expect(result.outOfScale).toBe(0);
@@ -446,13 +451,13 @@ describe("music director: 2 seeds × 4 hours", () => {
   }
 
   it("glides through moods and movements as the day turns", () => {
-    const evening = runs[1].result;
+    const evening = results[1]!;
     const moods = new Set(evening.frames.map((f) => f.mood));
     expect(moods.has("noon") && moods.has("dusk")).toBe(true);
     const movements = new Set(evening.frames.map((f) => f.movement));
     expect(movements).toEqual(new Set(["dawn-ink", "rain-stone-garden", "night-ferry"]));
     expect(evening.nowSounding.some((s) => s === "Rain on the Stone Garden · Sheltered Eaves · sheltered in rain")).toBe(true);
-    expect(runs[0].result.nowSounding[0]).toBe("Dawn Ink · Silk & Morning Mist");
+    expect(results[0]!.nowSounding[0]).toBe("Dawn Ink · Silk & Morning Mist");
   });
 });
 

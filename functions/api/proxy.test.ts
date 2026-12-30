@@ -1089,6 +1089,7 @@ describe("PharosVille API proxy", () => {
   });
 
   it("rejects malformed JSON instead of forwarding a broken projected payload", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response("not json at all", {
         status: 200,
@@ -1099,6 +1100,15 @@ describe("PharosVille API proxy", () => {
     const response = await onRequest(makeContext("https://preview.example.com/api/safety-grades"));
 
     expect(response.status).toBe(502);
+    expect(errSpy).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(errSpy.mock.calls[0]![0]))).toMatchObject({
+      source: "pharosville-api-proxy",
+      event: "upstream_fetch_failed",
+      level: "error",
+      status: 502,
+      errorKind: "fetch-error",
+      endpointPath: "/api/safety-grades",
+    });
   });
 });
 

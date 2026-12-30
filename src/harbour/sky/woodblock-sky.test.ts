@@ -20,7 +20,7 @@ import {
 } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
 import { moonStationClearOfLantern, WOODBLOCK_MOON_EAST_DEG } from "./sky-system";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const TAU = 2 * Math.PI;
 
@@ -828,11 +828,12 @@ describe("D3-04 the dome's horizon haze (CPU mirror of the fragment at elevation
 describe.skipIf(!GLSLANG)("the sky dome compiles under glslangValidator (GLSL ES 3.00, three's GLSL3 prefix)", () => {
   for (const lite of [false, true]) {
     const d = lite ? "#define HB_LITE\n" : "";
-    it(`dome fragment${lite ? " (HB_LITE)" : ""}`, () => {
-      expect(compileGlsl("sky.frag", `#version 300 es\n${d}#define varying in\nprecision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n${WOODBLOCK_SKY_FRAG}`)).toBe("");
-    });
-    it(`dome vertex${lite ? " (HB_LITE)" : ""}`, () => {
-      expect(compileGlsl("sky.vert", `#version 300 es\n${d}#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\nuniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nin vec3 position;\n${WOODBLOCK_SKY_VERT}`)).toBe("");
+    it(`dome vertex + fragment${lite ? " (HB_LITE)" : ""}`, () => {
+      expect(compileGlslProgram(
+        `#version 300 es\n${d}#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\nuniform mat4 modelMatrix;\nuniform mat4 modelViewMatrix;\nuniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\nin vec3 position;\n${WOODBLOCK_SKY_VERT}`,
+        `#version 300 es\n${d}#define varying in${GLSL3_FRAG_PREFIX}${WOODBLOCK_SKY_FRAG}`,
+        { link: true },
+      )).toBe("");
     });
   }
 });

@@ -30,7 +30,7 @@ import { WB_WAKE_INK } from "./wake";
 import { lagoonFrom } from "../life/koi";
 import { koiLagoonGeometry, KOI_LAGOON_RINGS, KOI_LAGOON_SEGMENTS } from "../world/koi-lagoon";
 import { SEA_STATES, swellPhase, WAVES } from "./waves";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSL3_FRAG_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const slice = (src: string, from: string, to: string) => src.slice(src.indexOf(from), src.indexOf(to, src.indexOf(from)));
 const luminance = (hex: string) => { const c = new THREE.Color(hex); return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b; };
@@ -680,12 +680,7 @@ describe("woodblock sea: the V-wake prints apart, in the shared night-capped wak
 
 /** glslangValidator compile check of the v3 sea (Full + Low) and the sail mirror (GLSL ES 3.00, three's prefix emulated). */
 describe.skipIf(!GLSLANG)("woodblock sea programs compile under glslangValidator (GLSL ES 3.00)", () => {
-  const PREFIX = `
-precision highp float;
-precision highp int;
-precision highp sampler2DShadow;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-`;
+  const PREFIX = `${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;\n`;
   // three's GLSL1 → GLSL3 shims for a ShaderMaterial without glslVersion (the ocean)
   const LEGACY = `
 #define varying in
@@ -694,11 +689,13 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define texture2D texture
 `;
   it("compiles OCEAN_SURFACE_WOODBLOCK on Full and Low, and SAIL_REFLECTION_FRAG on both", () => {
-    for (const lite of [false, true]) {
+    expect(compileGlslBatch([false, true].flatMap((lite) => {
       const d = lite ? "#define HB_LITE\n" : "";
-      expect(compileGlsl(`sea-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${LEGACY}${PREFIX}${OCEAN_SURFACE_WOODBLOCK}`)).toBe("");
-      expect(compileGlsl(`sail-${lite ? "low" : "full"}.frag`, `#version 300 es\n${d}${PREFIX}${SAIL_REFLECTION_FRAG}`)).toBe("");
-    }
+      return [
+        { name: `sea-${lite ? "low" : "full"}.frag`, src: `#version 300 es\n${d}${LEGACY}${PREFIX}${OCEAN_SURFACE_WOODBLOCK}` },
+        { name: `sail-${lite ? "low" : "full"}.frag`, src: `#version 300 es\n${d}${PREFIX}${SAIL_REFLECTION_FRAG}` },
+      ];
+    }))).toEqual(["", "", "", ""]);
   });
 });
 

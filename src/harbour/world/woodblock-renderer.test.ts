@@ -4,33 +4,44 @@
  * reflection, sky dome and arch-mist contracts live beside their owners (ocean/, sky/, life/).
  */
 import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { compileGlslBatch, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
-  atlasMixFor, aizuri, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags, unpackInkFlags,
-  WB_DUSK_TOP_BOUNCE, WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_RAMP, WB_TONE_GLSL, WOODBLOCK_BANDS, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS, woodblockAtlasMix,
-  woodblockBand, woodblockGlobals, woodblockObjectId,
+  aizuri, atlasMixFor, detailForQuality, EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, fleetObjectId, giltHueFloor,
+  groundCoverPigment, KIT_PATTERNS, linearOf, OBJECT_ID_FIRST, OBJECT_ID_LAST, octDecode, octEncode, packInkFlags,
+  paleNightCeiling, pastelCap, scarletGuard, snowCapWeight, snowNightCap, snowShaderCap, terrainLambert,
+  unpackInkFlags, WB_BEAM_PRINT, WB_BERO_AI, WB_CARVE, WB_CARVE_GLSL, WB_CAUSTIC, WB_CLIFF, WB_CREST_IVORY,
+  WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_DUSK_PARCHMENT, WB_DUSK_TOP_BOUNCE, WB_EVERGREEN_SEASON, WB_FINISHED_BEACON,
+  WB_FLEET_OBJECT_ID_GLSL, WB_FLEET_OBJECT_IDS, WB_FOLIAGE_LIGHT_CAP, WB_GC_PIGMENTS, WB_GC_SEASON, WB_KIRA,
+  WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_LAWN_YEAR, WB_LIGHTNING, WB_LIVED_RUNG, WB_METAL, WB_METAL_KINDS,
+  WB_MIZU_AKARI, WB_NIGHT_PALE, WB_PASTEL_HUE, WB_PAVING, WB_PINE_TIERS, WB_POOL_AMBER, WB_PROXIMITY, WB_RAMP,
+  WB_SCARLET_GUARD, WB_SNOW, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TERRAIN_CRAFT, WB_TIDE_INDIGO,
+  WB_TONE_GLSL, WB_VEG_PROTO, WB_VEG_SEASON, WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane,
+  windowPaneHash, WOODBLOCK_BANDS, WOODBLOCK_KIND_FLAGS, WOODBLOCK_KINDS, WOODBLOCK_OBJECT_IDS, WOODBLOCK_PROGRAMS,
+  woodblockAtlasMix, woodblockBand, woodblockGlobals, woodblockMetalKind, woodblockMood, woodblockObjectId,
 } from "./shaders/woodblock";
 import { createWoodblockSurface, woodblockDefines, WOODBLOCK_FRAG, WOODBLOCK_VERT } from "./shaders/woodblock-programs";
 import {
-  aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, DUSK_KEY_HOURS, duskKeyShare, emissiveRoleOf, moodWeights,
-  WoodblockMaterials,
+  AIZURI_EASE_S, aizuriSatFor, aizuriSatForWeather, blendMood, classifyWoodblockMesh, devDewsBand, DUSK_KEY_HOURS,
+  DUSK_PARCHMENT_TOP, duskKeyShare, duskParchment, easeAizuriSat, easeMotion, emissiveRoleOf, KIRA_CLOCK_WRAP,
+  LOW_SUN_TOP, moodWeights, MOTION_EASE_S, recoverPatternIds, WB_NIGHT_VALUE, WB_PATTERN_ATTR, WoodblockMaterials,
+  woodblockShadowTaps, woodblockValue,
 } from "./woodblock-materials";
 import { HarbourMaterials, WB_SOLID_MRT_INK, WB_SOLID_MRT_PARS, WB_SOLID_MRT_TONE } from "./materials";
 import { CONTACT_COOL, CONTACT_FRAG, ContactShadows } from "./contact-shadows";
 import { getBeamUniforms } from "../beam/uniforms";
 import { WB_BLOOM } from "../engine/post";
-import { easeMotion, KIRA_CLOCK_WRAP, MOTION_EASE_S } from "./woodblock-materials";
 import {
-  fleetObjectId, giltHueFloor, linearOf, WB_BEAM_PRINT, WB_BERO_AI, WB_FLEET_OBJECT_ID_GLSL, WB_FLEET_OBJECT_IDS, WB_KIRA, WB_METAL,
-  WB_METAL_KINDS, woodblockMetalKind, woodblockMood,
-} from "./shaders/woodblock";
-import { NIGHT_LUMINANCE_LADDER } from "./woodblock-palette";
-import { DEWS_AIZURI_SAT, hexToHsl, inWarmHueGuard, isAlarmScarlet, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "./woodblock-palette";
+  DEWS_AIZURI_SAT, hexToHsl, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE,
+  WOODBLOCK_MOODS, WOODBLOCK_TOKENS,
+} from "./woodblock-palette";
 import {
-  bakeWashiPaper, createWoodblockTarget, SOFTCLIP_KNEE, SUYARI_CREAM, SUYARI_NOTCH, SUYARI_OPACITY, WASHI_SIZE, WoodblockCompositePass,
-  WoodblockFinishEffect, WoodblockMRTPass, woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec, createWashiPaperTexture,
+  bakeWashiPaper, createWashiPaperTexture, createWoodblockTarget, KEYLINE_CREASE, KEYLINE_PX, SOFTCLIP_KNEE,
+  SUYARI_CORNER, SUYARI_CREAM, SUYARI_FEATHER_PX, SUYARI_NOTCH, SUYARI_OPACITY, SUYARI_TIER_STEPS, SUYARI_TIERS,
+  WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL, WASHI_RMS, WASHI_SIZE, WASHI_TIER_TOOTH,
+  WASHI_TOOTH_NIGHT, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect,
+  woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec,
 } from "../engine/woodblock-post";
 import { CameraRig } from "../engine/camera-rig";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
@@ -43,31 +54,7 @@ import { MON_RINGS, woodblockFleetLighting } from "../fleet/shaders/woodblock-fl
 import { FLEET_LIGHTING } from "../fleet/shaders/lighting";
 import type { HarbourLayout } from "../layout/types";
 import type { EngineContext } from "../engine/types";
-import { duskParchment, WB_NIGHT_VALUE, woodblockValue } from "./woodblock-materials";
-import { WB_DUSK_PARCHMENT } from "./shaders/woodblock";
-import {
-  KEYLINE_PX, SUYARI_CORNER, SUYARI_FEATHER_PX, SUYARI_TIER_STEPS, SUYARI_TIERS, WASHI_RMS, WASHI_TIER_TOOTH, WASHI_TOOTH_NIGHT,
-  WoodblockPaperEffect,
-} from "../engine/woodblock-post";
-import {
-  KIT_PATTERNS, WB_CARVE, WB_CARVE_GLSL, WB_CAUSTIC, WB_CREST_IVORY, WB_SOFFIT_GOLD, WB_SOFFIT_LANTERN, WB_SOFFIT_TURQUOISE, WB_TIDE_INDIGO,
-} from "./shaders/woodblock";
-import { DUSK_PARCHMENT_TOP, LOW_SUN_TOP, recoverPatternIds, WB_PATTERN_ATTR, woodblockShadowTaps } from "./woodblock-materials";
-import { AIZURI_EASE_S, easeAizuriSat } from "./woodblock-materials";
-import {
-  EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, pastelCap, WB_DECOR_RUNG, WB_DUSK_BLOSSOM_SAT, WB_FINISHED_BEACON, WB_LIVED_RUNG, WB_POOL_AMBER,
-  WB_WINDOW_PANE, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, windowPane, windowPaneHash,
-} from "./shaders/woodblock";
-import { KEYLINE_CREASE, WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL } from "../engine/woodblock-post";
-import {
-  detailForQuality, paleNightCeiling, scarletGuard, terrainLambert, WB_FOLIAGE_LIGHT_CAP, WB_LIGHTNING, WB_NIGHT_PALE,
-  WB_SCARLET_GUARD, WB_TERRAIN_CRAFT, WB_VEG_SEASON, WOODBLOCK_KIND_FLAGS,
-} from "./shaders/woodblock";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
-import {
-  groundCoverPigment, snowCapWeight, snowNightCap, snowShaderCap, WB_CLIFF, WB_EVERGREEN_SEASON, WB_GC_SEASON, WB_LAWN_YEAR, WB_MIZU_AKARI, WB_PASTEL_HUE, WB_PAVING,
-  WB_GC_PIGMENTS, WB_PINE_TIERS, WB_PROXIMITY, WB_SNOW, WB_VEG_PROTO,
-} from "./shaders/woodblock";
 import { runupUniforms, WB_SWASH_GLSL } from "./runup";
 import { lampGlow, lampRank, type LampWaveParams } from "../lights/lamp-wave";
 import { STRAW } from "./ground-year";
@@ -76,7 +63,15 @@ import { WOODBLOCK_FLORA_CANOPY, WOODBLOCK_FLORA_PIGMENTS } from "./vegetation-s
 const hexOf = (rgbLinear: readonly number[]) => `#${new THREE.Color().setRGB(rgbLinear[0]!, rgbLinear[1]!, rgbLinear[2]!).getHexString(THREE.SRGBColorSpace)}`;
 const lum = (c: readonly number[]) => 0.2126 * c[0]! + 0.7152 * c[1]! + 0.0722 * c[2]!;
 const smooth = (e0: number, e1: number, x: number) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); };
-const terrainBlock = (src: string) => src.slice(src.indexOf("#ifdef WB_TERRAIN\n  // limestone / basalt strata"), src.indexOf("#ifdef WB_ARCH\n  // procedural architectural carving"));
+/** GLSL without its comments or blank lines, so a test anchors on code and shader prose stays free to change. */
+const glslCode = (src: string) => src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/[ \t]*\/\/.*$/gm, "").replace(/\n(?:[ \t]*\n)+/g, "\n");
+/** The code from `from` up to `to`; both anchors must exist, in that order. */
+const glslBetween = (src: string, from: string, to: string) => {
+  const code = glslCode(src), a = code.indexOf(from), b = code.indexOf(to, a + 1);
+  if (a < 0 || b < 0) throw new Error(`GLSL anchor not found: ${JSON.stringify(a < 0 ? from : to)}`);
+  return code.slice(a, b);
+};
+const terrainBlock = (src: string) => glslBetween(src, "#ifdef WB_TERRAIN\n  float sh = ", "#ifdef WB_ARCH\n  float lum = wbLuma(albedo), warmth");
 const compositeFrag = () => {
   const cam = new THREE.PerspectiveCamera();
   const mrt = new WoodblockMRTPass(new THREE.Scene(), cam);
@@ -1055,7 +1050,7 @@ describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls
     expect(t).toContain("float green = smoothstep(0.005, 0.04, albedo.g - max(albedo.r, albedo.b));");
     expect(t).toContain("lawn * green * uFoliage.w * 0.28");
     // P2-04: terrain and every foliage program (the base one included) declare the season once
-    expect(WOODBLOCK_FRAG).toMatch(/#if defined\(WB_FOLIAGE\) \|\| defined\(WB_TERRAIN\)\n(\/\/.*\n)*uniform vec4 uFoliage;\nuniform float uSeasonPhase;/);
+    expect(glslCode(WOODBLOCK_FRAG)).toMatch(/#if defined\(WB_FOLIAGE\) \|\| defined\(WB_TERRAIN\)\nuniform vec4 uFoliage;\nuniform float uSeasonPhase;/);
     expect(WOODBLOCK_FRAG.match(/uniform vec4 uFoliage;/g)).toHaveLength(1);
     // terrain programs share the world's season; a bare terrain program defaults to summer
     const u = createWorldUniforms();
@@ -1106,8 +1101,7 @@ describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls
     // the ceiling sits under the decorative lantern rung, so the amber garden lanterns lead
     expect(WB_NIGHT_PALE.y).toBeLessThan(0.25);
     // GLSL: every non-emissive, non-ground-cover program (arch, terrain, foliage / WB_VEG), with the blossom override
-    expect(WOODBLOCK_FRAG).toContain("#elif !defined(WB_EMISSIVE)\n  // Law 4 pale ceiling");
-    expect(WOODBLOCK_FRAG).toContain("float paleK = smoothstep(0.16, 0.34, wbLuma(albedo));");
+    expect(glslCode(WOODBLOCK_FRAG)).toContain("#elif !defined(WB_EMISSIVE)\n  float paleK = smoothstep(0.16, 0.34, wbLuma(albedo));");
     expect(WOODBLOCK_FRAG).toContain("paleK = max(paleK, blossom);");
     expect(WOODBLOCK_FRAG).toContain("col *= mix(1.0, min(1.0, 0.15 / max(wbLuma(col), 1e-4)), smoothstep(0.3, 0.9, uNight) * paleK);");
     // the lantern pools add AFTER the ceiling (pool-lit stone still glows)
@@ -1115,13 +1109,15 @@ describe("Gate 3 fixes (B): noon lawns, winter, night pale ceiling, curved walls
   });
 
   it("P3 holds unlit pale surfaces under the snow's last-word night ceiling too (finished <= 0.135, under the Shoals 0.145)", () => {
-    const F = WOODBLOCK_FRAG;
+    const F = glslCode(WOODBLOCK_FRAG);
     // one weight every program declares (0 on the ground cover and the glass), the pale share set only beside the
     // WB_NIGHT_PALE ceiling (non-emissive, non-ground-cover), read by the post-lighting / pools / haze / guard cap
     const decl = F.indexOf("float paleCapK = 0.0;"), set = F.indexOf("paleCapK = paleK;");
     expect(decl).toBeGreaterThan(0);
-    expect(decl).toBeLessThan(F.indexOf("#ifdef WB_GC\n  // Law 4: the unlit ground cover"));
-    expect(set).toBeGreaterThan(F.indexOf("#elif !defined(WB_EMISSIVE)\n  // Law 4 pale ceiling"));
+    expect(decl).toBeLessThan(F.indexOf("#ifdef WB_GC\n  col *= mix(1.0, min(1.0, "));
+    const pale = F.indexOf("#elif !defined(WB_EMISSIVE)\n  float paleK = ");
+    expect(pale).toBeGreaterThan(0);
+    expect(set).toBeGreaterThan(pale);
     expect(set).toBeLessThan(F.indexOf("float flashY = 0.0;"));
     const cap = F.indexOf("float snowCeil = min(0.126, 0.15 * uWbLadderRef) + flashY * (1.0 - hazeK);");
     expect(F).toContain("smoothstep(0.3, 0.9, uNight) * max(clamp(snowK * 10.0, 0.0, 1.0), paleCapK));");
@@ -1256,7 +1252,7 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
     expect(inWarmHueGuard(WB_VEG_SEASON.autumnDark)).toBe(false);
     expect(isAlarmScarlet(WB_VEG_SEASON.autumnDark)).toBe(false);
     expect(isAlarmScarlet(WB_VEG_SEASON.autumn)).toBe(false);
-    const vegBlock = WOODBLOCK_FRAG.slice(WOODBLOCK_FRAG.indexOf("// autumn:"), WOODBLOCK_FRAG.indexOf("// late autumn / winter:")).replace(/\/\/.*/g, "");
+    const vegBlock = glslBetween(WOODBLOCK_FRAG, "vec3 autumnStop = ", "vec3 dormant = ");
     expect(vegBlock).not.toContain("lum0");
     expect(vegBlock).toContain("mix(WB_VEG_AUTUMN_DARK, WB_VEG_AUTUMN");
     // P0-12c: wbScarletGuard is the One Warm-Hue rule ([335°, 360°) ∪ [0°, 36°), S <= 0.44: inWarmHueGuard's band)
@@ -1284,8 +1280,7 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
       expect(out[2], hex).toBeCloseTo(c.b, 6);
     }
     expect(WOODBLOCK_FRAG).toContain("vec3 wbScarletGuard(vec3 c)");
-    expect(WOODBLOCK_FRAG).toContain("#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)\n  // One Scarlet firewall");
-    expect(WOODBLOCK_FRAG).toContain("col = wbScarletGuard(col);");
+    expect(glslCode(WOODBLOCK_FRAG)).toContain("#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)\n  col = wbScarletGuard(col);");
     // P0-16: uWbDetail global (0 Low, 0.5 Medium, 1 High)
     expect(woodblockGlobals.uWbDetail.value).toBe(1);
     expect(detailForQuality("low")).toBe(0);
@@ -1307,12 +1302,7 @@ describe.skipIf(!GLSLANG)("woodblock programs compile under glslangValidator (GL
   const VERT_PREFIX = `
 #define attribute in
 #define varying out
-#define texture2D texture
-precision highp float;
-precision highp int;
-precision highp sampler2DShadow;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define texture2D texture${GLSL3_VERT_PREFIX}precision highp sampler2DShadow;
 #ifdef USE_INSTANCING
 attribute mat4 instanceMatrix;
 #endif
@@ -1321,15 +1311,10 @@ attribute vec4 color;
 #elif defined(USE_COLOR)
 attribute vec3 color;
 #endif
-attribute vec3 position; attribute vec3 normal; attribute vec2 uv;
 `;
   const FRAG_PREFIX = `
 #define varying in
-#define texture2D texture
-precision highp float;
-precision highp int;
-precision highp sampler2DShadow;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define texture2D texture${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;
 `;
   const variants: Array<[string, Parameters<typeof createWoodblockSurface>[0], Record<string, string>]> = [
     ["arch", { kind: "arch", shared: {}, patternAttr: true }, { USE_COLOR_ALPHA: "" }],
@@ -1340,18 +1325,23 @@ uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographi
     ["groundcover", { kind: "foliage", shared: {}, veg: {}, gc: {} }, {}],
     ["emissive", { kind: "emissive", shared: {}, emissive: { color: new THREE.Color("#ffd9a0"), role: "lantern" } }, { USE_COLOR: "" }],
   ];
-  for (const [id, params, three] of variants) for (const lite of [false, true]) {
-    it(`${id}${lite ? " (HB_LITE)" : ""}`, () => {
-      const m = createWoodblockSurface({ ...params, lite });
+  const cases = variants.flatMap(([id, params, three]) => [false, true].map((lite) => ({ id: `${id}${lite ? " (HB_LITE)" : ""}`, params: { ...params, lite }, three })));
+  // every variant's vertex and fragment shader, in order, through one compiler process
+  let logs: string[] = [];
+  beforeAll(() => {
+    logs = compileGlslBatch(cases.flatMap(({ params, three }) => {
+      const m = createWoodblockSurface(params);
       const d = defs({ ...three, ...(m.defines as Record<string, string>) });
-      try {
-        expect(compileGlsl(`${id}.vert`, `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}`)).toBe("");
-        expect(compileGlsl(`${id}.frag`, `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}`)).toBe("");
-      } finally {
-        m.dispose();
-      }
-    });
-  }
+      m.dispose();
+      return [
+        { name: "surface.vert", src: `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}` },
+        { name: "surface.frag", src: `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}` },
+      ];
+    }));
+  }, 30_000);
+  it.each(cases.map(({ id }, i) => [id, i] as const))("%s", (_, i) => {
+    expect(logs.slice(i * 2, i * 2 + 2)).toEqual(["", ""]);
+  });
 });
 
 describe("P1-13 lived-in windows: the revived amber tint, varied panes", () => {
@@ -1510,7 +1500,7 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
     for (const { line, conds } of activeConditions(WOODBLOCK_FRAG)) if (/vWbVeg/.test(line)) expect(conds, line).toContain("#ifdef WB_VEG");
     for (const { line, conds } of activeConditions(WOODBLOCK_VERT)) if (/aVegMeta|vWbVeg/.test(line)) expect(conds.some((c) => c.includes("WB_VEG")), line).toBe(true);
     // the evergreen plate runs on the base foliage program: the baked hero niwaki take the year with veg: false
-    const plate = main.slice(main.indexOf("// P2-04 the evergreen four-season plate"), main.indexOf("// carved needle-fan"));
+    const plate = glslBetween(main, "#ifdef WB_FOLIAGE\n  float evg = ", "vec3 tq = ");
     expect(plate).toContain("float evg = smoothstep(0.005, 0.04, albedo.g - max(albedo.r, albedo.b));");
     expect(plate).toContain("uFoliage.w * 0.42");
     const world = createWorldUniforms(), mats = new WoodblockMaterials(world);
@@ -1742,7 +1732,7 @@ describe("Phase 2 seat 1: proximity stonework, four seasons, yukigesho, swash an
     expect(main).toContain("if (uWbDetail > 0.75) swWet = hbStoneWet(hbSwash(wp.xz), wp.y);");
     expect(WB_CLIFF.swash).toBeLessThanOrEqual(0.2);   // subtle
     // High-only tiers + rim: a uniform branch, the light re-clamped to the foliage cap (never band 3)
-    const hi = main.slice(main.indexOf("// P2-06 High only"), main.indexOf("// P2-05 yukigesho: crisp snow caps"));
+    const hi = glslBetween(main, "if (uWbDetail > 0.75) {\n    float padY = ", "float snowT = ");
     expect(hi).toContain("if (uWbDetail > 0.75) {");
     expect(hi).toContain(`light = clamp(light - ${WB_PINE_TIERS.shade} * under + ${WB_PINE_TIERS.rim} * rimK, 0.0, fCap);`);
     expect(hi).toContain("(1.0 - uNight)");
@@ -1992,12 +1982,8 @@ describe("P1-A museum woodblock press revival: kira-zuri metals, the beam on sto
 
   describe.skipIf(!GLSLANG)("the P1-A snippets compile under glslangValidator (GLSL ES 3.00)", () => {
     const PRE = "precision highp float;\nprecision highp int;\nlayout(location = 0) out highp vec4 pc_fragColor;\n";
-    it("contact shadows (three's GLSL1 shims)", () => {
-      expect(compileGlsl("contact.frag", `#version 300 es\n${PRE}#define varying in\n#define gl_FragColor pc_fragColor\n${CONTACT_FRAG}`)).toBe("");
-    });
-    it("the kit solids' MRT grade and ink (Full and Low)", () => {
-      for (const ink of [true, false]) {
-        const src = `#version 300 es\n#define HB_WB_MRT\n${ink ? "#define HB_WB_INK_OUT\n" : ""}${PRE}${WB_SOLID_MRT_PARS}
+    it("contact shadows (three's GLSL1 shims), the kit solids' MRT grade and ink (Full and Low), the fleet's per-slot ink id", () => {
+      const solid = (ink: boolean) => `#version 300 es\n#define HB_WB_MRT\n${ink ? "#define HB_WB_INK_OUT\n" : ""}${PRE}${WB_SOLID_MRT_PARS}
 void main() {
   vec3 outgoingLight = vec3(0.4, 0.3, 0.2);
   vec3 normal = vec3(0.0, 0.0, 1.0);
@@ -2005,12 +1991,12 @@ ${WB_SOLID_MRT_TONE}
   pc_fragColor = vec4(outgoingLight, 1.0);
 ${WB_SOLID_MRT_INK}
 }`;
-        expect(compileGlsl(`solid-${ink ? "full" : "low"}.frag`, src)).toBe("");
-      }
-    });
-    it("the fleet's per-slot ink id", () => {
-      const src = `#version 300 es\n${PRE}${WB_FLEET_OBJECT_ID_GLSL}\nuniform float uSlot;\nvoid main() { pc_fragColor = vec4(wbFleetObjectId(uSlot) / 255.0); }`;
-      expect(compileGlsl("fleet-id.frag", src)).toBe("");
+      expect(compileGlslBatch([
+        { name: "contact.frag", src: `#version 300 es\n${PRE}#define varying in\n#define gl_FragColor pc_fragColor\n${CONTACT_FRAG}` },
+        { name: "solid-full.frag", src: solid(true) },
+        { name: "solid-low.frag", src: solid(false) },
+        { name: "fleet-id.frag", src: `#version 300 es\n${PRE}${WB_FLEET_OBJECT_ID_GLSL}\nuniform float uSlot;\nvoid main() { pc_fragColor = vec4(wbFleetObjectId(uSlot) / 255.0); }` },
+      ])).toEqual(["", "", "", ""]);
     });
   });
 });

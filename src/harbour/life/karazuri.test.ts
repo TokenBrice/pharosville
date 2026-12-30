@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 import {
   KARAZURI_ALPHA, KARAZURI_FRAG, KARAZURI_MAX, KARAZURI_PAPER, KARAZURI_SHADE, KARAZURI_VERT, KarazuriMemory, karazuriPlace,
   karazuriRings, karazuriWindow,
@@ -67,13 +67,6 @@ describe("Karazuri twilight memory", () => {
   });
 
   it.skipIf(!GLSLANG)("compiles under glslangValidator (GLSL ES 3.00)", () => {
-    const VERT = `precision highp float;\nprecision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-    const FRAG = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;\n`;
-    expect(compileGlsl("karazuri.vert", `#version 300 es\n${VERT}${KARAZURI_VERT}`)).toBe("");
-    expect(compileGlsl("karazuri.frag", `#version 300 es\n${FRAG}${KARAZURI_FRAG}`)).toBe("");
+    expect(compileGlslProgram(`#version 300 es${GLSL3_VERT_PREFIX}${KARAZURI_VERT}`, `#version 300 es${GLSL3_FRAG_PREFIX}${KARAZURI_FRAG}`, { link: true })).toBe("");
   });
 });

@@ -12,7 +12,7 @@ import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
 import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
 import type { ChartFont, SeaZone } from "./types";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
@@ -143,9 +143,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`), name).toBe("");
-    }
+    expect(compileGlslBatch([["halo", "#define HALO_PASS 1\n"], ["ink", ""]].map(([name, defs]) => (
+      { name: `${name}.frag`, src: `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}` }
+    )))).toEqual(["", ""]);
   });
 });
 

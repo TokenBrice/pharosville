@@ -4,7 +4,7 @@ import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./fleet-system";
 import { CUSTODY_ARC_STEPS, custodyItinerary, portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
@@ -352,8 +352,9 @@ describe.skipIf(!GLSLANG)("selection marks compile under glslangValidator (GLSL 
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 `;
-    for (const [name, frag] of [["route", ROUTE_FRAG], ["ring", SELECTION_RING_FRAG]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${PRE}${frag}`), name).toBe("");
-    }
+    expect(compileGlslBatch([
+      { name: "route.frag", src: `#version 300 es\n${PRE}${ROUTE_FRAG}` },
+      { name: "ring.frag", src: `#version 300 es\n${PRE}${SELECTION_RING_FRAG}` },
+    ])).toEqual(["", ""]);
   });
 });

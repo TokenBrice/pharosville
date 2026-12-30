@@ -10,7 +10,7 @@ import {
   kasumiNightCap, KIGO_BUDGET, KIGO_DRIFT_FRAG, KIGO_DRIFT_VERT, KIGO_FIREFLY, KIGO_KASUMI_ARCH, KIGO_KIND, KIGO_MIST, KIGO_PIGMENTS, kigoCalm,
   kigoCounts, KigoDrift, type KigoFrame, type KigoSeason, kigoSites, type KigoTruth, kigoWeights, kigoWinter,
 } from "./kigo-drift";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const world = layout as unknown as HarbourLayout;
 const SPRING: KigoSeason = [1, 0, 0, 0], SUMMER: KigoSeason = [0, 1, 0, 0], AUTUMN: KigoSeason = [0, 0, 1, 0], WINTER: KigoSeason = [0, 0, 0, 1];
@@ -364,21 +364,8 @@ describe("P3-01 kigo drift: one Pass-B program", () => {
 });
 
 describe.skipIf(!GLSLANG)("the kigo drift compiles under glslangValidator (GLSL ES 3.00)", () => {
-  const VERT_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-  const FRAG_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-`;
   it("vertex and fragment", () => {
-    expect(compileGlsl("kigo.vert", `#version 300 es\n${VERT_PREFIX}${KIGO_DRIFT_VERT}`)).toBe("");
-    expect(compileGlsl("kigo.frag", `#version 300 es\n${FRAG_PREFIX}${KIGO_DRIFT_FRAG}`)).toBe("");
+    expect(compileGlslProgram(`#version 300 es${GLSL3_VERT_PREFIX}${KIGO_DRIFT_VERT}`, `#version 300 es${GLSL3_FRAG_PREFIX}${KIGO_DRIFT_FRAG}`, { link: true })).toBe("");
   });
 });
 

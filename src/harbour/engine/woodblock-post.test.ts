@@ -10,7 +10,7 @@ import { join } from "node:path";
 import * as THREE from "three";
 import { BlendFunction, BloomEffect, EffectPass, FXAAEffect } from "postprocessing";
 import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { SCRUB_FRAG } from "./shaders/scrub";
 import { Fsr1Pass, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import {
@@ -450,43 +450,35 @@ describe("P1-04 night suyari-gasumi: Prussian-indigo cut washi, fingered lobes",
   });
 });
 
-describe.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GLSL ES 3.00)", () => {
-  for (const lite of [false, true]) {
-    it(`composite${lite ? " (HB_LITE)" : ""}`, () => {
-      const c = compositeOf(lite);
-      const defs = Object.keys(c.material.defines).map((k) => `#define ${k}`).join("\n");
-      expect(compileGlsl("composite.frag", `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`)).toBe("");
-      c.dispose();
-    });
+/** Every press program through one compiler process; `finish` and `paper` get the mainImage caller postprocessing writes. */
+it.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GLSL ES 3.00): composite, finish, paper, FSR RCAS", () => {
+  const HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
+  const effectMain = (color: string) => `
+out vec4 fragColor;
+void main() { vec4 o; mainImage(${color}, gl_FragCoord.xy / 512.0, o); fragColor = o; }
+`;
+  const composite = (lite: boolean) => {
+    const c = compositeOf(lite);
+    const defs = Object.keys(c.material.defines).map((k) => `#define ${k}`).join("\n");
+    const src = `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`;
+    c.dispose();
+    return src;
+  };
+  const paper = createWashiPaperTexture(16);
+  const finish = new WoodblockFinishEffect(paper), paperFx = new WoodblockPaperEffect(paper);
+  try {
+    expect(compileGlslBatch([
+      { name: "composite.frag", src: composite(false) },
+      { name: "composite-lite.frag", src: composite(true) },
+      // after three's colour-space chunk
+      { name: "finish.frag", src: `${HEAD}${THREE.ShaderChunk.colorspace_pars_fragment}\n${finish.getFragmentShader()}${effectMain("vec4(1.2, 0.8, 0.3, 1.0)")}` },
+      { name: "paper.frag", src: `${HEAD}${paperFx.getFragmentShader()}${effectMain("vec4(0.6, 0.5, 0.3, 1.0)")}` },
+      // with the washi, under three's GLSL1 → ES 3.00 shims
+      { name: "rcas.frag", src: `${HEAD}#define varying in\n#define texture2D texture\nout highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n` },
+    ])).toEqual(["", "", "", "", ""]);
+  } finally {
+    finish.dispose(); paperFx.dispose(); paper.dispose();
   }
-
-  it("finish (mainImage after three's colour-space chunk)", () => {
-    const paper = createWashiPaperTexture(16);
-    const finish = new WoodblockFinishEffect(paper);
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n${THREE.ShaderChunk.colorspace_pars_fragment}\n${finish.getFragmentShader()}
-out vec4 fragColor;
-void main() { vec4 o; mainImage(vec4(1.2, 0.8, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
-`;
-    expect(compileGlsl("finish.frag", src)).toBe("");
-    finish.dispose(); paper.dispose();
-  });
-
-  it("paper effect (mainImage)", () => {
-    const paper = createWashiPaperTexture(16);
-    const paperFx = new WoodblockPaperEffect(paper);
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n${paperFx.getFragmentShader()}
-out vec4 fragColor;
-void main() { vec4 o; mainImage(vec4(0.6, 0.5, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
-`;
-    expect(compileGlsl("paper.frag", src)).toBe("");
-    paperFx.dispose(); paper.dispose();
-  });
-
-  it("FSR RCAS with the washi (three's GLSL1 → ES 3.00 shims)", () => {
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture
-out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n`;
-    expect(compileGlsl("rcas.frag", src)).toBe("");
-  });
 });
 
 describe("P1-12 D1=B beacon-only HDR rolloff and the analytic finished beacon", () => {

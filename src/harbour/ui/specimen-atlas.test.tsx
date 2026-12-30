@@ -89,7 +89,9 @@ describe("the Transparent Atlas", () => {
 
 describe("Wreck Cove's Unplayed Names", () => {
   it("is offered in the cove and plays only on click, captioned from the recorded wrecks", async () => {
-    const { SidePanel } = await import("./Panel");
+    // The click loads the player and the memorial score lazily. Load both now: from a cold transform cache under parallel
+    // workers they outlast findByText's one second.
+    const [{ SidePanel }] = await Promise.all([import("./Panel"), import("./harbour-report/AudioRitePlayer"), import("../audio/unplayed-names")]);
     const [{ installDeadRecords }, { default: dead }] = await Promise.all([import("../model/obituary"), import("@shared/data/dead-stablecoins.json")]);
     installDeadRecords(dead as never);
     const { act } = await import("@testing-library/react");

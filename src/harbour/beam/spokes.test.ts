@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { BEAM_FRAG_WOODBLOCK, SHAFT_BOKASHI, SHAFT_RUNG, SPOKE_FAN } from "./shaders/shaft";
 import { BEAM_FRAG } from "./beam-system";
 import {
@@ -94,7 +94,9 @@ describe.skipIf(!GLSLANG)("the beam shaft compiles under glslangValidator (GLSL 
     + "uniform float cameraNear, cameraFar;\nfloat perspectiveDepthToViewZ(const in float d, const in float n, const in float f) { return (n * f) / ((f - n) * d - f); }\n";
   const MAIN = "\nin vec2 vUv;\nvoid main() { vec4 o; mainImage(vec4(0.0), vUv, 0.5, o); pc_fragColor = o; }\n";
   it("BEAM_FRAG (v2) and BEAM_FRAG_WOODBLOCK (spokes, bokashi steps)", () => {
-    expect(compileGlsl("shaft.frag", PREFIX + BEAM_FRAG + MAIN)).toBe("");
-    expect(compileGlsl("shaft-wb.frag", PREFIX + BEAM_FRAG_WOODBLOCK + MAIN)).toBe("");
+    expect(compileGlslBatch([
+      { name: "shaft.frag", src: PREFIX + BEAM_FRAG + MAIN },
+      { name: "shaft-wb.frag", src: PREFIX + BEAM_FRAG_WOODBLOCK + MAIN },
+    ])).toEqual(["", ""]);
   });
 });

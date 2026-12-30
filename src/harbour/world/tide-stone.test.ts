@@ -1,6 +1,6 @@
 import * as THREE from "three";
-import { describe, expect, it, vi } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { compileGlslBatch, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 import { createWoodblockSurface } from "./shaders/woodblock-programs";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "./woodblock-palette";
 import { NILOMETER_GAUGE, NILOMETER_GLSL, NILOMETER_INKS, NILOMETER_PROGRAM } from "./port-monuments";
@@ -222,39 +222,34 @@ describe.skipIf(!GLSLANG)("hb_wb_tidestone / hb_wb_nilometer compile under glsla
   const VERT_PREFIX = `
 #define attribute in
 #define varying out
-#define texture2D texture
-precision highp float;
-precision highp int;
-precision highp sampler2DShadow;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define texture2D texture${GLSL3_VERT_PREFIX}precision highp sampler2DShadow;
 attribute vec4 color;
-attribute vec3 position; attribute vec3 normal; attribute vec2 uv;
 `;
   const FRAG_PREFIX = `
 #define varying in
-#define texture2D texture
-precision highp float;
-precision highp int;
-precision highp sampler2DShadow;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
+#define texture2D texture${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;
 `;
   const programs = [
     [TIDE_STONE_PROGRAM, TIDE_STONE_GLSL],
     [NILOMETER_PROGRAM, NILOMETER_GLSL],
   ] as const;
-  for (const [name, glsl] of programs) for (const lite of [false, true]) for (const patternAttr of [true, false]) {
-    it(`${name}${lite ? " (HB_LITE)" : ""}${patternAttr ? " + pattern ids" : ""}`, () => {
+  const variants = programs.flatMap(([name, glsl]) => [false, true].flatMap((lite) => [true, false].map((patternAttr) => ({ name, glsl, lite, patternAttr }))));
+  // every variant's vertex and fragment shader, in order, through one compiler process
+  let logs: string[] = [];
+  beforeAll(() => {
+    logs = compileGlslBatch(variants.flatMap(({ name, glsl, lite, patternAttr }) => {
       const m = patchWoodblockArch(createWoodblockSurface({ kind: "arch", shared: {}, patternAttr, lite }), { name, ...glsl });
       const d = defs({ USE_COLOR_ALPHA: "", ...(m.defines as Record<string, string>) });
-      try {
-        expect(compileGlsl(`${name}.vert`, `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}`)).toBe("");
-        expect(compileGlsl(`${name}.frag`, `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}`)).toBe("");
-      } finally {
-        m.dispose();
-      }
-    });
-  }
+      m.dispose();
+      return [
+        { name: `${name}.vert`, src: `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}` },
+        { name: `${name}.frag`, src: `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}` },
+      ];
+    }));
+  }, 30_000);
+  it.each(variants.map((v, i) => [`${v.name}${v.lite ? " (HB_LITE)" : ""}${v.patternAttr ? " + pattern ids" : ""}`, i] as const))("%s", (_, i) => {
+    expect(logs.slice(i * 2, i * 2 + 2)).toEqual(["", ""]);
+  });
 });
 
 describe("the shipped Tide-Stone (public/harbour/lighthouse.glb)", () => {

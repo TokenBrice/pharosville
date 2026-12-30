@@ -4,7 +4,7 @@ import type { Services } from "../engine/services";
 import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSLANG } from "../test-support/glslang";
 import { BeamSystem } from "./beam-system";
 import { SHAFT_RUNG } from "./shaders/shaft";
 import {
@@ -119,8 +119,7 @@ describe("P3-A PrismRays", () => {
     it("vertex + fragment", () => {
       const VERT = `#version 300 es\n#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\nuniform mat4 projectionMatrix; uniform mat4 viewMatrix; uniform vec3 cameraPosition;\nattribute vec3 position;\n`;
       const FRAG = `#version 300 es\n#define varying in\nprecision highp float;\nprecision highp int;\nout highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n`;
-      expect(compileGlsl("prism.vert", `${VERT}${PRISM_VERT}`)).toBe("");
-      expect(compileGlsl("prism.frag", `${FRAG}${PRISM_FRAG}`)).toBe("");
+      expect(compileGlslProgram(`${VERT}${PRISM_VERT}`, `${FRAG}${PRISM_FRAG}`, { link: true })).toBe("");
     });
   });
 });

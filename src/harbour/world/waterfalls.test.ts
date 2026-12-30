@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import type { WaterfallAnchorV3 } from "../layout/types";
 import { kasumiAlpha, kasumiNightCap, KIGO_MIST, KIGO_PIGMENTS, kigoSites } from "../life/kigo-drift";
 import { lagoonFrom } from "../life/koi";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 import {
   plungesIntoLagoon, WATERFALL_NIGHT_RUNG, WATERFALL_NIGHT_VALUE, WATERFALL_PLUNGE_RATE, WATERFALL_RIBBON_FRAG, WATERFALL_RIBBON_VERT,
   WATERFALL_SEGMENTS, waterfallFrame, waterfallNightCap, waterfallRibbonGeometry, Waterfalls, waterfallSeed, waterfallValue,
@@ -190,26 +190,13 @@ describe("P2-03 carved jade taki", () => {
 });
 
 describe.skipIf(!GLSLANG)("the taki ribbon compiles under glslangValidator (GLSL ES 3.00)", () => {
-  const VERT_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-  const FRAG_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-`;
   for (const lite of [false, true]) {
     it(lite ? "Low (HB_LITE)" : "Full", () => {
       const w = new Waterfalls(falls);
       w.setLite(lite);
       const d = lite ? "#define HB_LITE \n" : "";
       try {
-        expect(compileGlsl("ribbon.vert", `#version 300 es\n${d}${VERT_PREFIX}${WATERFALL_RIBBON_VERT}`)).toBe("");
-        expect(compileGlsl("ribbon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${WATERFALL_RIBBON_FRAG}`)).toBe("");
+        expect(compileGlslProgram(`#version 300 es\n${d}${GLSL3_VERT_PREFIX}${WATERFALL_RIBBON_VERT}`, `#version 300 es\n${d}${GLSL3_FRAG_PREFIX}${WATERFALL_RIBBON_FRAG}`, { link: true })).toBe("");
       } finally {
         w.dispose();
       }

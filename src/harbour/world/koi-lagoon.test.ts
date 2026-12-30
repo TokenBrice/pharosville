@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import layout from "../data/layout.json";
 import { PREPARATION_DEFINES } from "../engine/types";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 import { KOI_COUNT, KOI_RIPPLE_SLOTS, lagoonFrom, type KoiLagoon } from "../life/koi";
 import {
   createKoiLagoonMaterial, KOI_LAGOON_FRAG, KOI_LAGOON_INK, KOI_LAGOON_LIFT, KOI_LAGOON_NIGHT_RUNG,
@@ -176,23 +176,10 @@ describe("P2-02 KoiLagoonSurface: one opaque Pass-A printed disc", () => {
 
 /** glslangValidator compile check (GLSL ES 3.00, three's GLSL3 prefix emulated). */
 describe.skipIf(!GLSLANG)("KoiLagoonSurface compiles under glslangValidator (GLSL ES 3.00)", () => {
-  const VERT_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-  const FRAG_PREFIX = `
-precision highp float;
-precision highp int;
-uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-`;
   for (const lite of [false, true]) {
     it(lite ? "Low (HB_LITE)" : "Full", () => {
       const d = lite ? "#define HB_LITE \n" : "";
-      expect(compileGlsl("lagoon.vert", `#version 300 es\n${d}${VERT_PREFIX}${KOI_LAGOON_VERT}`)).toBe("");
-      expect(compileGlsl("lagoon.frag", `#version 300 es\n${d}${FRAG_PREFIX}${KOI_LAGOON_FRAG}`)).toBe("");
+      expect(compileGlslProgram(`#version 300 es\n${d}${GLSL3_VERT_PREFIX}${KOI_LAGOON_VERT}`, `#version 300 es\n${d}${GLSL3_FRAG_PREFIX}${KOI_LAGOON_FRAG}`, { link: true })).toBe("");
     });
   }
 });

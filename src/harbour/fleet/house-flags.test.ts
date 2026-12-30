@@ -11,7 +11,7 @@ import {
   WB_RESERVE_ENSIGN,
 } from "./house-flags";
 import { inScarletGuard, linear, mineralPigment } from "./livery";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 const atlas = {
   texture: new THREE.Texture(),
@@ -215,9 +215,7 @@ layout(location = 0) out highp vec4 pc_fragColor;
       ["v3-low", "#define HB_WB_MRT\n", houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex })],
       ["v2", "", houseFlagFragment()],
     ] as const;
-    for (const [name, defs, frag] of cases) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${frag}`), name).toBe("");
-    }
+    expect(compileGlslBatch(cases.map(([name, defs, frag]) => ({ name: `${name}.frag`, src: `#version 300 es\n${defs}${PRE}${frag}` })))).toEqual(["", "", ""]);
   });
 });
 

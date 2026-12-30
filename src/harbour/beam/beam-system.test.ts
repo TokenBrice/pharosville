@@ -19,7 +19,7 @@ import {
   ribbonCap,
 } from "./shaders/ink-ribbon";
 import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_VERT } from "./shaders/flame";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSLANG } from "../test-support/glslang";
 
 interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: THREE.Uniform<number> }; pass: { enabled: boolean } }
 
@@ -499,12 +499,10 @@ describe.skipIf(!GLSLANG)("the v3 smoke ribbon and hono flame compile under glsl
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
   it("INK_RIBBON_VERT / INK_RIBBON_FRAG", () => {
-    expect(compileGlsl("ribbon.vert", VERT + INK_RIBBON_VERT)).toBe("");
-    expect(compileGlsl("ribbon.frag", FRAG + INK_RIBBON_FRAG)).toBe("");
+    expect(compileGlslProgram(VERT + INK_RIBBON_VERT, FRAG + INK_RIBBON_FRAG, { link: true })).toBe("");
   });
   it("FLAME_VERT + FLAME_FRAG_WOODBLOCK", () => {
-    expect(compileGlsl("flame.vert", VERT + FLAME_VERT)).toBe("");
-    expect(compileGlsl("flame.frag", FRAG + FLAME_FRAG_WOODBLOCK)).toBe("");
+    expect(compileGlslProgram(VERT + FLAME_VERT, FRAG + FLAME_FRAG_WOODBLOCK, { link: true })).toBe("");
   });
 });
 

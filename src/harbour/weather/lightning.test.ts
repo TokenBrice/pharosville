@@ -4,7 +4,7 @@ import {
   BOLT_FRAG, BOLT_FRAG_WOODBLOCK, BOLT_VERT, boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, WOODBLOCK_FISSURE,
   type LightningFrame,
 } from "./lightning";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
 import { RAIN_FLASH_LIFT } from "./precip";
 
@@ -169,8 +169,10 @@ describe.skipIf(!GLSLANG)("the bolt compiles under glslangValidator (GLSL ES 3.0
     + "uniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\n";
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nprecision highp int;\n";
   it("BOLT_VERT, BOLT_FRAG and BOLT_FRAG_WOODBLOCK", () => {
-    expect(compileGlsl("bolt.vert", VERT + BOLT_VERT)).toBe("");
-    expect(compileGlsl("bolt.frag", FRAG + BOLT_FRAG)).toBe("");
-    expect(compileGlsl("bolt-wb.frag", FRAG + BOLT_FRAG_WOODBLOCK)).toBe("");
+    expect(compileGlslBatch([
+      { name: "bolt.vert", src: VERT + BOLT_VERT },
+      { name: "bolt.frag", src: FRAG + BOLT_FRAG },
+      { name: "bolt-wb.frag", src: FRAG + BOLT_FRAG_WOODBLOCK },
+    ])).toEqual(["", "", ""]);
   });
 });
