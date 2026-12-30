@@ -6,7 +6,7 @@ import { scarletSafe } from "./livery";
 import { woodblockSolid } from "../world/materials";
 import { daysSinceDeath } from "../model/obituary";
 import { anniversaryToday } from "../model/anniversary";
-import { FAMILY_KIT, formFor, heroForm, heroSpread, isHero, ITEM_LOA, KIT_PLAN, TIER_SPREAD } from "./wreck-forms";
+import { CAUSE_FAMILIES as SIGIL_FAMILIES, FAMILY_KIT, formFor, heroForm, heroSpread, isHero, ITEM_LOA, KIT_PLAN, TIER_SPREAD } from "./wreck-forms";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 
@@ -69,15 +69,18 @@ const MEMORIAL_GAP = 5.2;
 const SIZE_RANK: Record<string, number> = { flagship: 0, large: 1, medium: 2, small: 3, boat: 4, skiff: 5 };
 
 // WRECK FORM = CAUSE FAMILY, and the hero multi-billion rule: wreck-forms.ts (shared with the world compiler)
-export { FAMILY_KIT, formFor, HERO_CAP, heroForm, heroSpread, isHero } from "./wreck-forms";
+export { CAUSE_FAMILIES as SIGIL_FAMILIES, FAMILY_KIT, formFor, HERO_CAP, heroForm, heroSpread, isHero } from "./wreck-forms";
 
 const MID = ["wreck_capsized", "wreck_burned", "wreck_rib_cage"];
 
 // ------------------------------------------------------------------ P2-A: hero restoration and age patina
 
 const HULK = "wreck_great_hulk";
-/** A cause form stood on end looms like a house past these (the same ceilings as wreck-forms' FORM_CEIL). */
-const HERO_FORM_CEIL: Record<string, number> = { wreck_stern_section: 1.3, wreck_mast_stump: 1.4 };
+// Only upright forms inherit a scale ceiling. An unbounded slot lets formFor apply its own limit.
+const HERO_FORM_CEIL: Record<string, number> = Object.fromEntries([
+  formFor("counterparty", HULK, Infinity, false),
+  formFor("run", HULK, Infinity, false),
+]);
 /**
  * How large `item` may be drawn, relative to the great hulk's scale, and still lie wholly inside the great hulk's
  * plan (KIT_PLAN, the slot frame): the island's compiler reserves every hero slot for the great hulk at
@@ -243,7 +246,8 @@ const keelOf = (sl: CoveSlot): [number, number, number, number, number] => {
   const L = (ITEM_LOA[sl.kit ?? ""] ?? 5) * (sl.scale ?? 1) * TIER_SPREAD[1], ax = Math.sin(sl.h) * L / 2, az = Math.cos(sl.h) * L / 2;
   return [sl.x - ax, sl.z - az, sl.x + ax, sl.z + az, L];
 };
-const segSeg = (a: readonly number[], b: readonly number[]): number => {
+/** Sample the first keel at nine points against the second, as in the fleet overlap audit. */
+export const sampledKeelDistance = (a: readonly number[], b: readonly number[]): number => {
   let best = Infinity;
   for (let k = 0; k <= 8; k++) {
     const t = k / 8, px = a[0] + (a[2] - a[0]) * t, pz = a[1] + (a[3] - a[1]) * t;
@@ -256,7 +260,7 @@ const segSeg = (a: readonly number[], b: readonly number[]): number => {
 /** True when two slots' hulls stand apart: keel lines a beam (a quarter of the longer hull) plus a metre clear. */
 export function slotsClear(a: CoveSlot, b: CoveSlot): boolean {
   const ka = keelOf(a), kb = keelOf(b);
-  return segSeg(ka, kb) > Math.max(ka[4], kb[4]) * 0.25 + 1;
+  return sampledKeelDistance(ka, kb) > Math.max(ka[4], kb[4]) * 0.25 + 1;
 }
 
 /**
@@ -420,13 +424,6 @@ export class EpitaphBoards {
   static CELL_W = 352;
   static CELL_H = 108;
 
-  static build(coins: readonly CoveDead[]): EpitaphBoards {
-    const stages = this.stages(coins);
-    let step = stages.next();
-    while (!step.done) step = stages.next();
-    return step.value;
-  }
-
   static *stages(coins: readonly CoveDead[]): Generator<void, EpitaphBoards> {
     const cols = 5, rows = Math.max(1, Math.ceil(coins.length / cols));
     const cv = document.createElement("canvas");
@@ -457,8 +454,6 @@ export function formatPeakMcap(peak: number | null | undefined): string {
   return `peak $${v.toFixed(digits).replace(/\.0$/, "")}${unit}`;
 }
 
-/** The six cause-family sigils carved beside the symbol (model/obituary FAMILY_ORDER); an unknown cause: none. */
-export const SIGIL_FAMILIES = ["spiral", "exploit", "counterparty", "run", "wind-down", "decree"] as const;
 /**
  * P2-A: one cause family's sigil, carved in the board's ink at (cx, cy), radius r: a spiral (death spiral), a
  * flame (exploited), a link broken in two (counterparty), a glass run dry (drained), a sun gone below its line

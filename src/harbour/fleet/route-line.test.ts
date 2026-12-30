@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./fleet-system";
+import { FleetSystem } from "./fleet-system";
+import { createSelectionRingMaterial, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./selection-marks";
 import { CUSTODY_ARC_STEPS, custodyItinerary, portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
 import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 

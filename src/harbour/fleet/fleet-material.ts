@@ -25,7 +25,6 @@ const fleetUniformRegistry = new WeakMap<THREE.Material, FleetUniforms>();
 /** The v3 archipelago opts this harbour's fleet into the woodblock press (before the fleet builds its material). */
 export function enableWoodblockFleet(mats: HarbourMaterials, opts: WoodblockFleetOptions = {}): void { woodblockFleets.set(mats, opts); }
 export function disableWoodblockFleet(mats: HarbourMaterials): void { woodblockFleets.delete(mats); }
-export function woodblockFleetFor(mats: HarbourMaterials): WoodblockFleetOptions | undefined { return woodblockFleets.get(mats); }
 
 /** The fleet uniforms behind a fleet colour material (the sail reflections read pose/paint through them). */
 export function fleetUniformsOf(material: THREE.Material | THREE.Material[] | null | undefined): FleetUniforms | undefined {

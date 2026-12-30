@@ -16,7 +16,7 @@ import { getHarbourMaterials } from "../world/materials";
 import { EmblemAtlas, type EmblemCoin } from "./emblems";
 import { createFleetMaterials, FLEET_DATA_TEXELS, type FleetUniforms } from "./fleet-material";
 import { loadKitFull, loadKitLod, loadWreckKit, type GeometryCapacity, type HullVariant, type Kit, type LoadedFullHull, type WreckItem } from "./hull-kit";
-import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, topVertex, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
+import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, sampledKeelDistance, topVertex, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
 import { daysSinceDeath } from "../model/obituary";
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
@@ -25,13 +25,14 @@ import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, Glyp
 import { FLEET_PAINT_TEXELS, STENCIL_NAV, STENCIL_PAR } from "./shaders/pose";
 import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_COURTESY, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { inkPaint, lensEvidence, lensInk, type ChartLens } from "./chart-lens";
 import { bridgeDistance, cortegeDip, courtesyFlying, distressFlying, HALF_MAST, PLIMSOLL_DRAFT_M, plimsollDraft, plimsollLiftCap, reefTarget, SALUTE_DIP, SALUTE_SEC, yardBrace, type DeckPlan } from "./shipcraft";
 import { bridgeGeoms } from "../sim/bridges";
 import { custodyItinerary, RouteLine, type Itinerary } from "./route-line";
+import { createSelectionRingMaterial, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_WARNING } from "./selection-marks";
 import { chainSlug } from "../identity/pier-marks";
 import { MastSignals } from "./storm-cones-mast";
 import { Bunting } from "./bunting";
@@ -231,7 +232,7 @@ const SALUTES = 8, SALUTE_RADIUS_M = 45;
 const REEF_RATE = 0.8, DRAFT_RATE = 0.5, DIP_RATE = 1.2;
 const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
-interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number; phi: number }
+interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number }
 interface WreckStaging { instances: WreckPose[]; boards: EpitaphBoards | null; pieces: CovePiece[]; marks: CoveMark[]; lamps: Array<[number, number, number]> }
 interface FleetStaging { commits: Array<() => void>; allocated: number[]; livePaintChanged: boolean }
 
@@ -347,7 +348,6 @@ export class FleetSystem implements WorldSystem {
   private wreckSlots: number[] = [];
   private wreckInst: WreckPose[] = [];
   private wreckAbort: AbortController | null = null;
-  private wrecksPosed = false;
   private buoyInst: Array<{ inst: number; x: number; z: number; phi: number; shown: boolean; swell: Float64Array }> = [];
   /** E04: the buoy's size on screen (m): its height above the water, from its kit geometry. */
   private buoySize = 1;
@@ -888,7 +888,7 @@ export class FleetSystem implements WorldSystem {
     if (!previous) { this.placeBuoys(); this.placeTugs(); } // fixed layout: never tear down/repaint the same buoys/tugs on a feed refresh
   }
 
-  private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging?: FleetStaging): BoatRec | undefined {
+  private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging: FleetStaging): BoatRec | undefined {
     const reserve = isTokenizedFund(boat);
     if (prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass &&
       prev.source.brandColor === boat.brandColor && prev.source.brandSecondary === boat.brandSecondary && prev.dead === (boat.state === "wrecked") &&
@@ -896,19 +896,9 @@ export class FleetSystem implements WorldSystem {
       // pose/sim owns every other reading; no geometry, colour, paint or atlas work. Staged (the common refresh),
       // her new reading lands at commit, with no staged copy of the record.
       const rec = prev;
-      if (staging) staging.commits.push(() => { rec.source = boat; });
-      else rec.source = boat;
+      staging.commits.push(() => { rec.source = boat; });
       return rec;
     }
-    const original = prev;
-    if (staging && prev) prev = { ...prev, brand: prev.brand.clone(), flagBrand: prev.flagBrand.clone() };
-    const finish = (rec: BoatRec) => {
-      if (!staging || !original) return rec;
-      const patch: Partial<BoatRec> = {};
-      for (const key of Object.keys(rec) as Array<keyof BoatRec>) if (rec[key] !== original[key]) Object.assign(patch, { [key]: rec[key] });
-      staging.commits.push(() => Object.assign(original, patch));
-      return original;
-    };
     const kit = this.kit!, layout = this.layout!, mesh = this.mesh!;
     const sameHull = prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass && prev.reserve === reserve;
     const hero = sameHull || reserve ? null : titanFor(boat.id, (v) => kit.hulls.has(v));
@@ -920,6 +910,8 @@ export class FleetSystem implements WorldSystem {
     const scale = loa / variant.loa;
     const wrecked = boat.state === "wrecked";
     if (prev) {
+      const original = prev;
+      prev = { ...prev, brand: prev.brand.clone(), flagBrand: prev.flagBrand.clone() };
       // `dead` is the coin's state; `wrecked` is how she is drawn this frame (a dead coin under tow is afloat, 07-M6)
       const reserveChanged = prev.reserve !== reserve;
       const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.source.rig !== boat.rig || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
@@ -930,8 +922,7 @@ export class FleetSystem implements WorldSystem {
         const geom = wrecked ? geomWreck : prev.geomCur === prev.geomFull ? geomFull : geomLod;
         if (geom !== prev.geomCur) {
           const inst = prev.inst;
-          if (staging) staging.commits.push(() => mesh.setGeometryIdAt(inst, geom));
-          else mesh.setGeometryIdAt(inst, geom);
+          staging.commits.push(() => mesh.setGeometryIdAt(inst, geom));
         }
         let radius = this.rigRadii.get(variant);
         if (radius == null) {
@@ -947,12 +938,11 @@ export class FleetSystem implements WorldSystem {
         const values = this.paintFor(wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
         prev.basePaint = values; prev.ink = undefined;
         const offset = prev.inst * PAINT_TEXELS * 4;
-        const apply = () => {
+        staging.livePaintChanged = true;
+        staging.commits.push(() => {
           values[11] = this.paint[offset + 11];
           this.paint.set(values, offset);
-        };
-        if (staging) { staging.livePaintChanged = true; staging.commits.push(apply); }
-        else { apply(); this.uniforms.uFleetPaint.value.needsUpdate = true; }
+        });
       }
       if (prev.source.nullPeg !== boat.nullPeg || reserveChanged) {
         prev.reading = sternLampLit(boat, "under-way"); prev.lit = sternLampLit(boat, "moored");
@@ -960,7 +950,10 @@ export class FleetSystem implements WorldSystem {
       prev.reserve = reserve;
       if (prev.titan !== titan) { prev.titan = titan; prev.mastK = titan ? 2 : hash01(boat.id + "#mast"); }
       prev.source = boat;
-      return finish(prev);
+      const patch: Partial<BoatRec> = {};
+      for (const key of Object.keys(prev) as Array<keyof BoatRec>) if (prev[key] !== original[key]) Object.assign(patch, { [key]: prev[key] });
+      staging.commits.push(() => Object.assign(original, patch));
+      return original;
     }
     const geomFull = this.geomIds.get(variant.id)!;
     const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
@@ -982,11 +975,10 @@ export class FleetSystem implements WorldSystem {
       bollardSlot: null, bow: null, med: false, stern: null, visible: false, dist: 0,
       reading: sternLampLit(boat, "under-way"), lit: sternLampLit(boat, "moored"), flag: 1, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0, struck: false,
       mastK: titan ? 2 : hash01(boat.id + "#mast"), titan, reserve, cx: 0, cy: 0, cz: 0, r: loa * 0.5, top: variant.top * scale,
-      swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
+      swell: hullSwellCache(), posed: false, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
-    if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
+    staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false);
     this.paint.set(basePaint, rec.inst * PAINT_TEXELS * 4);
-    if (!staging) this.uniforms.uFleetPaint.value.needsUpdate = true;
     return rec;
   }
 
@@ -1084,7 +1076,7 @@ export class FleetSystem implements WorldSystem {
         signal.throwIfAborted();
         for (const w of this.wreckInst) mesh.deleteInstance(w.inst);
         for (const w of staging.instances) mesh.setVisibleAt(w.inst, true);
-        this.wreckInst = staging.instances; this.wrecksPosed = true;
+        this.wreckInst = staging.instances;
         if (staging.boards) {
           if (this.boards) this.boards.dispose(); else this.uniforms.uBoards.value.dispose();
           this.boards = staging.boards;
@@ -1192,7 +1184,7 @@ export class FleetSystem implements WorldSystem {
         inst, x: s.x, z: s.z, h: s.h, scale,
         heel: side * (0.3 + 0.24 * hash01(w.id + "#heel")),
         y: sand - (0.18 + 0.22 * hash01(w.id + "#y")) * len * 0.11,
-        pitch: 0.03 + 0.07 * hash01(w.id + "#p"), phi: hash01(w.id + "#c") * 6.28,
+        pitch: 0.03 + 0.07 * hash01(w.id + "#p"),
       }, staging);
       // smaller hulks: further gone, bleached
       const k = detailed ? 0.5 : 0.62;
@@ -1360,7 +1352,7 @@ export class FleetSystem implements WorldSystem {
       // P2-A age patina: the wreck's timber by how long she has lain here (register deathDate); posts and furniture fresh
       const wash = wreck ? wreckPatina(daysSinceDeath(p.coin!.deathDate, now)) : PATINA_FRESH;
       this.writeData(inst, p.lit ? 1 : 0, 0, 0, WRECK_TINT * wash[0], WRECK_TINT * wash[1], WRECK_TINT * wash[2], board >= 0 ? -10 - board : -9, 0);
-      this.stageWreck({ inst, x: p.x, z: p.z, h: p.h, scale: p.scale, heel: 0, y, pitch: 0, phi: 0 }, staging);
+      this.stageWreck({ inst, x: p.x, z: p.z, h: p.h, scale: p.scale, heel: 0, y, pitch: 0 }, staging);
       // the lantern centre, through the piece's yaw (glTF +x → heading)
       let lamp: [number, number, number] | null = null;
       if (it.light && (!wreck || p.board)) {
@@ -2028,16 +2020,6 @@ export class FleetSystem implements WorldSystem {
     this.bunting?.end();
     this.poseTugs(sim, time, dt, wake, wakeCollars, wakeRibbons, ctx.rig?.target?.x ?? 0, ctx.rig?.target?.z ?? 0);
 
-    // hulks lie still on the dry strand (set once: they never move)
-    if (!this.wrecksPosed) {
-      this.wrecksPosed = true;
-      for (const w of this.wreckInst) {
-        this.e.set(w.heel, w.h - Math.PI / 2, w.pitch, "YZX");
-        this.m4.compose(this.v.set(w.x, w.y, w.z), this.q.setFromEuler(this.e), this.s.setScalar(w.scale));
-        mesh.setMatrixAt(w.inst, this.m4);
-      }
-    }
-
     // buoys bob on the swell (still under reduced motion); E04: they recede with distance and drop below a few px
     // B19 for the moorings: a buoy outside the view and the light's frustum is neither seen nor casting this frame, so
     // it takes no sea sample; hidden until then, it is posed again the frame it comes back
@@ -2561,7 +2543,7 @@ export class FleetSystem implements WorldSystem {
     };
     for (const b of this.boats) {
       if (b.wrecked) continue;
-      const [ax, az, bx, bz, r] = seg(b);
+      const keel = seg(b), [ax, az, bx, bz, r] = keel;
       const gb = ground?.bounds;
       if (ground && gb && b.cx > gb[0] && b.cx < gb[2] && b.cz > gb[1] && b.cz < gb[3]) {
         for (const t of [0.0, 0.5, 1.0]) {
@@ -2574,9 +2556,8 @@ export class FleetSystem implements WorldSystem {
       for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
         for (const o of grid.get((gx + i + 512) * 4096 + (gz + j + 512)) ?? []) {
           if (o.inst <= b.inst) continue;
-          const [cx, cz, dx, dz, r2] = seg(o);
-          const d = segDist(ax, az, bx, bz, cx, cz, dx, dz);
-          const pen = r + r2 - d;
+          const other = seg(o);
+          const pen = r + other[4] - sampledKeelDistance(keel, other);
           if (pen > 0.3) { hull++; if (pen > worstD) { worstD = pen; worst = `${b.id} × ${o.id} (${pen.toFixed(1)} m)`; } }
         }
       }
@@ -2640,67 +2621,6 @@ export class FleetSystem implements WorldSystem {
   }
 }
 
-/**
- * Law 4 for the selection marks: as night falls a mark's linear colour eases under `ratio` × uWbLadderRef display Y
- * (÷ the press exposure the composite multiplies back): the route line on the nav-lamp rung (0.21), the kentō ring on
- * its own (0.50). Mutates and returns `c`.
- */
-export function nightCapped(c: THREE.Color, ratio: number, night: number): THREE.Color {
-  const y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  const cap = ratio * woodblockGlobals.uWbLadderRef.value / Math.max(woodblockGlobals.uWbExposure.value, 1e-3);
-  return y > cap ? c.multiplyScalar(1 + (cap / y - 1) * Math.min(1, Math.max(0, night))) : c;
-}
-
-/** The kentō ring's brass (H 40°: outside the warm-hue guard); scarlet only on an observed active depeg (canonical One Scarlet). */
-export const SELECTION_RING_BRASS = "#e6b85c";
-/**
- * P2-A warning vs distress: a DEWS Alert / Warning / Danger coin without an observed depeg wears a calm brass-ochre
- * ring (H 38°: outside the warm-hue guard and the One Scarlet band), with her reefed canvas and masthead storm shapes.
- */
-export const SELECTION_RING_WARNING = "#C89A4B";
-const RING_SCARLET_OK = isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex);
-const RING_WARNING_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
-type RingTruth = Partial<Record<"stablecoins" | "pegSummary" | "stress", { state: string }>> | null | undefined;
-/** One Scarlet strictly for distress: an observed active depeg on current peg sources (pegLampsLive); never DEWS alone. */
-export const ringAlarm = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
-  RING_SCARLET_OK && !!src && src.activeDepeg && pegLampsLive(truth);
-/** The ochre warning ring: DEWS Alert+ on current fleet + stress readings, and no observed depeg (that is the alarm). */
-export const ringWarning = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
-  !!src && !ringAlarm(src, truth) && RING_WARNING_DEWS.has(src.dews ?? "") && truth?.stablecoins?.state === "current" && truth?.stress?.state === "current";
-
-/**
- * The selection's woodblock *kentō* registration ring (VIS-UI-06): four corner *kagi* L brackets and a hairline compass
- * circle cut by radial ticks every 30° (the cardinals long), in `uColor` (brass, or One Scarlet on alarm; capped by
- * night on the CPU) inside a 1 CSS px sumi keyline. Static (reduced motion: the same picture), no halo; derivatives first.
- */
-export const SELECTION_RING_FRAG = /* glsl */ `
-uniform vec2 uFleetScreen;
-uniform float uK;
-uniform vec3 uColor;
-varying vec2 vQ;
-void main() {
-  float r = length(vQ), px = max(fwidth(r), 1e-4), css = px * max(1.0, uFleetScreen.y);
-  vec2 a = abs(vQ);
-  float kagi = min(length(vec2(max(max(0.72 - a.x, a.x - 0.95), 0.0), a.y - 0.95)), length(vec2(a.x - 0.95, max(max(0.72 - a.y, a.y - 0.95), 0.0)))) - 0.9 * css;
-  float q = atan(a.y, a.x), n = floor(q / 0.5236 + 0.5), major = 1.0 - step(0.5, n) * step(n, 2.5);
-  float tick = length(vec2(abs(q - n * 0.5236) * r, max(max(mix(0.79, 0.68, major) - r, r - mix(0.89, 0.98, major)), 0.0))) - mix(0.45, 0.65, major) * css;
-  float face = min(min(kagi, tick), abs(r - 0.84) - 0.45 * css) / px;
-  float f = 1.0 - smoothstep(-0.5, 0.5, face), key = 1.0 - smoothstep(-0.5, 0.5, face - css / px);
-  gl_FragColor = vec4(mix(vec3(0.003, 0.014, 0.032), uColor, f), max(f, 0.75 * key) * uK);
-}`;
-export const SELECTION_RING_VERT = /* glsl */ `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
-
-/** The kentō ring's program (ink over light or dark water, preserving the scene alpha later passes read). */
-export function createSelectionRingMaterial(uFleetScreen: THREE.IUniform<THREE.Vector2>): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: { uFleetScreen, uK: { value: 0 }, uColor: { value: new THREE.Color(SELECTION_RING_BRASS) } },
-    vertexShader: SELECTION_RING_VERT, fragmentShader: SELECTION_RING_FRAG,
-    transparent: true, depthWrite: false, blending: THREE.CustomBlending,
-    blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-  });
-}
-
 function inPolygon(poly: ReadonlyArray<readonly [number, number]>, x: number, z: number): boolean {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -2708,16 +2628,4 @@ function inPolygon(poly: ReadonlyArray<readonly [number, number]>, x: number, z:
     if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
   }
   return inside;
-}
-
-function segDist(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): number {
-  // closest distance between 2D segments AB and CD (sampled exact enough for an audit)
-  let best = Infinity;
-  for (let i = 0; i <= 8; i++) {
-    const t = i / 8, px = ax + (bx - ax) * t, pz = az + (bz - az) * t;
-    const ex = dx - cx, ez = dz - cz, L2 = ex * ex + ez * ez || 1;
-    const u = Math.min(1, Math.max(0, ((px - cx) * ex + (pz - cz) * ez) / L2));
-    best = Math.min(best, Math.hypot(px - (cx + ex * u), pz - (cz + ez * u)));
-  }
-  return best;
 }

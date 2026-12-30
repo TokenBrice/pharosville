@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { PreparationService } from "../engine/types";
 import type { AssetStore } from "../engine/assets";
-import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } from "./sail-plan";
+import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, vertexUnionFind, type EmblemFrame, type SailMeshOut } from "./sail-plan";
 
 /**
  * The hull kit (public/harbour/kit, manifest.json) baked for ONE BatchedMesh draw:
@@ -351,10 +351,8 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
  * others carry the no-emblem sentinel (-1), as their full sails print none.
  */
 export function lodSailCloth(P: number[], I: number[], SU: number[], EU: number[], verts: readonly number[], frame: EmblemFrame | null): void {
-  const on = new Set(verts), parent = new Map<number, number>();
-  for (const v of verts) parent.set(v, v);
-  const find = (a: number): number => { let r = a; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(a, r); return r; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const on = new Set(verts);
+  const { find, join } = vertexUnionFind(P.length / 3);
   const key = (v: number) => `${Math.round(P[v * 3] * 200)},${Math.round(P[v * 3 + 1] * 200)},${Math.round(P[v * 3 + 2] * 200)}`;
   const area = new Map<number, number>(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let k = 0; k + 2 < I.length; k += 3) {
@@ -448,9 +446,7 @@ const ROLL_SLIM = 0.22;
 /** Connected components of a mesh by index connectivity and shared world positions (5 mm quantization). */
 function meshComponents(geo: THREE.BufferGeometry, W: ArrayLike<number>): Map<number, number[]> {
   const nv = geo.attributes.position.count;
-  const parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const { find, join } = vertexUnionFind(nv);
   const seen = new Map<string, number>();
   for (let vi = 0; vi < nv; vi++) {
     const k = `${Math.round(W[vi * 3] * 200)},${Math.round(W[vi * 3 + 1] * 200)},${Math.round(W[vi * 3 + 2] * 200)}`;
@@ -808,9 +804,7 @@ function planHullSails(gltf: GLTF, fill?: number): Map<THREE.Mesh, SailMeshOut> 
  */
 function oarTholes(geo: THREE.BufferGeometry, mw: THREE.Matrix4): Float32Array {
   const pos = geo.attributes.position, nv = pos.count;
-  const parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const { find, join } = vertexUnionFind(nv);
   const W = new Float32Array(nv * 3), seen = new Map<string, number>();
   for (let vi = 0; vi < nv; vi++) {
     tmpV.fromBufferAttribute(pos, vi).applyMatrix4(mw);
@@ -870,9 +864,8 @@ function fitTube(W: Float32Array, verts: readonly number[]): TubeFit {
  */
 export function tubeRadii(geo: THREE.BufferGeometry, mw: THREE.Matrix4, want: (vi: number) => boolean): { r: Float32Array; n: Float32Array } | null {
   const pos = geo.attributes.position, nv = pos.count;
-  const W = new Float32Array(nv * 3), parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const W = new Float32Array(nv * 3);
+  const { find, join } = vertexUnionFind(nv);
   const on: number[] = [];
   for (let vi = 0; vi < nv; vi++) {
     if (!want(vi)) continue;
@@ -994,17 +987,9 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
   const cloth = lodCloth(gltf);
   if (!cloth || !hull.emblem) return { cloth, emblem: null };
   gltf.scene.updateMatrixWorld(true);
-  const parent = new Map<string, string>();
-  const find = (a: string): string => {
-    let r = a;
-    while (parent.get(r) !== r) r = parent.get(r)!;
-    let cur = a;
-    while (parent.get(cur) !== r) { const next = parent.get(cur)!; parent.set(cur, r); cur = next; }
-    return r;
-  };
-  const join = (a: string, b: string): void => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
-  const points = new Map<string, Vec3>();
-  const triangles: Array<{ keys: [string, string, string]; pts: [Vec3, Vec3, Vec3]; area: number }> = [];
+  const pointIds = new Map<string, number>();
+  const points: Vec3[] = [];
+  const triangles: Array<{ keys: [number, number, number]; pts: [Vec3, Vec3, Vec3]; area: number }> = [];
   gltf.scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -1019,16 +1004,21 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
       const keys = vi.map((v) => {
         const p = new THREE.Vector3().fromBufferAttribute(pos, v).applyMatrix4(mw);
         const key = `${Math.round(p.x * 200)},${Math.round(p.y * 200)},${Math.round(p.z * 200)}`;
-        if (!points.has(key)) { points.set(key, [p.x, p.y, p.z]); parent.set(key, key); }
-        return key;
-      }) as [string, string, string];
-      join(keys[0], keys[1]); join(keys[1], keys[2]);
-      const p0 = points.get(keys[0])!, p1 = points.get(keys[1])!, p2 = points.get(keys[2])!;
+        const existing = pointIds.get(key);
+        if (existing != null) return existing;
+        const id = points.length;
+        pointIds.set(key, id);
+        points.push([p.x, p.y, p.z]);
+        return id;
+      }) as [number, number, number];
+      const p0 = points[keys[0]], p1 = points[keys[1]], p2 = points[keys[2]];
       triangles.push({ keys, pts: [p0, p1, p2], area: vLen(vCross(vSub(p1, p0), vSub(p2, p0))) / 2 });
     }
   });
   if (!triangles.length) return { cloth, emblem: null };
-  const comps = new Map<string, { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> }>();
+  const { find, join } = vertexUnionFind(points.length);
+  for (const { keys } of triangles) { join(keys[0], keys[1]); join(keys[1], keys[2]); }
+  const comps = new Map<number, { area: number; keys: Set<number>; tris: Array<[Vec3, Vec3, Vec3]> }>();
   for (const t of triangles) {
     const root = find(t.keys[0]);
     let c = comps.get(root);
@@ -1039,7 +1029,7 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
   const centre: Vec3 = hull.emblem.centre_m;
   const target = new THREE.Vector3(centre[0], centre[1], centre[2]), va = new THREE.Vector3(), vb = new THREE.Vector3();
   const vc = new THREE.Vector3(), cp = new THREE.Vector3(), tri = new THREE.Triangle();
-  let main: { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> } | null = null, bestDist = Infinity;
+  let main: { area: number; keys: Set<number>; tris: Array<[Vec3, Vec3, Vec3]> } | null = null, bestDist = Infinity;
   for (const c of comps.values()) {
     let dist = Infinity;
     for (const [a, b, q] of c.tris) {
@@ -1050,7 +1040,7 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
     if (dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && c.area > (main?.area ?? 0))) { bestDist = dist; main = c; }
   }
   if (!main) return { cloth, emblem: null };
-  const pts = [...main.keys].map((key) => points.get(key)!);
+  const pts = [...main.keys].map((key) => points[key]);
   if (pts.length < 4) return { cloth, emblem: null };
   let du: Vec3, dv: Vec3;
   if (hull.emblem.reads_from === "starboard") {
@@ -1188,44 +1178,6 @@ export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: Pr
     for (const loaded of out.values()) loaded.geometry.dispose();
     throw error;
   }
-}
-
-/** Load the manifest and every GLB it lists, in parallel (legacy whole-kit helper; runtime boots via loadKitLod). */
-export async function loadKit(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
-  const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
-  const bake = <T>(work: () => T): Promise<T> => preparation
-    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
-  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
-    const fullUrl = KIT_BASE + h.file, lodUrl = h.lod ? KIT_BASE + h.lod : null;
-    const [full, lod] = await Promise.all([
-      assets.gltf(fullUrl),
-      lodUrl ? assets.gltf(lodUrl).catch(() => null) : Promise.resolve(null),
-    ]);
-    try {
-      const fg = await bake(() => bakeGltf(full, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
-      let lg: THREE.BufferGeometry | null = null;
-      try {
-        if (lod) {
-          lg = await bake(() => bakeGltf(lod, h.nodes, {
-            lod: true, loa: h.loa_m, cloth: fg.userData.cloth as Color3 | null, emblem: fg.userData.emblem as EmblemFrame | null,
-          }));
-        }
-      } catch (error) { fg.dispose(); throw error; }
-      return [h.id, variantFor(h, fg, lg, fg.boundingBox!.max.y)] as const;
-    } finally {
-      await releaseSource(assets, fullUrl);
-      if (lodUrl) await releaseSource(assets, lodUrl);
-    }
-  }));
-  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
-    const url = KIT_BASE + p.file;
-    const gltf = await assets.gltf(url);
-    try {
-      const geometry = await bake(() => bakeGltf(gltf, p.nodes));
-      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
-    } finally { await releaseSource(assets, url); }
-  }));
-  return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
 }
 
 export interface WreckItem {

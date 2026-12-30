@@ -5,7 +5,7 @@ import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, disableWoodblockFleet, enableWoodblockFleet, type FleetUniforms } from "../fleet/fleet-material";
-import { createSelectionRingMaterial } from "../fleet/fleet-system";
+import { createSelectionRingMaterial } from "../fleet/selection-marks";
 import { HouseFlags } from "../fleet/house-flags";
 import { CrestFlags } from "../identity/crest-flags";
 import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";

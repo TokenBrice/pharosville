@@ -420,6 +420,13 @@ describe("P2-A Wreck Cove dignity: hero restoration, age patina, epitaph sigils"
     inner[0] >= outer[0] - 1e-9 && inner[1] <= outer[1] + 1e-9 && inner[2] >= outer[2] - 1e-9 && inner[3] <= outer[3] + 1e-9;
   const plan = (item: string, k: number) => KIT_PLAN[item].map((v) => v * k);
 
+  it("caps upright hero forms without applying the ordinary slot limit to other heroes", () => {
+    expect(heroCauseForm("counterparty", "wreck_great_hulk", 3, false)).toEqual(["wreck_stern_section", 1.3]);
+    expect(heroCauseForm("run", "wreck_great_hulk", 3, false)).toEqual(["wreck_mast_stump", 1.4]);
+    expect(heroCauseForm("run", "wreck_great_hulk", 3, true)[1]).toBe(3 * heroFit("wreck_merchant_sunk"));
+    expect(heroCauseForm("spiral", "wreck_great_hulk", 3, false)[1]).toBe(3 * heroFit("wreck_capsized"));
+  });
+
   it("restores each cause's silhouette inside the great hulk's reserved plan, at every slot the compiler reserves", () => {
     for (const kit of Object.keys(ITEM_LOA)) for (const scale of [0.45, 0.8, 1, 1.4]) for (const water of [false, true]) {
       const [, hs] = heroForm(kit, scale);

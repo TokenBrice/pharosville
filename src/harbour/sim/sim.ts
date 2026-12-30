@@ -187,7 +187,6 @@ interface Voyage {
   endMode: number;
   endPhase: number;
   kind: number;
-  startHeading: number;
   /** She was aground on the Shoals when this voyage began (a recovery: canvas sheeted home, she comes upright). */
   fromShoals?: boolean;
   /** 07-M12 a launch: the ways she slides down first, stern first, over SLIDE_S (top x, z → foot x, z, heading down). */
@@ -266,7 +265,6 @@ interface BoatRt {
 
 const f32 = (n = 0): Float32Array<ArrayBuffer> => new Float32Array(n);
 const f64 = (n: number): Float64Array<ArrayBuffer> => new Float64Array(n);
-const newTiming = (): LegTiming => newLegTiming();
 const newPose = (): PoseBuffer => ({ count: 0, ids: [], position: f32(), heading: f32(), heel: f32(), sailState: f32(), speed: f32(), phase: new Uint8Array(0), slot: new Int32Array(0), event: new Uint8Array(0), lines: f32(), outing: new Uint8Array(0), drift: f32(), pitch: f32() });
 const cellOf = (v: number): number => min(G - 1, max(0, Math.floor((v + O) / CELL)));
 const clamp01 = (u: number): number => min(1, max(0, u));
@@ -615,7 +613,6 @@ export class HarbourSim {
     if (this.listeners.size) for (const cb of this.listeners) cb(from ? { id, kind, x, z, from } : { id, kind, x, z });
   }
   slotOf(i: number): Slot | null { const s = this.pose.slot[i]; return s >= 0 ? this.layout.slots[s] ?? null : null; }
-  berthId(i: number): string | null { return this.slotOf(i)?.id ?? null; }
 
   /** Synchronous adoption only. Keep the installed sim identity and immutable paths, but
    * roll back mutable playback state on failure. Listeners run after services are published. */
@@ -739,7 +736,7 @@ export class HarbourSim {
       }
       return {
         id: b.id, cls: b.hullClass, loa: plan.loa, plan,
-        mode: keepVoyage ? MODE_VOYAGE : o && !replan ? o.mode : MODE_PLAN, cursor: !replan && o ? o.cursor : 0, legSeg: reduced && !replan && o ? o.legSeg : -1, legPath: null, legTm: newTiming(), legEarly: 0.5, legLate: 0.5, legLocal: 0.5, legD: 0.5, // doubles from the start: keeps the fields unboxed
+        mode: keepVoyage ? MODE_VOYAGE : o && !replan ? o.mode : MODE_PLAN, cursor: !replan && o ? o.cursor : 0, legSeg: reduced && !replan && o ? o.legSeg : -1, legPath: null, legTm: newLegTiming(), legEarly: 0.5, legLate: 0.5, legLocal: 0.5, legD: 0.5, // doubles from the start: keeps the fields unboxed
         prefetchSeg: -1, legStay: false, legAhead: false,
         voyage: keepVoyage, holdSlot: o && !replan ? o.holdSlot : -1, holdPhase: o && !replan ? o.holdPhase : PH_DOCKED, holdSince: o && !replan ? o.holdSince : -1e9,
         // on the Shoals: 8-15° of list, more the further off peg
@@ -938,7 +935,7 @@ export class HarbourSim {
       for (const r of this.rt) {
         const p = r.plan;
         if (p.kind !== "circuit") continue;
-        const probe = { ...r, legTm: newTiming() };
+        const probe = { ...r, legTm: newLegTiming() };
         for (let seg = 0; seg < p.segKind.length; seg++) {
           if (p.segKind[seg] === SEG_DOCK) continue;
           const key = this.legKey(p, seg), path = paths.get(key) ?? this.pathCache.get(key);
@@ -1233,14 +1230,14 @@ export class HarbourSim {
     this.routeUnavailable.delete(r.id);
     path.setFrom = sailSetAt(from ?? undefined); path.setTo = sailSetAt(L.slots[toSlot]);
     const startH = from ? (from.swing > 0 ? at.h : from.heading) : at.h;
-    const nom = legTiming(path, 1e9, r.loa, newTiming(), startH, L.slots[toSlot].heading, false, speed);
+    const nom = legTiming(path, 1e9, r.loa, newLegTiming(), startH, L.slots[toSlot].heading, false, speed);
     // under tow, slow; adrift to the Shoals (07-M7), at ~0.6 of her pace
     let D = kind === EV_TOW ? nom.tNom * 1.8 : kind === EV_TO_SHOALS ? nom.tNom / ADRIFT_PACE : nom.tNom;
     if (arriveAt != null) D = max(nom.minD, arriveAt - t);
-    const tm = legTiming(path, D, r.loa, newTiming(), startH, L.slots[toSlot].heading, false, speed);
+    const tm = legTiming(path, D, r.loa, newLegTiming(), startH, L.slots[toSlot].heading, false, speed);
     if (this.launching) kind = EV_LAUNCH;
     D = max(D, arrivalT(tm, path));
-    r.voyage = { path, tm, t0: t, D, endSlot: toSlot, endMode, endPhase, kind, startHeading: at.h, fromShoals: from?.kind === "shoals" };
+    r.voyage = { path, tm, t0: t, D, endSlot: toSlot, endMode, endPhase, kind, fromShoals: from?.kind === "shoals" };
     r.mode = MODE_VOYAGE;
     if (kind === EV_TOW) r.tow = this.makeTow(r, path, tm, t);
     const ev = EV_KIND[kind];
@@ -1425,7 +1422,7 @@ export class HarbourSim {
       if (r.mode === MODE_PLAN && r.legPath && !r.legStay && dest >= 0 && this.freeSlotNear(dest, r, held) === dest) {
         // no waiting at the far end: the berth is only ours on arrival
         const tm = { ...r.legTm, tHoldEnd: 0 };
-        r.voyage = { path: r.legPath, tm, t0: t - r.legLocal, D: r.legD - r.legTm.tHoldEnd, endSlot: dest, endMode: END_HOLD, endPhase: PH_DOCKED, kind: EV_STALE, startHeading: 0 };
+        r.voyage = { path: r.legPath, tm, t0: t - r.legLocal, D: r.legD - r.legTm.tHoldEnd, endSlot: dest, endMode: END_HOLD, endPhase: PH_DOCKED, kind: EV_STALE };
         r.mode = MODE_VOYAGE;
         held.add(dest);
         continue;

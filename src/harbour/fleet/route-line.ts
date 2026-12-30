@@ -2,7 +2,7 @@ import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
 import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { nightCapped } from "./fleet-system";
+import { nightCapped } from "./selection-marks";
 
 /**
  * The route as a chart line (12-M3): when a circuit boat is selected, today's rounds under the plan are

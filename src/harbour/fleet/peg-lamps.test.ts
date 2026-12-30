@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { createSelectionRingMaterial, SELECTION_RING_BRASS } from "./fleet-system";
+import { createSelectionRingMaterial, SELECTION_RING_BRASS } from "./selection-marks";
 import { LENS_MISSING, LENS_PALETTES } from "./chart-lens";
 import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 import { linear } from "./livery";
