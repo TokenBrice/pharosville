@@ -1,38 +1,20 @@
 #!/usr/bin/env node
+import { resolveLocalPharosEnv } from "../pharosville/local-api-env.mjs";
 import http from "node:http";
 import { readFile, stat, realpath } from "node:fs/promises";
 import { resolve, extname, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { promisify, parseArgs } from "node:util";
 import { gzip, brotliCompress, constants } from "node:zlib";
 
-const { values } = parseArgs({ options: {
-  help: { type: "boolean" }, dist: { type: "string", default: "dist" },
-  port: { type: "string", default: "4180" },
-} });
-if (values.help) {
-  console.log("Usage: node scripts/perf/origin.mjs [--dist dist] [--port 4180]\nServes a build with public/_headers, compression and the real Pages API proxy.\nLoads PHAROS_API_* exactly like Vite (development mode); never prints the key.\nLocal HTTP/1.1 only: no Cloudflare edge cache or CDN transport emulation.");
-  process.exit(0);
+export async function loadOriginEnv(root) {
+  const { loadEnv } = await import("vite");
+  const env = resolveLocalPharosEnv(root, loadEnv("development", root, "PHAROS_API_"));
+  if (!env.PHAROS_API_KEY) throw new Error("Local API configuration missing; use npm run setup:local-api-key");
+  return env;
 }
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const dist = await realpath(resolve(values.dist));
-const port = Number(values.port);
-if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
-const [{ build }, { loadEnv }, { loadWorktreeSharedPharosEnv }, { parseCloudflareHeaders }] = await Promise.all([
-  import("esbuild"), import("vite"), import("../pharosville/local-api-env.mjs"), import("../pharosville/check-security-headers.mjs"),
-]);
-const config = { ...loadWorktreeSharedPharosEnv(root), ...loadEnv("development", root, "PHAROS_API_"), ...process.env };
-if (!config.PHAROS_API_KEY?.trim()) throw new Error("Local API configuration missing; use npm run setup:local-api-key");
-// Same default as vite.config.ts's dev proxy: a key-only .env.local targets the canonical API.
-const env = { PHAROS_API_BASE: config.PHAROS_API_BASE ?? "https://api.pharos.watch", PHAROS_API_KEY: config.PHAROS_API_KEY };
-const result = await build({ entryPoints: [resolve(root, "functions/api/[[path]].ts")], bundle: true, platform: "node", format: "esm", write: false, logLevel: "silent" });
-const { onRequest } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
-// Pages placeholders match one path segment; its single splat may span nested directories.
-const rules = [...parseCloudflareHeaders(await readFile(resolve(root, "public/_headers"), "utf8"))].map(([route, headers]) => ({
-  pattern: new RegExp(`^${route.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*")}$`),
-  headers: Object.fromEntries(headers),
-}));
+
 const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".gz": "application/gzip", ".glb": "model/gltf-binary", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
   ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".webm": "audio/webm",
   ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".bin": "application/octet-stream", ".bvh": "application/octet-stream", ".ktx2": "image/ktx2",
@@ -60,7 +42,7 @@ async function send(req, res, status, body, headers) {
   res.writeHead(status, h);
   res.end(req.method === "HEAD" || [204, 304].includes(status) ? undefined : bytes);
 }
-const server = http.createServer(async (req, res) => {
+async function serve(req, res, { port, dist, env, onRequest, rules }) {
   try {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     if (url.pathname.startsWith("/api/")) {
@@ -103,5 +85,32 @@ const server = http.createServer(async (req, res) => {
     // Never log a thrown upstream error: it could contain server-only configuration.
     res.writeHead(500, { "content-type": "application/json" }); res.end('{"error":"Local origin failed"}');
   }
-});
-server.listen(port, "127.0.0.1", () => console.log(`Performance origin ready http://127.0.0.1:${port}/ (dist + real Pages proxy; no edge cache)`));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const { values } = parseArgs({ options: {
+    help: { type: "boolean" }, dist: { type: "string", default: "dist" },
+    port: { type: "string", default: "4180" },
+  } });
+  if (values.help) {
+    console.log("Usage: node scripts/perf/origin.mjs [--dist dist] [--port 4180]\nServes a build with public/_headers, compression and the real Pages API proxy.\nLoads PHAROS_API_* exactly like Vite (development mode); never prints the key.\nLocal HTTP/1.1 only: no Cloudflare edge cache or CDN transport emulation.");
+    process.exit(0);
+  }
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const dist = await realpath(resolve(values.dist));
+  const port = Number(values.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
+  const env = await loadOriginEnv(root);
+  const [{ build }, { parseCloudflareHeaders }] = await Promise.all([
+    import("esbuild"), import("../pharosville/check-security-headers.mjs"),
+  ]);
+  const result = await build({ entryPoints: [resolve(root, "functions/api/[[path]].ts")], bundle: true, platform: "node", format: "esm", write: false, logLevel: "silent" });
+  const { onRequest } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+  // Pages placeholders match one path segment; its single splat may span nested directories.
+  const rules = [...parseCloudflareHeaders(await readFile(resolve(root, "public/_headers"), "utf8"))].map(([route, headers]) => ({
+    pattern: new RegExp(`^${route.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*")}$`),
+    headers: Object.fromEntries(headers),
+  }));
+  const server = http.createServer((req, res) => serve(req, res, { port, dist, env, onRequest, rules }));
+  server.listen(port, "127.0.0.1", () => console.log(`Performance origin ready http://127.0.0.1:${port}/ (dist + real Pages proxy; no edge cache)`));
+}

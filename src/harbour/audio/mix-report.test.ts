@@ -689,17 +689,46 @@ describe("offline mix gate: staged mix targets", () => {
     "night-summer": goodRow({ integrated: -41.5 }),
   });
 
-  it("grades a storm-only diagnostic and distinguishes skipped gates from reported values", () => {
+  it("grades --scenes calm,storm without substituting calm for arrival", () => {
+    const { calm, storm } = baseScenes();
+    const targets = mixTargets({ calm, storm }, { requiredScenes: ["calm", "storm"] });
+    expect(targets.filter((t) => t.pass === false)).toEqual([]);
+    expect(targets.find((t) => t.id === "arrival-onset")).toMatchObject({ value: null, pass: null, subset: true });
+    expect(targets.find((t) => t.id === "storm-over-calm")).toMatchObject({ value: 8, pass: true });
+    expect(targets.find((t) => t.id === "fatigue-storm-delta")).toMatchObject({ value: 1, pass: true });
+    const missing = mixTargets({ calm }, { requiredScenes: ["calm", "first10s-with-music"] });
+    expect(missing.find((t) => t.id === "arrival-onset")).toMatchObject({ value: null, pass: false });
+  });
+
+  it("grades --scenes storm and distinguishes skipped gates from reported values", () => {
     const { storm } = baseScenes();
     const targets = mixTargets({ storm }, { requiredScenes: ["storm"] });
     expect(targets.filter((t) => t.pass === false)).toEqual([]);
-    for (const id of ["calm-loudness", "arrival-onset", "music-flatness", "unavailable-differs-from-calm", "arrival-first-phrase"]) {
+    for (const id of ["calm-loudness", "arrival-onset", "music-flatness", "unavailable-differs-from-calm", "arrival-first-phrase",
+      "storm-over-calm", "fatigue-storm-delta", "storm-near-over-storm"]) {
       expect(targets.find((t) => t.id === id), id).toMatchObject({ pass: null, subset: true });
     }
     expect(targets.find((t) => t.id === "storm-laptop-loss")?.subset).toBeUndefined();
     expect(targets.find((t) => t.id === "storm-non-mute")?.pass).toBe(true);
     const failed = mixTargets({ storm: { ...storm, truePeak: null } }, { requiredScenes: ["storm", "calm"] });
     expect(failed.filter((t) => t.pass === false).map((t) => t.id)).toEqual(expect.arrayContaining(["storm-true-peak", "calm-missing"]));
+  });
+
+  it("measures all comparisons and prefers plain arrival in a full report", () => {
+    const scenes = Object.fromEntries(STAGE_REQUIRED_SCENES["p4-garden"].map((name) => [name, goodRow({
+      integrated: -38, duty: 0.5, energyAbove250: 0.7, nearClaps: 1, hornOverFloor: 5,
+      ambienceSirenCount: 0, oneThirdCount: 1, lampNoteCount: 6,
+    })]));
+    Object.assign(scenes, baseScenes(), {
+      "stale-kento": goodRow({ stems: { music: -28 }, ambienceSirenCount: 0 }),
+      first10s: goodRow({ firstOnsetSec: 2.5 }),
+    });
+    const targets = mixTargets(scenes);
+    expect(targets.filter((t) => t.subset || t.pass === false)).toEqual([]);
+    expect(targets.find((t) => t.id === "arrival-onset")).toMatchObject({ value: 2.5, pass: true });
+    expect(targets.find((t) => t.id === "storm-over-calm")).toMatchObject({ value: 8, pass: true });
+    expect(targets.find((t) => t.id === "fatigue-storm-delta")).toMatchObject({ value: 1, pass: true });
+    expect(targets.find((t) => t.id === "storm-near-over-storm")).toMatchObject({ value: -7, pass: null });
   });
 
   it("core gates fail null peaks, omit legacy INFO rows and still let requiredScenes narrow a subset", () => {
@@ -1012,7 +1041,9 @@ describe("offline mix gate: staged mix targets", () => {
     const targets = mixTargets(gateScenes, { stage: "p4-garden", requiredScenes: AUDIO_GATE_SCENES });
     expect(targets.filter((t) => t.pass === false)).toEqual([]);
     expect(targets.filter((t) => t.id.endsWith("-missing"))).toEqual([]);
-    expect(targets.some((t) => t.subset)).toBe(false);
+    expect(targets.filter((t) => t.subset).map((t) => t.id)).toEqual([
+      "breeze-over-calm", "warning-over-calm", "rough-over-calm", "storm-rough-over-calm", "storm-near-over-storm",
+    ]);
     const late = mixTargets({
       ...gateScenes, calm: { ...gateScenes.calm, firstOnsetSec: 0.5 },
       "first10s-with-music": { ...gateScenes["first10s-with-music"], firstOnsetSec: 6.5 },

@@ -86,6 +86,31 @@ test("missing provenance cannot PASS even identical pixels; verified receipts al
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test("a mismatched pair fails even alongside a GPU skip", async (t) => {
+  const root = await mkdtemp(resolve(tmpdir(), "pv-mixed-comparison-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const before = resolve(root, "before"), after = resolve(root, "after"), out = resolve(root, "out");
+  for (const dir of [before, after]) {
+    await mkdir(dir);
+    for (const name of ["mismatch", "skip"]) {
+      const width = name === "mismatch" && dir === after ? 10 : 20;
+      await sharp({ create: { width, height: 20, channels: 3, background: "black" } }).png().toFile(resolve(dir, name + ".png"));
+      const provenance = name === "skip" ? { ...receipt(), gpu: "SwiftShader" } : receipt();
+      await writeFile(resolve(dir, name + ".provenance.json"), JSON.stringify(provenance));
+    }
+  }
+  const options = { before, after, out, threshold: 3, ssim: 1, mae: 0, changed: 0 };
+  const summary = await compareCaptures(options);
+  assert.equal(summary.pairs[0].error, "dimensions/channels differ");
+  assert.equal(summary.pairs[1].provenance.exitCode, 78);
+  assert.equal(summary.exitCode, 1);
+
+  await sharp({ create: { width: 20, height: 20, channels: 3, background: "white" } }).png().toFile(resolve(after, "mismatch.png"));
+  assert.equal((await compareCaptures({ ...options, assert: true })).exitCode, 1);
+  await copyFile(resolve(before, "mismatch.png"), resolve(after, "mismatch.png"));
+  assert.equal((await compareCaptures({ ...options, assert: true })).exitCode, 78);
+});
+
 test("drains the measured governor queries without counting newer submissions", async (t) => {
   const initial = { gpuPendingQueries: 2, gpuCompletedSamples: 20, gpuDisjointSamples: 3, disjointStart: 3, frame: 28 };
   const governor = { ...initial, frameId: 28 };

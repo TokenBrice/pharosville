@@ -1,8 +1,9 @@
 import { provenance as baseProvenance } from "./v180-fixtures.mjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import sharp from "sharp";
 import { compareCaptures } from "../../scripts/perf/compare.mjs";
 import { runInNewContext } from "node:vm";
@@ -10,7 +11,9 @@ import { SOAK_METRICS, summarizeSoak } from "../../scripts/perf/soak-summary.mjs
 import { summarizeLoadOutcome } from "../../scripts/perf/load.mjs";
 import { evaluateSteady } from "../../scripts/perf/steady-gate.mjs";
 import { evaluateArrival, observeArrival } from "../../scripts/harbour/arrival-smoke.mjs";
-import { probeShader } from "../../scripts/perf/frame.mjs";
+import { buildBundle, overlayHashInputs } from "../helpers/overlay-bundle";
+import { loadOriginEnv } from "../../scripts/perf/origin.mjs";
+import { probeShader, runFrame } from "../../scripts/perf/frame.mjs";
 import { runSoak, trackResources } from "../../scripts/perf/soak-scenarios.mjs";
 import { GPU_TRIPWIRE_STEPS, runGpuTripwireSteps } from "../../scripts/pharosville/validate-deploy-gate.mjs";
 import { isBrowserNotice } from "../../scripts/harbour/console-notices.mjs";
@@ -32,6 +35,40 @@ it.each([
   [["PASS", "PASS"], "PASS", 0],
 ])("summarizes load samples %j with hard failures first", (statuses, status, exitCode) => {
   expect(summarizeLoadOutcome(statuses.map((status) => ({ status })))).toEqual({ status, exitCode });
+});
+
+it("hashes every project module and watched projection input from the overlay build", async () => {
+  const inputs = new Set();
+  await buildBundle([{
+    name: "collect-overlay-inputs",
+    buildEnd() {
+      for (const id of [...this.getModuleIds(), ...this.getWatchFiles()]) {
+        const file = id.split("?")[0];
+        if (!isAbsolute(file)) continue;
+        const path = relative(process.cwd(), file);
+        if (path.startsWith(".." + sep) || path.split(sep).includes("node_modules")) continue;
+        inputs.add(resolve(file));
+      }
+    },
+  }]);
+  expect(inputs).toContain(resolve("tests/harness/entry.tsx"));
+  expect(inputs).toContain(resolve("shared/data/dead-stablecoins.json"));
+  const hashed = new Set(overlayHashInputs());
+  expect([...inputs].filter((file) => !hashed.has(file))).toEqual([]);
+});
+
+it("keeps the performance origin's configured API values under blank shell exports", async () => {
+  const root = await mkdtemp(join(tmpdir(), "pv-origin-env-"));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: root });
+    await writeFile(join(root, ".env.local"), "PHAROS_API_BASE=https://configured.invalid\nPHAROS_API_KEY=synthetic\n");
+    vi.stubEnv("PHAROS_API_BASE", "");
+    vi.stubEnv("PHAROS_API_KEY", "");
+    expect(await loadOriginEnv(root)).toEqual({ PHAROS_API_BASE: "https://configured.invalid", PHAROS_API_KEY: "synthetic" });
+  } finally {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 const soakSamples = () => ["mounted", "disposed"].flatMap((phase) => Array.from({ length: 12 }, (_, cycle) => ({ cycle, phase, ms: cycle * 180_000,
@@ -200,6 +237,41 @@ function steady() {
     scenarios: [["day", 12, "CALM"], ["night", 22, "CALM"], ["storm", 12, "DANGER"]].map(([id, hour, requestedWeather]) => ({ id, hour, requestedWeather, runs: Array.from({ length: 3 }, () => run(hour, requestedWeather)) })) };
 }
 
+describe("frame CLI", () => {
+  it("rejects unpinned assertions before starting the matrix", async () => {
+    const capture = vi.fn();
+    await expect(runFrame(["--assert"], capture)).rejects.toThrow(/--assert requires --snapshot/);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["console failure then skip", true, 78, 1],
+    ["skip alone", false, 78, 78],
+    ["hard capture error", false, 2, 1],
+  ])("returns the written verdict for %s", async (_, consoleFailure, captureCode, exitCode) => {
+    const out = await mkdtemp(join(tmpdir(), "pv-frame-"));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const capture = vi.fn();
+      if (consoleFailure) capture.mockResolvedValueOnce({
+        timing: { elapsedMs: 30_000 }, gpuSampleDistribution: { samples: 0 },
+        stats: { programs: 1 }, evalResult: { programs: 1 }, consoleErrors: ["first run failed"],
+      });
+      capture.mockRejectedValue(Object.assign(new Error("capture stopped"), { exitCode: captureCode }));
+      const code = await runFrame(["--assert", "--snapshot", "{weather}.json", "--out", out], capture);
+      const summary = JSON.parse(await readFile(join(out, "summary.json"), "utf8"));
+      expect(log).toHaveBeenCalledWith("capture stopped");
+      expect(code).toBe(exitCode);
+      expect(summary.exitCode).toBe(code);
+      expect(summary.scenarios[0].runs.at(-1).status).toBe(captureCode === 78 ? "SKIP" : "FAIL");
+      if (exitCode === 1) expect(summary.status).toBe("FAIL");
+    } finally {
+      log.mockRestore();
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("steady gate", () => {
   it("passes three quiet 30s RTX repeats for every critical state", () => expect(evaluateSteady(steady()).exitCode).toBe(0));
   it("fails measured frame/CPU/long-task violations, even with missing other evidence", () => {
@@ -279,7 +351,7 @@ describe("browser notices", () => {
   });
 });
 
-it("preserves unverified GPU provenance on a size mismatch and flushes pending contact rows", async () => {
+it("fails a size mismatch while preserving unverified GPU provenance and flushes pending contact rows", async () => {
   const root = await mkdtemp(join(tmpdir(), "pv-comparison-"));
   try {
     const before = join(root, "before"), after = join(root, "after"), out = join(root, "out");
@@ -292,7 +364,7 @@ it("preserves unverified GPU provenance on a size mismatch and flushes pending c
       }
     }
     const result = await compareCaptures({ before, after, out, threshold: 3, ssim: 1, mae: 0, changed: 0 });
-    expect(result).toMatchObject({ verification: "UNVERIFIED", exitCode: 78 });
+    expect(result).toMatchObject({ verification: "UNVERIFIED", exitCode: 1 });
     expect(result.pairs[1]).toMatchObject({ error: "dimensions/channels differ", provenance: { status: "UNVERIFIED" } });
     expect((await readdir(out)).filter((name) => name.startsWith("contact-"))).toEqual(["contact-001.png"]);
   } finally { await rm(root, { recursive: true, force: true }); }

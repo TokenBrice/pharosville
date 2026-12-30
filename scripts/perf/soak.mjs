@@ -7,7 +7,7 @@ import { runShot } from "./frame.mjs";
 import { createHash } from "node:crypto";
 import { trackResources, runSoak } from "./soak-scenarios.mjs";
 import { summarizeSoak } from "./soak-summary.mjs";
-import { replayInitScript } from "../../tests/helpers/scenario.ts";
+import { replayInitScript } from "./snapshot-replay.mjs";
 
 const { values: a } = parseArgs({ options: {
   help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/soak" },

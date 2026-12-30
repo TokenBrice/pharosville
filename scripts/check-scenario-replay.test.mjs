@@ -1,9 +1,8 @@
 import { test } from "node:test";
-import { replaySnapshot } from "./perf/snapshot-replay.mjs";
+import { createReplay, replayInitScript, replaySnapshot } from "./perf/snapshot-replay.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { createReplay, replayInitScript } from "../tests/helpers/scenario.ts";
 const fixture = JSON.parse(readFileSync(new URL("../tests/fixtures/scenarios/current.json", import.meta.url), "utf8"));
 const globals = { fetch: () => { throw new Error("Unexpected real fetch"); }, location: { href: "https://fixture.test/", origin: "https://fixture.test" }, URL, Request, Response, Headers, DOMException, Date: class extends Date {}, setTimeout, clearTimeout };
 globals.window = globals;

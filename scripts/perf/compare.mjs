@@ -115,10 +115,16 @@ export async function compareCaptures(a, positionals = []) {
     if (rows.length === 4) await flushSheet();
   }
   if (rows.length) await flushSheet();
-  summary.verification = summary.pairs.some((pair) => pair.provenance?.status === "UNVERIFIED") ? "UNVERIFIED" : summary.pairs.some((pair) => pair.provenance?.status === "INCOMPATIBLE") ? "INCOMPATIBLE" : "VERIFIED";
+  const incompatiblePair = summary.pairs.some((pair) => pair.provenance.status === "INCOMPATIBLE");
+  const unverified = summary.pairs.some((pair) => pair.provenance.status === "UNVERIFIED");
+  summary.verification = incompatiblePair ? "INCOMPATIBLE" : unverified ? "UNVERIFIED" : "VERIFIED";
   summary.screenPass = !missingBefore.length && !missingAfter.length && !incompatible.length && summary.pairs.every((pair) => pair.screenPass);
-  summary.exitCode = summary.pairs.some((pair) => pair.provenance?.exitCode === 78) ? 78 : summary.verification !== "VERIFIED" || missingBefore.length || missingAfter.length || incompatible.length || summary.pairs.some((pair) => pair.error) || (a.assert && !summary.screenPass) ? 1 : 0;
+  // An unavailable GPU alone cannot supply a screening verdict. Check the verified pairs independently.
+  const failed = missingBefore.length || missingAfter.length || incompatible.length || incompatiblePair
+    || summary.pairs.some((pair) => pair.error || pair.provenance.exitCode === 1
+      || (a.assert && pair.provenance.status === "VERIFIED" && !pair.screenPass));
+  summary.exitCode = failed ? 1 : unverified ? 78 : 0;
   await writeFile(resolve(out, "summary.json"), JSON.stringify(summary, null, 2));
-  console.log(`${summary.pairs.length} pairs; screening ${summary.verification === "UNVERIFIED" ? "UNVERIFIED" : summary.screenPass ? "PASS" : "FAIL"} (not aesthetic approval): ${resolve(out, "summary.json")}`);
+  console.log(`${summary.pairs.length} pairs; screening ${summary.exitCode === 78 ? "UNVERIFIED" : summary.screenPass ? "PASS" : "FAIL"} (not aesthetic approval): ${resolve(out, "summary.json")}`);
   return summary;
 }

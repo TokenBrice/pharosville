@@ -12,17 +12,23 @@ import { BASE_SECURITY_RESPONSE_HEADERS } from "./_shared";
  * other suites run in Node against a Map-backed cache and a stand-in `HTMLRewriter`, so they cannot see what
  * `caches.default` drops from a stored response or what the real rewriter writes.
  *
- * Offline by construction: upstream and the static assets are answered here. Skipped where the platform's `workerd`
+ * Offline by construction: upstream and the static assets are answered here. Skipped locally where the platform's `workerd`
  * binary is not installed or cannot run.
  */
+let probeError: unknown;
 const WORKERD: boolean = (() => {
   try {
     const entry = createRequire(import.meta.url)("workerd") as string | { default: string };
     return execFileSync(typeof entry === "string" ? entry : entry.default, ["--version"], { stdio: "pipe", timeout: 10_000 }).length > 0;
-  } catch {
+  } catch (error) {
+    probeError = error;
     return false;
   }
 })();
+
+if (Boolean(process.env.CI) && process.env.CI !== "false" && !WORKERD) {
+  throw new Error("workerd is required in CI to run the Pages Functions contract tests", { cause: probeError });
+}
 
 const ORIGIN = "https://pharosville.pharos.watch";
 const API_KEY = "contract-test-key";

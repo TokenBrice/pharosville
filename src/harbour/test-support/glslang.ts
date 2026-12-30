@@ -65,11 +65,13 @@ function runGlslang(entries: readonly GlslEntry[], flags: readonly string[]): { 
     entries.forEach(({ src }, i) => writeFileSync(join(dir, files[i]!), src));
     const logs = entries.map(() => "");
     let out: string;
+    let interrupted: boolean;
     try {
       execFileSync("glslangValidator", [...flags, ...files], { cwd: dir, stdio: "pipe", timeout: BATCH_TIMEOUT_MS });
       return { failed: false, logs, rest: "" };
     } catch (err) {
-      const { stdout, stderr } = err as { stdout?: Buffer; stderr?: Buffer };
+      const { stdout, stderr, signal, code } = err as { stdout?: Buffer; stderr?: Buffer; signal?: string; code?: string };
+      interrupted = Boolean(signal) || code === "ETIMEDOUT";
       out = `${stdout?.toString() ?? ""}${stderr?.toString() ?? ""}`;
       if (!/ERROR/.test(out)) out += String(err);
     }
@@ -81,7 +83,11 @@ function runGlslang(entries: readonly GlslEntry[], flags: readonly string[]): { 
       else if (at < 0 || /^ERROR: Linking/.test(line)) { at = -1; rest += `${line}\n`; }
       else logs[at] += `${line}\n`;
     }
-    return { failed: true, logs: logs.map((log, i) => /ERROR/.test(log) ? `${entries[i]!.name}\n${log.trim()}` : ""), rest: rest.trim() };
+    const diagnostics = logs.map((log, i) => {
+      const message = /ERROR/.test(log) ? log.trim() : interrupted ? "glslangValidator died before finishing" : "";
+      return message ? `${entries[i]!.name}\n${message}` : "";
+    });
+    return { failed: true, logs: diagnostics, rest: rest.trim() };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

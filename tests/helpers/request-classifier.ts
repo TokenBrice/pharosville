@@ -12,7 +12,7 @@ const SHELL = [
   ...["", "night-"].flatMap((variant) => [960, 1600].flatMap((size) =>
     ["avif", "webp"].map((format) => `/harbour/poster-${variant}${size}.${format}`))),
 ];
-const FORBIDDEN_WORLD_CHUNKS = /^\/assets\/(?:harbour-app|react-entry|vendor-react|vendor-rendering)-[A-Za-z0-9_-]+\.js$/;
+const FORBIDDEN_WORLD_CHUNKS = /^\/assets\/(?:harbour-app|react-entry|vendor-react|vendor-rendering|mount|DetailPanels|KeyList|vendor-zod|ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet|sounding-stone|unplayed-names|cemetery)-[A-Za-z0-9_-]+\.js$/;
 const forbidden = (path: string) => FORBIDDEN_WORLD_CHUNKS.test(path) || /\/node_modules\/\.vite\/deps\/(?:react|three)/.test(path);
 const pathname = (value: string) => new URL(value, "https://scenario.invalid").pathname;
 

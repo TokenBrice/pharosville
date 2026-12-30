@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Steady real-GPU matrix. All browser work goes through scripts/harbour/shot.mjs and its shared lock. */
 import os from "node:os";
-import { evaluateSteady } from "./steady-gate.mjs";
+import { evaluateSteady, validateSteadyOptions } from "./steady-gate.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -32,8 +32,8 @@ export function median(values) {
   return sorted.length ? (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 : null;
 }
 
-async function main() {
-  const { values: a } = parseArgs({ options: {
+export async function runFrame(args, capture = runShot) {
+  const { values: a } = parseArgs({ args, options: {
     help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/frame" },
     views: { type: "string", default: "heart,overview" }, hours: { type: "string", default: "12.5,22" }, seasons: { type: "string", default: "summer,winter" },
     weather: { type: "string", default: "CALM,DANGER" }, dews: { type: "string" }, profiles: { type: "string", default: "standard,igpu" }, dprs: { type: "string", default: "1,2" },
@@ -46,7 +46,7 @@ async function main() {
   } });
   if (a.help) {
     console.log(`Usage: node scripts/perf/frame.mjs [options]
-  --assert                    require quiet RTX 3×30s, p95 ≤16.7 ms, complete raw evidence
+  --assert                    require --snapshot, quiet RTX 3×30s, p95 ≤16.7 ms, complete raw evidence
   --cpu-throttle 4             additionally CPU submission p95 ≤8 ms, zero post-fleet Long Tasks
   --baseline FILE --max-gpu-ratio 0.7  matched GPU p95 comparison (Lite ≥30% reduction)
   --origin URL                 production-faithful origin (default http://127.0.0.1:4180/)
@@ -68,8 +68,9 @@ Fragment-flat keeps geometry and authored discard coverage, removing color/mater
 Vertex-work/fragment-work add 32 dependent ALU iterations with a runtime-zero output weight (same
 pixels/density). Compare these diagnostic sensitivity slopes with baseline; not shipping art variants.
 Production ignores DEV weather overrides: requested vs effective weather is checked, never assumed.`);
-    return;
+    return 0;
   }
+  validateSteadyOptions(a);
   const list = (s) => s.split(",").map((v) => v.trim()).filter(Boolean);
   const views = list(a.views), hours = list(a.hours), seasons = list(a.seasons), weather = list(a.dews ?? a.weather), profiles = list(a.profiles), dprs = list(a.dprs), probes = list(a.probes);
   if ([views, hours, seasons, weather, profiles, dprs, probes].some((items) => !items.length)) throw new Error("Empty frame matrix dimension");
@@ -102,7 +103,7 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
       const base = resolve(out, id, `run-${run}`);
       try {
         const loadavgBefore = os.loadavg();
-        const report = await runShot(["--url", url.href, "--cpu-throttle", a["cpu-throttle"], ...(a.paced ? ["--paced"] : ["--uncapped"]), ...(a.snapshot ? ["--snapshot", a.snapshot.replaceAll("{weather}", state)] : []), ...(profile === "igpu" ? ["--igpu"] : []), "--dpr", dpr, "--width", a.width, "--height", a.height, "--seconds", a.seconds, "--wait", a.wait, "--ready-timeout", a["ready-timeout"], "--eval", evaluate, "--eval-wait", "0", ...(init ? ["--init-script-file", initFile] : [])], base);
+        const report = await capture(["--url", url.href, "--cpu-throttle", a["cpu-throttle"], ...(a.paced ? ["--paced"] : ["--uncapped"]), ...(a.snapshot ? ["--snapshot", a.snapshot.replaceAll("{weather}", state)] : []), ...(profile === "igpu" ? ["--igpu"] : []), "--dpr", dpr, "--width", a.width, "--height", a.height, "--seconds", a.seconds, "--wait", a.wait, "--ready-timeout", a["ready-timeout"], "--eval", evaluate, "--eval-wait", "0", ...(init ? ["--init-script-file", initFile] : [])], base);
         const loadavgAfter = os.loadavg();
         summary.meta.contended ||= [...loadavgBefore, ...loadavgAfter].some((n) => n > summary.meta.maxLoad);
         scenario.runs.push({ provenance: report.provenance, timing: report.timing, cpuProfile: report.cpuProfile, longTasks: report.longTasks, rawGpuSamples: report.gpuPasses?.samples ?? report.gpuSamples, firstFleetMs: (report.marks ?? report.load?.marks)?.["pv:first-fleet-frame"], loadavgBefore, loadavgAfter, run, file: `${id}/run-${run}.json`, fps: report.fps, p50Ms: report.p50, p95Ms: report.p95, maxMs: report.max, elapsedMs: report.timing.elapsedMs, gpu: report.gpu, gpuTotal: report.gpuPasses?.total ?? report.gpuSampleDistribution, gpuSamples: report.gpuPasses?.sampledFrames ?? report.gpuSampleDistribution.samples, pendingQueries: report.gpuPasses?.currentPendingQueries ?? report.governorDrain?.pendingQueries ?? report.stats?.gpuPendingQueries ?? 0, disjointPolls: report.gpuPasses?.disjointPolls ?? 0, disjointSamples: report.governorDrain?.disjointSamples ?? 0, stats: report.stats, extraActivity: report.stats?.extraActivity ?? null, setup: report.evalResult, steadyProgramsCreated: report.stats.programs - report.evalResult.programs, consoleErrors: report.consoleErrors });
@@ -119,10 +120,11 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
     const gate = evaluateSteady(summary, baseline, Number(a["max-gpu-ratio"]));
     Object.assign(summary, gate);
     await writeFile(resolve(out, "summary.json"), JSON.stringify(summary, null, 2));
-    process.exitCode = gate.exitCode;
   }
   console.log(`Frame matrix: ${resolve(out, "summary.json")} (${a.machine})`);
-  if (failure) throw failure;
+  if (failure) console.error(failure.message);
+  if (a.assert) return summary.exitCode;
+  return failure ? failure.exitCode ?? 1 : 0;
 }
 
 /** Source probe must insert actual GLSL, once, outside the shipping material recipes. */
@@ -182,4 +184,7 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
   return { programs: e.ctx.renderer.info.programs?.length ?? 0, quality: window.__harbourStats.quality, effectiveDpr: window.__harbourStats?.dpr ?? e.ctx.renderer.getPixelRatio(), displayDpr: e.ctx.renderer.getPixelRatio(), weather: weather ? { ...weather.state } : null, season: e.ctx.services.get("season")?.season, renderedRevision: window.__harbourStats.renderedRevision, renderedBoats: window.__harbourStats.renderedBoats, probe, probeMaterials };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch((error) => { console.error(error.message); process.exitCode = error.exitCode ?? 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { process.exitCode = await runFrame(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = error.exitCode ?? 1; }
+}

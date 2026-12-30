@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { initializeCapture, freezeCapture, verifyEmblemTile } from "./golden-controls.mjs";
 import { runShot } from "./frame.mjs";
-import { createReplay, replayInitScript } from "../../tests/helpers/scenario.ts";
+import { createReplay, replayInitScript } from "./snapshot-replay.mjs";
 
 const { values: a } = parseArgs({ options: {
   help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/golden" }, snapshot: { type: "string" },

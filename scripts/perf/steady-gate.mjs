@@ -1,6 +1,12 @@
 import { classifyGpu } from "../harbour/capture-provenance.mjs";
 import { percentile, positiveSamples as positive } from "./extras-budget.mjs";
 
+export function validateSteadyOptions(options) {
+  if (options.assert && !options.snapshot?.trim()) {
+    throw new Error("--assert requires --snapshot to pin fixture evidence (use {weather} for matching CALM/DANGER files)");
+  }
+}
+
 function observed(p) {
   const state = p?.effectiveState;
   return { hour: state?.hour, quality: state?.quality, weather: state?.weather?.band, season: state?.season?.season };
@@ -41,7 +47,7 @@ export function evaluateSteady(summary, baseline = null, maxGpuRatio = 1) {
     for (const [index, run] of (scenario.runs ?? []).entries()) {
       const id = `${scenario.id}/${index + 1}`, p = run.provenance;
       if (run.status === "SKIP") { row(id, "SKIP", run.error ?? "Real GPU unavailable"); continue; }
-      if (run.error || run.consoleErrors?.length) { row(id, "FAIL", run.error ?? "Console errors/warnings"); continue; }
+      if (run.status === "FAIL" || run.error || run.consoleErrors?.length) { row(id, "FAIL", run.error ?? "Console errors/warnings"); continue; }
       if (classifyGpu(p?.gpu) !== "hardware" || !/\bRTX\b/i.test(p.gpu)) { row(id, "SKIP", "No real RTX measurement; secondary devices skipped by PLAN §3"); continue; }
       if (!p?.buildHash || !p.fixtureHash || !p.browser || !p.backend || !p.device?.platform || !Array.isArray(run.consoleErrors)) row(id, "UNVERIFIED", "Missing build/fixture/device/browser/console evidence");
       if (!comparable(p, first?.provenance) || p.buildHash !== first.provenance.buildHash) row(id, "UNVERIFIED", "Repetitions do not match build, fixture, device or effective state");

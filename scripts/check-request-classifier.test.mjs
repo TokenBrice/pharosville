@@ -2,7 +2,18 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { requestClassifier, loadRequestClassifier } from "../tests/helpers/request-classifier.ts";
+import { registerHooks } from "node:module";
+
+// The test helper is ESM even though the package has no default module type.
+const typescript = registerHooks({
+  resolve(specifier, context, next) {
+    const result = next(specifier, context);
+    return result.url.endsWith(".ts") ? { ...result, format: "module-typescript" } : result;
+  },
+});
+const { requestClassifier, loadRequestClassifier } = await import("../tests/helpers/request-classifier.ts");
+typescript.deregister();
+
 const hash = "/harbour/_immutable/123456789012345678901234/";
 const registry = { urls: { "/harbour/poster-960.avif": hash + "poster.avif", "/harbour/emblems.avif": hash + "emblems.avif", "/harbour/sea-sdf.webp": hash + "sea-sdf.bin.br" }, models: { "/harbour/island.glb": { url: hash + "kit.pack.br" } } };
 const classify = requestClassifier(registry, { "/assets/index-123.js": { imports: ["/assets/shell-456.js"] } }, ["/assets/index-123.js"]);
@@ -21,7 +32,9 @@ for (const prefix of ["poster-", "poster-night-"]) for (const size of [960, 1600
 }
 assert.equal(classify("/harbour/poster-night-800.webp"), true);
 const forbidden = [
-  ...["vendor-rendering", "vendor-react", "harbour-app", "react-entry"].map((name) => `/assets/${name}-Ab1_2-x.js`),
+  ...["vendor-rendering", "vendor-react", "harbour-app", "react-entry", "mount", "DetailPanels", "KeyList", "vendor-zod",
+    "ambience", "music", "feed", "audio-shared", "audio-limiter.worklet", "audio-reverb.worklet", "sounding-stone",
+    "unplayed-names", "cemetery-narratives", "cemetery-summary"].map((name) => `/assets/${name}-Ab1_2-x.js`),
   "/node_modules/.vite/deps/react-dom_client.js", "/node_modules/.vite/deps/react_jsx-runtime.js", "/node_modules/.vite/deps/three.js",
 ];
 for (const path of forbidden) {

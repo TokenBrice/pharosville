@@ -127,7 +127,7 @@ let viteChild = null;
 async function stopVite() {
   const child = viteChild;
   viteChild = null;
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   await new Promise((resolveExit) => {
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } resolveExit(); }, 3000);
     child.once("exit", () => { clearTimeout(timer); resolveExit(); });
