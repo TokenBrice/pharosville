@@ -1,4 +1,3 @@
-import { DEW_GLSL } from "../../weather/dew";
 import { DRY_SEASON_GLSL, SLOPE_TAP_M, SPRING_TURF_GLSL, STRAW_GLSL } from "../ground-year";
 import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, PATTERN_CROP, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP, ICICLE_WALL_PATTERNS } from "./constants";
 
@@ -108,6 +107,36 @@ export const GLSL_CROP = /* glsl */ `vec3 hbCrop(vec3 col, vec3 vc, vec3 W, floa
   #endif
   return o * shade;
 }`;
+
+/**
+ * Dew and rime text of the legacy (non-woodblock) kit programs. Nothing binds uHbDew any more, so it reads GL's initial
+ * zero and both functions return early; the text stays only to hold shader-identity.json until those programs retire.
+ */
+const DEW_GLSL = /* glsl */ `
+uniform vec2 uHbDew;
+// rime: thin frosted edges on grass (pid 6) and roof tiles (pid 7), crisp and patchy, never a cover
+void hbDewRime(inout vec3 alb, inout float rough, float pid, vec3 W, vec3 N, float snow) {
+  #ifdef HB_LITE
+  return;
+  #endif
+  if (uHbDew.y < 0.002) return;
+  float host = hbIs(pid, 6.0) + hbIs(pid, 7.0) * 0.8;
+  float n = hbNoise(W * 1.7) * 0.6 + hbNoise(W * 7.0) * 0.4;
+  float frost = uHbDew.y * host * smoothstep(0.35, 0.8, N.y) * smoothstep(0.42, 0.62, n) * (1.0 - snow);
+  alb = mix(alb, vec3(0.74, 0.79, 0.84), frost * 0.6);
+  rough = mix(rough, 0.45, frost);
+}
+// dew: sparse sun-facing glints on grass (6) and leaves (8), faded where sub-pixel
+float hbDewGlint(float pid, vec3 W, vec3 N, vec3 V, vec3 L, float dW) {
+  #ifdef HB_LITE
+  return 0.0;
+  #endif
+  if (uHbDew.x < 0.002) return 0.0;
+  float host = hbIs(pid, 6.0) + hbIs(pid, 8.0) * 0.6;
+  float g = step(0.985, hbWhite(floor(W * 6.0) + 37.0)) * hbFine(dW, 0.17);
+  return uHbDew.x * host * g * pow(max(dot(reflect(-V, N), L), 0.0), 6.0);
+}
+`;
 
 export const GLSL_SEASON = /* glsl */ `
 uniform float uSnowCover;

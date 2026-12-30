@@ -19,7 +19,6 @@ import { RUNUP_GLSL, runupUniforms } from "./runup";
 import { BEAM_LIGHT_GLSL, BEAM_LIGHT_VERT_GLSL, beamLightUniforms } from "../beam/beam-light-glsl";
 import { getBeamUniforms } from "../beam/uniforms";
 import { LAMP_WAVE_GLSL, lampWaveUniforms } from "../lights/lamp-wave";
-import { dewUniforms } from "../weather/dew";
 import { SWAY_VERTEX_APPLY, SWAY_VERTEX_DECL, swayUniforms } from "./sway";
 import { METAL_GLSL } from "./metal";
 import { CROWN_CALL_GLSL, CROWN_GLSL } from "./shaders/crowns";
@@ -456,7 +455,7 @@ export class HarbourMaterials {
     const fallbackPid = (opts.pattern ?? 0).toFixed(1);
     m.onBeforeCompile = (shader) => {
       const features = this.featureIdentity(opts.pattern ?? 0);
-      Object.assign(shader.uniforms, this.shared(), cloudShadowUniforms, dewUniforms, aerialUniforms, runupUniforms, { uAerialDensity: this.uniforms.uFogDensity, uAerialHaze: this.uniforms.uHaze });
+      Object.assign(shader.uniforms, this.shared(), cloudShadowUniforms, aerialUniforms, runupUniforms, { uAerialDensity: this.uniforms.uFogDensity, uAerialHaze: this.uniforms.uHaze });
       injectVaryings(shader);
       shader.vertexShader = patch(shader.vertexShader, "#include <common>", `#include <common>\n${AERIAL_VERT_GLSL}`, { id: "world.4.common" });
       shader.vertexShader = patch(shader.vertexShader, "    vHbWorld = (modelMatrix * hbW).xyz;\n  }", "    vHbWorld = (modelMatrix * hbW).xyz;\n    hbAerialVert(vHbWorld);\n  }", { id: "world.5.-vHbWorld-modelMatrix-hbW-xyz-" });

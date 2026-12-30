@@ -6,7 +6,6 @@ import type { CivicService } from "../civic/civic-system";
 import type { HarbourFeed } from "../data/fetch";
 import type { Bunting } from "../fleet/bunting";
 import type { FleetFrameState, PickingService } from "../fleet/fleet-system";
-import type { MastheadService } from "../fleet/mastheads";
 import type { CoveService } from "../fleet/wreck-cove";
 import type { IdentityService } from "../identity/identity-system";
 import type { HarbourLayout } from "../layout/types";
@@ -81,7 +80,6 @@ export interface ServiceMap {
   life: LifeService;
   lighthouse: LighthouseService;
   lights: LightsStore;
-  mastheads: MastheadService;
   materials: HarbourMaterials;
   model: HarbourModel;
   monuments: { readout(slug: string): string | null; subscribe(fn: () => void): () => void };

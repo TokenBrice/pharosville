@@ -17,7 +17,6 @@ import type { Rainbow, RainbowApex } from "./rainbow";
 import type { StormSprayTarget } from "../ocean/spray-system";
 import type { SkyFront } from "../sky/sky-system";
 import { ensureGustService } from "./gust";
-import { dewRime, dewUniforms } from "./dew";
 import { fallbackSeasonWeights, moonAge, moonIllumination, parseMoonOverride, snowShareFor, type SeasonWeights } from "../season/calendar";
 import { DEWS_LEVEL } from "../model/readings";
 import type { DewsBand } from "../model/types";
@@ -271,14 +270,6 @@ export class WeatherSystem implements WorldSystem {
     this.windVec.copy(this.windTo).multiplyScalar(s.windNow);
     U.uWindVec.value.copy(this.windVec);
     U.uWetness.value = s.wetness;
-    // W12 dew (spring/autumn dawns) and rime (cold winter dawns): decorative calendar + hour, never mist. v3 (Decision
-    // #8): the woodblock press prints clean flat shin-hanga pigments and no program reads uHbDew, so it stays dry
-    if (this.woodblock) dewUniforms.uHbDew.value.set(0, 0);
-    else {
-      const [dew, rime] = dewRime(season?.weights ?? this.fallbackWeights, U.uSunDir.value.y, ctx.timeOfDay.hour, season?.sunrise ?? 6.5,
-        season?.temperatureC ?? 12, s.precip);
-      dewUniforms.uHbDew.value.set(dew * (1 - U.uNight.value), rime);
-    }
     U.uPrecip.value.set(s.rain, s.snow);
 
     // ---- the sky: deck + wind (unless the engine's own ?cloud= / ?wind= pin them)
@@ -402,7 +393,6 @@ export class WeatherSystem implements WorldSystem {
     this.rainbow = null;
     this.fx?.release();
     this.fx = null;
-    dewUniforms.uHbDew.value.set(0, 0);
     ctx.services.delete("weather");
   }
 }

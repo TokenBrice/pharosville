@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext, FrameState } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as oceanTextures from "../ocean/textures";
-import { dewUniforms } from "./dew";
 import { Precipitation } from "./precip";
 import { RAIN_WB_STORM_VALUE, rainAmbientGrade, WeatherSystem } from "./weather-system";
 import { WB_STORM_VALUE } from "../world/woodblock-materials";
@@ -185,17 +184,15 @@ describe("WeatherSystem lifecycle", () => {
   }
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-  it("mounts its five draws and hands everything back, the shared dew included", async () => {
+  it("mounts its five draws and hands everything back", async () => {
     const { ctx, weather, step, release } = await mount({ level: 3 });
     expect(ctx.scene.children).toHaveLength(5);
     step(); step();
     expect(ctx.services.get("weather")!.state.level).toBeCloseTo(3, 6);
-    dewUniforms.uHbDew.value.set(0.6, 0.3);
     weather.dispose(ctx);
     expect(ctx.scene.children).toHaveLength(0);
     expect(ctx.services.has("weather")).toBe(false);
     expect(release).toHaveBeenCalledOnce();
-    expect(dewUniforms.uHbDew.value.toArray()).toEqual([0, 0]);
     expect(() => { weather.dispose(ctx); step(); }).not.toThrow();
   });
 

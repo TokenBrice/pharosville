@@ -622,7 +622,7 @@ it("clears motion, glow and stencil when a scenery instance reuses a boat ID", a
 it("frees all four instance buffers, owned lights, placeholders and fleet services", () => {
   const system = new FleetSystem(), u = createWorldUniforms(), scene = new THREE.Scene();
   const remove = vi.fn(), lights = { add: vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(2), remove };
-  const services = new Map<string, unknown>([["lights", lights], ["mastheads", {}], ["cove", {}]]);
+  const services = new Map<string, unknown>([["lights", lights], ["cove", {}]]);
   const ctx = { services, scene } as unknown as EngineContext;
   const fenders = new Fenders(), flags = new HouseFlags(u, { texture: new THREE.Texture(), grid: new THREE.Vector4() } as unknown as EmblemAtlas, 4);
   const toro = new ToroNagashi({ x: 0, z: 0, y: 0, rx: 1, rz: 1 });

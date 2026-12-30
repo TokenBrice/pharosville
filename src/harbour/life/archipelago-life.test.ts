@@ -5,8 +5,7 @@ import type { EngineContext, FrameState } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import type { HarbourMaterials } from "../world/materials";
 import {
-  ARCHIPELAGO_GULLS, archipelagoCast, archipelagoGullCircles, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_KITE_ABOVE,
-  V3_PHAROS_WHEEL,
+  ARCHIPELAGO_GULLS, archipelagoCast, lagoonPlunge, LifeSystem, type LifeService, V3_DOLPHIN_WATER, V3_KITE_ABOVE,
 } from "./life-system";
 import { DOLPHIN_GLINT, DOLPHIN_MIN_INTERVAL_S, dolphinForce, dolphinGlint, Dolphins } from "./dolphins";
 import type { KigoDrift } from "./kigo-drift";
@@ -198,18 +197,6 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     sys.dispose(ctx);
   });
 
-  it("wheels the gulls beside the Pharos, over the Red Passage and the Stroll Garden, never through the tower", () => {
-    const circles = archipelagoGullCircles(world);
-    expect(circles.length).toBe(3);
-    const [px, , pz] = world.pharos!.position;
-    // a wheel is ≤ 48 m about a centre jittered ±15 m (gulls.ts startCircle): it must clear a ~12 m tower
-    expect(Math.hypot(circles[0].x - px, circles[0].z - pz) - 48 - 15 * Math.SQRT2).toBeGreaterThan(12);
-    expect(circles[0].y).toBe(V3_PHAROS_WHEEL[1]);
-    expect(circles[0].y).toBeLessThan(world.pharos!.position[1] + 88);
-    expect([circles[1].x, circles[1].y, circles[1].z]).toEqual([-6, 26, -40]);
-    expect([circles[2].x, circles[2].y, circles[2].z]).toEqual([-112, 24, 96]);
-  });
-
   it("casts the kite above the Pharos tower, the egret and a plover wheel at the Koi Lagoon, the geese and plovers at the Shoals", () => {
     const cast = archipelagoCast(world);
     expect(cast.map((c) => c.role)).toEqual(["tobi", "sagi", "chidori", "kari", "kari", "chidori"]);
@@ -267,7 +254,7 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     sys.dispose(ctx);
   });
 
-  it("never rolls two dolphin pods within DOLPHIN_MIN_INTERVAL_S (the score's splash waits its turn too)", () => {
+  it("never rolls two dolphin pods within DOLPHIN_MIN_INTERVAL_S", () => {
     expect(DOLPHIN_MIN_INTERVAL_S).toBeGreaterThanOrEqual(120);
     const site = { x: 0, z: 0, r: 30 };
     for (const seed of [53, 7, 101]) {
@@ -275,7 +262,6 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
       const starts: number[] = [];
       let was = -1;
       for (let k = 0; k < 1500 * 4; k++) {
-        if (k % 40 === 0) d.armSplash();          // the score asking often
         d.update(0.25, true, true, 0);
         const t = d.uniforms.uDolT.value;
         if (was < 0 && t >= 0) starts.push(k * 0.25);

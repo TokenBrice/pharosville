@@ -6,7 +6,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { evidenceUrl } from "../perf/extras-budget.mjs";
+import { evidenceUrl } from "../perf/perf-utils.mjs";
 import { classifyGpu, collectDeliveryIdentity, detectGpuBackend, requireSnapshot } from "./capture-provenance.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { CHROME_PATH } from "./shared-browser.mjs";

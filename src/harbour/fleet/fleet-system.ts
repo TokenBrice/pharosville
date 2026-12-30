@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { fleetPreparation, type PreparedFleet } from "./preparation";
 import type { PreparedPlan } from "../sim/plan-paths";
-import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { PreparedPrograms } from "../engine/prepare";
@@ -287,8 +286,6 @@ export class FleetSystem implements WorldSystem {
   private dataDirty = new Uint8Array(0);
   private geomIds = new Map<string, number>();
   private boats: BoatRec[] = [];
-  /** 09-L6 (life): mastheads of hulls at rest, where gulls may stand */
-  private readonly mastheads = new Mastheads();
   private byId = new Map<string, BoatRec>();
   private liveIds = new Set<string>();
   private wreckSlots: number[] = [];
@@ -505,7 +502,6 @@ export class FleetSystem implements WorldSystem {
     fleetPreparation(ctx).register((model, plan, revision, signal) => this.prepareFleet(model, plan, revision, signal));
     ctx.services.set("picking", this.pickingService());
     ctx.services.set("cove", this.coveStage.service);
-    ctx.services.set("mastheads", this.mastheads);
     this.clock = new MotionClock(ensureMotionService(ctx));
     const quality = ctx.services.get("quality");
     if (quality) {
@@ -1252,7 +1248,6 @@ export class FleetSystem implements WorldSystem {
     if (glyphOn) this.glyphSpacing(pose!, n);
     const glyphEase = 1 - Math.exp(-dt * 6);
 
-    this.mastheads.begin(pose?.ids ?? [], n);
     let posed = 0, wantsFull = false;
     for (let i = 0, bi = 0; i < n && bi < this.boats.length; i++) {
       const b = this.boats[bi];
@@ -1420,7 +1415,6 @@ export class FleetSystem implements WorldSystem {
       // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
       const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale * glyph, b.loa, pxPerM / b.dist);
       b.struck = !signalling && !moving && sail < 0.1 && b.mastK < far * STRIKE_SHARE;
-      if (!moving && !b.wrecked && !b.struck && !b.titan && b.visible) this.mastheads.set(i, this.lampAt(b.variant.masthead.x, b.variant.masthead.y, b.variant.masthead.z));
 
       if (this.bunting && !b.wrecked && b.visible && !b.struck && b.dist < tier.flagRange
         && this.bunting.hull(b.id, this.m4, b.variant.bowCleat, b.variant.masthead, b.variant.sternCleat, b.loa, b.brand, time, windK, pxPerM / b.dist) && b.dist < tier.lineRange) {
@@ -2097,7 +2091,6 @@ export class FleetSystem implements WorldSystem {
     this.simEvents = null;
     this.hoverLantern.dispose(ctx);
     this.coveStage.dispose(ctx);
-    ctx.services.delete("mastheads");
     ctx.services.delete("cove");
     this.custody?.dispose(); this.custody = null;
     ctx.services.delete("bunting");

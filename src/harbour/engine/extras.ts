@@ -1,4 +1,4 @@
-export const EXTRA_NAMES = ["crowns", "twilight", "nightsky", "storm", "precip", "score", "supersample", "spray", "godrays", "fsr"] as const;
+export const EXTRA_NAMES = ["crowns", "twilight", "storm", "precip", "spray", "fsr"] as const;
 export type ExtraName = typeof EXTRA_NAMES[number];
 
 const enabled = new Set<ExtraName>(EXTRA_NAMES);

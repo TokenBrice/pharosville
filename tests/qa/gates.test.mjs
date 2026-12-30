@@ -1,4 +1,4 @@
-import { provenance as baseProvenance } from "./v180-fixtures.mjs";
+import { provenance as baseProvenance } from "./qa-fixtures.mjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
