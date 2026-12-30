@@ -166,7 +166,7 @@ function postGeometry(): THREE.BufferGeometry {
   for (let i = 0; i < prof.length - 1; i++) {
     const [r0, y0, c0, t0] = prof[i], [r1, y1] = prof[i + 1];
     const base = pos.length / 3;
-    c.setHex(c0).convertSRGBToLinear();
+    c.setHex(c0); // already linear: colour management converts the hex
     for (let s = 0; s <= SEG; s++) {
       const a = (s / SEG) * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a);
       pos.push(r0 * ca, y0, r0 * sa, r1 * ca, y1, r1 * sa);
@@ -244,7 +244,9 @@ export class PierMarks {
   }
 
   dispose(): void {
-    if (this.pilings) { this.mesh.remove(this.pilings); this.pilings.geometry.dispose(); }
+    // the geometry and material do not cover them: only the mesh's own dispose frees the instance buffers
+    if (this.pilings) { this.mesh.remove(this.pilings); this.pilings.geometry.dispose(); this.pilings.dispose(); }
+    this.mesh.dispose();
     this.mesh.geometry.dispose(); (this.mesh.material as THREE.Material).dispose();
   }
 }

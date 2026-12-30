@@ -33,7 +33,7 @@ export interface LazySystemOptions {
   readonly label?: string;
   /**
    * Compile what the implementation's init() adds to the scene detached (hidden meanwhile) and publish it only then, for
-   * systems that do not prepare their own additions; without it the implementation updates while its init settles.
+   * systems that do not prepare their own additions. Either way the implementation joins the loop only once init() settled.
    */
   readonly prepare?: boolean;
 }
@@ -71,19 +71,20 @@ export function lazySystem(name: string, load: () => Promise<new () => WorldSyst
         const Impl = await abortable(load(), ctx.signal);
         if (this.disposed || ctx.signal?.aborted) return;
         const system = new Impl();
-        if (!options.prepare) {
-          this.system = system;
-          await system.init(ctx);
-          return;
+        if (options.prepare) await this.attach(system, ctx);
+        else {
+          try { await system.init(ctx); } catch (err) { system.dispose(ctx); throw err; }
         }
-        await this.attach(system, ctx);
+        // Disposed or aborted meanwhile: dispose() never saw this implementation.
+        if (this.disposed || ctx.signal?.aborted) { system.dispose(ctx); return; }
+        this.system = system;
       } catch (err) {
         if (!ctx.signal?.aborted && !this.disposed) console.warn(`[harbour] ${label} unavailable`, err);
       }
     }
 
     /**
-     * init() with its scene additions hidden, compiled detached, then shown and published together.
+     * init() with its scene additions hidden, compiled detached, then shown together; the caller publishes it.
      * Note: systems using `prepare: true` should add scene roots synchronously inside `init(ctx)` so the
      * `childadded` hook captures only their own additions.
      */
@@ -119,8 +120,6 @@ export function lazySystem(name: string, load: () => Promise<new () => WorldSyst
       } finally {
         restoreVisibility();
       }
-      if (this.disposed || ctx.signal?.aborted) { system.dispose(ctx); return; }
-      this.system = system;
     }
 
     update(frame: FrameState, ctx: EngineContext): void {

@@ -122,6 +122,24 @@ describe("React-free admission", () => {
     expect(document.getElementById("pv-poster")).toBeNull();
   });
 
+  it("asks the gate again when the chunk settles, before any resize event", async () => {
+    let settle!: () => void;
+    vi.doMock("./react-entry", async () => {
+      await new Promise<void>((resolve) => { settle = resolve; });
+      return { mountApp: () => { mounted(); return unmounted; } };
+    });
+    dimensions(2560, 1440, 1600, 1000);
+    const card = document.querySelector(".pv-arrival");
+    dispose = (await import("../../main")).disposeAdmission;
+    expect(document.querySelector(".pv-arrival")).toBe(card); // the first-byte card is kept, not rebuilt
+    await vi.waitFor(() => expect(settle).toBeTypeOf("function"));
+    dimensions(2560, 1440, 719, 600);
+    settle();
+    await vi.waitFor(() => expect(document.documentElement.dataset.pvGate).toBe("welcome"));
+    expect(mounted).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+  });
+
   it("restores one poster and one world after a rapid deny-and-readmit", async () => {
     dimensions(2560, 1440, 719, 600);
     dispose = (await import("../../main")).disposeAdmission;

@@ -152,3 +152,35 @@ it("binds v3 landmarks immediately and drives the v3 Pharos lens through the lig
     readings.dispose(ctx); motion.dispose();
   }
 });
+
+it("reads the payloads its model was built from, not a newer poll the feed already holds (BUG-23)", async () => {
+  const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
+  const meta = (at: number) => ({ updatedAt: at / 1000 - 60, ageSeconds: 60, status: "fresh" as const });
+  const poll = (at: number, band: string, change7d: number) => ({
+    stability: { data: { current: { score: band === "BEDROCK" ? 91 : 55, band }, history: [] }, meta: meta(at), fetchedAtMs: at },
+    chains: { data: { chains: [], globalChange7dPct: change7d }, meta: meta(at), fetchedAtMs: at },
+  }) as unknown as HarbourPayloads;
+  const services = new Map<string, unknown>([["layout", { version: 3 }]]);
+  const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
+  const motion = ensureMotionService(ctx); motion.setStill(true);
+  const readings = new ReadingsSystem(); await readings.init(ctx);
+  const hub = services.get("events") as { observe(...args: unknown[]): void };
+  const observe = vi.spyOn(hub, "observe");
+  try {
+    const old = poll(now, "BEDROCK", 1.5), newer = poll(now + 1000, "TREMOR", -8);
+    services.set("feed", { payloads: newer });
+    services.set("model", buildHarbourModel(old, now));
+    services.set("model-payloads", old);
+    readings.update({ delta: 1, elapsed: 0, nowMs: now + 1000 } as never, ctx);
+    expect(observe.mock.calls[0][1]).toBe(old);
+    const targets = () => (readings as unknown as { targets: { tide: unknown } }).targets.tide;
+    const paired = targets();
+    // the same model reads the same tide with no feed at all: nothing of the newer poll was in it
+    services.delete("feed");
+    services.set("model", buildHarbourModel(old, now));
+    readings.update({ delta: 1, elapsed: 1, nowMs: now + 1000 } as never, ctx);
+    expect(targets()).toEqual(paired);
+    // v3 has no fog pass, so it takes no reference on the FX textures
+    expect(services.has("fx:textures")).toBe(false);
+  } finally { readings.dispose(ctx); motion.dispose(); }
+});

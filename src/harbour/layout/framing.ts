@@ -33,7 +33,7 @@ const FOOT_STRIDE = 4;
 export function heroPoints(layout: HarbourLayout): Vec3[] {
   if (layout.version === 3) {
     // The enclosing square contains every point of the 44 m Shoals disc even in perspective.
-    const [x,,z] = layout.landmarks.find(l => l.id === "pharos")?.position ?? [-118, 0, -72];
+    const [x,,z] = layout.landmarks.find(l => l.id === "pharos")?.position ?? [-108, 26, -86];
     const [sx,,sz] = layout.landmarks.find(l => l.id === "shoals")?.position ?? [-235, 0, -180];
     const pts: Vec3[] = [[x, layout.seaLevel, z], [x, 110, z], [-8, 0, -50], [-92, 9, 105], [76, 11, 42]];
     for (const dx of [-44, 44]) for (const dz of [-44, 44]) pts.push([sx+dx, layout.seaLevel, sz+dz]);
@@ -295,6 +295,8 @@ function fitAtlas(q: CameraPreset, aspect: number, outline: readonly Vec3[]): Ca
     return { pose, extent: Math.max(Math.abs(b.x0), Math.abs(b.x1), Math.abs(b.y0), Math.abs(b.y1)) };
   };
   let lo = q.distance * 0.3, hi = q.distance * 4;
+  // a tall narrow window (600 × 2160) needs more room than any landscape one
+  while (at(hi).extent > ATLAS_FILL && hi < q.distance * 16) hi *= 2;
   if (at(hi).extent > ATLAS_FILL) return at(hi).pose;
   for (let i = 0; i < 28; i++) {
     const mid = (lo + hi) / 2;

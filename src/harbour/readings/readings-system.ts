@@ -2,7 +2,7 @@ import { sceneParams } from "./scene-params";
 import * as THREE from "three";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
-import type { HarbourModel, StormFlag } from "../model/types";
+import type { HarbourModel, HarbourPayloads, StormFlag } from "../model/types";
 import { HarbourEventHub } from "../model/event-hub";
 import type { EventKind } from "../model/events";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
@@ -120,9 +120,9 @@ export class ReadingsSystem implements WorldSystem {
 
   async init(ctx: EngineContext): Promise<void> {
     document.addEventListener("visibilitychange", this.onVisibility);
-    this.fx = await acquireFxTextures(ctx);
-    // v1/v2 only: the legacy sea-smoke pass (v3's woodblock composite carries the stale bank as its sumi fog)
+    // v1/v2 only: the legacy sea-smoke pass and its noise (v3's woodblock composite carries the stale bank as its sumi fog)
     if (ctx.services.get("layout")?.version !== 3) {
+      this.fx = await acquireFxTextures(ctx);
       const { StaleFog } = await abortable(import("./fog"), ctx.signal);
       this.fog = new StaleFog(ctx.composer, ctx.camera, this.fx.noise, this.decorativeTime);
     }
@@ -154,10 +154,18 @@ export class ReadingsSystem implements WorldSystem {
     ctx.services.set("events", this.events);
   }
 
+  /**
+   * The payloads the installed model was built from. The live feed moves on while the next fleet is being prepared, and
+   * reading it beside an older model would pair two polls (and spend the newer poll's events on the older reading).
+   */
+  private modelPayloads(ctx: EngineContext): Readonly<HarbourPayloads> | undefined {
+    return ctx.services.get("model-payloads") ?? ctx.services.get("feed")?.payloads;
+  }
+
   /** After every model build: the event detector reads the accepted readings (the sim already reacted). */
   private observeEvents(ctx: EngineContext, model: HarbourModel, nowMs: number, reduced: boolean): void {
-    const feed = ctx.services.get("feed");
-    if (feed) this.events.observe(model, feed.payloads, nowMs, reduced);
+    const payloads = this.modelPayloads(ctx);
+    if (payloads) this.events.observe(model, payloads, nowMs, reduced);
     if (this.devMoment && model.hasFleet && model.boats.length) {
       const [kind, id] = this.devMoment.split(":");
       this.devMoment = null;
@@ -224,13 +232,12 @@ export class ReadingsSystem implements WorldSystem {
   }
 
   private retarget(ctx: EngineContext, model: HarbourModel): void {
-    const feed = ctx.services.get("feed");
-    const chains = feed?.payloads.chains?.data;
+    const payloads = this.modelPayloads(ctx);
     let t = deriveTargets({
       model,
-      chainsChange7d: chains?.globalChange7dPct,
-      stablecoinsAttempted: feed?.payloads.stablecoins !== undefined,
-      chainRows: chains?.chains,
+      chainsChange7d: model.readings.tide.change7d,
+      stablecoinsAttempted: payloads?.stablecoins !== undefined,
+      chainRows: payloads?.chains?.data?.chains,
       prevOffices: this.targets?.offices,
     });
     if (this.dev) t = applyDevCueOverrides(applyDevOverrides(t, this.q), this.q, model);

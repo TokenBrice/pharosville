@@ -98,7 +98,7 @@ export interface EventSnapshot {
   coins: Map<string, CoinObs>;
   psi: { band: string; score: number | null } | null;
   dews: { band: string; level: number | null; observedKey?: string | null } | null;
-  /** The latest closed hour in the mint/burn window, with each side's window mean. */
+  /** The latest closed hour in the mint/burn window, with each side's mean over the closed hours. */
   flowHour: { hourTs: number; mintUsd: number; burnUsd: number; complete: boolean; meanMintUsd: number; meanBurnUsd: number } | null;
 }
 
@@ -141,7 +141,9 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
   }
   const r = model.readings;
   let flowHour: EventSnapshot["flowHour"] = null;
-  const hourly = r.flows.hourly;
+  // only hours that had closed when the producer observed them: an open or future hour is no final record
+  const observedAtMs = Math.min(atMs, (payloads.mintBurn?.meta?.updatedAt ?? Infinity) * 1000);
+  const hourly = r.flows.hourly.filter((h) => (h.hourTs + 3600) * 1000 <= observedAtMs);
   if (hourly.length) {
     const last = hourly[hourly.length - 1];
     const n = hourly.length;

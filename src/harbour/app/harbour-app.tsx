@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrivalShell } from "@/components/arrival-shell";
+import type { ERROR_CODES } from "@/error-diagnostic";
 import { reportClientError } from "@/error-reporter";
 import { preloadDetails } from "../ui/details";
 import { Engine } from "../engine/engine";
@@ -38,6 +39,12 @@ function scheduleIdleWarmup(run: () => void): () => void {
   return () => clearTimeout(timer);
 }
 
+/** The canonical diagnostic code of each boot failure (error-diagnostic.ts drops codes it does not know). */
+const BOOT_ERROR_CODE: Record<BootFailureKind, typeof ERROR_CODES[number]> = {
+  loading: "asset-load", shader: "shader-link", "graphics-buffers": "renderer-create",
+  "context-lost": "context-loss", frames: "frame-failure", unknown: "boot-failure",
+};
+
 type Stage = "recovering" | "loading" | "waiting" | "live" | "empty" | "partial" | "unavailable" | "failed";
 
 const STAGE_TEXT: Record<Exclude<Stage, "failed">, string> = {
@@ -63,8 +70,11 @@ export function HarbourApp() {
   const [shellGone, setShellGone] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [failure, setFailure] = useState<BootFailureKind>("unknown");
+  /** Every overlay mount failed: the world stays live, but nothing on the page can be operated. */
+  const [uiFailed, setUiFailed] = useState(false);
   const retry = () => {
     if (!admitted()) return;
+    automaticGraphicsRemounts = 0; // the visitor asked: this attempt gets its own automatic recovery
     setStage("loading"); setShellGone(false); setAttempt((value) => value + 1);
   };
 
@@ -72,6 +82,13 @@ export function HarbourApp() {
     const world = worldRef.current;
     const ui = uiRef.current;
     if (!world || !ui) return;
+    // The window may have shrunk while this chunk loaded, before its resize event reached the gate. If it grows back
+    // in the same way the gate never notices either, so wait for the room here.
+    if (!admitted()) {
+      const readmit = () => { if (admitted()) setAttempt((value) => value + 1); };
+      window.addEventListener("resize", readmit);
+      return () => window.removeEventListener("resize", readmit);
+    }
     let cancelled = false;
     let engine: Engine | null = null;
     let unmountUI: (() => void) | null = null;
@@ -79,6 +96,7 @@ export function HarbourApp() {
     let stopLifecycle: (() => void) | undefined;
     let remounting = false;
     let failed = false;
+    let released = false;
     let shellTimer = 0;
     let stopWake: (() => void) | null = null;
     let cancelIdleWarmup: (() => void) | null = null;
@@ -90,22 +108,30 @@ export function HarbourApp() {
     let focusFallback: HTMLElement | null = null;
     let focusOrigin: HTMLElement | null = null;
 
+    /** A throwing overlay teardown must not keep the engine alive or the poster away. */
+    const dropOverlay = () => {
+      const cleanup = unmountUI;
+      unmountUI = null; uiMounted = false;
+      try { cleanup?.(); } catch (error) { console.error("[harbour] overlay teardown failed", error); }
+    };
     const restoreArrival = () => {
       stopWatching?.(); clearTimeout(shellTimer); stopWake?.(); stopWake = null;
       cancelIdleWarmup?.(); cancelIdleWarmup = null;
       clearTimeout(healthyTimer); healthyTimer = 0;
       clearTimeout(uiRetryTimer); uiRetryTimer = 0;
-      unmountUI?.(); unmountUI = null; uiMounted = false;
+      dropOverlay(); setUiFailed(false);
       pendingMarkFocus = false; focusFallback = null; focusOrigin = null;
       resetPosterState(); setShellGone(false);
       const arrival = document.querySelector<HTMLElement>(".pv-arrival");
       if (arrival) arrival.inert = false;
     };
     const release = () => {
+      if (released) return;
+      released = true;
       stopLifecycle?.();
       clearTimeout(healthyTimer); healthyTimer = 0;
       clearTimeout(uiRetryTimer); uiRetryTimer = 0;
-      unmountUI?.(); unmountUI = null; uiMounted = false; engine?.dispose();
+      dropOverlay(); engine?.dispose();
     };
     const fail = (code: BootFailureKind) => {
       if (failed) return;
@@ -113,15 +139,15 @@ export function HarbourApp() {
       clearTimeout(healthyTimer); healthyTimer = 0;
       clearTimeout(uiRetryTimer); uiRetryTimer = 0;
       restoreArrival(); engine?.abort(); setFailure(code); setStage("failed");
-      reportClientError("render", { kind: "harbour-boot-failure", code }, `harbour-boot:${code}`);
+      reportClientError("render", { code: BOOT_ERROR_CODE[code] }, `harbour-boot:${code}`);
       void settled?.then(() => { if (!cancelled) release(); });
     };
     const remount = () => {
-      if (remounting) return;
+      if (remounting || failed) return;
       if (automaticGraphicsRemounts >= 1) { fail("context-lost"); return; }
       automaticGraphicsRemounts++; remounting = true;
       void settled.then(() => {
-        if (cancelled || !admitted()) return;
+        if (cancelled || failed || !admitted()) return;
         release(); setStage("loading"); setAttempt((value) => value + 1);
       });
     };
@@ -167,17 +193,17 @@ export function HarbourApp() {
       if (!tryFocusMark()) scheduleMarkFocusRetry();
     };
     const mountOverlay = async (initial?: Promise<typeof import("../ui/mount")>): Promise<void> => {
-      if (cancelled || failed || uiMounted || !engine?.canPublish) return;
+      const unwanted = () => cancelled || failed || released || uiMounted || !engine?.canPublish;
+      if (unwanted()) return;
       try {
         const { mountHarbourUI } = await (initial ?? import("../ui/mount"));
-        if (cancelled || failed || uiMounted || !engine?.canPublish) return;
-        unmountUI = mountHarbourUI(engine, ui);
+        if (unwanted()) return;
+        unmountUI = mountHarbourUI(engine!, ui);
         uiMounted = true;
       } catch (error) {
-        if (cancelled || failed) return;
+        if (cancelled || failed || released) return;
         console.error("[harbour] overlay mount failed", error);
-        const message = error instanceof Error ? error.message : String(error);
-        reportClientError("render", { kind: "harbour-ui-mount-failure", message }, `harbour-ui:${uiRetryCount}`);
+        reportClientError("render", { code: "module-load" }, "harbour-ui-mount");
         if (uiRetryCount < UI_MOUNT_RETRIES) {
           uiRetryCount++;
           clearTimeout(uiRetryTimer);
@@ -185,7 +211,7 @@ export function HarbourApp() {
             uiRetryTimer = 0;
             void mountOverlay();
           }, UI_MOUNT_RETRY_MS * uiRetryCount);
-        }
+        } else setUiFailed(true);
         return;
       }
       try { finishMountFocus(); } catch (error) { console.error("[harbour] overlay focus handoff failed", error); }
@@ -213,13 +239,16 @@ export function HarbourApp() {
       const reveal = (next: Exclude<Stage, "loading" | "failed" | "recovering">) => {
         if (cancelled || !engine?.canPublish) return;
         setStage(next);
+        // Only a complete harbour that stays complete earns its automatic recovery back.
+        if (next !== "live" && next !== "empty") { clearTimeout(healthyTimer); healthyTimer = 0; }
+        else if (!healthyTimer && automaticGraphicsRemounts > 0) {
+          healthyTimer = window.setTimeout(() => {
+            healthyTimer = 0;
+            if (!cancelled && !failed) automaticGraphicsRemounts = 0;
+          }, HEALTHY_RESET_MS);
+        }
         if (revealed) return;
         revealed = true;
-        clearTimeout(healthyTimer);
-        healthyTimer = window.setTimeout(() => {
-          healthyTimer = 0;
-          if (!cancelled && !failed) automaticGraphicsRemounts = 0;
-        }, HEALTHY_RESET_MS);
         // the harbour wakes (wake.ts): the live camera starts pulled back about the Pharos and the lamps dark. A pending
         // subject link (?sel=, ?coin=, ?chain=, ?place=) owns the camera instead: no drift, the poster crossfades
         // straight into the subject's swoop (the lamp beat still plays).
@@ -295,7 +324,8 @@ export function HarbourApp() {
         }
       });
       engine.start();
-      await mountOverlay(uiMountPromise);
+      // Not awaited: disposal and graphics recovery wait on `settled`, and a hanging overlay chunk must not hold them.
+      void mountOverlay(uiMountPromise);
     };
 
     const settled = boot().catch((error: unknown) => {
@@ -329,6 +359,13 @@ export function HarbourApp() {
       {stage === "failed"
         ? <ArrivalShell stage={FAILURE_COPY[failure]} action={<button type="button" onClick={failure === "graphics-buffers" ? () => location.reload() : retry}>{failure === "graphics-buffers" ? "Reload page" : "Retry harbour"}</button>} />
         : !shellGone && <ArrivalShell stage={STAGE_TEXT[stage]} />}
+      {uiFailed && shellGone && stage !== "failed" && (
+        <section className="pv-recovery" aria-label="Harbour controls unavailable">
+          <p role="alert">The harbour’s controls could not load.</p>
+          <button type="button" onClick={() => location.reload()}>Reload page</button>
+          <a href="https://pharos.watch/">Open Pharos analytics</a>
+        </section>
+      )}
     </>
   );
 }

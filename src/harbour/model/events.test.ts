@@ -192,6 +192,20 @@ describe("big flow hour", () => {
     expect(eventSnapshot(model, pl, T0).flowHour?.meanMintUsd).toBe((23 * 10e6 + 500e6) / 24);
   });
 
+  it("reads only hours that had closed when the producer observed them, in the latest hour and in the mean", () => {
+    const start = Math.floor(T0 / 3_600_000) * 3600; // the hour T0 falls in is still open
+    const hour = (offset: number, mint: number) => ({ hourTs: start + offset * 3600, mint, burn: 1e6 });
+    const closed = [hour(-2, 10e6), hour(-1, 20e6)];
+    const read = (hourly: NonNullable<World["hourly"]>, atMs: number, observedAtMs = atMs) => {
+      const pl = payloads(world({ hourly }), observedAtMs);
+      return eventSnapshot(buildHarbourModel(pl, atMs, { dead: [] }), pl, atMs).flowHour;
+    };
+    expect(read([...closed, hour(0, 900e6), hour(1, 900e6)], T0)).toMatchObject({ hourTs: start - 3600, mintUsd: 20e6, meanMintUsd: 15e6 });
+    // closed on the viewer's clock, but observed while it was open: still no final record
+    expect(read([...closed, hour(0, 900e6)], (start + 3601) * 1000, T0)).toMatchObject({ hourTs: start - 3600 });
+    expect(read([hour(0, 900e6)], T0)).toBeNull();
+  });
+
   it("judges each new closed hour once; the first hour seen is the baseline", () => {
     const base = world({ hourly: hours(24, { mint: 400e6, burn: 10e6 }) });
     const big = world({ hourly: hours(25, { mint: 400e6, burn: 10e6 }) });

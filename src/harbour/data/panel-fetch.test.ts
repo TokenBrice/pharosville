@@ -120,6 +120,52 @@ describe("coin-panel fetch path", () => {
     expect(await new PanelFetcher().fetch("stablecoinReserves", PANEL_COIN_ID, signal())).toMatchObject({ state, reason });
   });
 
+  it.each([
+    { change: { mode: "curated-fallback", estimated: true, sync: { status: "ok", stale: true } } },
+    { change: { provenance: { evidenceClass: "static-validated", sourceModel: "validated-static", freshnessMode: "unverified" }, sync: { status: "ok", stale: true } } },
+  ])("calls an unverified composition unverified, even on a stale fallback (%#)", async ({ change }) => {
+    mockReading("stablecoinReserves", change, { Warning: '110 - "Response is stale"' });
+    expect(await new PanelFetcher().fetch("stablecoinReserves", PANEL_COIN_ID, signal())).toMatchObject({ state: "unavailable", reason: "unverified-source" });
+  });
+
+  it("does not come to trust a future source time while the snapshot sits in the cache", async () => {
+    const request = mockReading("stablecoinReserves", { liveAt: PANEL_NOW / 1000 + 60 });
+    const panels = new PanelFetcher();
+    await panels.fetch("stablecoinReserves", PANEL_COIN_ID, signal());
+    vi.setSystemTime(PANEL_NOW + 120_000);
+    expect(await panels.fetch("stablecoinReserves", PANEL_COIN_ID, signal())).toMatchObject({ state: "unavailable", reason: "unverified-source" });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { change: { mode: "live-stale", estimated: false } },
+    { change: { sync: { status: "ok", stale: true } } },
+    { change: { mode: "unavailable", estimated: false } },
+  ])("asks again for reserves their producer calls stale or missing (%#)", async ({ change }) => {
+    const request = mockReading("stablecoinReserves", change);
+    const panels = new PanelFetcher();
+    await panels.fetch("stablecoinReserves", PANEL_COIN_ID, signal());
+    await panels.fetch("stablecoinReserves", PANEL_COIN_ID, signal());
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads 110 as a warn-code, not as text inside another warning", async () => {
+    mockReading("depegEvents", {}, { Warning: '199 - "retried, 110 rows skipped"' });
+    expect(await new PanelFetcher().fetch("depegEvents", PANEL_COIN_ID, signal())).toMatchObject({ state: "current", reason: null });
+  });
+
+  it("drops expired subjects from the visit cache when it stores a new one", async () => {
+    mockReading("depegEvents");
+    const panels = new PanelFetcher();
+    const size = () => (panels as unknown as { cache: Map<string, unknown> }).cache.size;
+    await panels.fetch("depegEvents", PANEL_COIN_ID, signal());
+    await panels.fetch("depegEvents", "usdt-tether", signal());
+    expect(size()).toBe(2);
+    vi.setSystemTime(PANEL_NOW + PHAROSVILLE_PANEL_ENDPOINT_REGISTRY.depegEvents.cacheTtlSec * 1000);
+    await panels.fetch("depegEvents", "dai-makerdao", signal());
+    expect(size()).toBe(1);
+  });
+
   it("does not retain Warning-110 fallbacks in the visit cache", async () => {
     const request = mockReading("depegEvents", {}, { Warning: '110 - "Response is stale"' });
     const panels = new PanelFetcher();

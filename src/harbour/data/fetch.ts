@@ -34,11 +34,19 @@ const PRODUCER_GRACE_MS = 45_000;
 /** A stale/SWR response gets a bounded jittered follow-up, doubling while consecutive copies stay stale. */
 const STALE_FOLLOW_UP_BASE_MS = 8_000;
 const STALE_FOLLOW_UP_MAX_MS = 60_000;
+/** After this many stale copies in a row it is an outage: the follow-ups widen up to the longer cap. */
+const STALE_OUTAGE_AFTER = 5;
+const STALE_OUTAGE_MAX_MS = 300_000;
+/** A fleet on show is cleared only once this many polls in a row report an empty register. */
+const EMPTY_FLEET_POLLS = 2;
 
 const REQUIRED_ARRAY: Record<PharosVilleApiEndpointKey, string | null> = {
   stablecoins: "peggedAssets", chains: "chains", stability: "history", pegSummary: "coins",
   stress: null, safetyGrades: "grades", mintBurn: "hourly",
 };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const fleetSize = (data: unknown): number => (data as { peggedAssets?: unknown[] } | null | undefined)?.peggedAssets?.length ?? 0;
 
 export class FeedError extends Error {
   constructor(message: string, readonly kind: FeedFailureKind, readonly status: number | null = null, readonly retryAfter: string | null = null) {
@@ -51,26 +59,32 @@ export class FeedError extends Error {
  * Structural check + repair. Deliberately more tolerant than src/lib/world-payload-guard: the live
  * /api/stablecoins carries rows like `chainCirculating.Arbitrum.current: null`, which that guard
  * rejects wholesale (one null hides all 625 boats). Here a non-finite chain amount is dropped (it
- * reads as "no supply there"), never the payload.
+ * reads as "no supply there"), never the payload. A register that lost every row, or lists a coin twice, is corrupt
+ * rather than empty: it is rejected, so the last good fleet stays. The input is never changed.
  */
 export function sanitizePayload(key: PharosVilleApiEndpointKey, data: unknown): unknown {
-  if (data === null || typeof data !== "object" || Array.isArray(data)) throw new FeedError(`${key}: payload is not an object`, "invalid-payload");
-  const rec = data as Record<string, unknown>;
+  if (!isRecord(data)) throw new FeedError(`${key}: payload is not an object`, "invalid-payload");
+  const rec = data;
   const arr = REQUIRED_ARRAY[key];
   if (arr && !Array.isArray(rec[arr])) throw new FeedError(`${key}: missing ${arr}[]`, "invalid-payload");
   if (key !== "stablecoins" && !validEnrichment(key, rec)) throw new FeedError(`${key}: invalid consumed fields`, "invalid-payload");
   if (key === "stablecoins") {
-    rec.peggedAssets = (rec.peggedAssets as unknown[]).filter((a): a is Record<string, unknown> =>
-      a !== null && typeof a === "object" && typeof (a as Record<string, unknown>).id === "string" && typeof (a as Record<string, unknown>).pegType === "string")
-      .map((a) => {
-        const cc = (a.chainCirculating ?? {}) as Record<string, { current?: unknown } | null>;
+    const listed = rec.peggedAssets as unknown[];
+    const rows = listed.filter((a): a is Record<string, unknown> => isRecord(a) && typeof a.id === "string" && a.id.trim() !== "" && typeof a.pegType === "string");
+    if (listed.length && !rows.length) throw new FeedError("stablecoins: no valid assets", "invalid-payload");
+    if (new Set(rows.map((a) => a.id)).size !== rows.length) throw new FeedError("stablecoins: duplicate asset id", "invalid-payload");
+    return {
+      ...rec,
+      peggedAssets: rows.map((a) => {
+        const cc = (isRecord(a.chainCirculating) ? a.chainCirculating : {}) as Record<string, { current?: unknown } | null>;
         const clean: Record<string, unknown> = {};
         for (const [c, v] of Object.entries(cc)) if (v && typeof v.current === "number" && Number.isFinite(v.current)) clean[c] = v;
-        const circ = a.circulating && typeof a.circulating === "object" && !Array.isArray(a.circulating) ? a.circulating : {};
+        const circ = isRecord(a.circulating) ? a.circulating : {};
         const circClean: Record<string, number | null> = {};
         for (const [k, v] of Object.entries(circ)) circClean[k] = typeof v === "number" && Number.isFinite(v) ? v : null;
-        return { ...a, chainCirculating: clean, circulating: circClean, chains: Array.isArray(a.chains) ? a.chains : [], symbol: String(a.symbol ?? a.id), name: String(a.name ?? a.id) };
-      });
+        return { ...a, chainCirculating: clean, circulating: circClean, chains: Array.isArray(a.chains) ? a.chains.filter((c) => typeof c === "string" && c !== "") : [], symbol: String(a.symbol ?? a.id), name: String(a.name ?? a.id) };
+      }),
+    };
   }
   return rec;
 }
@@ -116,10 +130,11 @@ export const defaultFetcher: Fetcher = async (path, maxAgeSec, signal) => {
 
 /** Next poll: just after the producer's next expected write, within [1 min, one producer interval]. */
 export function nextRefreshDelayMs(key: PharosVilleApiEndpointKey, meta: ApiMeta | null): number {
-  const interval = PHAROSVILLE_ENDPOINT_REGISTRY[key].producerIntervalSec * 1000;
-  if (!meta) return Math.max(MIN_REFRESH_MS, interval / 2);
-  const age = Math.max(0, meta.ageSeconds * 1000);
-  const untilNext = interval - (age % interval) + PRODUCER_GRACE_MS;
+  const intervalSec = PHAROSVILLE_ENDPOINT_REGISTRY[key].producerIntervalSec, interval = intervalSec * 1000;
+  // the remainder is taken in seconds: a huge finite age would overflow in milliseconds
+  const ageSec = meta && Number.isFinite(meta.ageSeconds) ? Math.max(0, meta.ageSeconds) : null;
+  if (ageSec === null) return Math.max(MIN_REFRESH_MS, interval / 2);
+  const untilNext = (intervalSec - (ageSec % intervalSec)) * 1000 + PRODUCER_GRACE_MS;
   return Math.min(interval, Math.max(MIN_REFRESH_MS, untilNext));
 }
 
@@ -140,6 +155,8 @@ export class HarbourFeed {
   private timers = new Map<PharosVilleApiEndpointKey, unknown>();
   private errors = new Map<PharosVilleApiEndpointKey, number>();
   private staleStreaks = new Map<PharosVilleApiEndpointKey, number>();
+  /** Empty registers received in a row while a fleet is on show. */
+  private emptyFleets = 0;
   private listeners = new Set<(payloads: HarbourPayloads, key: PharosVilleApiEndpointKey) => void>();
   private abort = new AbortController();
   private running = false;
@@ -186,6 +203,8 @@ export class HarbourFeed {
     this.due.clear();
     this.retryNotBefore.clear();
     this.staleStreaks.clear();
+    this.errors.clear();
+    this.emptyFleets = 0;
     for (const h of this.timers.values()) this.clearTimer(h);
     this.timers.clear();
   }
@@ -205,7 +224,8 @@ export class HarbourFeed {
     if (pending) return pending;
     const task = this.fetchEndpoint(key);
     this.inFlight.set(key, task);
-    void task.finally(() => { if (this.inFlight.get(key) === task) this.inFlight.delete(key); });
+    const settled = () => { if (this.inFlight.get(key) === task) this.inFlight.delete(key); };
+    void task.then(settled, settled);
     return task;
   }
 
@@ -223,17 +243,19 @@ export class HarbourFeed {
       const { data: raw, meta, staleFallback = false, degradedTransport = false, revalidating = false } = await this.fetcher(entry.path, entry.metaMaxAgeSec, abort.signal);
       if (!this.running || this.abort !== abort) return;
       const data = sanitizePayload(key, raw);
-      (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = {
+      const accepted: EndpointSnapshot<unknown> = {
         data, meta, fetchedAtMs: this.now(), error: null, staleFallback, degradedTransport,
         failureKind: null, failureStreak: 0, nextRetryAtMs: null,
       };
+      (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = this.reconcile(key, prev, accepted);
       this.errors.delete(key);
       if (staleFallback || revalidating) {
         const streak = (this.staleStreaks.get(key) ?? 0) + 1;
         this.staleStreaks.set(key, streak);
         const jitter = 0.75 + this.random() * 0.5;
-        const base = Math.min(STALE_FOLLOW_UP_MAX_MS, STALE_FOLLOW_UP_BASE_MS * 2 ** Math.min(streak - 1, 3));
-        delay = Math.min(STALE_FOLLOW_UP_MAX_MS, Math.round(base * jitter));
+        const cap = streak > STALE_OUTAGE_AFTER ? STALE_OUTAGE_MAX_MS : STALE_FOLLOW_UP_MAX_MS;
+        const base = Math.min(cap, STALE_FOLLOW_UP_BASE_MS * 2 ** Math.min(streak - 1, 6));
+        delay = Math.min(cap, Math.round(base * jitter));
       } else {
         this.staleStreaks.delete(key);
         delay = nextRefreshDelayMs(key, meta);
@@ -252,8 +274,9 @@ export class HarbourFeed {
         ? Math.round(COLD_FIRST_RETRY_MS * jitter)
         : Math.min(600_000, Math.round(ERROR_BACKOFF_MS[Math.min(backoffStep, ERROR_BACKOFF_MS.length - 1)] * jitter));
       const retryAfter = failure.status === 429 || failure.status === 502 || failure.status === 503 ? retryAfterMs(failure.retryAfter, this.now()) : null;
-      if (retryAfter != null) delay = retryAfter;
-      if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + delay);
+      // the server may ask for more patience, never for less: Retry-After: 0 must not start a tight loop
+      if (retryAfter != null) delay = Math.max(delay, retryAfter);
+      if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + (retryAfter ?? delay));
       this.staleStreaks.delete(key);
       (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = {
         data: prev?.data ?? null, meta: prev?.meta ?? null, fetchedAtMs: prev?.fetchedAtMs ?? null,
@@ -261,14 +284,30 @@ export class HarbourFeed {
         error: failure.message, failureKind: failure.kind, failureStreak: n + 1, nextRetryAtMs: this.now() + delay,
       };
     }
-    for (const fn of this.listeners) fn(this.payloads, key);
+    // scheduled first, and each listener on its own: one that throws must not end this endpoint's polling
     this.schedule(key, delay);
+    for (const fn of this.listeners) {
+      try { fn(this.payloads, key); } catch (error) { console.error(`[harbour] feed listener failed (${key})`, error); }
+    }
+  }
+
+  /** What an accepted response installs, given the snapshot on show: a worse one leaves that snapshot's reading and age. */
+  private reconcile(key: PharosVilleApiEndpointKey, prev: EndpointSnapshot<unknown> | undefined, next: EndpointSnapshot<unknown>): EndpointSnapshot<unknown> {
+    if (prev?.data == null) return next;
+    const kept = { data: prev.data, meta: prev.meta, fetchedAtMs: prev.fetchedAtMs };
+    // the edge's last-good copy can be older than the reading this visitor already has
+    if (next.staleFallback && next.meta && prev.meta && next.meta.updatedAt < prev.meta.updatedAt) return { ...next, ...kept };
+    if (key !== "stablecoins") return next;
+    this.emptyFleets = fleetSize(next.data) === 0 && fleetSize(prev.data) > 0 ? this.emptyFleets + 1 : 0;
+    return this.emptyFleets > 0 && this.emptyFleets < EMPTY_FLEET_POLLS
+      ? { ...next, ...kept, staleFallback: prev.staleFallback ?? false, degradedTransport: prev.degradedTransport ?? false } : next;
   }
 
   private schedule(key: PharosVilleApiEndpointKey, ms: number): void {
     if (!this.running) return;
-    this.due.set(key, this.now() + ms);
-    this.arm(key, ms);
+    const delay = Number.isFinite(ms) && ms >= 0 ? ms : MIN_REFRESH_MS;
+    this.due.set(key, this.now() + delay);
+    this.arm(key, delay);
   }
 
   private arm(key: PharosVilleApiEndpointKey, ms: number): void {

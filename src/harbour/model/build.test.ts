@@ -182,6 +182,54 @@ describe("buildHarbourModel", () => {
   });
 });
 
+describe("numeric and identity guards (BUG-23, BUG-24)", () => {
+  const coin = (id: string, chains: Record<string, number>, supply = Object.values(chains).reduce((a, v) => a + v, 0)): CoinRow => ({
+    id, name: id, symbol: id, pegType: "peggedUSD", circulating: { peggedUSD: supply },
+    chainCirculating: Object.fromEntries(Object.entries(chains).map(([c, current]) => [c, { current }])), chains: Object.keys(chains),
+  } as unknown as CoinRow);
+  const build = (coins: CoinRow[], dead: unknown[] = []) => buildHarbourModel(makePayloads({ coins }), T0_MS, { pieredChains: PIERED, dead: dead as never });
+  const [A, B] = PIERED;
+
+  it("leaves a wreck's supply and visits out of the harbours", () => {
+    const dead = [{ id: "gone", name: "Gone", symbol: "GONE", pegCurrency: "USD", causeOfDeath: "abandoned", deathDate: "2024-01-01", obituary: "x", sourceUrl: "x", sourceLabel: "x" }];
+    const m = build([coin("alive", { [A]: 6e6 }), coin("gone", { [A]: 4e6, [B]: 4e6 })], dead);
+    expect(m.boats.find((b) => b.id === "gone")!.state).toBe("wrecked");
+    expect(m.harbours.find((h) => h.chain === A)).toMatchObject({ supplyUsd: 6e6, visitors: 1, share: 1 });
+    expect(m.harbours.find((h) => h.chain === B)?.supplyUsd ?? 0).toBe(0);
+  });
+
+  it("keeps a Far Ports stop of exactly 5 % (80/15/5), whatever the float dust", () => {
+    const m = build([coin("a", { [A]: 80, [B]: 15, "Nowhere Chain": 5 })]);
+    expect(m.boats[0].circuit.map((s) => [s.chain, s.share])).toEqual([[A, 0.8], [B, 0.15], [null, 0.05]]);
+  });
+
+  it("builds finite shares from absurd but finite supplies", () => {
+    const m = build([coin("a", { [A]: 1e308, [B]: 1e308 }, 1e308), coin("b", { [A]: 1e308 }, 1e308)]);
+    for (const h of m.harbours) { expect(Number.isFinite(h.supplyUsd)).toBe(true); expect(Number.isFinite(h.share)).toBe(true); }
+    for (const b of m.boats) for (const s of b.circuit) expect(Number.isFinite(s.share)).toBe(true);
+  });
+
+  it("launches one boat for a repeated id", () => {
+    const m = build([coin("a", { [A]: 5e6 }), coin("a", { [A]: 9e6 })]);
+    expect(m.boats.map((b) => [b.id, b.supply])).toEqual([["a", 5e6]]);
+    expect(m.harbours.find((h) => h.chain === A)!.supplyUsd).toBe(5e6);
+  });
+
+  it("survives a not-rated reason that is no string", () => {
+    const p = makePayloads({ coins: [coin("a", { [A]: 5e6 })] });
+    p.safetyGrades = { ...p.safetyGrades!, data: { ...p.safetyGrades!.data!, grades: [{ id: "a", grade: "NR", notRatedReason: 42, ratingStatus: {} }] } } as never;
+    expect(buildHarbourModel(p, T0_MS, opts).boats[0]).toMatchObject({ listingClass: "core-stablecoin", gradeReason: null, ratingStatus: null });
+  });
+
+  it("quantizes no shares, and more shares than there are steps", () => {
+    expect(quantizeShares([])).toEqual([]);
+    const many = quantizeShares(Array.from({ length: 25 }, () => 1 / 25));
+    expect(many).toHaveLength(25);
+    expect(many.reduce((a, s) => a + s, 0)).toBeCloseTo(1, 9);
+    expect(Math.min(...many)).toBeGreaterThanOrEqual(0);
+  });
+});
+
 describe("verified source freshness", () => {
   it("never dates unverified evidence from receipt time", () => {
     const p = makePayloads();

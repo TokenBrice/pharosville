@@ -6,7 +6,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RenderedFleetState } from "../engine/types";
 
-import { BootFailure, type HarbourLifecycle } from "../engine/failure";
+import { BootFailure, type BootFailureKind, type HarbourLifecycle } from "../engine/failure";
 import { deferred } from "../engine/deferred";
 
 interface TestEngine {
@@ -24,6 +24,9 @@ const harness = vi.hoisted(() => ({
   preload: vi.fn(async () => {}),
   init: vi.fn(async () => {}),
   mountUI: vi.fn((..._args: unknown[]) => vi.fn()),
+  report: vi.fn(),
+  hang: false,
+  hung: [] as Array<(reason: Error) => void>,
   order: [] as string[],
 }));
 vi.mock("../engine/engine", () => ({
@@ -51,10 +54,12 @@ vi.mock("../engine/engine", () => ({
 }));
 vi.mock("../systems", () => ({ SYSTEMS: [] }));
 vi.mock("../ui/mount", () => ({
+  // the import settles only once its exports are read: a pending `then` stands in for a hanging chunk
+  get then() { return harness.hang ? (_: unknown, reject: (reason: Error) => void) => { harness.hung.push(reject); } : undefined; },
   mountHarbourUI: (...args: unknown[]) => { harness.order.push("mount"); return harness.mountUI(...args); },
 }));
 vi.mock("../ui/details", () => ({ preloadDetails: harness.preload }));
-vi.mock("../../error-reporter", () => ({ reportClientError: vi.fn() }));
+vi.mock("../../error-reporter", () => ({ reportClientError: harness.report }));
 // The sweep's arrival drift-in (wake.ts) drives a real camera rig; this harness has none.
 vi.mock("./wake", () => ({ wantsWake: () => false, startWake: () => () => undefined, arrivalFade: () => ({}) }));
 import { readPresentation, presentationCopy } from "../ui/presentation";
@@ -131,7 +136,9 @@ describe("composer-completed arrival reveal", () => {
     vi.stubGlobal("cancelIdleCallback", undefined);
     vi.clearAllMocks();
     harness.init.mockResolvedValue(undefined);
+    harness.mountUI.mockImplementation(() => vi.fn());
     harness.order.length = 0;
+    harness.hang = false;
     resetGraphicsRemountBudget();
     vi.spyOn(console, "error").mockImplementation(() => {});
     warn = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -325,6 +332,106 @@ describe("composer-completed arrival reveal", () => {
     await act(async () => {});
     expect(harness.mountUI).toHaveBeenCalledTimes(3);
     expect(engine().abort).not.toHaveBeenCalled();
+  });
+
+  it("reports an exhausted overlay once and leaves a recovery bar over the live world", async () => {
+    harness.mountUI.mockImplementation(() => { throw new Error("overlay still unavailable"); });
+    await mount();
+    commit(1, 12); await frame(1, 12);
+    for (const ms of [0, 750, 1500]) { await advance(ms); await vi.dynamicImportSettled(); await act(async () => {}); }
+    expect(harness.mountUI).toHaveBeenCalledTimes(3);
+    await advance(600);
+    expect(host.querySelector(".pv-arrival")).toBeNull();
+    const bar = host.querySelector<HTMLElement>(".pv-recovery")!;
+    expect(bar.querySelector("[role=alert]")?.textContent).toBe("The harbour’s controls could not load.");
+    for (const control of bar.querySelectorAll<HTMLElement>("button, a")) { control.focus(); expect(document.activeElement).toBe(control); }
+    expect(bar.querySelector("button")?.textContent).toBe("Reload page");
+    expect(bar.querySelector("a")?.getAttribute("href")).toBe("https://pharos.watch/");
+    expect(engine().abort).not.toHaveBeenCalled();
+    // one dedupe key: the reporter admits the first attempt and spends nothing on the retries
+    expect(new Set(harness.report.mock.calls.map((call) => JSON.stringify(call)))).toEqual(new Set([JSON.stringify(["render", { code: "module-load" }, "harbour-ui-mount"])]));
+  });
+
+  it.each<[BootFailureKind, string]>([
+    ["loading", "asset-load"], ["shader", "shader-link"], ["graphics-buffers", "renderer-create"],
+    ["context-lost", "context-loss"], ["frames", "frame-failure"], ["unknown", "boot-failure"],
+  ])("reports a %s boot failure as %s", async (kind, code) => {
+    harness.init.mockRejectedValueOnce(new BootFailure(kind));
+    await mount();
+    expect(harness.report).toHaveBeenCalledExactlyOnceWith("render", { code }, `harbour-boot:${kind}`);
+  });
+
+  it("starts no engine in a window that shrank below the gate, and boots once the room is back", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 719 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 600 });
+    await mount();
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(harness.engines).toHaveLength(0);
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 720 });
+    await act(async () => { window.dispatchEvent(new Event("resize")); });
+    expect(harness.engines).toHaveLength(1);
+  });
+
+  it("disposes the engine though the overlay's own teardown throws", async () => {
+    harness.mountUI.mockImplementation(() => vi.fn(() => { throw new Error("overlay teardown failed"); }));
+    await mount(); await vi.dynamicImportSettled(); await act(async () => {});
+    expect(harness.mountUI).toHaveBeenCalledOnce();
+    const world = engine();
+    await act(async () => root!.unmount()); root = undefined;
+    expect(world.dispose).toHaveBeenCalledOnce();
+    expect(document.getElementById("pv-poster")).not.toBeNull();
+  });
+
+  it("keeps the budget spent while a restored world stays partial, and gives a manual retry its own", async () => {
+    const lose = async (world: TestEngine) => {
+      await act(async () => world.lifecycle({ state: "RECOVERING", code: "context-lost" }));
+      await act(async () => world.lifecycle({ state: "BOOTING", code: "context-lost" }));
+    };
+    await mount(); commit(1, 12); await frame(1, 12);
+    await lose(engine());
+    commit(2, 12); await frame(2, 11); await advance(3001); await frame(2, 11);
+    expect(status()).toBe("Harbour ready; some boats could not be displayed.");
+    await advance(31_000); await frame(2, 11);
+    const partial = engine();
+    await lose(partial);
+    expect(engine()).toBe(partial);
+    expect(status()).toBe("The harbour’s graphics could not recover.");
+    await act(async () => host.querySelector("button")!.click());
+    const retried = engine();
+    expect(retried).not.toBe(partial);
+    await lose(retried);
+    expect(engine()).not.toBe(retried);
+  });
+
+  it("disposes and recovers without waiting for a hanging overlay chunk", async () => {
+    harness.hang = true;
+    await mount(); commit(1, 12); await frame(1, 12);
+    const first = engine();
+    await act(async () => first.lifecycle({ state: "RECOVERING", code: "shader" }));
+    await act(async () => {});
+    expect(first.dispose).toHaveBeenCalledOnce();
+    const second = engine();
+    expect(second).not.toBe(first);
+    await act(async () => root!.unmount()); root = undefined;
+    await act(async () => {});
+    expect(second.dispose).toHaveBeenCalledOnce();
+    expect(harness.mountUI).not.toHaveBeenCalled();
+    // settle them, or every later vi.dynamicImportSettled() waits on this test's imports
+    expect(harness.hung.length).toBeGreaterThan(0);
+    for (const reject of harness.hung.splice(0)) reject(new Error("abandoned chunk"));
+    await act(async () => {});
+    expect(harness.report).not.toHaveBeenCalled();
+  });
+
+  it("does not remount a world that failed while the remount waited for its boot", async () => {
+    const boot = deferred(); harness.init.mockReturnValueOnce(boot.promise);
+    await mount(); const world = engine();
+    await act(async () => world.lifecycle({ state: "RECOVERING", code: "shader" }));
+    await act(async () => world.lifecycle({ state: "FAILED", code: "shader" }));
+    await act(async () => { boot.resolve(); await boot.promise; });
+    expect(harness.engines).toHaveLength(1);
+    expect(world.dispose).toHaveBeenCalledOnce();
+    expect(status()).toBe("The harbour’s graphics could not be prepared.");
   });
 
   it("hands arrival focus to the wordmark when the overlay arrives after reveal", async () => {

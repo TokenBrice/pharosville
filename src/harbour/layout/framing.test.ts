@@ -278,6 +278,12 @@ describe("the Floating Atlas (v3)", () => {
     expect(p.composition?.semanticDistance).toBe(atlas.distance);
   });
 
+  it.each([[600, 2160], [600, 2560]])("still fits every island in a tall, narrow %i × %i window", (w, h) => {
+    const b = ndcOf(fitPresetToAspect(atlas, w / h, hero, foot), w / h);
+    expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeLessThanOrEqual(ATLAS_FILL + 0.01);
+    expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeGreaterThan(ATLAS_FILL - 0.02);
+  });
+
   it.each([[1600, 1000], [1280, 720], [720, 600], [600, 720]])("keeps Tron, Base and Arbitrum clear of the suyari scroll margins at %i × %i", (w, h) => {
     expect(ATLAS_FILL).toBeGreaterThanOrEqual(0.84);
     expect(ATLAS_FILL).toBeLessThanOrEqual(0.86);

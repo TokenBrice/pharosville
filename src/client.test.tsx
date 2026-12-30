@@ -119,6 +119,46 @@ describe("PharosVilleClient viewport gate", () => {
   });
 });
 
+describe("harbour chunk failure", () => {
+  afterEach(() => { cleanup(); vi.doUnmock("./harbour/app/harbour-app"); vi.doUnmock("./error-reporter"); vi.resetModules(); });
+
+  it("reports a failed lazy harbour and asks for it again on the next mount", async () => {
+    const reportClientError = vi.fn();
+    vi.resetModules();
+    vi.doMock("./error-reporter", () => ({ reportClientError }));
+    vi.doMock("./harbour/app/harbour-app", () => { throw new Error("chunk failed"); });
+    setViewport(1440, 900, 1440, 900);
+    const { PharosVilleClient: Client } = await import("./client");
+    const first = render(<Client />);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("could not load"));
+    expect(reportClientError).toHaveBeenCalledExactlyOnceWith("render", { code: "module-load" }, "harbour-app-load");
+    first.unmount();
+    vi.doMock("./harbour/app/harbour-app", () => ({ HarbourApp: () => <div>world runtime</div> }));
+    render(<Client />);
+    await waitFor(() => expect(screen.getByText("world runtime")).toBeTruthy());
+  });
+
+  it("shows a root crash on the arrival shell, over the poster and out of the revealed state", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("./error-reporter", () => ({ reportClientError: vi.fn() }));
+    vi.doMock("./harbour/app/harbour-app", () => ({ HarbourApp: () => { throw new Error("render failed"); } }));
+    setViewport(1440, 900, 1440, 900);
+    const poster = addPoster();
+    document.documentElement.setAttribute("data-pv-live", "");
+    const { App } = await import("./App");
+    render(<App />);
+    const reload = await screen.findByRole("button", { name: "Reload harbour" });
+    // .pv-arrival stands at z-index 20 over the poster's 5 (arrival-shell.css), but fades out while the page is live
+    expect(reload.closest(".pv-arrival")).not.toBeNull();
+    await waitFor(() => expect(document.documentElement.hasAttribute("data-pv-live")).toBe(false));
+    expect(poster.isConnected).toBe(true);
+    expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["https://pharos.watch/", "https://pharos.watch/stability-index/"]);
+    poster.remove();
+    vi.restoreAllMocks();
+  });
+});
+
 describe("first-paint poster and arrival shell", () => {
   afterEach(cleanup);
   const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");

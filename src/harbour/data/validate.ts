@@ -29,13 +29,14 @@ export function validEnrichment(key: Exclude<EndpointKey, "stablecoins">, data: 
       return rows(data.coins, (r) => text(r.id) && numbers(r, ["currentDeviationBps", "pegScore"]) && typeof r.activeDepeg === "boolean" && version(r.methodologyVersion) &&
         (r.pegReference == null || (record(r.pegReference) && numbers(r.pegReference, ["valueUsd", "contributorCount"]) && version(r.pegReference.source))));
     case "safetyGrades":
-      return rows(data.grades, (r) => text(r.id) && (r.grade === null || (typeof r.grade === "string" && grades.includes(r.grade))));
+      return rows(data.grades, (r) => text(r.id) && (r.grade === null || (typeof r.grade === "string" && grades.includes(r.grade))) &&
+        ["ratingStatus", "notRatedReason"].every((k) => r[k] == null || typeof r[k] === "string"));
     case "stress":
       return record(data.signals) && Object.entries(data.signals).every(([id, r]) => text(id) && (r === null ||
         (record(r) && finite(r.score) && typeof r.band === "string" && stressBands.includes(r.band))));
     case "stability": {
       const r = data.current;
-      return (r === null || (record(r) && nullable(r.score) && (r.band == null || psiBands.includes(String(r.band))) && nullable(r.avg24h) &&
+      return (r === null || (record(r) && nullable(r.score) && (r.band == null || (typeof r.band === "string" && psiBands.includes(r.band))) && nullable(r.avg24h) &&
         optional(r.computedAt, nonnegative) && version(r.methodologyVersion) &&
         (r.components == null || (record(r.components) && numbers(r.components, ["severity", "breadth", "stressBreadth", "trend"]))) &&
         (r.inputDegradation == null || (record(r.inputDegradation) && ["dewsUnavailable", "depegEventsUnavailable"].every((k) => optional(r.inputDegradation && (r.inputDegradation as Record<string, unknown>)[k], (v) => typeof v === "boolean")))))) &&
@@ -45,7 +46,7 @@ export function validEnrichment(key: Exclude<EndpointKey, "stablecoins">, data: 
       return rows(data.hourly, (h) => timestamp(h.hourTs) && nullableRequired(h.netFlowUsd) && nonnegative(h.mintVolumeUsd) && nonnegative(h.burnVolumeUsd) && optional(h.valuation, completeness)) &&
         (data.scope === undefined || (record(data.scope) && Array.isArray(data.scope.chainIds) && data.scope.chainIds.every(text))) &&
         (data.coins === undefined || rows(data.coins, (c) => text(c.stablecoinId) && nonnegative(c.mintVolume24hUsd) && nonnegative(c.burnVolume24hUsd) && nullableRequired(c.netFlow24hUsd) && nullableRequired(c.netFlow7dUsd) &&
-          (c.coverage === undefined || (record(c.coverage) && coverageStatuses.includes(String(c.coverage.status)) && nullable(c.coverage.historyStartAt) &&
+          (c.coverage === undefined || (record(c.coverage) && typeof c.coverage.status === "string" && coverageStatuses.includes(c.coverage.status) && nullable(c.coverage.historyStartAt) &&
             ["has24hWindow", "isPartial"].every((k) => optional((c.coverage as Record<string, unknown>)[k], (v) => typeof v === "boolean")))) &&
           (c.valuation === undefined || (record(c.valuation) && record(c.valuation.window24h) && completeness(c.valuation.window24h.completeness) &&
             ["mintCompleteness", "burnCompleteness"].every((k) => optional((c.valuation as { window24h: Record<string, unknown> }).window24h[k], completeness)) && optional(c.valuation.netFlow7d, completeness)))));

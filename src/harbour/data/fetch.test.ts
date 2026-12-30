@@ -88,7 +88,7 @@ describe("HarbourFeed", () => {
     h.feed.stop();
   });
 
-  it("bounds the stale follow-up jitter to 6-10s and caps consecutive backoff", async () => {
+  it("bounds the stale follow-up jitter to 6-10s, caps the backoff at 60s, and widens it to 300s in an outage", async () => {
     for (const [random, expected] of [[0, 6_000], [1, 10_000]] as const) {
       let stale = false;
       const timers: number[] = [];
@@ -103,11 +103,19 @@ describe("HarbourFeed", () => {
       stale = true;
       await feed.refresh("stablecoins");
       expect(timers.at(-1)).toBe(expected);
-      for (const cap of [60_000]) {
-        for (let n = 0; n < 5; n++) await feed.refresh("stablecoins");
-        expect(timers.at(-1)).toBeLessThanOrEqual(cap);
-        expect(timers.at(-1)).toBeGreaterThanOrEqual(45_000);
+      for (let n = 2; n <= 5; n++) {
+        await feed.refresh("stablecoins");
+        expect(timers.at(-1)).toBeLessThanOrEqual(60_000);
       }
+      expect(timers.at(-1)).toBeGreaterThanOrEqual(45_000);
+      await feed.refresh("stablecoins"); // the sixth stale copy in a row
+      expect(timers.at(-1)).toBeGreaterThan(60_000);
+      for (let n = 0; n < 4; n++) await feed.refresh("stablecoins");
+      expect(timers.at(-1)).toBeLessThanOrEqual(300_000);
+      expect(timers.at(-1)).toBeGreaterThanOrEqual(225_000);
+      stale = false; await feed.refresh("stablecoins");
+      stale = true; await feed.refresh("stablecoins");
+      expect(timers.at(-1)).toBe(expected); // one good copy ends the outage
       feed.stop();
     }
   });
@@ -127,6 +135,121 @@ describe("HarbourFeed", () => {
     expect(out.peggedAssets.map((a) => a.id)).toEqual(["a"]);
     expect(Object.keys(out.peggedAssets[0].chainCirculating)).toEqual(["Base"]);
     expect(() => sanitizePayload("chains", { nope: 1 })).toThrow();
+  });
+});
+
+describe("what a new snapshot may replace (BUG-22, BUG-24)", () => {
+  const coin = (id: string) => ({ id, name: id, symbol: id, pegType: "peggedUSD", circulating: { peggedUSD: 5e6 }, chainCirculating: {}, chains: ["Ethereum"] });
+  const fleet = (...ids: string[]) => ({ peggedAssets: ids.map(coin) });
+  type Reply = { data: unknown; meta: ApiMeta | null; staleFallback?: boolean };
+  /** A feed whose stablecoins reply is whatever `reply.current` holds. */
+  function stableFeed(first: Reply) {
+    const reply = { current: first };
+    const h = harness((path) => (path === "/api/stablecoins" ? reply.current : ok(path)));
+    const ids = () => h.feed.payloads.stablecoins!.data!.peggedAssets.map((a) => a.id);
+    return { ...h, reply, ids, poll: async (next: Reply) => { reply.current = next; h.advance(60_000); await h.feed.refresh("stablecoins"); } };
+  }
+
+  it.each([
+    ["every row malformed", { peggedAssets: [{ nope: true }, null, { id: "  ", pegType: "peggedUSD" }] }],
+    ["a repeated id", { peggedAssets: [coin("a"), coin("b"), coin("a")] }],
+  ])("keeps the last good fleet on a register with %s, then takes the next good one", async (_name, bad) => {
+    const h = stableFeed({ data: fleet("a", "b"), meta: meta() });
+    await h.feed.start();
+    const saved = h.feed.payloads.stablecoins!.data;
+    await h.poll({ data: bad, meta: meta() });
+    expect(h.feed.payloads.stablecoins).toMatchObject({ failureKind: "invalid-payload", failureStreak: 1, fetchedAtMs: 1_000_000 });
+    expect(h.feed.payloads.stablecoins!.data).toBe(saved);
+    await h.poll({ data: fleet("c"), meta: meta() });
+    expect(h.ids()).toEqual(["c"]);
+    expect(h.feed.payloads.stablecoins!.failureKind).toBeNull();
+    h.feed.stop();
+  });
+
+  it("clears a fleet on show only after two empty registers in a row; a first load may be empty at once", async () => {
+    const h = stableFeed({ data: fleet("a"), meta: meta() });
+    await h.feed.start();
+    const empty = { data: { peggedAssets: [] }, meta: meta() };
+    await h.poll(empty);
+    expect(h.ids()).toEqual(["a"]);
+    expect(h.feed.payloads.stablecoins).toMatchObject({ error: null, failureKind: null, fetchedAtMs: 1_000_000 }); // the kept reading keeps its age
+    await h.poll({ data: fleet("a"), meta: meta() });
+    await h.poll(empty);
+    expect(h.ids()).toEqual(["a"]); // the good register between them started the count again
+    await h.poll(empty);
+    expect(h.ids()).toEqual([]);
+    h.feed.stop();
+    const cold = stableFeed(empty);
+    await cold.feed.start();
+    expect(cold.ids()).toEqual([]);
+    cold.feed.stop();
+  });
+
+  it("never lets an older Warning 110 copy replace a newer reading, but takes a newer one", async () => {
+    const at = (updatedAt: number): ApiMeta => ({ updatedAt, ageSeconds: 60, status: "fresh" });
+    const h = stableFeed({ data: fleet("new"), meta: at(1000) });
+    await h.feed.start();
+    await h.poll({ data: fleet("old"), meta: at(400), staleFallback: true });
+    expect(h.ids()).toEqual(["new"]);
+    expect(h.feed.payloads.stablecoins).toMatchObject({ meta: { updatedAt: 1000 }, fetchedAtMs: 1_000_000, staleFallback: true });
+    await h.poll({ data: fleet("newer"), meta: at(1500), staleFallback: true });
+    expect(h.ids()).toEqual(["newer"]);
+    h.feed.stop();
+  });
+
+  it("repairs a copy: the response itself is never changed", () => {
+    const freeze = <T,>(v: T): T => { if (v && typeof v === "object") { Object.freeze(v); Object.values(v).forEach(freeze); } return v; };
+    const input = freeze({ peggedAssets: [{ ...coin("a"), chainCirculating: { Base: { current: null } } }, { nope: true }] });
+    const out = sanitizePayload("stablecoins", input) as { peggedAssets: unknown[] };
+    expect(out.peggedAssets).toHaveLength(1);
+    expect(input.peggedAssets).toHaveLength(2);
+  });
+
+  it("reads an array where the chain map belongs as no chain supply", () => {
+    const out = sanitizePayload("stablecoins", { peggedAssets: [{ ...coin("a"), chainCirculating: [{ current: 5 }] }] }) as { peggedAssets: Array<{ chainCirculating: unknown }> };
+    expect(out.peggedAssets[0].chainCirculating).toEqual({});
+  });
+});
+
+describe("a feed that keeps polling (BUG-24)", () => {
+  it("isolates a throwing listener: the others hear the update and the endpoint stays scheduled", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const h = harness(ok), heard = vi.fn();
+    h.feed.subscribe(() => { throw new Error("listener failed"); });
+    h.feed.subscribe(heard);
+    await h.feed.start();
+    expect(heard).toHaveBeenCalledTimes(7);
+    expect(h.timers).toHaveLength(7);
+    expect(logged).toHaveBeenCalledTimes(7);
+    h.feed.stop(); logged.mockRestore();
+  });
+
+  it("keeps its own backoff when the server answers Retry-After: 0", async () => {
+    let fail = false;
+    const h = harness((path) => (fail && path === "/api/stablecoins" ? new FeedError("limited", "http", 503, "0") : ok(path)));
+    await h.feed.start(); fail = true;
+    await h.feed.refresh("stablecoins");
+    expect(h.timers.at(-1)!.ms).toBe(30_000);
+    h.feed.stop();
+  });
+
+  it("schedules a finite poll for an absurd but finite source age", () => {
+    const delay = nextRefreshDelayMs("stablecoins", meta(1e306));
+    expect(delay).toBeGreaterThanOrEqual(60_000);
+    expect(delay).toBeLessThanOrEqual(900_000);
+  });
+
+  it("starts a new lifecycle with a clean failure count", async () => {
+    let fail = false;
+    const h = harness((path) => (fail && path === "/api/stablecoins" ? new Error("HTTP 503") : ok(path)));
+    await h.feed.start(); fail = true;
+    for (let n = 0; n < 4; n++) await h.feed.refresh("stablecoins");
+    expect(h.timers.at(-1)!.ms).toBe(300_000);
+    h.feed.stop();
+    await h.feed.start();
+    expect(h.feed.payloads.stablecoins!.failureStreak).toBe(1);
+    expect(h.timers.map((t) => t.ms)).toContain(30_000);
+    h.feed.stop();
   });
 });
 
@@ -215,6 +338,13 @@ describe("malformed enrichment containment", () => {
     expect(() => sanitizePayload("stability", { history: [], current: [] })).toThrow(FeedError);
     expect(() => sanitizePayload("mintBurn", { hourly: [{ hourTs: 0, netFlowUsd: 0, mintVolumeUsd: -1, burnVolumeUsd: 0 }] })).toThrow(FeedError);
     expect(sanitizePayload("stress", { signals: { a: null } })).toEqual({ signals: { a: null } });
+    // the model calls string methods on these
+    for (const field of ["ratingStatus", "notRatedReason"]) {
+      expect(() => sanitizePayload("safetyGrades", { grades: [{ id: "a", grade: "NR", [field]: 42 }] })).toThrow(FeedError);
+      expect(() => sanitizePayload("safetyGrades", { grades: [{ id: "a", grade: "NR", [field]: null }] })).not.toThrow();
+    }
+    expect(() => sanitizePayload("stress", { signals: { a: { score: 1, band: ["CALM"] } } })).toThrow(FeedError);
+    expect(() => sanitizePayload("stability", { history: [], current: { score: 91, band: ["BEDROCK"] } })).toThrow(FeedError);
   });
 });
 

@@ -203,6 +203,9 @@ export function letteringDistance(rigDistance: number, fitScale: number): number
   return rigDistance / Math.max(1, fitScale);
 }
 
+/** The offices that have not appeared after this many looks (about 3.5 min) are not coming: stop walking the scene. */
+const MAX_OFFICE_SCANS = 120;
+
 /** Rows of the height field pooled per step of sightGridSteps. */
 const SIGHT_ROWS_PER_STEP = 32;
 
@@ -265,6 +268,8 @@ export class IdentitySystem implements WorldSystem {
   private scanning = false;
   private disposed = false;
   private readonly light = new THREE.Color();
+  /** The Far Ports' buoy lights in the shared store. */
+  private readonly buoys: number[] = [];
   private labels: LabelSpec[] = [];
   private fitLayout: IdentityLayout | null = null;
   private fitAspect = NaN;
@@ -344,8 +349,8 @@ export class IdentitySystem implements WorldSystem {
         const [a, b] = [L[0], L[L.length - 1]];
         const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz) || 1;
         const ex = (dx / len) * 9, ez = (dz / len) * 9;
-        lights.add("riding", [a[0] - ex, 1.4, a[1] - ez], ri % 2 ? "#FFC85A" : "#FFE6A8");
-        lights.add("riding", [b[0] + ex, 1.4, b[1] + ez], ri % 2 ? "#FFE6A8" : "#FFC85A");
+        this.buoys.push(lights.add("riding", [a[0] - ex, 1.4, a[1] - ez], ri % 2 ? "#FFC85A" : "#FFE6A8"),
+          lights.add("riding", [b[0] + ex, 1.4, b[1] + ez], ri % 2 ? "#FFE6A8" : "#FFC85A"));
       });
     }
   }
@@ -361,7 +366,7 @@ export class IdentitySystem implements WorldSystem {
       this.lettering.fitScale.value = this.fitScale;
     }
     const u = ctx.uniforms;
-    if (this.dresser && !this.scanning && !this.dresser.complete && (this.scanIn -= frame.delta) <= 0) {
+    if (this.dresser && !this.scanning && !this.dresser.complete && this.scans < MAX_OFFICE_SCANS && (this.scanIn -= frame.delta) <= 0) {
       // the offices arrive whenever their placer has loaded them: look twice a second, then less often
       this.scanIn = this.scans++ < 60 ? 0.5 : 3;
       this.scanning = true;
@@ -429,6 +434,8 @@ export class IdentitySystem implements WorldSystem {
     if (this.flags) { ctx.scene.remove(this.flags.group); this.flags.dispose(); }
     this.dresser?.dispose();
     if (this.marks) { ctx.scene.remove(this.marks.mesh); this.marks.dispose(); }
+    const lights = ctx.services.get("lights");
+    for (const id of this.buoys.splice(0)) lights?.remove(id);
     ctx.services.delete("identity");
   }
 }

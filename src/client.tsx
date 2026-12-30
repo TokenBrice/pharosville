@@ -4,15 +4,32 @@ import type { ComponentType } from "react";
 import { DesktopOnlyFallback } from "./desktop-only-fallback";
 import { RotateToLandscape } from "./rotate-to-landscape";
 import { ArrivalModuleFailure, ArrivalShell } from "./components/arrival-shell";
+import { reportClientError } from "./error-reporter";
 import { dismissPoster } from "./harbour/app/poster";
 import { canViewportShowMap, isWidescreenViewport } from "./systems/viewport-gate";
 
-const HarbourApp = lazy<ComponentType>(() => (
+/** The lazy harbour (nothing loads until it renders); a failed chunk is reported and replaced, so the next admission asks again. */
+const lazyHarbour = () => lazy<ComponentType>(() => (
   import("./harbour/app/harbour-app").then(
     (mod) => ({ default: mod.HarbourApp }),
-    () => ({ default: ArrivalModuleFailure }),
+    () => {
+      currentHarbour = lazyHarbour();
+      reportClientError("render", { code: "module-load" }, "harbour-app-load");
+      return { default: ArrivalModuleFailure };
+    },
   )
 ));
+let currentHarbour = lazyHarbour();
+
+/** One admission: it keeps the harbour it mounted with, a failed one included. */
+function AdmittedHarbour() {
+  const [HarbourApp] = useState(() => currentHarbour);
+  return (
+    <Suspense fallback={<ArrivalShell stage="Raising the harbour." />}>
+      <HarbourApp />
+    </Suspense>
+  );
+}
 
 /** Is this device capable at all? Measured on the physical screen. */
 function screenCanFitMap(): boolean {
@@ -71,9 +88,5 @@ export function PharosVilleClient() {
     return <div className="pharosville-gate"><RotateToLandscape /></div>;
   }
 
-  return (
-    <Suspense fallback={<ArrivalShell stage="Raising the harbour." />}>
-      <HarbourApp />
-    </Suspense>
-  );
+  return <AdmittedHarbour />;
 }

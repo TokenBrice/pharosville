@@ -62,6 +62,13 @@ describe("crest flag placement cache", () => {
   });
 });
 
+it("frees the flags' and topmasts' instance buffers with the meshes' own dispose (BUG-28)", () => {
+  const texture = new THREE.Texture(), crests = new CrestFlags(texture), freed: string[] = [];
+  for (const name of ["identity-crest-flags", "identity-crest-topmasts"]) (crests.group.getObjectByName(name) as THREE.InstancedMesh).addEventListener("dispose", () => freed.push(name));
+  crests.dispose(); texture.dispose();
+  expect(freed.sort()).toEqual(["identity-crest-flags", "identity-crest-topmasts"]);
+});
+
 // E03b flags at the town's scale (O6-I1, O1-I8, O2-I5; ruling V6)
 describe("crest flags at the town's scale, lit as cloth", () => {
   it("flies every flag on a 6 m topmast, a site's own when it flies higher (Ethereum 7 m), the scale on the cloth only", () => {

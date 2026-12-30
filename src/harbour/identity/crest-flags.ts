@@ -400,6 +400,8 @@ export class CrestFlags {
 
   dispose(): void {
     this.helio.geometry.dispose(); this.helioMat.dispose();
+    // the geometry and material do not cover it: only the mesh's own dispose frees the instance buffers
+    this.flags.dispose(); this.masts.dispose();
     this.flags.geometry.dispose(); this.mat.dispose();
     this.masts.geometry.dispose(); (this.masts.material as THREE.Material).dispose();
   }

@@ -38,9 +38,9 @@ export class SectionErrorBoundary extends Component<SectionErrorBoundaryProps, S
         <div className="pharosville-narrow__inner">
           <div className="pharosville-narrow__beacon" aria-hidden="true" />
           <p className="pharosville-narrow__kicker">{this.props.name}</p>
-          <h2 id="pharosville-error-title">The harbor did not render.</h2>
+          <h2 id="pharosville-error-title">The harbour did not render.</h2>
           <p>{this.props.supportingText}</p>
-          <button type="button" onClick={() => window.location.reload()}>Reload harbor</button>
+          <button type="button" onClick={() => window.location.reload()}>Reload harbour</button>
         </div>
       </section>
     );
