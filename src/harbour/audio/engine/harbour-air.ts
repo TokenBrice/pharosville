@@ -27,9 +27,10 @@
  */
 
 import { AUDIO_REVERB_WORKLET_URL } from "../worklets/reverb-url";
-import { AIR_RETURN_GAIN } from "./mix";
+import { AIR_RETURN_GAIN, clamp01 } from "./mix";
 import { createHighpass } from "./filters";
 import { streamRng } from "./rng";
+import { canLoadWorklet, isOffline, loadWorkletModule, stereoWorkletNode } from "./worklet-module";
 
 /** 3-limit D3 lattice partials the music lives on (Hz). */
 export const LATTICE_PARTIALS_HZ: readonly number[] = [
@@ -305,7 +306,6 @@ export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float
   return out;
 }
 
-const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 export const AIR_MOOD_TAU_SEC = 6;
 /** The genius loci's glide between rooms (s); reduced motion lengthens it (AIR_ROOM_STILL_TAU_SEC). */
@@ -335,7 +335,6 @@ export type AirMode = "native" | "worklet";
 export const REVERB_PROCESSOR_NAME = "pharos-fdn-reverb";
 export const REVERB_LIVE_TIMEOUT_MS = 800;
 const REVERB_XFADE_SEC = 0.08;
-const moduleCache = new WeakMap<BaseAudioContext, Promise<boolean>>();
 
 /** Mirror the processor's Float32 buffers without importing its implementation into the app. */
 export function fdnAirBytes(sampleRate: number): number {
@@ -355,7 +354,6 @@ export interface HarbourAirOptions {
   readonly manual?: boolean;
 }
 
-const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
 const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** One stereo send, one return. Only construct the convolution graph if needed. */
@@ -394,8 +392,7 @@ export class HarbourAir {
     this.hpf = createHighpass(ac, 150);
     this.input.connect(this.hpf);
     this.output.gain.value = AIR_RETURN_GAIN;
-    this.loading = !options.forceNative && typeof ac.audioWorklet?.addModule === "function"
-      && typeof AudioWorkletNode === "function";
+    this.loading = !options.forceNative && canLoadWorklet(ac);
     const presets = this.loading ? compactPresets() : airPresetsFor(ac.sampleRate);
     this.presets = { day: options.day ?? presets.day, night: options.night ?? presets.night };
     this.nativeBytes = typeof ac.createConvolver === "function"
@@ -417,12 +414,7 @@ export class HarbourAir {
 
   private async boot(wait: boolean): Promise<AirMode> {
     const ac = this.ac;
-    let load = moduleCache.get(ac);
-    if (!load) {
-      load = Promise.resolve().then(() => ac.audioWorklet.addModule(AUDIO_REVERB_WORKLET_URL))
-        .then(() => true, () => false);
-      moduleCache.set(ac, load);
-    }
+    const load = loadWorkletModule(ac, AUDIO_REVERB_WORKLET_URL);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancelled = new Promise<boolean>((resolve) => {
       this.cancelLoad = () => { clearTimeout(timer); resolve(false); };
@@ -435,10 +427,7 @@ export class HarbourAir {
     if (this.disposed) return "native";
     if (loaded) {
       try {
-        const node = new AudioWorkletNode(ac, REVERB_PROCESSOR_NAME, {
-          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
-          channelCount: 2, channelCountMode: "explicit",
-        });
+        const node = stereoWorkletNode(ac, REVERB_PROCESSOR_NAME);
         this.worklet = node;
         node.onprocessorerror = () => this.activateNative(true);
         this.hpf.connect(node);

@@ -894,15 +894,18 @@ describe("cue governor", () => {
     const g = new CueGovernor();
     g.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
     expect(g.drain(0.2)).toHaveLength(1);
-    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 30 })).toBe(false);
-    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 45.3 })).toBe(true);
-    g.submit({ kind: "gull", tier: "scenery", at: 45.3 });
-    g.submit({ kind: "hover", tier: "ui", at: 45.45 });
-    const out = g.drain(45.5);
-    expect(out.map((c) => c.kind)).toEqual(["foghorn", "gull", "hover"]);
+    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 25 })).toBe(false);
+    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 25.3 })).toBe(true); // just under its own 26–32 s
+    g.submit({ kind: "gull", tier: "scenery", at: 25.3 });
+    g.submit({ kind: "audition", tier: "ui", at: 25.45 });
+    const out = g.drain(25.5);
+    expect(out.map((c) => c.kind)).toEqual(["foghorn", "gull", "audition"]);
+    expect(g.submit({ kind: "audition", tier: "ui", at: 27.7 })).toBe(false); // outlasts its 2 s sample
+    expect(g.submit({ kind: "audition", tier: "ui", at: 27.8 })).toBe(true);
+    g.drain(27.8);
     // staleness: a world cue drained 1.6 s late is dropped; a ui cue after 150 ms too
     g.submit({ kind: "hull", tier: "world", at: 100 });
-    g.submit({ kind: "hover2", tier: "ui", at: 101.5 });
+    g.submit({ kind: "brush", tier: "ui", at: 101.5 });
     expect(g.drain(101.7)).toEqual([]);
     // cap: only as many as free voices
     for (const k of ["a", "b", "c"]) g.submit({ kind: k, tier: "world", at: 200 });
@@ -1331,14 +1334,14 @@ describe("audio core", () => {
     expect(core.reserveExternal("late", 4)).toBe(false);
   });
 
-  it("shares ONE voice pool and governor, with the caller's lane shares and cooldowns", () => {
+  it("shares ONE voice pool and governor, with the caller's lane shares", () => {
     const lanes = { music: 0, world: 13, ui: 2, ceremonial: 5 } as const;
-    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true, voiceLanes: lanes, governorCooldowns: { foghorn: 25 } });
+    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true, voiceLanes: lanes });
     expect(core.voices.lanes).toBe(lanes);
     expect(core.voices.cap).toBe(VOICE_CAP);
     core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
     expect(core.governor.drain(1)).toHaveLength(1);
-    expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true); // 25 s, not 45 s
+    expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true);
     core.dispose();
   });
 

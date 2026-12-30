@@ -8,25 +8,17 @@
  * the same PCM.
  */
 
+import { clamp01 } from "../engine/mix";
+import { makeRng, type Rng } from "../engine/rng";
+
+export { clamp01, makeRng, type Rng };
+
 /** A rendered clip. Mono kinds return the SAME array as L and R (the bank stores (L + R) / 2 = L). */
 export interface Clip { readonly sr: number; readonly L: Float32Array; readonly R: Float32Array }
-export type Rng = () => number;
 
 /** Samples of work between generator yields (~1–3 ms of main-thread time). */
 export const SLICE = 6144;
 export const TAU = Math.PI * 2;
-
-/** mulberry32; `skip` reserves an independent stream without drawing its samples. */
-export function makeRng(seed: number, skip = 0): Rng {
-  let a = (seed + Math.imul(skip, 0x6d2b79f5)) >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
 
 /**
  * Triangular noise from two uniforms, unit variance at 48 kHz and the same spectral DENSITY at any synthesis
@@ -39,7 +31,6 @@ export const noiseOf = (r: Rng, sr: number): (() => number) => {
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 export const range = (r: Rng, a: number, b: number): number => a + (b - a) * r();
 export const logRange = (r: Rng, a: number, b: number): number => a * Math.pow(b / a, r());
-export const clamp01 = (x: number): number => (x > 0 ? (x < 1 ? x : 1) : 0);
 export const smoothstep = (x: number): number => (x > 0 ? (x < 1 ? x * x * (3 - 2 * x) : 1) : 0);
 /** One-pole smoothing coefficient for cutoff `fc` (y += k · (x − y)). */
 export const onePole = (fc: number, sr: number): number => 1 - Math.exp((-TAU * fc) / sr);

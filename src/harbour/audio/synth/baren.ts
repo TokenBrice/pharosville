@@ -11,7 +11,7 @@
 import { BUTTERWORTH_Q_DB, createBandpass, createLowpass } from "../engine/filters";
 import { makeRng } from "../engine/rng";
 import { PinkFilter } from "./kit";
-import { armOneShot, contextCache, type SynthVoice } from "./silk-pluck";
+import { armOneShot, contextCache, type SynthVoice } from "./voice";
 
 export const SHARED_PINK_SEC = 0.6;
 export const SHARED_PINK_RATE = 16000;

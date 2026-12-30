@@ -7,6 +7,8 @@
  * per voice rotates nothing.
  */
 
+import { clamp01 } from "./mix";
+
 export interface PlaceInput {
   /** Requested pan, -1 (left) .. +1 (right). */
   readonly pan: number;
@@ -18,8 +20,6 @@ export interface PlaceInput {
   readonly back?: boolean;
   /** Output-stage pan scale (speakers 1, headphones < 1, mono 0). */
   readonly panScale?: number;
-  /** Air send at distance 0. */
-  readonly reverbBase?: number;
 }
 
 export interface Placement {
@@ -35,8 +35,9 @@ const NEAR_LPF_HZ = 16_000;
 const FAR_LPF_HZ = 2_000;
 const FAR_ATTEN_DB = -18;
 const BACK_ATTEN_DB = -2;
+/** Air send at distance 0. */
+const AIR_SEND_NEAR = 0.2;
 
-const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 const clampPan = (v: number) => (v <= -1 ? -1 : v >= 1 ? 1 : v || 0);
 
 /** How much of a voice's pan survives at fundamental `f0Hz`: 0 below 140 Hz, 1 at/above 250 Hz, linear between. */
@@ -49,10 +50,9 @@ export function place(input: PlaceInput): Placement {
   const d = clamp01(Number.isFinite(input.distanceNorm) ? input.distanceNorm : 1);
   const back = input.back === true;
   const scale = input.panScale ?? 1;
-  const base = clamp01(input.reverbBase ?? 0.2);
   const pan = clampPan((Number.isFinite(input.pan) ? input.pan : 0) * scale * bassPanFactor(input.f0Hz));
   const gainDb = FAR_ATTEN_DB * d * d + (back ? BACK_ATTEN_DB : 0);
   const lpf = NEAR_LPF_HZ * (FAR_LPF_HZ / NEAR_LPF_HZ) ** d * (back ? 0.7 : 1);
-  const airSend = clamp01(base + (1 - base) * 0.5 * d + (back ? 0.1 : 0));
+  const airSend = clamp01(AIR_SEND_NEAR + (1 - AIR_SEND_NEAR) * 0.5 * d + (back ? 0.1 : 0));
   return { pan: pan === 0 ? 0 : pan, gain: 10 ** (gainDb / 20), airLpfHz: lpf, airSend };
 }

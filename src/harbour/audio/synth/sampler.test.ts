@@ -4,7 +4,7 @@ import type { HybridManifestEntry } from "../engine/hybrid-loader";
 import { dbToGain } from "../engine/mix";
 import { midiToHz } from "../music/music-clock";
 import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained, attackShape } from "./sampler";
-import { velocityGain, VOICE_STOP_FADE_SEC, type SynthVoice } from "./silk-pluck";
+import { VOICE_STOP_FADE_SEC, velocityGain, type SynthVoice } from "./voice";
 
 class Param {
   value = 1;

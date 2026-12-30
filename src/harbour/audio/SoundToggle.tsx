@@ -150,7 +150,7 @@ export function SoundToggle() {
         <SectionErrorBoundary name="sound-popover" onRetry={() => { defaultPopover = makePopover(); setAttempt((n) => n + 1); }}
           fallback={(retry) => <div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Sound options could not load.</p><button type="button" className="hb-sound-retry" onClick={retry}>Try again</button></div>}>
           <Suspense fallback={<div id="hb-sound-popover" role="dialog" aria-modal="false" aria-label="Sound" tabIndex={-1} className="hb-sound-popover hb-paper hb-neat"><p className="hb-sound-now">Loading…</p></div>}>
-            <Popover ctl={ctl} snap={snap} reduced={reduced} onClose={close} />
+            <Popover ctl={ctl} snap={snap} reduced={reduced} />
           </Suspense>
         </SectionErrorBoundary>
       )}

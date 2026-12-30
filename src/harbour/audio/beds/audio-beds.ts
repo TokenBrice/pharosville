@@ -18,6 +18,7 @@
  * (bedLevels + estimateBedLufs) uses the same gains and filters as the graph.
  */
 
+import { clamp01, dbToGain } from "../engine/mix";
 import { FOAM_STEREO_OFFSET_SEC } from "../engine/noise-pool";
 import { NOISE_RMS, Svf, TAU, makeRng, minnaertBubble } from "../synth/kit";
 
@@ -105,8 +106,9 @@ const F = {
 // the level model
 // ---------------------------------------------------------------------------------------------------------
 
-const db = (x: number) => 10 ** (x / 20);
-const c01 = (x: number) => (x <= 0 || !Number.isFinite(x) ? 0 : x >= 1 ? 1 : x);
+const db = dbToGain;
+/** Unlike the engine's clamp, an infinite input rests at 0 too. */
+const c01 = (x: number) => (Number.isFinite(x) ? clamp01(x) : 0);
 /** Loudness grows fast through the first stresses and saturates toward danger (warning ≈ danger). */
 const sat = (x: number) => 1 - (1 - x) * (1 - x);
 const cpan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(x) ? x : 0));

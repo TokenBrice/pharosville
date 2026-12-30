@@ -10,8 +10,9 @@ import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { TITANS } from "../fleet/titans";
-import { ANNIVERSARY_MA_SEC, BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, weatherInputs, type FeederHooks, type FeederVisitState } from "./feed";
+import { BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, weatherInputs, type FeederHooks, type FeederVisitState } from "./feed";
 import { cueStatuses, FOLLOW_RADIUS } from "./feed";
+import { ANNIVERSARY_MA_SEC } from "./engine/mix";
 import { SHIP_CLASS_HZ } from "./engine/ui-foley";
 import { DATA_CUE_CLAUSES } from "./legend";
 

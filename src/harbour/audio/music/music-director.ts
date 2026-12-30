@@ -7,7 +7,7 @@
  * can change the mood mid-chapter, but the next chapter chooses the new movement and key.
  */
 
-import { dbToGain } from "../engine/mix";
+import { clamp01, dbToGain } from "../engine/mix";
 import { streamRng, type Rng } from "../engine/rng";
 import { LAYER_C_HARM_RANGE, LAYER_C_WATER_RANGE, LayerCPlanner } from "./layer-c";
 import { AWAKENING_END_SEC, composeAwakening, CORE_MOVEMENTS } from "./movements-core";
@@ -146,7 +146,6 @@ const MOOD_AIR: Readonly<Record<MoodId, { gain: number; darkness: number }>> = {
   winter: { gain: 0.56, darkness: 0.58 },
 };
 
-const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 
 /** Motific memory: contours kept, the chance a valley recalls one, and how much slower it returns. */
 interface Motif { chapter: number; t: number; recalledAt: number | null; steps: number[]; gaps: number[] }
@@ -639,7 +638,7 @@ export class MusicDirector {
         : t + (spec.durationSec ? Math.max(minDuration, Math.min(slow ? 12 : 10, spec.durationSec)) : drawn);
       const chord: ActiveChord = {
         symbol: spec.symbol, rootPc: spec.rootPc, pcs: spec.pcs, quality: spec.quality, voicing, bassMidi,
-        inversion: Math.max(0, spec.pcs.indexOf(mod12(voicing[0]))), startedAt: t, nextChordAt,
+        startedAt: t, nextChordAt,
       };
       this.air.add(t, nextChordAt, voicing, valley ? "colour" : "full", chord);
       chords.push(chord);
@@ -920,7 +919,6 @@ export class MusicDirector {
     this.inValley = valley;
     const target: ReedAirTarget = {
       active,
-      silentValley: false,
       midis: seg ? seg.midis : [],
       gain,
       darkness,
@@ -952,10 +950,8 @@ export class MusicDirector {
       mood: this.clock.mood,
       scale,
       finalRel,
-      airMidis: air.midis,
       chordTones,
       avoid: air.midis,
-      pulseSec: phase === "valley" || !entry ? null : 60 / entry.movement.bpm,
       maUntil,
       phase,
       energy: clamp01(phaseEnergy[phase] * (0.6 + 0.4 * clamp01(input.attention))),

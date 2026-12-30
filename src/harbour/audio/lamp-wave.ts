@@ -4,6 +4,8 @@
  * one gentle D–G–A punctuation per wall-clock step and an arrival cascade from Pharos out to the edge
  * (or inward from the edge when the Pharos is dark). Reduced motion collapses both to a single D–A dyad.
  */
+import { clamp01 } from "./engine/mix";
+
 export interface LampWaveParams {
   x: number; z: number; footY: number; rMin: number; rMax: number; hTop: number; spread: number; fromEdge: number;
 }
@@ -24,7 +26,6 @@ export const LAMP_WAVE_HZ = [293.66, 293.66 * 4 / 3, 293.66 * 3 / 2, 587.32, 587
 export const MIN_WALL_GAP_SEC = 2.5;
 export const MIN_ARRIVE_GAP_SEC = 0.18;
 const WALL_HZ = [LAMP_WAVE_HZ[0], LAMP_WAVE_HZ[1], LAMP_WAVE_HZ[2]] as const;
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const fract = (v: number) => v - Math.floor(v);
 
 /** CPU mirror of lights/lamp-wave.ts's hbLampJitter. */

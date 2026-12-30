@@ -54,7 +54,6 @@ describe("extended movements: authoring", () => {
     expect(new Set(ids).size).toBe(ids.length);
     for (const m of EXT_MOVEMENTS) {
       expect(m.tonicMidiPc).toBe(MOVEMENT_KEYS[m.id].tonicMidiPc);
-      expect(m.leadVoice).toBe(MOVEMENT_KEYS[m.id].leadVoice);
       expect(m.jo.length, m.id).toBeGreaterThanOrEqual(3);
       expect(m.ha.length, m.id).toBeGreaterThanOrEqual(5);
       expect(m.ha.length, m.id).toBeLessThanOrEqual(6);
@@ -339,8 +338,8 @@ describe("seven movements in the director: 4 seasons × 4 hours", () => {
 
 function frame(phase: FramePhase, mood: MoodId = "dawn"): HarmonicFrame {
   return {
-    t0: 0, tonicMidiPc: 2, mood, scale: MODE_SCALES[mood], finalRel: 0, airMidis: [50, 57, 64], chordTones: [62, 64, 69],
-    avoid: [50, 57, 64], pulseSec: null, maUntil: 0, phase, energy: 0.3, darkness: 0.2, tension: 0, stale: false, movement: "dawn-ink",
+    t0: 0, tonicMidiPc: 2, mood, scale: MODE_SCALES[mood], finalRel: 0, chordTones: [62, 64, 69],
+    avoid: [50, 57, 64], maUntil: 0, phase, energy: 0.3, darkness: 0.2, tension: 0, stale: false, movement: "dawn-ink",
   };
 }
 

@@ -3,17 +3,17 @@
  * finals remain available to layers without an active chapter. Pure, shared by the simulation and browser.
  */
 
+import { ONE_THIRD_HZ } from "../engine/one-third";
 import { streamRng, type Rng } from "../engine/rng";
 
 export const D3_HZ = 146.83;
 export const D4_HZ = 293.66;
 /** MIDI number of D3, the lattice's root. */
 export const D_MIDI_ROOT = 50;
-/** The One Third: the just major third over D4's fifth harmonic, 5 · D4 = 1468.3 Hz (F♯6). Recovery only. */
-export const ONE_THIRD_HZ = 5 * D4_HZ;
+export { ONE_THIRD_HZ };
 
 /** Octave-reduced 3-limit ratio of each pitch class (semitones above D); `null` = outside the legacy lattice. */
-export const LATTICE_RATIOS: readonly (number | null)[] = [
+const LATTICE_RATIOS: readonly (number | null)[] = [
   1, // D
   256 / 243, // E♭ (3^-5 · 2^8)
   9 / 8, // E (3^2 · 2^-3)
@@ -84,7 +84,6 @@ export interface ActiveChord {
   readonly pcs: readonly number[];
   readonly bassMidi: number;
   readonly voicing: readonly number[];
-  readonly inversion: number;
   readonly startedAt: number;
   readonly nextChordAt: number;
 }
@@ -97,8 +96,6 @@ export interface ChapterKey {
   readonly progressions: readonly (readonly ChordSpec[])[];
   readonly leadVoice: "bambooFlute" | "feltTine";
 }
-
-export const ALL_MIDI_PCS: readonly number[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 
 const ROOT_PC = { C: 0, D: 2, Eb: 3, E: 4, F: 5, "F#": 6, G: 7, Ab: 8, A: 9, Bb: 10, B: 11 };
 const INTERVALS: Readonly<Record<ChordQuality, readonly number[]>> = {
@@ -277,22 +274,6 @@ export function relOfMidi(midi: number): number {
   return mod12(Math.round(midi) - D_MIDI_ROOT);
 }
 
-/** True when the pitch class may sound in everyday music. */
-export function isLatticeMidi(midi: number): boolean {
-  return LATTICE_RATIOS[relOfMidi(midi)] !== null;
-}
-
-/** A MIDI note's just frequency on the D lattice. Throws on a banned pitch class (snap it first). */
-export function midiToLatticeHz(midi: number): number {
-  const m = Math.round(midi);
-  const ratio = LATTICE_RATIOS[relOfMidi(m)];
-  if (ratio === null || ratio === undefined) {
-    throw new RangeError(`MIDI ${m} is off the 3-limit D lattice (pitch class banned); snapToScale it first`);
-  }
-  const octave = Math.floor((m - D_MIDI_ROOT) / 12);
-  return D3_HZ * ratio * 2 ** octave;
-}
-
 /** Scale degree (any integer; `scale.length` degrees per octave, so degree 5 of a pentatonic = next octave). */
 export function degreeToMidi(degree: number, scale: readonly number[], baseMidi = 62): number {
   const n = scale.length;
@@ -375,10 +356,8 @@ export interface HarmonicFrame {
   mood: MoodId;
   scale: readonly number[];
   finalRel: FinalRel;
-  airMidis: readonly number[];
   chordTones: readonly number[];
   avoid: readonly number[];
-  pulseSec: number | null;
   maUntil: number;
   phase: FramePhase;
   energy: number;

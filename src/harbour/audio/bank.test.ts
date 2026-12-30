@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { sameSamples } from "./__fixtures__/pcm";
-import { BANK_LAZY, BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { BANK_LAZY, BANK_REFRESH, CLIP_BANK_BUDGET_BYTES, CLIP_BANK_FLOOR_BYTES, ClipBank, clipBankBudgetFor } from "./bank";
 import { DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_MONO, CLIP_RATE, SYNTHS, makeRng, renderNow, type ClipKind } from "./dsp";
 import { HarbourAir } from "./engine/harbour-air";
@@ -106,10 +106,10 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     expect(air).toBeLessThan(2 * MiB);
     expect(NOISE_POOL_BYTES).toBeLessThan(2.6 * MiB);
     // Ink & Air holds the silk pluck's nine roots, the shared 38 KB pink buffer and Phase 2B's baked voices
-    // (wood marimba, water harp, struck bronze): inside its budget, which sits inside the engine's 2.1 MiB reserve
+    // (wood marimba, water harp, struck bronze): inside its budget, which sits is the engine's music reserve
     const music = silkBankBytes() + woodMarimbaBankBytes() + waterHarpBankBytes() + struckBronzeBankBytes() + MUSIC_PINK_BYTES;
     expect(music).toBeLessThanOrEqual(MUSIC_PCM_BUDGET_BYTES);
-    expect(MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(MUSIC_PCM_RESERVE_BYTES);
+    expect(Number.isInteger(MUSIC_PCM_BUDGET_BYTES)).toBe(true);
     expect(air + NOISE_POOL_BYTES + bank.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(12 * MiB);
     expect(PCM_BUDGET_BYTES).toBe(12 * MiB);
   });
@@ -127,7 +127,7 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     for (let i = 0; i < 3; i++) { bank.refresh(); bank.buildAll(); expect(bank.bytes).toBeLessThanOrEqual(budget); }
   });
 
-  it("at 48/96 kHz: Air + noise + the whole warmed bank + droplets + the music (reserve and budget) ≤ 12 MiB", () => {
+  it("at 48/96 kHz: Air + noise + the whole warmed bank + droplets + the music ≤ 12 MiB", () => {
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
     let tighterAir = 0, tighterBudget = 0;
     for (const sr of [48000, 96000] as const) {
@@ -138,7 +138,6 @@ describe("harbour sound: the clip bank's PCM diet", () => {
       expect(budget, `${sr} Hz`).toBeGreaterThanOrEqual(CLIP_BANK_FLOOR_BYTES);
       expect(budget, `${sr} Hz`).toBeLessThanOrEqual(CLIP_BANK_BUDGET_BYTES);
       if (sr > 48000) expect(air).toBe((1.4 + 2.2) * 2 * sr * 4); // compact IRs above 48 kHz
-      expect(air + NOISE_POOL_BYTES + budget + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES, `${sr} Hz`).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
       expect(air + NOISE_POOL_BYTES + budget + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES, `${sr} Hz`).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
       if (sr === 96000) { tighterAir = air; tighterBudget = budget; }
     }
@@ -146,7 +145,6 @@ describe("harbour sound: the clip bank's PCM diet", () => {
     for (const kind of CLIP_KINDS) bank.want(kind);
     bank.buildAll();
     expect(bank.bytes).toBeLessThanOrEqual(tighterBudget);
-    expect(tighterAir + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
     expect(tighterAir + NOISE_POOL_BYTES + bank.bytes + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   });
 });

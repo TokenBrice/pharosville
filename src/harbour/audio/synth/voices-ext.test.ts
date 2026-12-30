@@ -10,7 +10,9 @@ import { VoicePool } from "../engine/voices";
 import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock";
 import { SHARED_PINK_RATE, SHARED_PINK_SEC } from "./baren";
 import { pitchClassFromD } from "./reed-air";
-import { createSilkPluckBank, SILK_D3_HZ, silkBankBytes, velocityGain, type SynthVoice } from "./silk-pluck";
+import { bakeNow, nearestRoot } from "./bake";
+import { SILK_D3_HZ, velocityGain, type SynthVoice } from "./voice";
+import { createSilkPluckBank, silkBankBytes } from "./silk-pluck";
 import {
   BONSHO_GAIN_SCALE, BONSHO_HZ, BONSHO_RATE, BONSHO_SEC, ONE_THIRD_BLOOM_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, RIN_MAX_SEC, RIN_RATE, RIN_ROOTS,
   STRUCK_BRONZE_GAIN_SCALE, STRUCK_BRONZE_PCM_BUDGET, bonshoSynth, createStruckBronzeBank, rinSamples, rinSynth, struckBronzeBankBytes,
@@ -21,10 +23,7 @@ import {
   WATER_CAVITY_SEC, WATER_GRAINS, WATER_GRAIN_LEVEL, WATER_HARP_GAIN_SCALE, WATER_HARP_PCM_BUDGET, WATER_HARP_RATE, WATER_HARP_ROOTS,
   createWaterHarpBank, waterCavitySamples, waterCavitySynth, waterGrainSynth, waterHarpBankBytes, waterHarpLpHz,
 } from "./water-harp";
-import {
-  WOOD_MARIMBA_GAIN_SCALE, WOOD_MARIMBA_PCM_BUDGET, WOOD_MARIMBA_RATE, WOOD_MARIMBA_ROOTS, bakeNow, createWoodMarimbaBank, nearestRoot,
-  woodMarimbaBankBytes, woodMarimbaLpHz, woodMarimbaSamples, woodMarimbaSynth, woodMarimbaT60,
-} from "./wood-marimba";
+import { WOOD_MARIMBA_GAIN_SCALE, WOOD_MARIMBA_PCM_BUDGET, WOOD_MARIMBA_RATE, WOOD_MARIMBA_ROOTS, createWoodMarimbaBank, woodMarimbaBankBytes, woodMarimbaLpHz, woodMarimbaSamples, woodMarimbaSynth, woodMarimbaT60 } from "./wood-marimba";
 const is3Limit = (f: number) => {
   for (let a = -3; a <= 4; a++) for (let b = -4; b <= 5; b++) if (Math.abs(f - SILK_D3_HZ * 3 ** a * 2 ** b) < 1e-9) return [0, 5, 7, 2, 9].includes(pitchClassFromD(f));
   return false;

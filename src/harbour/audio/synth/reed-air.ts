@@ -10,7 +10,7 @@ import { streamRng } from "../engine/rng";
 import { place } from "../engine/spatial";
 import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
-import { SILK_D3_HZ, contextCache, holdParam, retarget } from "./silk-pluck";
+import { SILK_D3_HZ, harmonicWave, holdParam, retarget, waveKey, waveKeyHz } from "./voice";
 
 /** Master gain = target.gain × this. */
 export const REED_AIR_GAIN_SCALE = 0.25;
@@ -60,17 +60,9 @@ export const reedPipeWeight = (f: number): number =>
   REED_PIPE_WEIGHT * Math.min(1, Math.pow(REED_TILT_HZ / f, REED_TILT_EXP));
 
 const WAVES = new WeakMap<BaseAudioContext, Map<number, PeriodicWave>>();
-const waveKey = (f: number): number => Math.round(48 * Math.log2(f / 440));
 function reedWave(ac: BaseAudioContext, f0: number): PeriodicWave {
-  const cache = contextCache(WAVES, ac), key = waveKey(f0);
-  let w = cache.get(key);
-  if (!w) {
-    const h = reedHarmonics(440 * Math.pow(2, key / 48)), re = new Float32Array(9), im = new Float32Array(9);
-    im.set(h, 1);
-    w = ac.createPeriodicWave(re, im, { disableNormalization: true });
-    cache.set(key, w);
-  }
-  return w;
+  const key = waveKey(f0);
+  return harmonicWave(WAVES, ac, key, () => reedHarmonics(waveKeyHz(key)));
 }
 
 /** Pitch class relative to D (0 = D, 7 = A), nearest semitone. */

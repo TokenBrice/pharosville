@@ -13,6 +13,7 @@
 
 import { AUDIO_LIMITER_WORKLET_URL } from "../worklets/limiter-url";
 import { dbToGain } from "./mix";
+import { isOffline, loadWorkletModule, stereoWorkletNode } from "./worklet-module";
 
 export const PROCESSOR_NAME = "pharos-lookahead-limiter";
 export const LIMITER_LIVE_TIMEOUT_MS = 800;
@@ -32,8 +33,6 @@ export const NATIVE_MAKEUP_DB = 0.6 * -(NATIVE_THRESHOLD_DB - NATIVE_THRESHOLD_D
 
 export type LimiterMode = "native" | "worklet";
 
-const moduleCache = new WeakMap<BaseAudioContext, Promise<boolean>>();
-
 /** Soft clip: linear to 0.8, then a tanh knee that never exceeds 1.0. */
 export function softClipCurve(points = 4097): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(points);
@@ -45,20 +44,6 @@ export function softClipCurve(points = 4097): Float32Array<ArrayBuffer> {
     curve[i] = Math.sign(x) * y;
   }
   return curve;
-}
-
-const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
-
-function loadModule(ac: BaseAudioContext): Promise<boolean> {
-  let p = moduleCache.get(ac);
-  if (!p) {
-    const worklet = (ac as { audioWorklet?: AudioWorklet }).audioWorklet;
-    p = worklet && typeof worklet.addModule === "function" && typeof AudioWorkletNode !== "undefined"
-      ? Promise.resolve().then(() => worklet.addModule(AUDIO_LIMITER_WORKLET_URL)).then(() => true, () => false)
-      : Promise.resolve(false);
-    moduleCache.set(ac, p);
-  }
-  return p;
 }
 
 export interface LimiterOptions {
@@ -120,7 +105,7 @@ export class Limiter {
   get mode(): LimiterMode { return this.modeValue; }
 
   private async boot(): Promise<LimiterMode> {
-    const load = loadModule(this.ac);
+    const load = loadWorkletModule(this.ac, AUDIO_LIMITER_WORKLET_URL);
     const wait = this.options.waitForWorklet === true || isOffline(this.ac);
     if (wait) return (await load) ? this.attach() : "native";
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -140,13 +125,7 @@ export class Limiter {
     if (this.worklet) return this.modeValue;
     let node: AudioWorkletNode;
     try {
-      node = new AudioWorkletNode(this.ac, PROCESSOR_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-        channelCount: 2,
-        channelCountMode: "explicit",
-      });
+      node = stereoWorkletNode(this.ac, PROCESSOR_NAME);
     } catch {
       return "native";
     }

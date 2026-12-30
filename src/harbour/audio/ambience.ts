@@ -22,9 +22,9 @@
  * slap-back and the eleven raw continuous noise loops (the beds and the Air replace them).
  */
 
-import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
+import { ClipBank, clipBankBudgetFor } from "./bank";
 import {
-  BEAM_BREATH, BEAM_BREATH_PEAK, BEAM_BREATH_SEC, createAudioBeds, DROPLET_RATE, DROPLET_SEC, gardenSurfGain, HORN_LEVEL, HORN_SEC,
+  BEAM_BREATH_PEAK, createAudioBeds, DROPLET_RATE, DROPLET_SEC, gardenSurfGain, HORN_SEC,
   type AudioBeds, type BedInputs, type BedNoiseSet,
 } from "./beds/audio-beds";
 import { makeRng, type ClipKind } from "./dsp";
@@ -35,15 +35,17 @@ import type { AudioTaps, MusicLayerInputs } from "./engine/graph";
 import { createHybridLoader, type HybridNatureRole, type HybridPreload, type HybridSampleStore } from "./engine/hybrid-loader";
 import type { LimiterMode } from "./engine/limiter";
 import {
-  AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
+  AIR_RETURN_GAIN, AIR_SENDS, ANNIVERSARY_MA_SEC, clamp01, dbToGain, DUCK_TABLE, MUSIC_PCM_BUDGET_BYTES, PCM_BUDGET_BYTES, STALE_FOG, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
 } from "./engine/mix";
 import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from "./engine/noise-pool";
-import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
+import { admitLive, triggerOneThird } from "./engine/one-third";
 import { createUiFoley, type PanelCue, type SelectFoley, type UiFoley } from "./engine/ui-foley";
 import { place } from "./engine/spatial";
 import type { Voice, VoicePool } from "./engine/voices";
+import type { CueId } from "./legend";
 import { BELL_A4, CONCH_A3, TOLL_D2 } from "./synth/clips";
 import { NOISE_RMS as BED_NOISE_RMS } from "./synth/kit";
+import { armOneShot } from "./synth/voice";
 
 export interface AmbienceInputs {
   /** 0 = closest zoom … 1 = farthest */
@@ -270,13 +272,7 @@ export const CONCH_WET = 0.8;
 export const cueWetSend = (wet: number): number => Math.max(0, (wet - (1 - wet) * AIR_SENDS.cue * AIR_RETURN_GAIN) / AIR_RETURN_GAIN);
 /** The passing hulls' gain (bow wash and a sail's flog): under a near lap (dsp.test.ts). */
 export const PASS_GAIN = 0.15;
-/** The foghorn's gain: the beds' calibrated horn, its held tone +5.5 LU over the stale-data floor. */
-export const HORN_GAIN = HORN_LEVEL;
-/** Fog at or above this (or any core reading missing) sounds the stale-data foghorn, every 26–32 s. */
-export const HORN_FOG = 0.35;
-/** The Pharos's breath (E33): D3 A3 D4 A4 in pure 3:2 fifths [Hz, amplitude]; its longest envelope; its ceiling. */
-export const BREATH: ReadonlyArray<readonly [number, number]> = BEAM_BREATH;
-export const BREATH_SEC = BEAM_BREATH_SEC;
+/** The ceiling of the Pharos's breath (E33; the beds voice it: BEAM_BREATH). */
 export const BREATH_PEAK = BEAM_BREATH_PEAK;
 /** Thunder this near (km) cracks, and ducks the music −6 dB and the ambience −4 dB 60 ms before it lands. */
 export const NEAR_THUNDER_KM = 6;
@@ -293,7 +289,7 @@ export const MUSIC_TRIM = 1;
 export const AMBIENCE_TRIM_DB = 1.3;
 export const AMBIENCE_TRIM = dbToGain(AMBIENCE_TRIM_DB);
 /**
- * The lane shares of the engine's one voice pool: the engine's own VOICE_LANES (music 8, world 5, ui 2,
+ * The lane shares of the engine's one voice pool: the engine's own VOICE_LANES (music 20, world 5, ui 2,
  * ceremonial 5). Ceremonial cues may borrow idle music and world capacity; the world may borrow idle music seats.
  */
 export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = VOICE_LANES;
@@ -319,11 +315,9 @@ interface HybridBed {
 const PAUSE_RETRACT_SEC = 0.03;
 /** The Cove's bell plays the tolling clip at its own pitch (D2, in key). */
 export const COVE_BELL_RATE = 1;
-/** The governor's foghorn cooldown, just under the horn's own 26–32 s period. */
-const HORN_COOLDOWN = 25;
 
 /**
- * Zoom → Air geography (Phase 3): the ambience's Air send holds AIR_SENDS.ambience (0.12) at the Waterline
+ * Zoom → Air geography (Phase 3): the ambience's Air send holds AIR_SENDS.ambience (0.14) at the Waterline
  * (zoom ≤ 0.25) and rises to 0.34 at the Atlas (zoom 1), so the far view sits in more air; the music's send
  * never moves. Near-field laps and the falls' presence thin with it (by far², so the heart's mid zoom is kept).
  */
@@ -335,8 +329,6 @@ export const ambienceAirSendFor = (zoom: number): number => AIR_SENDS.ambience +
 export const NEAR_THIN = 0.35;
 /** Wreck Cove's hush: from cove 0.2 the cicadas and halyards fade (by 0.7 at cove 0.7); the gulls are already gone. */
 export const coveHush = (cove: number): number => 1 - 0.7 * clamp01((cove - 0.2) / 0.5);
-/** The anniversary's ma: its rin waits this long (s) after the cove goes quiet. */
-export const ANNIVERSARY_MA_SEC = 9;
 /** Live chimes' gains on the cue bus (0 B PCM fallbacks while the music is not loaded). */
 export const ANNIVERSARY_GAIN = 0.05, LAMP_GAIN = 0.03, CIVIC_GAIN = 0.025;
 /** The rin's partials [ratio, gain] (struck-bronze's modes, without its PCM). */
@@ -402,15 +394,6 @@ export function twilight(hour: number): number {
  */
 export function hourStrikes(h: number): number {
   return h >= 6 && h <= 22 ? (h === 12 ? 3 : 1) : 0;
-}
-
-/**
- * The wind's swell at the listener from the shared gust field: a lull 0.35–0.5, a full paw up to ~1.85 in a
- * DEWS blow (the field's shape decides WHEN, only the wind strength decides HOW MUCH). `flutter` 0..1.
- */
-export function gustSwell(paw: number, wind: number, gust: number, flutter: number): number {
-  const c = (x: number) => (x > 0 ? (x < 1 ? x : 1) : 0);
-  return 0.35 + 0.15 * c(flutter) + c(paw) * (0.25 + 0.85 * c(wind) + 0.25 * c(gust));
 }
 
 /** Event-rate multiplier of the settle: 1 while watched … 0.7 (~30 % sparser) when settled. */
@@ -494,7 +477,7 @@ const KIND: Readonly<Record<ClipKind, KindSpec>> = {
 };
 
 /** Each By ear cue id's audition clip (null: a live synth, no clip). Ids outside DATA_CUE_CLAUSES never audition. */
-export const AUDITION_CLIP: Readonly<Record<string, readonly [ClipKind, number] | null>> = {
+export const AUDITION_CLIP: Readonly<Record<CueId, readonly [ClipKind, number] | null>> = {
   surf: ["shore", 0.8], shoals: ["reef", 1], wind: ["rustle", 1.6], rain: ["drip", 1], thunder: ["rumble", 0.5], "storm-weight": ["rumble", 0.5],
   "recovery-one-third": null, "stale-veil": null, foghorn: null, kento: null,
   "pharos-breath": null, "pharos-fire": ["crackle", 0.6], "pharos-cadence": null, mint: null, burn: null,
@@ -525,7 +508,6 @@ interface QueuedCue {
   run: (at: number) => void;
 }
 
-const clamp01 = (x: number) => (x > 0 ? (x < 1 ? x : 1) : 0);
 const clampPan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(x) ? x : 0));
 
 export class Ambience {
@@ -643,7 +625,6 @@ export class Ambience {
       noise: this.manual ? "sync" : "sliced",
       paused: this.paused && !this.manual,
       voiceLanes: HARBOUR_VOICE_LANES,
-      governorCooldowns: { foghorn: HORN_COOLDOWN, audition: AUDITION_SEC + 0.25 },
       ...(opts.destination !== undefined ? { destination: opts.destination } : {}),
       ...(opts.volumeStep !== undefined ? { volumeStep: opts.volumeStep } : {}),
       ...(opts.waitForWorklet !== undefined ? { waitForWorklet: opts.waitForWorklet } : {}),
@@ -665,7 +646,7 @@ export class Ambience {
     const budget = clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: graph.bytes, noiseBytes: NOISE_POOL_BYTES, dropletBytes: DROPLET_BYTES });
     // Even a late switch to native Air must fit, including at 192 kHz where the usual bank floor is too large.
     const headroom = PCM_BUDGET_BYTES - Math.max(graph.bytes, graph.air?.nativeBytes ?? 0)
-      - NOISE_POOL_BYTES - DROPLET_BYTES - UI_GRAIN_BYTES - MUSIC_PCM_RESERVE_BYTES;
+      - NOISE_POOL_BYTES - DROPLET_BYTES - UI_GRAIN_BYTES - MUSIC_PCM_BUDGET_BYTES;
     this.bank = new ClipBank(ac, bankSeed, {
       budgetBytes: Math.min(budget, Math.max(0, headroom)),
       ledger: this.engine,
@@ -1368,7 +1349,7 @@ export class Ambience {
       }
     }
     // the stale-data foghorn (fog, or a core reading missing): first 3–5 s in, then every 26–32 s while it lasts
-    const fogged = fog >= HORN_FOG || !I.dewsKnown || !I.psiLit || !I.seaAvailable;
+    const fogged = fog >= STALE_FOG || !I.dewsKnown || !I.psiLit || !I.seaAvailable;
     if (fogged && !this.fogged) N.horn = now + 3 + 2 * r();
     this.fogged = fogged;
     if (fogged && N.horn < ahead) {
@@ -1658,7 +1639,7 @@ export class Ambience {
       o.start(t); o.stop(stopAt);
       srcs.push(o); nodes.push(e);
     }
-    return !!admitLive(this.voices, armLive(ac, srcs, [...srcs, ...nodes], out, stopAt), lane, priority, t);
+    return !!admitLive(this.voices, armOneShot(ac, srcs, [...srcs, ...nodes], out, stopAt), lane, priority, t);
   }
 
   /** One low bronze bell from Wreck Cove (an anniversary, or a death staged as a moment), once its clip is ready. */
@@ -1723,7 +1704,7 @@ export class Ambience {
     if (this.disposed || this.paused) return;
     this.need("conch");
     const lvl = clamp01(level) * settleRate(this.inputs.attention), p = clampPan(pan, 0.8);
-    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8, 0, CONCH_WET); }, { clip: "conch", wait: 2, valid: () => !(this.inputs.fog >= HORN_FOG) });
+    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8, 0, CONCH_WET); }, { clip: "conch", wait: 2, valid: () => !(this.inputs.fog >= STALE_FOG) });
   }
 
   /** Where the (separately loaded) music joins the mix; its phrases open the 561 Hz pocket (setPhraseActive). */
@@ -1762,9 +1743,9 @@ export class Ambience {
   /**
    * The By ear audition of a data cue (`id`, keyed like DATA_CUE_CLAUSES): a calm ~2 s sample of its voice from the
    * existing synths, centred and dry on the ui bus (so a mode gate never hides it). It passes the governor as its
-   * own kind ("audition", cooled AUDITION_SEC): two never overlap, and no live cue's cooldown is spent or tripped.
+   * own kind ("audition", cooled past AUDITION_SEC): two never overlap, and no live cue's cooldown is spent or tripped.
    */
-  audition(id: string): boolean {
+  audition(id: CueId): boolean {
     if (this.disposed || this.paused) return false;
     const a = AUDITION_CLIP[id], clip = a?.[0];
     if (a === undefined) return false;
@@ -1782,7 +1763,7 @@ export class Ambience {
     if (this.auditionGate) { try { this.auditionGate.disconnect(); } catch { /* ignore */ } this.auditionGate = null; }
   }
 
-  private auditionNow(id: string, t: number): void {
+  private auditionNow(id: CueId, t: number): void {
     this.stopAudition();
     const gate = this.ac.createGain();
     gate.gain.setValueAtTime(1, t);

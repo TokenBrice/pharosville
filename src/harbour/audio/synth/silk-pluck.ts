@@ -26,113 +26,18 @@
  * (from 1.75 s) inside the 1.6 MiB voice budget (1.59 MiB in all); the long low notes still end in the cos² tail.
  * The live stand-in rings exactly as long as the baked root it stands in for, so a note never changes length
  * when its root finishes baking.
- *
- * This module also owns the one-shot voice contract every Phase 2A procedural voice returns (`SynthVoice`).
  */
 
 import { BUTTERWORTH_Q_DB, createLowpass } from "../engine/filters";
 import { streamRng } from "../engine/rng";
-import { place } from "../engine/spatial";
+import { bakedBank, nearestRoot, type BakedVoiceBank, type Pcm } from "./bake";
+import { SILK_D3_HZ, armOneShot, bufferSource, decayEnv, harmonicWave, placedPanner, velocityGain, type SynthVoice } from "./voice";
 import { PinkFilter, SLICE, TAU, clamp01, cos2Tail, dcBlock, limit, seal } from "./kit";
-
-// ---------------------------------------------------------------------------------------------------------
-// shared one-shot voice contract
-// ---------------------------------------------------------------------------------------------------------
-
-/** What every one-shot procedural voice returns: enough for VoicePool to track and retract it. */
-export interface SynthVoice {
-  /** Context time the voice's sources are scheduled to stop (moves earlier on `stop`). */
-  stopAt: number;
-  /** Every node the voice created (all disconnected once its sources end). */
-  readonly nodes: AudioNode[];
-  /** The voice's output gain (velocity × gainScale): the node a retract fades. */
-  readonly gain: GainNode;
-  /** The primary source (VoicePool's `source`). */
-  readonly source: AudioScheduledSourceNode;
-  /** Retract: a 30 ms fade to zero from `at` (default now), then stop every source. */
-  stop(at?: number): void;
-}
-
-/** Velocity law shared by every voice: gain = clamp01(vel)^1.6. */
-export const velocityGain = (vel: number): number => Math.pow(clamp01(Number.isFinite(vel) ? vel : 0), 1.6);
-
-export const VOICE_STOP_FADE_SEC = 0.03;
-
-/** A pan for a voice at fundamental `f0Hz`, folded toward centre below 250 Hz by `place()`. */
-export function placedPanner(ac: BaseAudioContext, pan: number, f0Hz: number): StereoPannerNode {
-  const pn = ac.createStereoPanner();
-  pn.pan.value = place({ pan, distanceNorm: 0, f0Hz }).pan;
-  return pn;
-}
-
-/**
- * Hold an AudioParam's trajectory at `t` (cancelAndHoldAtTime where supported; elsewhere cancel and pin the
- * param's current value, which is exact when `t` is now).
- */
-export function holdParam(p: AudioParam, t: number): void {
-  const q = p as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
-  if (typeof q.cancelAndHoldAtTime === "function") q.cancelAndHoldAtTime(t);
-  else {
-    const level = p.value; // read first: the cancel reverts it to the anchor before the ramp
-    p.cancelScheduledValues(t);
-    p.setValueAtTime(level, t);
-  }
-}
-
-/** Glide a param that only ever receives setTargetAtTime events: no reliance on its current `value`. */
-export function retarget(p: AudioParam, value: number, t: number, tau: number): void {
-  p.cancelScheduledValues(t);
-  p.setTargetAtTime(value, t, tau);
-}
-
-/**
- * Arm a one-shot: once EVERY source has ended, every node is disconnected (idempotent). Sources must already be
- * started and scheduled to stop at `stopAt`, or at their own earlier `ends[i]` (a retract never extends one).
- */
-export function armOneShot(
-  ac: BaseAudioContext, sources: readonly AudioScheduledSourceNode[], nodes: AudioNode[], out: GainNode, stopAt: number,
-  ends?: readonly number[],
-): SynthVoice {
-  let open = sources.length, done = false;
-  const release = () => {
-    if (done) return;
-    done = true;
-    for (const n of nodes) { try { n.disconnect(); } catch { /* already gone */ } }
-  };
-  for (const s of sources) s.onended = () => { if (--open <= 0) release(); };
-  const voice: SynthVoice = {
-    stopAt,
-    nodes,
-    gain: out,
-    source: sources[0],
-    stop(at?: number) {
-      const t = Math.max(at || 0, ac.currentTime);
-      if (done || t >= voice.stopAt) return;
-      try {
-        holdParam(out.gain, t);
-        out.gain.linearRampToValueAtTime(0, t + VOICE_STOP_FADE_SEC);
-      } catch { /* ignore */ }
-      const end = Math.min(voice.stopAt, t + VOICE_STOP_FADE_SEC + 0.005);
-      sources.forEach((s, i) => { try { s.stop(Math.min(end, ends?.[i] ?? end)); } catch { /* not started */ } });
-      voice.stopAt = end;
-    },
-  };
-  return voice;
-}
-
-/** Per-context cache (PeriodicWaves, shared buffers). */
-export function contextCache<V>(store: WeakMap<BaseAudioContext, Map<number, V>>, ac: BaseAudioContext): Map<number, V> {
-  let m = store.get(ac);
-  if (!m) { m = new Map(); store.set(ac, m); }
-  return m;
-}
 
 // ---------------------------------------------------------------------------------------------------------
 // roots, constants
 // ---------------------------------------------------------------------------------------------------------
 
-/** The lattice root D3 (D3 · 3^a · 2^b; A4 = 3/2 · D4). */
-export const SILK_D3_HZ = 146.83;
 /** The nine baked roots: exact 3-limit lattice frequencies. */
 export const SILK_ROOTS: readonly { readonly name: string; readonly hz: number }[] = [
   { name: "D3", hz: SILK_D3_HZ },
@@ -262,11 +167,8 @@ function excitation(N: number, sr: number, seed: number, rootHz: number): Float6
   return e;
 }
 
-/** The baked PCM of one root. */
-export interface SilkBake { readonly sr: number; readonly rootHz: number; readonly pcm: Float32Array<ArrayBuffer> }
-
-/** Bake one silk-string root, yielding every ≤ SLICE samples. */
-export function* silkPluckSynth(rootHz: number, seed: number): Generator<void, SilkBake> {
+/** Bake one silk-string root (at silkRate), yielding every ≤ SLICE samples. */
+export function* silkPluckSynth(rootHz: number, seed: number): Generator<void, Pcm> {
   const sr = silkRate(rootHz), n = silkBakeSamples(rootHz), out = new Float32Array(n);
   const main = ksDesign(rootHz, sr, silkT60(rootHz), silkDamping(rootHz));
   const f2 = 2 * rootHz * Math.pow(2, 2 / 1200);
@@ -297,13 +199,7 @@ export function* silkPluckSynth(rootHz: number, seed: number): Generator<void, S
   const k = energy > 0 ? SILK_RMS / Math.sqrt(energy / n) : 0;
   for (let i = 0; i < n; i++) out[i] *= k;
   limit(out, SILK_PEAK);
-  return { sr, rootHz, pcm: out };
-}
-
-/** Bake one root to completion (Node, tests, offline). */
-export function bakeSilkRootNow(rootHz: number, seed: number): SilkBake {
-  const g = silkPluckSynth(rootHz, seed);
-  for (;;) { const s = g.next(); if (s.done) return s.value; }
+  return out;
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -320,42 +216,15 @@ export interface SilkTriggerOptions {
   readonly destination: AudioNode;
 }
 
-export interface SilkPluckBank {
-  /** Bytes of baked PCM held. */
-  readonly bytes: number;
-  /** How many of the nine roots are baked. */
-  readonly bakedCount: number;
-  isBaked(rootIndex: number): boolean;
-  /** Bake every remaining root now (manual / OfflineAudioContext renders). */
-  bakeAllSync(): void;
-  /** Bake for about `budgetMs` (≤ SLICE samples per step). True once every root is baked. */
-  work(budgetMs: number): boolean;
-  trigger(at: number, freqHz: number, dur: number, vel: number, opts: SilkTriggerOptions): SynthVoice | null;
-  dispose(): void;
-}
-
+const SILK_ROOT_HZ = SILK_ROOTS.map((r) => r.hz);
 /** Index of the root nearest `freqHz` in log-frequency. */
-export function nearestSilkRoot(freqHz: number): number {
-  let best = 0, bestD = Infinity;
-  for (let i = 0; i < SILK_ROOTS.length; i++) {
-    const d = Math.abs(Math.log2(freqHz / SILK_ROOTS[i].hz));
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  return best;
-}
+export const nearestSilkRoot = (freqHz: number): number => nearestRoot(SILK_ROOT_HZ, freqHz);
 
 const STANDIN_WAVES = new WeakMap<BaseAudioContext, Map<number, PeriodicWave>>();
 /** A plucked-string spectrum (pick at 0.14 of the length, 1/k^1.5 roll-off), K harmonics. */
 function standInWave(ac: BaseAudioContext, K: number): PeriodicWave {
-  const cache = contextCache(STANDIN_WAVES, ac);
-  let w = cache.get(K);
-  if (!w) {
-    const re = new Float32Array(K + 1), im = new Float32Array(K + 1);
-    for (let k = 1; k <= K; k++) im[k] = (Math.abs(Math.sin(k * Math.PI * 0.14)) / Math.pow(k, 1.5)) / Math.sin(Math.PI * 0.14);
-    w = ac.createPeriodicWave(re, im, { disableNormalization: true });
-    cache.set(K, w);
-  }
-  return w;
+  return harmonicWave(STANDIN_WAVES, ac, K, () => Array.from({ length: K }, (_, i) =>
+    (Math.abs(Math.sin((i + 1) * Math.PI * 0.14)) / Math.pow(i + 1, 1.5)) / Math.sin(Math.PI * 0.14)));
 }
 /** Stand-in level relative to the baked roots (rough loudness match). */
 const STANDIN_LEVEL = 0.55;
@@ -377,38 +246,11 @@ function placeString(ac: BaseAudioContext, lp: AudioNode, out: GainNode, f: numb
   return [dry, delay, body, tap, wet];
 }
 
-const now = (): number => (typeof performance !== "undefined" ? performance.now() : Date.now());
-
-export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPluckBank {
-  const buffers: (AudioBuffer | null)[] = SILK_ROOTS.map(() => null);
-  const queue = [...SILK_BAKE_ORDER];
-  let gen: Generator<void, SilkBake> | null = null, genIndex = -1, bytes = 0, disposed = false;
-
-  const install = (idx: number, b: SilkBake) => {
-    if (disposed) return;
-    const buf = ac.createBuffer(1, b.pcm.length, b.sr);
-    buf.copyToChannel(b.pcm, 0);
-    buffers[idx] = buf;
-    bytes += b.pcm.length * 4;
-  };
-  const step = (): boolean => {
-    if (!gen) {
-      const idx = queue.shift();
-      if (idx === undefined) return true;
-      genIndex = idx;
-      gen = silkPluckSynth(SILK_ROOTS[idx].hz, seed);
-    }
-    const s = gen.next();
-    if (s.done) { install(genIndex, s.value); gen = null; }
-    return !gen && queue.length === 0;
-  };
-
+export function createSilkPluckBank(ac: BaseAudioContext, seed: number): BakedVoiceBank<SilkTriggerOptions> {
   const playBaked = (buf: AudioBuffer, rootHz: number, start: number, f: number, dur: number, v: number, level: number, pure: boolean,
     orn: SilkOrnament | undefined, opts: SilkTriggerOptions): SynthVoice => {
     const rate = f / rootHz;
-    const src = ac.createBufferSource();
-    src.buffer = buf;
-    src.playbackRate.value = rate;
+    const src = bufferSource(ac, buf, rate);
     ornament(src.detune, orn, start);
     const fc = Math.min(1400 * Math.pow(6, pure ? 0.5 * v : v), (pure ? 6 : 14) * f, ac.sampleRate * 0.45);
     const lp = createLowpass(ac, fc, BUTTERWORTH_Q_DB);
@@ -438,10 +280,7 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     const lp = createLowpass(ac, fc, BUTTERWORTH_Q_DB);
     lp.frequency.setValueAtTime(fc, start);
     lp.frequency.setTargetAtTime(Math.max(600, Math.min(fc, 2.5 * f)), start + 0.01, 0.25);   // the string darkens
-    const env = ac.createGain();
-    env.gain.setValueAtTime(0, start);
-    env.gain.linearRampToValueAtTime(1, start + 0.004);
-    env.gain.setTargetAtTime(0, start + 0.004, t60 / 6.908);
+    const env = decayEnv(ac, start, 0.004, t60);
     const out = ac.createGain();
     out.gain.value = 0;
     // exactly as long as the baked root will ring at this rate (no length jump once it is baked)
@@ -456,39 +295,16 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     return armOneShot(ac, [osc], [osc, env, lp, out, ...placement], out, end + 0.005);
   };
 
-  return {
-    get bytes() { return bytes; },
-    get bakedCount() { return buffers.filter(Boolean).length; },
-    isBaked: (i) => buffers[i] != null,
-    bakeAllSync() { while (!disposed && !step()) { /* keep baking */ } },
-    work(budgetMs) {
-      if (disposed) return true;
-      const t0 = now();
-      for (;;) {
-        if (step()) return true;
-        if (now() - t0 >= budgetMs) return false;
-      }
-    },
-    trigger(at, freqHz, dur, vel, opts) {
-      if (disposed || !(freqHz > 0) || !Number.isFinite(freqHz) || !Number.isFinite(at)) return null;
-      if (!(dur > 0)) dur = 0;
-      const pure = opts.orn === "h", f = pure ? 2 * freqHz : freqHz, v = clamp01(vel);
-      const level = velocityGain(v) * SILK_PLUCK_GAIN_SCALE * (pure ? 0.45 : 1);
-      if (!(level > 0)) return null;
-      const start = Math.max(at, ac.currentTime), idx = nearestSilkRoot(f), buf = buffers[idx];
-      const orn = pure ? undefined : opts.orn;
-      return buf
-        ? playBaked(buf, SILK_ROOTS[idx].hz, start, f, dur, v, level, pure, orn, opts)
-        : playStandIn(start, f, SILK_ROOTS[idx].hz, dur, v, level, pure, orn, opts);
-    },
-    dispose() {
-      disposed = true;
-      gen = null;
-      queue.length = 0;
-      buffers.fill(null);
-      bytes = 0;
-    },
-  };
+  // the bank clamps the velocity; its buffers follow the bake order
+  const jobs = SILK_BAKE_ORDER.map((i) => ({ sr: silkRate(SILK_ROOTS[i].hz), make: () => silkPluckSynth(SILK_ROOTS[i].hz, seed) }));
+  return bakedBank(ac, jobs, (bufs, start, freqHz, noteSec, v, opts) => {
+    const dur = noteSec > 0 ? noteSec : 0, pure = opts.orn === "h", f = pure ? 2 * freqHz : freqHz;
+    const level = velocityGain(v) * SILK_PLUCK_GAIN_SCALE * (pure ? 0.45 : 1);
+    if (!(level > 0)) return null;
+    const idx = nearestSilkRoot(f), buf = bufs[SILK_BAKE_ORDER.indexOf(idx)], rootHz = SILK_ROOTS[idx].hz;
+    const orn = pure ? undefined : opts.orn;
+    return buf ? playBaked(buf, rootHz, start, f, dur, v, level, pure, orn, opts) : playStandIn(start, f, rootHz, dur, v, level, pure, orn, opts);
+  });
 }
 
 /** Ornament pitch curves on a `detune` param (cents). */

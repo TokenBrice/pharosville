@@ -9,6 +9,8 @@ import { resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import type { OutputBundle, OutputChunk } from "rollup";
 import { onRequest as pharosVilleApiProxy } from "./functions/api/[[path]]";
+// @ts-expect-error The shared bundle budgets ship without TypeScript declarations.
+import { audioJsChunkPattern } from "./scripts/bundle-budgets.mjs";
 import { resolveLocalPharosEnv } from "./scripts/pharosville/local-api-env.mjs";
 import { glslComments } from "./scripts/vite/glsl-comments";
 import { staticDataProjections } from "./scripts/vite/static-data-plugin";
@@ -298,7 +300,9 @@ export function isCoreAudioModuleId(id: string): boolean {
   return !mountedAudioUiModules.has(relativePath);
 }
 
-const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-limiter\.worklet|audio-reverb\.worklet|sounding-stone|unplayed-names)-[A-Za-z0-9_-]+\.js$/;
+/** `assets/<name>` directly, with a name the Audio JS budget counts (scripts/bundle-budgets.mjs owns the list). */
+const isAudioChunkFile = (fileName: string): boolean =>
+  fileName.startsWith("assets/") && audioJsChunkPattern.test(fileName.slice("assets/".length));
 
 /**
  * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
@@ -313,7 +317,7 @@ export function enforceCoreAudioIsolation(): Plugin {
       for (const output of Object.values(bundle)) {
         if (output.type !== "chunk") continue;
         const coreAudioModules = output.moduleIds.filter(isCoreAudioModuleId);
-        if (coreAudioModules.length > 0 && !audioChunkFileName.test(output.fileName)) {
+        if (coreAudioModules.length > 0 && !isAudioChunkFile(output.fileName)) {
           this.error(
             `Core audio module(s) landed in unlisted JS chunk ${output.fileName}: ${coreAudioModules.join(", ")}. ` +
               "Keep audio engine/bank/synth/feed/music modules in the eight audited audio chunks " +
@@ -502,11 +506,12 @@ export default defineConfig(({ mode }) => {
         output: {
           manualChunks(id) {
             const normalizedId = id.replace(/\\/g, "/");
-            // Shared audio-only helpers (engine filters/hybrid-loader/mix/one-third/rng/spatial, the purified synth
-            // kit and the music clock), imported exclusively by the lazy ambience/music/feed entries.
+            // Shared audio-only helpers (engine filters/hybrid-loader/mix/one-third/rng/spatial, the synth kit with
+            // its voice and bake primitives, the music clock and the layout's sound geometry), imported exclusively
+            // by the lazy ambience/music/feed entries.
             // Naming the shared chunk keeps it accounted once in audioJsChunkPattern and never in
             // index/harbour-app/mount.
-            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|hybrid-loader|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
+            if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|hybrid-loader|mix|one-third|rng|spatial)|synth\/(?:bake|kit|voice)|music\/music-clock|spatial-layout)\.ts(?:\?|$)/.test(normalizedId)) {
               return "audio-shared";
             }
             if (normalizedId.includes("/node_modules/react/") || normalizedId.includes("/node_modules/react-dom/")) {

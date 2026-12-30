@@ -12,9 +12,9 @@
  */
 
 import { createBandpass } from "./filters";
-import { admitLive, armLive } from "./one-third";
+import { admitLive } from "./one-third";
 import type { VoicePool } from "./voices";
-import type { SynthVoice } from "../synth/silk-pluck";
+import { armOneShot, type SynthVoice } from "../synth/voice";
 
 export type ShipClass = "flagship" | "large" | "medium" | "small" | "skiff";
 export type PanelCue = "open" | "close" | "page";
@@ -22,9 +22,6 @@ export interface SelectFoley {
   readonly sizeClass: ShipClass;
   readonly activeDepeg?: boolean;
   readonly pegCurrent?: boolean;
-  /** Reserved: the class pitches (D, G, A) sit in every mood's scale. */
-  readonly finalRel?: number;
-  readonly scale?: readonly number[];
 }
 
 const D3 = 146.83;
@@ -75,7 +72,7 @@ export function createUiFoley(ac: BaseAudioContext, destination: AudioNode, voic
     out.connect(destination);
     const srcs = build(out, t);
     for (const s of srcs) s.stop(stopAt);
-    return admitLive(voices, armLive(ac, srcs, [...srcs, ...nodes, out], out, stopAt), "ui", 0, t);
+    return admitLive(voices, armOneShot(ac, srcs, [...srcs, ...nodes, out], out, stopAt), "ui", 0, t);
   };
   /** A noise slice of `sec` from the grain (looped at half speed when longer) → bandpass → `env` → `out`. */
   const noise = (t: number, sec: number, hz: number, q: number, env: GainNode, out: AudioNode, nodes: AudioNode[]) => {

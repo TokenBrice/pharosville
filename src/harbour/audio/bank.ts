@@ -2,7 +2,7 @@ import {
   CLIP_FIRST, CLIP_LAZY, CLIP_MONO, CLIP_PLAN, CLIP_RATE, CLIP_REFRESH, SYNTHS, makeRng, type Clip, type ClipKind,
 } from "./dsp";
 import type { HarbourAudio } from "./engine/audio-core";
-import { UI_GRAIN_BYTES } from "./engine/mix";
+import { MUSIC_PCM_BUDGET_BYTES, UI_GRAIN_BYTES } from "./engine/mix";
 
 /**
  * The clip bank: a few seeded variants of each of the 23 purified one-shots, synthesised in small slices off
@@ -21,15 +21,13 @@ import { UI_GRAIN_BYTES } from "./engine/mix";
 export const CLIP_BANK_BUDGET_BYTES = 5.5 * 1024 * 1024;
 /** The bank never gets less than this, however large the IRs (at 96 kHz they are compact: see harbour-air). */
 export const CLIP_BANK_FLOOR_BYTES = 2 * 1024 * 1024;
-/** What the music (Phase 2A) may hold, reserved out of the engine's PCM budget. */
-export const MUSIC_PCM_RESERVE_BYTES = 2.1 * 1024 * 1024;
 
 /**
  * The bank's budget given everything else the engine holds: min(5.5 MiB, max(2 MiB, total − air − noise −
  * droplets − UI grain − music reserve)). With the IRs compact above 48 kHz the sum stays ≤ the total at 48 and 96 kHz.
  */
 export function clipBankBudgetFor(o: { totalBytes: number; airBytes: number; noiseBytes: number; dropletBytes: number; musicBytes?: number }): number {
-  const left = o.totalBytes - o.airBytes - o.noiseBytes - o.dropletBytes - UI_GRAIN_BYTES - (o.musicBytes ?? MUSIC_PCM_RESERVE_BYTES);
+  const left = o.totalBytes - o.airBytes - o.noiseBytes - o.dropletBytes - UI_GRAIN_BYTES - (o.musicBytes ?? MUSIC_PCM_BUDGET_BYTES);
   return Math.floor(Math.min(CLIP_BANK_BUDGET_BYTES, Math.max(CLIP_BANK_FLOOR_BYTES, left)));
 }
 

@@ -120,6 +120,28 @@ describe("desktop world preload hints", () => {
     expect(manualChunks("C:\\node_modules\\react\\index.js")).toBe("vendor-react");
   });
 
+  it("names the shared audio helpers' chunk and leaves the lazy audio entries to Rollup", () => {
+    const { manualChunks } = viteConfig({ mode: "production" }).build.rollupOptions.output;
+    for (const helper of ["engine/mix", "engine/one-third", "synth/kit", "synth/voice", "synth/bake", "music/music-clock", "spatial-layout"]) {
+      expect(manualChunks(`/repo/src/harbour/audio/${helper}.ts`), helper).toBe("audio-shared");
+    }
+    for (const entry of ["ambience", "music", "feed", "legend", "synth/silk-pluck", "engine/worklet-module"]) {
+      expect(manualChunks(`/repo/src/harbour/audio/${entry}.ts`), entry).toBeUndefined();
+    }
+  });
+
+  it("accepts core audio only in the chunks the Audio JS budget counts", () => {
+    const error = vi.fn();
+    const emit = (fileName, module) => plugin("pharosville-enforce-core-audio-isolation").generateBundle.call({ error }, {}, {
+      [fileName]: { ...chunk(fileName), moduleIds: [`/repo/src/harbour/audio/${module}`] },
+    });
+    for (const name of ["music", "audio-shared", "audio-limiter.worklet"]) emit(`assets/${name}-Ab_1.js`, "music.ts");
+    emit("assets/harbour-app-Ab_1.js", "legend.ts");
+    expect(error).not.toHaveBeenCalled();
+    for (const fileName of ["assets/harbour-app-Ab_1.js", "assets/bake-Ab_1.js", "music-Ab_1.js", "assets/nested/music-Ab_1.js"]) emit(fileName, "synth/bake.ts");
+    expect(error).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["index", "react-entry", "harbour-app"])("keeps narratives out of %s even through cyclic imports", (name) => {
     const entry = chunk(name + "-hash.js", { imports: ["shared.js"] });
     const shared = chunk("shared.js", { imports: [entry.fileName] });

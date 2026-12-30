@@ -6,6 +6,7 @@
  * PURE: no Web Audio, no DOM. Deterministic from the seed and the poll windows.
  */
 
+import { clamp01 } from "../engine/mix";
 import { streamRng, type Rng } from "../engine/rng";
 import { nearestRel, relOfMidi, snapToChordOrScale, snapToScale, type FramePhase, type HarmonicFrame } from "./music-clock";
 import type { ScheduledNote } from "./score-kit";
@@ -40,7 +41,6 @@ export const LAYER_C_WATER_RANGE: readonly [number, number] = [74, 86];
  */
 export const LAYER_C_HARM_RANGE: readonly [number, number] = [62, 81];
 
-const clamp01 = (x: number): number => Math.max(0, Math.min(1, x));
 const fold = (m: number, lo: number, hi: number): number => {
   while (m > hi) m -= 12;
   while (m < lo) m += 12;

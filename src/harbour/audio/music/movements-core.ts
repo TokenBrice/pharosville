@@ -411,7 +411,6 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   {
     id: "dawn-ink",
     tonicMidiPc: 2,
-    leadVoice: "bambooFlute",
     title: "Dawn Ink",
     subtitle: "Silk & Morning Mist",
     moods: ["dawn", "noon"],
@@ -426,7 +425,6 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   {
     id: "night-ferry",
     tonicMidiPc: 0,
-    leadVoice: "bambooFlute",
     title: "Night Ferry",
     subtitle: "Lanterns on Still Water",
     moods: ["dusk", "winter"],
@@ -441,7 +439,6 @@ export const CORE_MOVEMENTS: readonly MovementSpec[] = [
   {
     id: "rain-stone-garden",
     tonicMidiPc: 2,
-    leadVoice: "feltTine",
     title: "Rain on the Stone Garden",
     subtitle: "Sheltered Eaves",
     moods: ["dawn", "noon", "dusk", "winter"],

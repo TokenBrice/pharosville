@@ -1,13 +1,12 @@
 /**
- * The sequencer's building blocks: the reed-air timeline, the note queue, the
- * air's pipe choice, and cell/movement selection.
+ * The sequencer's building blocks: the reed-air timeline, the note queue and cell/movement selection.
  *
  * PURE: no Web Audio, no DOM.
  */
 
 import { VOICE_CAP, VOICE_LANES } from "../engine/mix";
 import type { Rng } from "../engine/rng";
-import { LOW_REGISTER_MIDI, type ActiveChord, type FinalRel, type MoodId } from "./music-clock";
+import type { ActiveChord, FinalRel, MoodId } from "./music-clock";
 import {
   admissibleVariants,
   variantCount,
@@ -37,8 +36,6 @@ export interface AirSegment {
 export class AirTimeline {
   private segs: AirSegment[] = [];
   private cursor = 0;
-
-  constructor(_rng?: Rng) {}
 
   get segments(): readonly AirSegment[] {
     return this.segs;
@@ -119,49 +116,6 @@ export class NoteQueue {
   clear(): void {
     this.q = [];
   }
-}
-
-const mod12 = (n: number): number => ((n % 12) + 12) % 12;
-
-/** Colour pitch classes for the air: in the scale, not D or A, and never a semitone from D or A. */
-export function colourCandidates(scale: readonly number[]): number[] {
-  return scale.filter((p) => p !== 0 && p !== 7 && ![1, 11, 6, 8].includes(p));
-}
-
-/** A colour pipe's MIDI note, between E4 and C5. */
-export function colourMidi(rel: number): number {
-  return 62 + mod12(rel);
-}
-
-/**
- * The air's pipes: D3 and A3 under one or two colour pipes from the scale. Only D3 sits below G3 and no two
- * pipes are a semitone apart, so the air can never put a minor second in the low register.
- */
-export function choosePipes(scale: readonly number[], rng: Rng): number[] {
-  const colours = colourCandidates(scale);
-  const pipes = [50, 57];
-  const want = colours.length >= 2 && rng() < 0.6 ? 2 : 1;
-  const pool = [...colours];
-  for (let k = 0; k < want && pool.length > 0; k++) {
-    const i = Math.floor(rng() * pool.length);
-    const m = colourMidi(pool[i]);
-    pool.splice(i, 1);
-    if (pipes.some((p) => Math.abs(p - m) === 1 || (p < LOW_REGISTER_MIDI && m < LOW_REGISTER_MIDI))) continue;
-    pipes.push(m);
-  }
-  return pipes.sort((a, b) => a - b);
-}
-
-/**
- * The one colour pipe a retained valley holds (never D or A). It prefers a colour pipe already sounding in
- * `held` (the full air before the valley), so D3–A3 simply drop out and one held pipe stays, with no new attack.
- */
-export function valleyPipe(scale: readonly number[], rng: Rng, held: readonly number[] = []): number {
-  const kept = held.filter((m) => m !== 50 && m !== 57 && colourCandidates(scale).includes(mod12(m - 50)));
-  if (kept.length > 0) return kept[Math.floor(rng() * kept.length)];
-  const colours = colourCandidates(scale);
-  const rel = colours.length > 0 ? colours[Math.floor(rng() * colours.length)] : 5;
-  return colourMidi(rel);
 }
 
 export interface CellPick {

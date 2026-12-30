@@ -1,25 +1,25 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { DATA_CUE_CLAUSES } from "./legend";
+import { DATA_CUE_CLAUSES, type CueId } from "./legend";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import {
-  AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, ANNIVERSARY_MA_SEC, BED_TRIM, CONCH_WET, cueWetSend, coveHush, dgaHz, BREATH, BREATH_PEAK, BREATH_SEC, DEFAULTS, HARBOUR_VOICE_LANES,
-  HORN_FOG, kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
+  AMBIENCE_AIR_FAR, AMBIENCE_LANES, AMBIENCE_TRIM, AMBIENCE_TRIM_DB, Ambience, ambienceAirSendFor, BED_TRIM, CONCH_WET, cueWetSend, coveHush, dgaHz, BREATH_PEAK, DEFAULTS, HARBOUR_VOICE_LANES,
+  kindGain, MUSIC_TRIM, NEAR_THUNDER_KM, ONRAMP, ONRAMP_FLOOR, SETTLE_BREATH_TAU_SEC, SETTLE_FALL_TAU_SEC, SETTLE_RISE_TAU_SEC,
   SOFTEN_DB, settleDb, settleTierDb, type AmbienceInputs, type AmbienceOptions,
 } from "./ambience";
 import { AUDITION_CLIP, AUDITION_SEC, FAR_AIR_FROM, farAirSend, geniusLoci } from "./ambience";
-import { ClipBank, clipBankBudgetFor, MUSIC_PCM_RESERVE_BYTES } from "./bank";
-import { AudioBeds, BEAM_BREATH, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
+import { ClipBank, clipBankBudgetFor } from "./bank";
+import { AudioBeds, BEAM_BREATH, BEAM_BREATH_SEC, DROPLET_RATE, DROPLET_SEC } from "./beds/audio-beds";
 import { CLIP_KINDS, CLIP_LAZY, makeRng, type ClipKind } from "./dsp";
 import type { HybridManifest } from "./engine/hybrid-loader";
-import { AIR_RETURN_GAIN, AIR_SENDS, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
+import { AIR_RETURN_GAIN, AIR_SENDS, ANNIVERSARY_MA_SEC, dbToGain, DUCK_TABLE, PCM_BUDGET_BYTES, STALE_FOG, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type VoiceLane } from "./engine/mix";
 import { VoicePool } from "./engine/voices";
 import { NOISE_POOL_BYTES } from "./engine/noise-pool";
 import { ONE_THIRD_BLOOM_HZ } from "./engine/one-third";
 import { attentionFor, deepAttentionFor, Feeder } from "./feed";
 import { DEFAULT_MASTER_GAIN, Music, MUSIC_PCM_BUDGET_BYTES } from "./music";
-import { midiToLatticeHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
+import { midiToHz, MODE_FINALS, MODE_SCALES, MOODS } from "./music/music-clock";
 import { CORE_MOVEMENTS } from "./music/movements-core";
 import { compileCell, LEAD_CEILING_MIDI } from "./music/score-kit";
 
@@ -250,7 +250,7 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     const bank = (amb as unknown as { bank: ClipBank }).bank;
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
     expect(bank.budgetBytes + Math.max(graph.bytes, graph.air!.nativeBytes) + NOISE_POOL_BYTES
-      + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+      + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   });
 
   it.each([44100, 96000])("leaves room for Air + noise + bank budget + droplets + music ≤ 12 MiB at %i Hz", (sr) => {
@@ -261,7 +261,6 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     const droplets = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
     const air = Math.max(graph.bytes, graph.air!.nativeBytes);
     expect(bank.budgetBytes).toBe(clipBankBudgetFor({ totalBytes: PCM_BUDGET_BYTES, airBytes: air, noiseBytes: NOISE_POOL_BYTES, dropletBytes: droplets }));
-    expect(bank.budgetBytes + air + NOISE_POOL_BYTES + droplets + UI_GRAIN_BYTES + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
     expect(bank.budgetBytes + air + NOISE_POOL_BYTES + droplets + UI_GRAIN_BYTES + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   });
 
@@ -283,7 +282,6 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(amb.hybrid).toBeNull();
     expect(amb.engine.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
     expect(amb.bytes).toBe(air + NOISE_POOL_BYTES + bank.bytes + droplets);
-    expect(amb.bytes + MUSIC_PCM_RESERVE_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
     expect(amb.bytes + MUSIC_PCM_BUDGET_BYTES).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
   });
 
@@ -617,7 +615,7 @@ describe("harbour sound: ducks and soft cues", () => {
     const duck = vi.spyOn(graph, "duck");
     run(ac, amb, 0.12, 10);
     expect(horns).toHaveLength(0);
-    amb.set({ fog: HORN_FOG });
+    amb.set({ fog: STALE_FOG });
     run(ac, amb, 10, 100);
     expect(horns.length).toBeGreaterThanOrEqual(3);
     expect(horns[0]! - 10).toBeGreaterThanOrEqual(3);
@@ -629,7 +627,7 @@ describe("harbour sound: ducks and soft cues", () => {
     expect(blast.mock.calls.map((c) => c[0])).toEqual(horns);
     expect(duck.mock.calls.filter(([k]) => k === "foghorn").map((c) => c[1])).toEqual(horns);
     expect(DUCK_TABLE.foghorn).toMatchObject({ musicDb: -3, ambienceDb: -3 });
-    amb.set({ fog: HORN_FOG - 0.01 });
+    amb.set({ fog: STALE_FOG - 0.01 });
     run(ac, amb, 100, 160);
     expect(horns.every((t) => t < 101)).toBe(true);
   });
@@ -727,15 +725,14 @@ describe("harbour sound: grounded wildlife only", () => {
 
 describe("harbour sound: the Pharos's breath (E33)", () => {
   it("is D3 A3 D4 A4 in pure 3-limit fifths, ≥ 60 % of its energy above 250 Hz, never above its envelope", () => {
-    expect(BREATH).toBe(BEAM_BREATH);
-    expect(BREATH.map(([f]) => f)).toEqual([146.83, 220.245, 293.66, 440.49].map((f) => expect.closeTo(f, 2)));
-    expect(BREATH[1]![0] / BREATH[0]![0]).toBeCloseTo(1.5, 9);
-    expect(BREATH[3]![0] / BREATH[2]![0]).toBeCloseTo(1.5, 9);
-    expect(BREATH[2]![0] / BREATH[0]![0]).toBeCloseTo(2, 9);
-    const energy = (keep: (f: number) => boolean) => BREATH.filter(([f]) => keep(f)).reduce((s, [, a]) => s + a * a, 0);
+    expect(BEAM_BREATH.map(([f]) => f)).toEqual([146.83, 220.245, 293.66, 440.49].map((f) => expect.closeTo(f, 2)));
+    expect(BEAM_BREATH[1]![0] / BEAM_BREATH[0]![0]).toBeCloseTo(1.5, 9);
+    expect(BEAM_BREATH[3]![0] / BEAM_BREATH[2]![0]).toBeCloseTo(1.5, 9);
+    expect(BEAM_BREATH[2]![0] / BEAM_BREATH[0]![0]).toBeCloseTo(2, 9);
+    const energy = (keep: (f: number) => boolean) => BEAM_BREATH.filter(([f]) => keep(f)).reduce((s, [, a]) => s + a * a, 0);
     expect(energy((f) => f > 250) / energy(() => true)).toBeGreaterThanOrEqual(0.6);
-    expect(BREATH.reduce((s, [, a]) => s + a, 0)).toBeLessThanOrEqual(1 + 1e-9);
-    expect(BREATH_SEC).toBe(5.9);
+    expect(BEAM_BREATH.reduce((s, [, a]) => s + a, 0)).toBeLessThanOrEqual(1 + 1e-9);
+    expect(BEAM_BREATH_SEC).toBe(5.9);
     expect(BREATH_PEAK).toBe(0.063);
   });
 
@@ -873,7 +870,7 @@ describe("harbour music: Ink & Air sits above the sea's low roar (E34)", () => {
         for (const cell of [...m.jo, ...m.ha, ...m.kyu]) {
           for (const n of compileCell(cell, 0, 0, m.bpm, MODE_SCALES[mood], MODE_FINALS[mood][0]!, { movement: m.id, maSec: 2 })) {
             if (n.orn !== "h") expect(n.midi).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
-            expect(midiToLatticeHz(n.midi)).toBeGreaterThan(95);
+            expect(midiToHz(n.midi)).toBeGreaterThan(95);
             midis.push(n.midi);
           }
         }
@@ -1276,7 +1273,7 @@ describe("harbour sound: Phase 3 geography, rituals and tactile foley", () => {
   });
 
   it("missing readings veil the ambience (unavailable ≠ calm) and, like fog ≥ 0.35, sound the foghorn after 3–5 s", () => {
-    expect(HORN_FOG).toBe(0.35);
+    expect(STALE_FOG).toBe(0.35);
     const core = { dewsKnown: true, psiLit: true, seaAvailable: true };
     const firstHorn = (inputs: Partial<AmbienceInputs>) => {
       const horns: number[] = [];
@@ -1354,7 +1351,7 @@ describe("harbour sound: genius loci, far Air and By ear auditions (P1-C)", () =
     clips(ac);
     run(ac, amb, 0.12, 0.3);
     const play = vi.spyOn(g, "play");
-    expect(amb.audition("not-a-cue")).toBe(false);
+    expect(amb.audition("not-a-cue" as CueId)).toBe(false);
     expect(amb.audition("surf")).toBe(true);
     expect(amb.audition("shoals")).toBe(true);
     run(ac, amb, 0.36, 0.6);

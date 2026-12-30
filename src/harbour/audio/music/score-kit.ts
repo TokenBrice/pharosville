@@ -46,7 +46,6 @@ export interface Cell {
 
 export interface MovementSpec {
   id: string;
-  leadVoice?: "bambooFlute" | "feltTine";
   tonicMidiPc?: number;
   title: string;
   subtitle: string;
@@ -86,7 +85,6 @@ export interface ScheduledNote {
 
 export interface ReedAirTarget {
   active: boolean;
-  silentValley: boolean;
   midis: readonly number[];
   gain: number;
   darkness: number;

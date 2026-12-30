@@ -18,11 +18,9 @@ import {
   REED_POCKET_HZ, REED_POCKET_Q, REED_RELEASE_SEC, REED_SOFT_WEIGHTS, REED_WAKE_DELAY_SEC, REED_WAVE_LP_HZ, createReedAir, holdRamp, pitchClassFromD, rampAt, reedHarmonics,
   REED_UNISON_CENTS, reedPipePan, reedPipeWeight, reedSeatHz,
 } from "./reed-air";
-import {
-  SILK_BAKE_MAX_SEC, SILK_D3_HZ, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, bakeSilkRootNow,
-  createSilkPluckBank, ksDesign, nearestSilkRoot, onePolePhaseDelay, silkBakeSamples, silkBankBytes, silkDamping, silkPluckSynth, silkRate,
-  silkT60, velocityGain,
-} from "./silk-pluck";
+import { bakeNow } from "./bake";
+import { SILK_D3_HZ, velocityGain } from "./voice";
+import { SILK_BAKE_MAX_SEC, SILK_PCM_BUDGET_BYTES, SILK_PLUCK_GAIN_SCALE, SILK_ROOTS, allpassPhaseDelay, createSilkPluckBank, ksDesign, nearestSilkRoot, onePolePhaseDelay, silkBakeSamples, silkBankBytes, silkDamping, silkPluckSynth, silkRate, silkT60 } from "./silk-pluck";
 
 /** 3–5 kHz power over 200–1200 Hz power of a harmonic series `amps[k − 1]` at f0, through `gainAt(f)`, in dB. */
 function harmonicHighOverWarmDb(f0: number, amps: ArrayLike<number>, gainAt: (f: number) => number): number {
@@ -50,6 +48,7 @@ const LATTICE = (() => {
 // silk pluck: the pure Karplus–Strong bake
 // ---------------------------------------------------------------------------------------------------------
 
+const bakeSilkRootNow = (rootHz: number, seed: number) => ({ rootHz, sr: silkRate(rootHz), pcm: bakeNow(silkPluckSynth(rootHz, seed)) });
 const bakeCache = new Map<string, ReturnType<typeof bakeSilkRootNow>>();
 function cachedBake(hz: number, seed: number): ReturnType<typeof bakeSilkRootNow> {
   const key = `${hz}:${seed}`;
@@ -188,7 +187,7 @@ describe("silk pluck — bank and trigger", () => {
     let steps = 0;
     while (!bank.work(0)) steps++;
     expect(steps).toBeGreaterThan(9);
-    expect(bank.bakedCount).toBe(9);
+    expect(bank.ready).toBe(true);
     expect(bank.bytes).toBe(silkBankBytes());
     expect(bank.bytes).toBeLessThanOrEqual(1.6 * MiB);
     const from = ctx.nodes.length, f = SILK_D3_HZ * 2 * 9 / 8, vel = 0.6;   // E4

@@ -3,9 +3,10 @@ import type { EngineContext } from "../engine/types";
 import { worldToday } from "../model/anniversary";
 import type { AmbienceInputs, Ambience, CueName, ModeGates } from "./ambience";
 import type { BalanceMode, OutputMode } from "./engine/mix";
-import type { SelectFoley, ShipClass } from "./engine/ui-foley";
+import type { ShipClass } from "./engine/ui-foley";
 import type { Feeder, FeederVisitState } from "./feed";
 import type { LampEvent } from "./lamp-wave";
+import type { ActiveCue, ActiveCues, CueId } from "./legend";
 import type { Music, MusicStateInput } from "./music";
 
 export type { BalanceMode, OutputMode } from "./engine/mix";
@@ -40,12 +41,6 @@ export interface SoundPrefs {
   readonly soften: boolean;
   readonly musicCues: boolean;
 }
-
-/** A By ear cue's live state: its voice is in the mix, quiet because the reading is calm, or silent for want of evidence. */
-export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable" | "muted";
-export interface ActiveCue { readonly status: CueStatus; readonly ageSec: number | null }
-/** Keyed like DATA_CUE_CLAUSES (legend.ts). */
-export type ActiveCues = Readonly<Record<string, ActiveCue>>;
 
 export interface SoundSnapshot {
   readonly mode: SoundMode;
@@ -110,8 +105,8 @@ export interface SoundController {
   cue(name: CueName): void;
   /** A decorative hover brush: a no-op unless the sound is playing. */
   hover?(): void;
-  /** Audition a By ear cue (a DATA_CUE_CLAUSES id): a calm ~2 s sample, never overlapping, no live cooldown spent. */
-  previewCue?(id: string): void;
+  /** Audition a By ear cue: a calm ~2 s sample, never overlapping, no live cooldown spent. */
+  previewCue?(id: CueId): void;
   /** A vessel was selected (size class + peg truth): a no-op unless the sound is playing. */
   selectShip?(opts: ShipSelectOptions): void;
   /** Engine-owned teardown: removes listeners and releases audio immediately, without changing the choice. */
@@ -121,18 +116,18 @@ export interface SoundController {
 /** Inputs that count as watching (pointer moves included: a hand on the mouse is attention). */
 const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
 
-const AMB_CUES = new Set(["surf", "shoals", "wind", "rain", "storm-weight", "stale-veil", "pharos-fire"]);
+const AMB_CUES: ReadonlySet<CueId> = new Set<CueId>(["surf", "shoals", "wind", "rain", "storm-weight", "stale-veil", "pharos-fire"]);
 // (thunder and its rumble ride the world cue bus: ambience.ts KIND)
-const CUE_CUES = new Set(["thunder", "recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
-const MUSIC_CUES = new Set(["kento", "pharos-cadence"]);
+const CUE_CUES: ReadonlySet<CueId> = new Set<CueId>(["thunder", "recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
+const MUSIC_CUES: ReadonlySet<CueId> = new Set<CueId>(["kento", "pharos-cadence"]);
 
 function gateCues(raw: ActiveCues | undefined, mode: SoundMode, volume: number, musicCues: boolean): ActiveCues | undefined {
   if (!raw) return undefined;
   const mutedAll = volume <= 0 || mode === "off";
   const ambOff = mode === "music", cueOff = mode === "music" && !musicCues, musicOff = mode === "ambience";
   if (!mutedAll && !ambOff && !cueOff && !musicOff) return raw;
-  const out: Record<string, ActiveCue> = {};
-  for (const [id, c] of Object.entries(raw)) {
+  const out: Partial<Record<CueId, ActiveCue>> = {};
+  for (const [id, c] of Object.entries(raw) as Array<[CueId, ActiveCue]>) {
     const off = mutedAll || (ambOff && AMB_CUES.has(id)) || (cueOff && CUE_CUES.has(id)) || (musicOff && MUSIC_CUES.has(id));
     out[id] = off ? { status: "muted", ageSec: c.ageSec } : c;
   }
@@ -561,7 +556,7 @@ class Controller implements SoundController {
   /** Whether harbour cues sound in this mode (Music only: the visitor's harbour-cue choice). */
   private harbourCues(): boolean { return this.mode !== "music" || this.prefs.musicCues; }
 
-  previewCue(id: string): void {
+  previewCue(id: CueId): void {
     if (!this.playing || !this.amb || this.prefs.volume <= 0) return;
     (this.amb as Partial<Pick<Ambience, "audition">>).audition?.(id);
   }
@@ -608,14 +603,7 @@ class Controller implements SoundController {
 
   selectShip(opts: ShipSelectOptions): void {
     if (!this.playing || !this.amb) return;
-    const scale = this.music?.clock.scale;
-    const foley: SelectFoley = {
-      ...opts,
-      sizeClass: shipClassOf(opts.sizeClass),
-      finalRel: this.finalRel(),
-      ...(scale ? { scale } : {}),
-    };
-    this.amb.selectShip(foley);
+    this.amb.selectShip({ ...opts, sizeClass: shipClassOf(opts.sizeClass) });
   }
 
   /** Remembered "on" (or a context left suspended): wait for the next gesture of this visit. */

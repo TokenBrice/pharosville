@@ -14,10 +14,8 @@
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass } from "../engine/filters";
 import { streamRng } from "../engine/rng";
 import { feltMalletGain, recursiveOsc } from "./kit";
-import { SILK_D3_HZ, armOneShot, placedPanner, velocityGain } from "./silk-pluck";
-import {
-  type BakedVoiceBank, type Mode, type Pcm, addBurst, bakedBank, bufferSource, decayEnv, fadeGain, modalSynth, nearestRoot, sine,
-} from "./wood-marimba";
+import { addBurst, bakedBank, modalSynth, nearestRoot, type BakedVoiceBank, type Mode, type Pcm } from "./bake";
+import { SILK_D3_HZ, armOneShot, bufferSource, decayEnv, fadeGain, placedPanner, sine, velocityGain } from "./voice";
 
 /** One-line loudness trims (linear, after the velocity law). */
 export const STRUCK_BRONZE_GAIN_SCALE = 0.4121;

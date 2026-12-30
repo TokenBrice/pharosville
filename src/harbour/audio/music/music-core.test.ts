@@ -12,7 +12,6 @@ import {
   midiToHz,
   MODE_FINALS,
   MODE_SCALES,
-  midiToLatticeHz,
   MOODS,
   MusicClock,
   ONE_THIRD_HZ,
@@ -36,7 +35,7 @@ import {
   type Cell,
   type ScheduledNote,
 } from "./score-kit";
-import { AIR_DUTY_BAND, AirTimeline, isUnavailable, MUSIC_POLYPHONY, pickCell, valleyPipe } from "./sequencer";
+import { AIR_DUTY_BAND, AirTimeline, isUnavailable, MUSIC_POLYPHONY, pickCell } from "./sequencer";
 
 const simulate = (seed: number, seconds: number, inputAt: (t: number) => DirectorInput) =>
   simulateDirector(seed, CORE_MOVEMENTS, seconds, inputAt);
@@ -88,22 +87,13 @@ const SCENARIOS: { name: string; seed: number; inputAt: (t: number) => DirectorI
 ];
 
 describe("music clock: the 3-limit D lattice", () => {
-  it("tunes A3, A4 and the One Third exactly", () => {
-    expect(midiToLatticeHz(50)).toBeCloseTo(D3_HZ, 6);
-    expect(midiToLatticeHz(57)).toBeCloseTo(220.245, 6);
-    expect(midiToLatticeHz(69)).toBeCloseTo(440.49, 6);
+  it("tunes the One Third exactly", () => {
     expect(ONE_THIRD_HZ).toBeCloseTo(1468.3, 6);
-    expect(midiToLatticeHz(64)).toBeCloseTo(293.66 * (9 / 8), 6);
-    expect(midiToLatticeHz(48)).toBeCloseTo((D3_HZ * (16 / 9)) / 2, 6);
   });
 
   it("tunes all twelve garden pitch classes in equal temperament", () => {
     expect(midiToHz(50)).toBe(D3_HZ);
     for (let m = 38; m <= 86; m++) expect(midiToHz(m + 1) / midiToHz(m)).toBeCloseTo(2 ** (1 / 12), 10);
-  });
-
-  it("refuses F, F♯, G♯ and C♯", () => {
-    for (const m of [65, 66, 68, 61]) expect(() => midiToLatticeHz(m)).toThrow(RangeError);
   });
 
   it("keeps every mode × admissible final free of F, F♯ and any third over the final", () => {
@@ -362,7 +352,7 @@ describe("music director: rests and cuts", () => {
   });
 
   it("preserves the start of a continuous air run across a cut and extends it without a forced rest", () => {
-    const air = new AirTimeline(makeRng(7));
+    const air = new AirTimeline();
     air.add(0, 100, [50, 57], "full");
     air.add(100, 200, [64], "colour");
     air.add(230, 260, [50, 57], "full");
@@ -524,7 +514,7 @@ describe("music director: 2 seeds × 4 hours", () => {
         }
         const valleys = result.air.filter((_, i) => result.frames[i].phase === "valley");
         expect(valleys.length).toBeGreaterThan(0);
-        expect(valleys.every(({ target: a }) => a.active && !a.silentValley && a.gain > 0 && a.midis.length === 3)).toBe(true);
+        expect(valleys.every(({ target: a }) => a.active && a.gain > 0 && a.midis.length === 3)).toBe(true);
         expect(result.air.every(({ target: a }) => a.midis.length >= 3 && a.midis.length <= 5)).toBe(true);
       });
 
@@ -662,7 +652,6 @@ describe("music director: weather and missing data", () => {
   });
 
   it("opens the pad within 50 ms, voice-leads across chord boundaries and gently dips on valley entry", () => {
-    expect(valleyPipe([0, 2, 5, 7, 9], makeRng(1), [50, 57, 64])).toBe(64);
     const d = new MusicDirector(7);
     const first = d.poll(0, 1, calm());
     expect(first.frame.chord?.startedAt).toBeCloseTo(0.05);

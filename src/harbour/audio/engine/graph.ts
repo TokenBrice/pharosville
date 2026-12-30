@@ -25,7 +25,7 @@ import { DuckScheduler, type EnvelopePoint } from "./duck";
 import { AIR_ROOM_STILL_TAU_SEC, AIR_ROOM_TAU_SEC, HarbourAir, type AirMode } from "./harbour-air";
 import { Limiter, type LimiterMode } from "./limiter";
 import {
-  AIR_SENDS, BALANCE, dbToGain, DUCK_TABLE, FATIGUE_DB, FATIGUE_HZ, FATIGUE_Q, POCKET_HZ, POCKET_IDLE_DB,
+  AIR_SENDS, BALANCE, clamp01, dbToGain, DUCK_TABLE, FATIGUE_DB, FATIGUE_HZ, FATIGUE_Q, POCKET_HZ, POCKET_IDLE_DB,
   MUSIC_LAYER_SENDS, POCKET_PHRASE_DB, POCKET_Q, SNOW_SHELF_DB, SNOW_SHELF_HZ, VOLUME_DEFAULT_STEP, volumeGain,
   type BalanceMode, type DuckKind, type MusicLayerName, type OutputMode,
 } from "./mix";
@@ -66,7 +66,6 @@ export interface AudioTaps {
 export const STEM_ORDER = ["master", "music", "ambience", "cue", "air"] as const;
 
 /** A reading that is not a number rests at 0: AudioParam setters throw on NaN and Infinity. */
-const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 /**
  * Stale/fog veil cutoff, continuous in both inputs: open (22 kHz) until fog 0.2, log-glide to 3.2 kHz by fog
@@ -361,7 +360,6 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   };
 }
 
-export type AudioGraph = ReturnType<typeof createAudioGraph>;
 
 /**
  * Wires the graph's five stereo taps into a 10-channel context destination via ChannelSplitter(2) →

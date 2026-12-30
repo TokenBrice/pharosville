@@ -10,6 +10,7 @@ import type { LimiterMode } from "./limiter";
 import { PCM_BUDGET_BYTES, UI_GRAIN_BYTES, type VoiceLane } from "./mix";
 import { buildNoisePoolSync, createNoisePoolGenerator, NOISE_POOL_BYTES, type NoisePool } from "./noise-pool";
 import { VoicePool } from "./voices";
+import { isOffline } from "./worklet-module";
 
 export const DEFAULT_ENGINE_SEED = 0x9a40_5f11;
 /** The sliced noise build's budget per timer slice (ms). */
@@ -21,13 +22,9 @@ export interface HarbourAudioOptions extends AudioGraphOptions {
   readonly reducedMotion?: boolean;
   /** Lane budgets of the ONE voice pool every caller (ambience, music) shares; they must sum to ≤ VOICE_CAP. */
   readonly voiceLanes?: Readonly<Record<VoiceLane, number>>;
-  /** Per-kind cooldowns of the ONE cue governor (merged over CUE_COOLDOWN_SEC). */
-  readonly governorCooldowns?: Readonly<Record<string, number>>;
   /** Start paused: no sliced work runs until resume(). */
   readonly paused?: boolean;
 }
-
-const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
 
 export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOptions = {}) {
   const seed = options.seed ?? DEFAULT_ENGINE_SEED;
@@ -89,10 +86,7 @@ export function createHarbourAudio(ac: BaseAudioContext, options: HarbourAudioOp
     return true;
   };
   const voices = new VoicePool(() => ac.currentTime, options.voiceLanes ? { lanes: options.voiceLanes } : {});
-  const governor = new CueGovernor({
-    reduced: options.reducedMotion === true,
-    ...(options.governorCooldowns ? { cooldowns: options.governorCooldowns } : {}),
-  });
+  const governor = new CueGovernor({ reduced: options.reducedMotion === true });
   if (paused) graph.setPaused(true);
 
   return {

@@ -3,7 +3,7 @@ import type { HybridManifestEntry, HybridSampleStore } from "../engine/hybrid-lo
 import { dbToGain } from "../engine/mix";
 import { midiToHz } from "../music/music-clock";
 import { clamp01 } from "./kit";
-import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./voice";
 
 export type SampleOrnament = "s" | "p" | "h";
 

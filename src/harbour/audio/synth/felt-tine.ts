@@ -2,7 +2,7 @@
 import { createBandpass, createHighpass, createLowpass } from "../engine/filters";
 import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
-import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./voice";
 
 export const FELT_TINE_GAIN_SCALE = 0.165;
 export const FELT_TINE_PAN_MIN = -0.45;

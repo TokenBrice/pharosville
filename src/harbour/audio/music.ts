@@ -1,6 +1,6 @@
 /**
- * *Ink & Air* (Phase 2A): the harbour's music, the third sound state (off → ambience → ambience + music), loaded
- * as its own lazy chunk only when the visitor picks it.
+ * *Ink & Air* (Phase 2A): the harbour's music, alone or over the ambience, loaded as its own lazy chunk
+ * only when the visitor picks a mode that includes it.
  *
  * DECORATIVE ONLY. The piece is seeded by the visitor's calendar day, never by market data; its mood follows the
  * hour, the season and the weather the scene already shows. The weather NEVER mutes it: rain, storm, fog or stale
@@ -12,7 +12,7 @@
  * note by note as roots arrive, in the chapter key.
  * Every one-shot is admitted into the engine's one VoicePool (lane "music"; Phase 3's One Third, bonshō and rin
  * into "ceremonial", where no melody note can steal them), so VOICE_CAP holds across the ambience and the music.
- * The idle settle (−3 dB after a few unwatched minutes, −3 dB more after ten to twenty) is applied ONCE, by the
+ * The idle settle (settleDb: after a few unwatched minutes, a little more after ten to twenty) is applied ONCE, by the
  * graph's music-bus trim that the ambience steers (graph.setAttention); musicOut carries only the master trim.
  * The reed air (Layer A) follows the director's target, and whenever a cell sings (Layer B) the ambience carves
  * its 561 Hz pocket (`onPhraseActive`).
@@ -24,23 +24,23 @@ import { EXT_MOVEMENTS } from "./music/movements-ext";
 import { midiToHz, type FinalRel, type MusicClock } from "./music/music-clock";
 import { VOICE_PAN, type MovementSpec, type ScheduledNote, type VoiceId } from "./music/score-kit";
 import type { HybridKind, HybridLedger, HybridSampleStore } from "./engine/hybrid-loader";
-import type { MusicLayerName, VoiceLane } from "./engine/mix";
+import { clamp01, MUSIC_PCM_BUDGET_BYTES, type MusicLayerName, type VoiceLane } from "./engine/mix";
 import type { Voice, VoicePool } from "./engine/voices";
 import { triggerBambooFlute } from "./synth/bamboo-flute";
 import { sharedPinkBuffer, SHARED_PINK_RATE, SHARED_PINK_SEC, triggerBaren } from "./synth/baren";
 import { triggerFeltTine } from "./synth/felt-tine";
 import { createReedAir, type ReedAir } from "./synth/reed-air";
 import { pickNearestSample, triggerSampledOneShot, triggerSampledSustained, type SampleVoiceOptions } from "./synth/sampler";
-import {
-  createSilkPluckBank, holdParam, SILK_PCM_BUDGET_BYTES, type SilkPluckBank, type SynthVoice,
-} from "./synth/silk-pluck";
+import type { BakedVoiceBank } from "./synth/bake";
+import { holdParam, type SynthVoice } from "./synth/voice";
+import { createSilkPluckBank, SILK_PCM_BUDGET_BYTES, type SilkTriggerOptions } from "./synth/silk-pluck";
 import {
   BONSHO_HZ, ONE_THIRD_SEC, RIN_MAX_SEC, RIN_ROOTS, createStruckBronzeBank, triggerOneThird as triggerOneThirdVoice,
   type StruckBronzeOptions,
 } from "./synth/struck-bronze";
 import { triggerWarmBass } from "./synth/warm-bass";
 import { createWaterHarpBank, type WaterHarpOptions } from "./synth/water-harp";
-import { createWoodMarimbaBank, type BakedVoiceBank, type WoodMarimbaOptions } from "./synth/wood-marimba";
+import { createWoodMarimbaBank, type WoodMarimbaOptions } from "./synth/wood-marimba";
 
 /** A seed from the visitor's calendar day (local Y-M-D): one piece per day. */
 export function daySeed(d: Date): number {
@@ -52,10 +52,9 @@ export function daySeed(d: Date): number {
 
 /**
  * The music's whole PCM: the silk pluck's nine baked roots, the shared 38 KB pink buffer and Phase 2B's baked
- * voices (wood marimba, water harp, struck bronze), inside the engine's 2.1 MiB music reserve (bank.ts:
- * 2,202,009 B).
+ * voices (wood marimba, water harp, struck bronze), inside the engine's music reserve (engine/mix.ts).
  */
-export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
+export { MUSIC_PCM_BUDGET_BYTES };
 /** The shared pink buffer's PCM (baren.ts: 0.6 s at 16 kHz, mono float). */
 export const MUSIC_PINK_BYTES = Math.round(SHARED_PINK_SEC * SHARED_PINK_RATE) * 4;
 /** Common trim for the music bus and any individually routed layers. */
@@ -151,7 +150,6 @@ export const KENTO_BAREN_VEL = 0.6;
 /** A civic ripple (a mint's or a burn's two-note answer) sits under every melody note in the music lane. */
 export const CIVIC_RIPPLE_PRIORITY = 0.6;
 
-const clamp01 = (x: number): number => (Number.isFinite(x) ? Math.max(0, Math.min(1, x)) : 0);
 const num = (x: number | undefined, fallback: number): number => (typeof x === "number" && Number.isFinite(x) ? x : fallback);
 
 /** The director's full input from a (possibly partial, possibly legacy) music state. */
@@ -161,7 +159,7 @@ export function directorInput(s: MusicStateInput): DirectorInput {
   const input: DirectorInput = {
     hour: num(s.hour, night >= 0.5 ? 22 : 12),
     night,
-    seasons: [clamp01(seasons[0]), clamp01(seasons[1]), clamp01(seasons[2]), clamp01(seasons[3])],
+    seasons: [clamp01(num(seasons[0], 0)), clamp01(num(seasons[1], 0)), clamp01(num(seasons[2], 0)), clamp01(num(seasons[3], 0))],
     storm: clamp01(num(s.storm, 0)),
     rain: clamp01(num(s.rain, 0)),
     snow: clamp01(num(s.snow, 0)),
@@ -208,7 +206,7 @@ export class Music {
   readonly director: MusicDirector;
   readonly musicOut: GainNode;
   private readonly layerOut: Partial<Record<MusicLayerName, GainNode>> = {};
-  private readonly silk: SilkPluckBank;
+  private readonly silk: BakedVoiceBank<SilkTriggerOptions>;
   private readonly hybrid: HybridSampleStore | null;
   private unsubscribeHybrid: (() => void) | null = null;
   private readonly ledger: HybridLedger | null;
@@ -527,7 +525,7 @@ export class Music {
     if (this.disposed || this.paused) return;
     const voice = kind === "mint" ? "silkPluck" : "woodMarimba", fn = this.triggers.get(voice);
     if (!fn) return;
-    const t0 = Math.max(at, this.ac.currentTime), vel = 0.14 + 0.1 * clamp01(level), p = Math.max(-1, Math.min(1, num(pan, 0)));
+    const t0 = Math.max(at, this.ac.currentTime), vel = 0.14 + 0.1 * clamp01(num(level, 0)), p = Math.max(-1, Math.min(1, num(pan, 0)));
     const midis = kind === "mint" ? [62, 69] : [69, 62];
     midis.forEach((m, i) => {
       const midi = this.clock.snap(m), t = t0 + 0.32 * i;

@@ -1,16 +1,17 @@
 import type { EngineContext } from "../engine/types";
-import type { HarbourLayout, Vec2, Vec3 } from "../layout/types";
 import type { KoiRipple } from "../life/koi";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
 import { lampSweepBin, lampSweepDelay, lampWaveUniforms } from "../lights/lamp-wave";
 import { BREATH_PEAK, NEUTRAL_SEA, type Ambience, type AmbienceInputs } from "./ambience";
-import type { ActiveCue, ActiveCues, CueStatus } from "./controller";
+import { ANNIVERSARY_MA_SEC, clamp01, STALE_FOG } from "./engine/mix";
 import { SHIP_CLASS_HZ, type ShipClass } from "./engine/ui-foley";
 import {
   buildLampAnchors, LampWaveTracker, type LampAnchor, type LampEvent, type LampWaveParams,
 } from "./lamp-wave";
+import type { ActiveCue, ActiveCues, CueId, CueStatus } from "./legend";
+import { gatherSources, hear, hearDecor, hearHarbour, panOf, vec3Of, type Listener, type Sources } from "./spatial-layout";
 
 /**
  * World → sound, loaded lazily with the ambience (none of this is in the main chunk): every 250 ms the
@@ -18,11 +19,6 @@ import {
  * ambience's inputs, places the sources, answers lightning with thunder, the beam's passing and the
  * anniversary bell. Every service is read structurally and optional: the sound never depends on one.
  */
-
-/** P6 layout additions read here, all optional (older layouts simply have no Mint / no pharos block). */
-interface CivicLayout { pharos?: { position: Vec3 }; civic?: Array<{ kind: string; position: Vec3 }> }
-/** Lights in the layout: the town's windows say where its roofs and quays are. */
-interface LitLayout { lights?: Array<{ kind: string; position: Vec3 }> }
 
 /**
  * The 'weather' service (src/harbour/weather), read structurally and every field optional: the sound
@@ -45,16 +41,6 @@ export interface FrontLike { readonly from: number; readonly to: number; readonl
 export interface StrikeLike { distanceKm?: number; thunderDelaySec?: number; intensity?: number; azimuth?: number }
 /** The 'season' service (calendar): weights in contract order spring, summer, autumn, winter. */
 export interface SeasonLike { readonly weights?: readonly number[]; readonly snowCover?: number }
-/** The 'sim' service: its events (dockings) and the poses (positions, speeds, phases), read structurally. */
-export interface SimLike {
-  onEvent?(cb: (e: { id: string; kind: string; x: number; z: number }) => void): () => void;
-  indexOf?(id: string): number;
-  readonly pose?: {
-    readonly count: number; readonly ids?: ReadonlyArray<string>;
-    readonly position: Float32Array; readonly heading: Float32Array; readonly speed: Float32Array; readonly phase: Uint8Array;
-  };
-}
-
 /** Controller callbacks the Feeder can forward (optional: older callers keep the direct ambience path). */
 export interface FeederHooks {
   /** Whether the music is loaded and playing (the Kentō and the Pharos cadence are the music's). */
@@ -66,7 +52,6 @@ export interface FeederHooks {
 }
 
 const BAND_LEVEL: Record<string, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
-const clamp01 = (x: number) => (x > 0 ? (x < 1 ? x : 1) : 0);
 const smoothstep = (x: number, lo: number, hi: number) => {
   const t = clamp01((x - lo) / (hi - lo));
   return t * t * (3 - 2 * t);
@@ -97,188 +82,6 @@ export function weatherInputs(w: WeatherLike | undefined, s: SeasonLike | undefi
     recovery: w?.recoveryLine != null && (level == null || level <= 1.5),
     dewsKnown: level != null,
   };
-}
-
-/** One land polygon of an island: its outer ring and any holes (the Stroll Garden's lagoon). */
-interface LandPart { outer: Vec2[]; holes: Vec2[][] }
-/** Where the sound sources sit, gathered once per layout. */
-interface Sources {
-  land: LandPart[];
-  berths: Vec2[];
-  reef: Vec2 | null;
-  /** fallback lantern position when the lighthouse service is absent (live lanternPosition wins) */
-  fire: Vec3 | null;
-  mint: Vec3 | null;
-  burn: Vec3 | null;
-  ship: Vec3 | null;
-  cove: Vec2 | null;
-  town: Vec2[];
-  trees: Vec2[];
-  waterfall: Vec3[];
-  garden: Vec2 | null;
-  reserve: Vec2 | null;
-  monument: Vec3[];
-  /** each monument's tint, 0 ashlar stone … 1 timber (by its port archetype), in `monument`'s order */
-  tint: number[];
-  /** the Heptastadion arch's hanging lanterns (its soffit), the genius loci's stone vault */
-  arches: Vec3[];
-}
-
-/** Port archetype → the monument's voice in the wind: 0 ashlar stone … 1 timber (unknown archetypes are stone). */
-export const MONUMENT_TINT: Readonly<Record<string, number>> = {
-  "zakros-minoan": 1, "canopus-canal": 0.8, "carthage-cothon": 0.6, "rhodes-mandraki": 0.25,
-};
-
-const centroid = (pts: ReadonlyArray<Vec2>): Vec2 | null => {
-  if (!pts.length) return null;
-  let x = 0, z = 0;
-  for (const p of pts) { x += p[0]; z += p[1]; }
-  return [x / pts.length, z / pts.length];
-};
-const vec3Of = (v: unknown): Vec3 | null => {
-  if (!v) return null;
-  if (Array.isArray(v)) {
-    return v.length >= 3 && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]) ? [v[0], v[1], v[2]] : null;
-  }
-  const o = v as { x?: unknown; y?: unknown; z?: unknown };
-  return typeof o.x === "number" && Number.isFinite(o.x) && typeof o.y === "number" && Number.isFinite(o.y)
-    && typeof o.z === "number" && Number.isFinite(o.z) ? [o.x, o.y, o.z] : null;
-};
-
-/** An island's grounded centre: its layout anchor, else the centre of its land bounds. */
-function islandCentre(isl: NonNullable<HarbourLayout["islands"]>[number]): Vec2 | null {
-  if (isl.center && Number.isFinite(isl.center[0]) && Number.isFinite(isl.center[1])) return [isl.center[0], isl.center[1]];
-  let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
-  for (const p of isl.land ?? []) for (const [x, z] of p.outer ?? []) {
-    x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z);
-  }
-  return Number.isFinite(x0) && Number.isFinite(x1) && Number.isFinite(z0) && Number.isFinite(z1) ? [(x0 + x1) / 2, (z0 + z1) / 2] : null;
-}
-
-/** Signed area (shoelace) of a land ring. */
-function ringArea(ring: ReadonlyArray<Vec2>): number {
-  let a = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    a += ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
-  }
-  return a / 2;
-}
-
-/** Area centroid of a land ring (falls back to the vertex average for degenerate rings). */
-function ringCentroid(ring: ReadonlyArray<Vec2>): Vec2 | null {
-  if (ring.length < 3) return centroid(ring);
-  let a = 0, x = 0, z = 0;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const cross = ring[j][0] * ring[i][1] - ring[i][0] * ring[j][1];
-    a += cross;
-    x += (ring[j][0] + ring[i][0]) * cross;
-    z += (ring[j][1] + ring[i][1]) * cross;
-  }
-  return Math.abs(a) > 1e-9 ? [x / (3 * a), z / (3 * a)] : centroid(ring);
-}
-
-/** Forest anchor: the centroid of the island's largest land part, not the raw center (open water on 5-part islands). */
-function islandTreeAnchor(isl: NonNullable<HarbourLayout["islands"]>[number]): Vec2 | null {
-  let best: Vec2[] | null = null, bestArea = -1;
-  for (const part of isl.land ?? []) {
-    const outer = part.outer ?? [];
-    if (!outer.length) continue;
-    const area = Math.abs(ringArea(outer));
-    if (area > bestArea) { bestArea = area; best = outer; }
-  }
-  return (best ? ringCentroid(best) : null) ?? islandCentre(isl);
-}
-
-function gatherSources(L: HarbourLayout & CivicLayout & LitLayout): Sources {
-  const shoals = L.zones?.shoals?.polygon, wc = L.zones?.wreckCove?.polygon;
-  const reef = centroid(shoals ?? []);
-  const ph = L.pharos?.position ?? L.landmarks?.find((l) => l.id === "pharos")?.position;
-  // the fire burns in the lantern near the top of the ~100 m tower
-  const fire: Vec3 | null = ph ? [ph[0], ph[1] + (L.pharos ? 82 : 30), ph[2]] : null;
-  const m = L.civic?.find((c) => c.kind === "mint")?.position ?? null;
-  const y = L.civic?.find((c) => c.kind === "shipyard")?.position ?? null;
-  const bu = L.civic?.find((c) => c.kind === "burn")?.position ?? null;
-  // every island's land polygons (outer + holes): v3's 11 islands, incl. the lagoon hole and the cove's land parts
-  const land: LandPart[] = L.islands
-    ? L.islands.flatMap((i) => (i.land ?? []).map((p) => ({ outer: p.outer ?? [], holes: p.holes ?? [] })))
-    : (L.island?.coast?.length ? [{ outer: L.island.coast, holes: [] }] : []);
-  // the cove's sound follows the memorial arc (its posts are the cove's centre of attention), else the zone centroid
-  const arc = L.zones?.wreckCove?.memorialArc ?? [];
-  const arcCentre = (): Vec2 | null => {
-    if (!arc.length) return centroid(wc ?? []);
-    let x = 0, z = 0;
-    for (const p of arc) { x += p.position[0]; z += p.position[2]; }
-    return [x / arc.length, z / arc.length];
-  };
-  const cove = arcCentre();
-  // the Stroll Garden's trees sit at its island centre (fallback: its land bounds)
-  const islands = L.islands ?? [];
-  const gardenIsland = islands.find((i) => i.id === "stroll-garden");
-  const trees: Vec2[] = [];
-  if (gardenIsland) {
-    const c = islandTreeAnchor(gardenIsland);
-    if (c) trees.push(c);
-  }
-  // forested islands: every island interior except the bare Pharos crag and the wreck-strewn cove
-  for (const isl of islands) {
-    if (isl === gardenIsland || isl.id === "pharos-crag" || isl.id === "wreck-cove") continue;
-    const c = islandTreeAnchor(isl);
-    if (c) trees.push(c);
-  }
-  // the garden's voice: the lagoon hole centroid, else the island centre
-  const gardenHole = gardenIsland?.land?.flatMap((p) => p.holes ?? []).find((h) => h.length >= 3);
-  const garden = (gardenHole ? centroid(gardenHole) : null) ?? (gardenIsland ? islandCentre(gardenIsland) : null);
-  // waterfalls: the mist pool (fallback: the foot, then the lip)
-  const waterfall: Vec3[] = [];
-  for (const w of L.waterfalls ?? []) {
-    const p = vec3Of(w.mistOrigin) ?? vec3Of(w.bottom) ?? vec3Of(w.top);
-    if (p) waterfall.push(p);
-  }
-  // the seven outer islands' port monuments
-  const monument: Vec3[] = [], tint: number[] = [];
-  for (const p of L.archipelago?.portMonuments ?? []) {
-    const v = vec3Of(p.position);
-    if (v) { monument.push(v); tint.push(MONUMENT_TINT[p.archetype] ?? 0); }
-  }
-  const reserve = centroid(L.zones?.reserveAnchorage?.polygon ?? []);
-  return {
-    land,
-    berths: (L.piers ?? []).flatMap((p) => p.berths.map((b) => [b.position[0], b.position[2]] as Vec2)),
-    cove, reef, fire, mint: m ? [m[0], m[1] + 12, m[2]] : null, ship: y ? [y[0], y[1] + 4, y[2]] : null, burn: bu ? [bu[0], bu[1] + 8, bu[2]] : null,
-    town: (L.lights ?? []).filter((l) => l.kind === "window").map((l) => [l.position[0], l.position[2]] as Vec2),
-    trees, waterfall, garden, reserve, monument, tint,
-    // the Heptastadion's central arch, marked by the lanterns hung beneath it
-    arches: (L.lights ?? []).filter((l) => l.kind === "arch_lamp").map((l) => l.position as Vec3),
-  };
-}
-
-/** Distance from (px, pz) to the segment ab; the closest point is left in `hit`. */
-const hit: Vec2 = [0, 0];
-function segDist(px: number, pz: number, a: Vec2, b: Vec2): number {
-  const dx = b[0] - a[0], dz = b[1] - a[1], l = dx * dx + dz * dz;
-  const t = l ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (pz - a[1]) * dz) / l)) : 0;
-  hit[0] = a[0] + t * dx; hit[1] = a[1] + t * dz;
-  return Math.hypot(px - hit[0], pz - hit[1]);
-}
-
-/** Even-odd point in polygon. */
-function inside(px: number, pz: number, poly: Vec2[]): boolean {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[i], b = poly[j];
-    if ((a[1] > pz) !== (b[1] > pz) && px < ((b[0] - a[0]) * (pz - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
-  }
-  return c;
-}
-
-/** Nearest of `pts` to (x, z): its distance, the point left in `hit`. */
-function nearest(x: number, z: number, pts: Vec2[]): number {
-  let d = Infinity;
-  for (const p of pts) {
-    const e = Math.hypot(p[0] - x, p[1] - z);
-    if (e < d) { d = e; hit[0] = p[0]; hit[1] = p[1]; }
-  }
-  return d;
 }
 
 type PlotMap = ReadonlyMap<string, { readonly kind?: string }>;
@@ -319,8 +122,6 @@ const wrapPi = (a: number) => a - 2 * Math.PI * Math.floor((a + Math.PI) / (2 * 
 const BEAM_AHEAD = 0.5;
 /** The music can align a phrase with a crossing well before the breath itself is due. */
 export const BEAM_LOOKAHEAD_SEC = 12;
-/** Stale-data fog at or above this is TRUE staleness (the music's stale veil). */
-export const STALE_FOG = 0.35;
 /** Below this turn across the camera (rad/s) the beam is held (reduced motion): no crossing, no breath. */
 const BEAM_TURNING = 0.05;
 
@@ -330,11 +131,6 @@ const BEAM_TURNING = 0.05;
  */
 export function beamCrossed(prev: number, now: number): boolean {
   return Math.abs(prev) < 1 && Math.abs(now) < 1 && (prev < 0) !== (now < 0);
-}
-
-/** How far behind a look along (fx, fz) the offset (dx, dz) lies: 0 ahead or beside … →1 straight behind (soft near the listener). */
-export function behindOf(dx: number, dz: number, fx: number, fz: number): number {
-  return Math.max(0, Math.min(1, -(dx * fx + dz * fz) / (Math.hypot(dx, dz) + 40)));
 }
 
 /** Where in a rising front's sweep its far thunder rolls: two, while it is still out over the upwind sea. */
@@ -355,8 +151,6 @@ export function frontThunderDue(f: FrontLike | null | undefined): number {
 export const CONCH_GAP_SEC = 180;
 /** Wreck Cove's `death` bonshō coalesces to at most one per hour. */
 export const DEATH_BONSHO_GAP_SEC = 3600;
-/** The anniversary bell's *ma*: the silence after which the answer rin/ping lands (s). */
-export const ANNIVERSARY_MA_SEC = 9;
 const ANNIVERSARY_DEATH_GUARD_SEC = 30;
 
 /** The staged-moment kinds the harbour answers by ear (depeg and recovery deliberately none: never alarming). */
@@ -417,7 +211,7 @@ export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefi
   const kept = coins === "current", burn = i.burnRate ?? 0;
   const burnOk = i.burnAvailable ?? (o.civic && Number.isFinite(i.burnRate) && burn > 0);
   // id → [its evidence is current, its voice is in the mix, its sources]
-  const table: Record<string, [unknown, unknown, string]> = {
+  const table: Record<CueId, [ok: unknown, on: unknown, src: string]> = {
     surf: [sea, (i.sea?.[0] ?? 0) > 0.12, "pc"], shoals: [sea, (i.reef ?? 0) > 0.05, "pc"],
     wind: [dews, 1, "s"], rain: [dews, (i.rain ?? 0) * (i.precipGate ?? 0) > 0.05, "s"], thunder: [dews, storm >= 0.6, "s"],
     "storm-weight": [dews, storm > 0.2, "s"], "recovery-one-third": [dews, i.recovery, "s"],
@@ -426,8 +220,8 @@ export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefi
     mint: [i.mintAvailable, (i.mintRate ?? 0) > 0.08, "m"], burn: [burnOk, burn > 0.08, "m"],
     "ship-depeg-sawari": [i.pegCurrent && i.pegObserved !== false, !!i.selectedDepeg, "pc"], "cove-death": [kept, 0, "c"], "cove-anniversary": [kept, 0, "c"],
   };
-  const out: Record<string, ActiveCue> = {};
-  for (const [id, [ok, on, src]] of Object.entries(table)) {
+  const out: Partial<Record<CueId, ActiveCue>> = {};
+  for (const [id, [ok, on, src]] of Object.entries(table) as Array<[CueId, (typeof table)[CueId]]>) {
     let ageSec: number | null = null, srcStale = false, srcMissing = false;
     for (const k of src) {
       const r = truth?.[CUE_SOURCE[k]!], a = r?.ageSec;
@@ -467,10 +261,8 @@ export class Feeder {
   /** the rising front being heard, and how many of its far rolls have sounded */
   private front: FrontLike | null = null;
   private frontRolled = 0;
-  /** the camera's right on the ground, kept for placing thunder */
-  private readonly right: Vec2 = [1, 0];
-  /** the listener (on the camera ray) and the last inputs, for placing the event cues between readings */
-  private readonly ear: Vec3 = [0, 0, 0];
+  /** the listener (on the camera ray) and the last inputs, for placing thunder and the event cues between readings */
+  private ear: Listener = { x: 0, y: 0, z: 0, rx: 1, rz: 0, fx: 0, fz: -1 };
   private last: Partial<AmbienceInputs> = {};
   private unsubMoment: (() => void) | null = null;
   private unsubSim: (() => void) | null = null;
@@ -582,109 +374,61 @@ export class Feeder {
       const t = ctx.rig.target, cam = ctx.rig.camera.position, e = ctx.rig.camera.matrixWorld.elements;
       const lx = t.x + (cam.x - t.x) * 0.45, ly = t.y + (cam.y - t.y) * 0.45, lz = t.z + (cam.z - t.z) * 0.45;
       const rl = Math.hypot(e[0], e[2]) || 1, rx = e[0] / rl, rz = e[2] / rl;   // the camera's right, on the ground
-      this.right[0] = rx; this.right[1] = rz;
-      this.ear[0] = lx; this.ear[1] = ly; this.ear[2] = lz;
-      const near = (dg: number, h: number, ref: number) => Math.min(1, (ref * ref) / (dg * dg + h * h + 1));
-      const panFrom = (ox: number, oz: number) => (x: number, z: number) => { const dx = x - ox, dz = z - oz; return Math.max(-1, Math.min(1, (dx * rx + dz * rz) / (Math.hypot(dx, dz) + 40))); };
-      const pan = panFrom(lx, lz);
-      // the camera looks down its -z: its forward on the ground; how far behind the listener's look a source lies
-      const fl = Math.hypot(e[8], e[10]) || 1, fx = -e[8] / fl, fz = -e[10] / fl;
-      const back = (x: number, z: number) => behindOf(x - lx, z - lz, fx, fz);
-      // Ocean surf follows outer coasts. The koi lagoon has its own garden proximity.
-      let dc = Infinity, cx = lx, cz = lz;
-      const scanRing = (ring: Vec2[]) => {
-        for (let i = 0, n = ring.length; i < n; i++) {
-          const d = segDist(lx, lz, ring[i], ring[(i + 1) % n]);
-          if (d < dc) { dc = d; cx = hit[0]; cz = hit[1]; }
-        }
-      };
-      for (const part of S.land) scanRing(part.outer);
-      let db = Infinity;
-      for (const b of S.berths) db = Math.min(db, Math.hypot(b[0] - lx, b[1] - lz));
-      inputs.shore = Number.isFinite(dc) ? near(dc, ly, 150) : 0.4;
-      inputs.shorePan = pan(cx, cz); inputs.shoreBack = back(cx, cz);
-      inputs.harbour = S.berths.length ? near(db, ly, 120) : 0.3;
-      if (S.reef) { inputs.reef = near(Math.hypot(S.reef[0] - lx, S.reef[1] - lz), ly, 160); inputs.reefPan = pan(S.reef[0], S.reef[1]); inputs.reefBack = back(S.reef[0], S.reef[1]); }
+      // the camera looks down its -z: its forward on the ground
+      const fl = Math.hypot(e[8], e[10]) || 1;
+      const ear: Listener = { x: lx, y: ly, z: lz, rx, rz, fx: -e[8] / fl, fz: -e[10] / fl };
+      this.ear = ear;
+      const H = hearHarbour(S, ear);
+      inputs.shore = H.shore.near; inputs.shorePan = H.shore.pan; inputs.shoreBack = H.shore.back;
+      inputs.harbour = H.harbour; inputs.land = H.land;
+      if (H.reef) { inputs.reef = H.reef.near; inputs.reefPan = H.reef.pan; inputs.reefBack = H.reef.back; }
       // the Pharos fire follows the live lantern, lit only by a current PSI lamp and out of the stale fog
       const firePos = vec3Of(lh?.lanternPosition) ?? S.fire;
       if (firePos) {
-        inputs.fire = psiLit && fog < 0.85
-          ? near(Math.hypot(firePos[0] - lx, firePos[2] - lz), ly - firePos[1], 70) * (lh?.litLevel ?? 1) * smoothstep(fog, 0.85, 0.55)
-          : 0;
-        inputs.firePan = pan(firePos[0], firePos[2]);
+        const fire = hear(ear, firePos[0], firePos[2], firePos[1], 70);
+        inputs.fire = psiLit && fog < 0.85 ? fire.near * (lh?.litLevel ?? 1) * smoothstep(fog, 0.85, 0.55) : 0;
+        inputs.firePan = fire.pan;
       }
-      if (S.mint) {
-        inputs.mint = near(Math.hypot(S.mint[0] - lx, S.mint[2] - lz), ly - S.mint[1], 80);
-        inputs.mintPan = pan(S.mint[0], S.mint[2]); inputs.mintBack = back(S.mint[0], S.mint[2]);
+      inputs.mint = H.mint?.near ?? 0;
+      if (H.mint) {
+        inputs.mintPan = H.mint.pan; inputs.mintBack = H.mint.back;
         inputs.mintAvailable = civic?.banked === false && Number.isFinite(mintRaw)
           && (civicPlots === undefined || hasPlotKind(civicPlots, "mint"));
-      } else inputs.mint = 0;
+      }
       // the Burn's furnace answers the Mint: its roar follows the burn activity, and it is silent (embers drawn
       // apart) whenever the mint-burn reading is stale or missing: never a faked fire
-      if (S.burn) {
-        inputs.burn = near(Math.hypot(S.burn[0] - lx, S.burn[2] - lz), ly - S.burn[1], 70);
-        inputs.burnPan = pan(S.burn[0], S.burn[2]); inputs.burnBack = back(S.burn[0], S.burn[2]);
-        inputs.burnRate = burnRateOf(civic);
+      if (H.burn) {
+        inputs.burn = H.burn.near; inputs.burnPan = H.burn.pan; inputs.burnBack = H.burn.back;
         inputs.burnAvailable = civic?.banked === false && Number.isFinite(burnRaw)
           && (civicPlots === undefined || hasPlotKind(civicPlots, "burn"));
-      } else inputs.burn = 0;
+      }
       // the wind's gusts are the shared cat's-paws (the ones that heel the fleet), felt where the listener is
       const g = ctx.services.get("gust");
       const paw = g?.at?.(lx, lz);
       inputs.paw = paw != null && Number.isFinite(paw) ? Math.max(0, Math.min(1, paw)) : -1;
-      if (S.cove) { inputs.cove = near(Math.hypot(S.cove[0] - lx, S.cove[1] - lz), ly, 120); inputs.covePan = pan(S.cove[0], S.cove[1]); }
+      if (H.cove) { inputs.cove = H.cove.near; inputs.covePan = H.cove.pan; }
       this.knell(amb, inputs);
-      if (S.ship) {
+      inputs.ship = 0;
+      if (H.ship) {
         // a service exposing its plot map has a Shipyard only once the deferred yard has built
-        const shipReady = civicPlots === undefined || !!(civic as { yard?: unknown } | undefined)?.yard;
-        inputs.ship = shipReady ? near(Math.hypot(S.ship[0] - lx, S.ship[2] - lz), ly - S.ship[1], 80) : 0;
-        inputs.shipPan = pan(S.ship[0], S.ship[2]); inputs.shipBack = back(S.ship[0], S.ship[2]);
-      } else inputs.ship = 0;
-      if (S.town.length) { inputs.town = near(nearest(lx, lz, S.town), ly, 120); inputs.townPan = pan(hit[0], hit[1]); inputs.townBack = back(hit[0], hit[1]); }
-      const onLand = S.land.some((p) => p.outer.length > 2 && inside(lx, lz, p.outer)
-        && !p.holes.some((h) => h.length > 2 && inside(lx, lz, h)));
-      inputs.land = onLand ? near(0, ly, 170) : 0.4 * (inputs.shore ?? 0);
+        if (civicPlots === undefined || !!(civic as { yard?: unknown } | undefined)?.yard) inputs.ship = H.ship.near;
+        inputs.shipPan = H.ship.pan; inputs.shipBack = H.ship.back;
+      }
+      if (H.town) { inputs.town = H.town.near; inputs.townPan = H.town.pan; inputs.townBack = H.town.back; }
+      if (H.garden) { inputs.garden = H.garden.near; inputs.gardenPan = H.garden.pan; }
+      if (H.reserve) { inputs.reserve = H.reserve.near; inputs.reservePan = H.reserve.pan; }
       // on deck (follow mode) the DECORATIVE listener eases toward the followed hull: the trees, the falls, the
       // monuments and the arches are heard from her deck; every analytical voice stays camera-referenced
-      const deck = this.onDeck(inputs, nowMs, !!inputs.reduced);
-      const dk = deck ? this.deck : 0, hx = deck?.x ?? lx, hz = deck?.z ?? lz;
-      const dx0 = lx + (hx - lx) * dk, dy0 = ly + ((deck?.y ?? ly) + 4 - ly) * dk, dz0 = lz + (hz - lz) * dk;
-      const dnear = (x: number, z: number, h: number, ref: number) => near(Math.hypot(x - dx0, z - dz0), dy0 - h, ref);
-      const dpan = panFrom(dx0, dz0);
-      if (S.trees.length) {
-        inputs.trees = near(nearest(dx0, dz0, S.trees), dy0, 140);
-        inputs.treesPan = dpan(hit[0], hit[1]);
-      } else {
-        inputs.trees = 0; inputs.treesPan = 0;
-      }
-      // the waterways and the outer islands' landmarks
-      const nearest3 = (pts: Vec3[], ref: number) => {
-        let best = -1, bd = Infinity;
-        for (const [k, p] of pts.entries()) {
-          const dd = Math.hypot(p[0] - dx0, p[2] - dz0);
-          if (dd < bd) { bd = dd; best = k; }
-        }
-        const p = pts[best];
-        return p ? { near: dnear(p[0], p[2], p[1], ref), pan: dpan(p[0], p[2]), k: best } : null;
-      };
-      // the two falls: each Taki read follows its own fall (the nearer leads), sharing power by nearness
-      const wf = S.waterfall.length ? nearest3(S.waterfall, 140) : null;
-      if (wf) {
-        inputs.waterfall = wf.near; inputs.waterfallPan = wf.pan;
-        const other = S.waterfall.length > 1 ? S.waterfall[wf.k === 0 ? 1 : 0]! : null;
-        if (other) {
-          const n2 = dnear(other[0], other[2], other[1], 140);
-          inputs.waterfallPan2 = dpan(other[0], other[2]);
-          inputs.waterfallBalance = wf.near + n2 > 1e-6 ? wf.near / (wf.near + n2) : 0.5;
-        }
-      }
-      if (S.garden) { inputs.garden = near(Math.hypot(S.garden[0] - lx, S.garden[1] - lz), ly, 120); inputs.gardenPan = pan(S.garden[0], S.garden[1]); }
-      if (S.reserve) { inputs.reserve = near(Math.hypot(S.reserve[0] - lx, S.reserve[1] - lz), ly, 160); inputs.reservePan = pan(S.reserve[0], S.reserve[1]); }
-      const m3 = S.monument.length ? nearest3(S.monument, 140) : null;
-      if (m3) { inputs.monument = m3.near; inputs.monumentPan = m3.pan; inputs.monumentTint = S.tint[m3.k] ?? 0; }
+      const deck = this.onDeck(inputs, nowMs, !!inputs.reduced), dk = deck ? this.deck : 0;
+      const D = hearDecor(S, {
+        ...ear, x: lx + ((deck?.x ?? lx) - lx) * dk, y: ly + ((deck?.y ?? ly) + 4 - ly) * dk, z: lz + ((deck?.z ?? lz) - lz) * dk,
+      });
+      inputs.trees = D.trees?.near ?? 0; inputs.treesPan = D.trees?.pan ?? 0;
+      if (D.fall) { inputs.waterfall = D.fall.near; inputs.waterfallPan = D.fall.pan; }
+      if (D.fall2) { inputs.waterfallPan2 = D.fall2.pan; inputs.waterfallBalance = D.fall2.balance; }
+      if (D.monument) { inputs.monument = D.monument.near; inputs.monumentPan = D.monument.pan; inputs.monumentTint = D.monument.tint; }
       // the Heptastadion's arches (the genius loci's stone): near a span, or riding the Waterline rail beneath it
-      const a3 = S.arches.length ? nearest3(S.arches, 60) : null;
-      inputs.arch = Math.max(a3?.near ?? 0, (ctx.rig as { mode?: string }).mode === "rail" ? 1 : 0);
+      inputs.arch = Math.max(D.arch, (ctx.rig as { mode?: string }).mode === "rail" ? 1 : 0);
       // the lamps' dusk/dawn wave and arrival cascade chime softly (decorative, quiet at night)
       const wave = (ctx.services.get("lights") as { wave?: LampWaveParams } | undefined)?.wave;
       if (wave) {
@@ -697,7 +441,7 @@ export class Feeder {
           nowSec: amb.ac.currentTime,
           windowGlow: ctx.uniforms.uWindowGlow?.value ?? 0,
           lampArrive: lampWaveUniforms.uLampArrive.value,
-          wave, reduced: !!inputs.reduced, anchors: this.lampAnchors, panOf: pan,
+          wave, reduced: !!inputs.reduced, anchors: this.lampAnchors, panOf: (x, z) => panOf(ear, x, z),
           sweepDelay: (x, z) => lampSweepDelay(lampSweepBin(x, z, wave.x, wave.z)),
         });
         for (const ev of events) this.lampNote(amb, ev);
@@ -804,9 +548,9 @@ export class Feeder {
 
   /** Pan and nearness (0..1, `ref` m) of a world point for the listener. */
   private place(x: number, z: number, ref: number): { pan: number; near: number } {
-    const [lx, ly, lz] = this.ear, dx = x - lx, dz = z - lz;
+    const { x: lx, y: ly, z: lz } = this.ear, dx = x - lx, dz = z - lz;
     return {
-      pan: Math.max(-1, Math.min(1, (dx * this.right[0] + dz * this.right[1]) / (Math.hypot(dx, dz) + 40))),
+      pan: panOf(this.ear, x, z),
       near: Math.min(1, (ref * ref) / (dx * dx + dz * dz + ly * ly + 1)),
     };
   }
@@ -846,7 +590,7 @@ export class Feeder {
   private passing(amb: Ambience, reduced: boolean): void {
     const pose = this.ctx.services.get("sim")?.pose;
     if (!pose) { this.passD.clear(); this.passGenMap.clear(); return; }
-    const n = pose.count, [lx, ly, lz] = this.ear;
+    const n = pose.count, { x: lx, y: ly, z: lz } = this.ear;
     const high = ly > 140, t = performance.now() / 1000;
     let warm = false;
     const gen = ++this.passGen;
@@ -912,7 +656,7 @@ export class Feeder {
     // from upwind: against the gust field's downwind direction, across the camera's right
     const g = this.ctx.services.get("gust");
     const ux = -(g?.dirX ?? 0), uz = -(g?.dirZ ?? 0);
-    const pan = Math.max(-1, Math.min(1, ux * this.right[0] + uz * this.right[1]));
+    const pan = Math.max(-1, Math.min(1, ux * this.ear.rx + uz * this.ear.rz));
     amb.thunder(20 + 8 * due, 0.3, pan * 0.8, 0.4, true);
   }
 
@@ -1026,7 +770,7 @@ export class Feeder {
   private strike(e: StrikeLike): void {
     const { amb } = this;
     const az = finite(e.azimuth, 0), dx = Math.sin(az), dz = -Math.cos(az);
-    const pan = Math.max(-1, Math.min(1, dx * this.right[0] + dz * this.right[1]));
+    const pan = Math.max(-1, Math.min(1, dx * this.ear.rx + dz * this.ear.rz));
     const km = finite(e.distanceKm, 10);
     amb.thunder(km, finite(e.intensity, 0.6), pan * 0.8, finite(e.thunderDelaySec, (km * 1000) / 343));
   }
