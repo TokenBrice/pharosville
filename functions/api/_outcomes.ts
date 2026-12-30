@@ -3,7 +3,7 @@ import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-e
 import { hasStaleWarning } from "../../shared/lib/warning-header";
 import type { PanelEndpointKey } from "../../shared/lib/pharosville-panel-endpoints";
 
-export type ProxyOutcome = "cache-hit" | "upstream-success" | "upstream-4xx" | "upstream-5xx"
+type ProxyOutcome = "cache-hit" | "upstream-success" | "upstream-4xx" | "upstream-5xx"
   | "timeout" | "fetch-error" | "stale-fallback" | "not-configured" | "rejected";
 export interface ProxyEvidence {
   source: "cache" | "upstream" | "not-configured" | "rejected";

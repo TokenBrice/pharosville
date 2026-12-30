@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { endpointProjector, PROJECTED_PSI_CONTRIBUTORS, PROJECTED_STRESS_DETAIL_BANDS, type ProjectionJson } from "./_project";
+import { endpointProjector, type ProjectionJson } from "./_project";
 import { PHAROSVILLE_API_CONTRACT_VERSION, PHAROSVILLE_API_PAYLOAD_SCHEMAS, PSI_CONTRIBUTORS_MAX, STRESS_DETAIL_BANDS } from "../../shared/types/pharosville";
 import { PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
 
@@ -15,8 +15,8 @@ describe("pv5 standalone contract", () => {
   it("advances the contract and the projection epoch together", () => {
     expect(PHAROSVILLE_API_CONTRACT_VERSION).toBe(5);
     expect(PHAROSVILLE_PROJECTION_EPOCH).toBe("pv5");
-    expect(PROJECTED_PSI_CONTRIBUTORS).toBe(PSI_CONTRIBUTORS_MAX);
-    expect([...PROJECTED_STRESS_DETAIL_BANDS]).toEqual([...STRESS_DETAIL_BANDS]);
+    expect(PSI_CONTRIBUTORS_MAX).toBe(8);
+    expect(STRESS_DETAIL_BANDS).toEqual(["WATCH", "ALERT", "WARNING", "DANGER"]);
   });
 
   it("retains chain health band, the five factors and the dominant coin, dropping everything else", () => {

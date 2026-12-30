@@ -21,6 +21,7 @@ import {
   readLastGoodEdgeCache,
   reportEdgeCacheFailure,
   settledWithin,
+  sha256Hex,
   STALE_WARNING,
   storeEdgeCopies,
   waitUntilOrVoid,
@@ -98,26 +99,7 @@ function jsonError(message: string, status: number, headers?: HeadersInit): Resp
 }
 
 function normalizeBaseUrl(base: string | undefined): string | null {
-  const trimmed = base?.trim();
-  if (trimmed !== REQUIRED_PHAROS_API_ORIGIN) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol !== "https:"
-      || parsed.hostname !== "api.pharos.watch"
-      || parsed.username
-      || parsed.password
-      || parsed.port
-      || parsed.pathname !== "/"
-      || parsed.search
-      || parsed.hash
-    ) {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
+  return base?.trim() === REQUIRED_PHAROS_API_ORIGIN ? REQUIRED_PHAROS_API_ORIGIN : null;
 }
 
 type AllowedEndpoint = NonNullable<ReturnType<typeof getAllowedEndpoint>>;
@@ -174,12 +156,6 @@ function conditionalResponse(request: Request, response: Response): Response {
   return new Response(null, { status: 304, statusText: "Not Modified", headers });
 }
 
-async function projectionEtag(body: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
-  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `"${PHAROSVILLE_PROJECTION_EPOCH}-${hash}"`;
-}
-
 /** The projected body, or null when a parsed 200 is not this endpoint's answer (an error envelope, another document). */
 function projectedBody(key: PharosVilleApiEndpointKey | PanelEndpointKey, payload: ProjectionJson): string | null {
   if (key === "depegEvents" || key === "stablecoinReserves" || key === "dexLiquidity") {
@@ -200,28 +176,18 @@ function agedLastGoodHeaders(entry: LastGoodEdgeEntry): Headers {
   return headers;
 }
 
-function revalidatingLastGoodResponse(entry: LastGoodEdgeEntry): Response {
-  const headers = agedLastGoodHeaders(entry);
-  headers.set("cache-control", "no-store");
-  headers.set(REVALIDATING_HEADER, "1");
-  return withSecurityHeaders(
-    new Response(entry.response.body, { status: 200, statusText: "OK", headers }),
-    API_SECURITY_RESPONSE_HEADERS,
-  );
-}
-
 /**
- * Serves the long-TTL last-good copy in place of a 502 when the upstream API is
- * down, marked so the client tells the truth about it. `Warning: 110` is the
- * marker `src/lib/api.ts` already reads to demote a payload out of `fresh`, and
+ * Serves the long-TTL last-good copy while a refresh runs or, marked `stale`, in place of a 502 when the upstream API
+ * is down, so the client tells the truth about it. `Warning: 110` is the
+ * marker `shared/lib/source-freshness.ts` reads to demote a payload out of `fresh`, and
  * `x-data-age` carries the copy's own age plus the time it sat in the cache.
  * `no-store` keeps browsers from pinning the stale body past the outage.
  * Always send the body with that warning, even for matching browser validators;
  * stale demotion must not depend on a browser merging 304 freshness headers.
  */
-function staleLastGoodResponse(entry: LastGoodEdgeEntry, { revalidating = false, retryAfter = null }: { revalidating?: boolean; retryAfter?: string | null } = {}): Response {
+function lastGoodResponse(entry: LastGoodEdgeEntry, { stale, revalidating = false, retryAfter = null }: { stale: boolean; revalidating?: boolean; retryAfter?: string | null }): Response {
   const headers = agedLastGoodHeaders(entry);
-  headers.set("warning", STALE_WARNING);
+  if (stale) headers.set("warning", STALE_WARNING);
   headers.set("cache-control", "no-store");
   if (revalidating) headers.set(REVALIDATING_HEADER, "1");
   if (retryAfter) headers.set("retry-after", retryAfter);
@@ -280,7 +246,7 @@ async function interpretUpstream(upstream: Response, text: string, endpoint: All
   const headers = copyForwardedHeaders(upstream);
   headers.set("cache-control", boundedCacheControl(headers.get("cache-control"), endpoint.cacheTtlSec, true));
   // The upstream validator describes a different representation.
-  headers.set("etag", await projectionEtag(body));
+  headers.set("etag", `"${PHAROSVILLE_PROJECTION_EPOCH}-${await sha256Hex(body)}"`);
   return { ok: true, durationMs, status, statusText, headers: [...headers], body, publishedAt: publicationTime(payload) };
 }
 
@@ -472,7 +438,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       const stale = !refreshing
         || hasStaleWarning(lastGood.response.headers.get("warning"))
         || lastGood.sourceAgeSeconds > endpoint.cacheTtlSec + SWR_FRESHNESS_GRACE_SEC;
-      return finish(stale ? staleLastGoodResponse(lastGood, { revalidating: refreshing }) : revalidatingLastGoodResponse(lastGood), { source: "cache" });
+      return finish(lastGoodResponse(lastGood, { stale, revalidating: refreshing }), { source: "cache" });
     }
     discardBody(lastGood?.response);
   }
@@ -485,7 +451,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     const usable = fallback && hasCurrentProjectionEpoch(fallback.response);
     if (!usable) discardBody(fallback?.response);
     const response = usable
-      ? staleLastGoodResponse(fallback, { retryAfter: upstream.retryAfter })
+      ? lastGoodResponse(fallback, { stale: true, retryAfter: upstream.retryAfter })
       : jsonError("PharosVille API upstream request failed", 502, retryAfterHeaders(upstream.retryAfter));
     logUpstreamFailure(context, endpoint.path, upstream, response.status);
     return finish(response, { source: "upstream", ...failureEvidence(upstream.errorKind, upstream.upstreamStatus) });

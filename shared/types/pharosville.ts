@@ -1,11 +1,11 @@
 import { z } from "zod";
-import type { PharosVilleApiEndpointKey } from "./pharosville-endpoint-keys";
+import { PSI_CONTRIBUTORS_MAX, type PharosVilleApiEndpointKey } from "./pharosville-endpoint-keys";
 import { ChainSummarySchema } from "./chains";
 import { PegSummaryCoinSchema, StressSignalEntrySchema } from "./market";
 import { SafetyGradeEntrySchema } from "./safety-grades";
 import { StabilityIndexCurrentSchema, StabilityIndexHistoryPointSchema } from "./stability";
 
-export { PHAROSVILLE_API_ENDPOINT_KEYS } from "./pharosville-endpoint-keys";
+export { PHAROSVILLE_API_ENDPOINT_KEYS, PSI_CONTRIBUTORS_MAX, STRESS_DETAIL_BANDS } from "./pharosville-endpoint-keys";
 export type { PharosVilleApiEndpointKey } from "./pharosville-endpoint-keys";
 
 /** Standalone route contract, deliberately separate from full upstream schemas. */
@@ -19,10 +19,6 @@ const nullableNumber = z.number().finite().nullable();
 /** pv5: every newly retained explainer field is optional, so pv4-shaped bodies and fixtures still parse unchanged. */
 const optNumber = nullableNumber.optional();
 const psiComponents = z.object({ severity: optNumber, breadth: optNumber, stressBreadth: optNumber, trend: optNumber });
-/** At most this many PSI contributors cross the wire (largest |factor| first). */
-export const PSI_CONTRIBUTORS_MAX = 8;
-/** Stress rows below this band carry only score + band; WATCH and worse also carry sub-signals and amplifiers. */
-export const STRESS_DETAIL_BANDS = ["WATCH", "ALERT", "WARNING", "DANGER"] as const;
 
 export const PHAROSVILLE_API_PAYLOAD_SCHEMAS = {
   stablecoins: z.object({

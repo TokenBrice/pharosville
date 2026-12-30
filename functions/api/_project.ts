@@ -1,26 +1,23 @@
 import { datedObservations, validObservationDate } from "../../shared/lib/dated-observations";
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
-import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
+import { PSI_CONTRIBUTORS_MAX, STRESS_DETAIL_BANDS, type PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
 
 /** JSON.parse has already checked the wire format, not an upstream schema. */
 export type ProjectionJson = null | boolean | number | string | ProjectionJson[] | { [key: string]: ProjectionJson };
-type JsonObject = { [key: string]: ProjectionJson };
+export type JsonObject = { [key: string]: ProjectionJson };
 
 /**
  * Full world AND on-demand panel contract, not upstream analytical extras.
  * Copy metadata intact; never turn missing/null readings into healthy defaults.
  */
-function pick(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+export function pick(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
+  if (!isObject(value)) return value;
   return Object.fromEntries(fields.filter((field) => Object.hasOwn(value, field)).map((field) => [field, value[field]]));
 }
 
-const isObject = (value: ProjectionJson | undefined): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
+export const isObject = (value: ProjectionJson | undefined): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
 const PSI_COMPONENT_FIELDS = ["severity", "breadth", "stressBreadth", "trend"] as const;
-/** pv5: PSI contributors kept on the wire (largest |factor| first; mirrors shared PSI_CONTRIBUTORS_MAX). */
-export const PROJECTED_PSI_CONTRIBUTORS = 8;
-/** pv5: stress rows in these bands keep compact sub-signals + amplifiers; CALM / UNKNOWN rows stay score + band. */
-export const PROJECTED_STRESS_DETAIL_BANDS: readonly string[] = ["WATCH", "ALERT", "WARNING", "DANGER"];
+const DETAILED_STRESS_BANDS: ReadonlySet<string> = new Set(STRESS_DETAIL_BANDS);
 
 function dictionary(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
@@ -65,7 +62,7 @@ function projectStability(payload: ProjectionJson): ProjectionJson {
     if (Array.isArray(current.contributors)) {
       const weight = (row: JsonObject) => (typeof row.factor === "number" && Number.isFinite(row.factor) ? Math.abs(row.factor) : -1);
       projected.contributors = current.contributors.filter(isObject).sort((a, b) => weight(b) - weight(a))
-        .slice(0, PROJECTED_PSI_CONTRIBUTORS).map((row) => pick(row, ["id", "symbol", "bps", "mcapUsd", "ageDays", "factor"]));
+        .slice(0, PSI_CONTRIBUTORS_MAX).map((row) => pick(row, ["id", "symbol", "bps", "mcapUsd", "ageDays", "factor"]));
     }
     out.current = projected;
   }
@@ -101,7 +98,7 @@ function projectStress(payload: ProjectionJson): ProjectionJson {
   // pv5: WATCH-and-worse rows keep compact sub-signals and amplifiers; calm rows stay lean (score + band)
   return { ...out, signals: Object.fromEntries(Object.entries(payload.signals).map(([id, row]) => {
     const entry = pick(row, ["score", "band"]);
-    if (!isObject(entry) || !isObject(row) || typeof row.band !== "string" || !PROJECTED_STRESS_DETAIL_BANDS.includes(row.band)) return [id, entry];
+    if (!isObject(entry) || !isObject(row) || typeof row.band !== "string" || !DETAILED_STRESS_BANDS.has(row.band)) return [id, entry];
     if (isObject(row.signals)) entry.signals = Object.fromEntries(Object.entries(row.signals)
       .filter(([, s]) => s === null || isObject(s))
       .map(([key, s]) => [key, s === null ? null : pick(s, ["value", "available"])]));

@@ -1,3 +1,4 @@
+import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import type { EndpointKey } from "../model/types";
 
 const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -12,7 +13,7 @@ const numbers = (row: Record<string, unknown>, fields: string[]) => fields.every
 const nonnegative = (v: unknown) => finite(v) && (v as number) >= 0;
 const timestamp = (v: unknown) => nonnegative(v) && Number.isInteger(v);
 const method = (v: unknown) => v == null || (record(v) && version(v.version) && optional(v.asOf, nonnegative));
-const psiBands = ["BEDROCK", "STEADY", "TREMOR", "FRACTURE", "CRISIS", "MELTDOWN"];
+const psiBands = Object.keys(PSI_SWEEP_DURATION);
 const stressBands = ["CALM", "WATCH", "ALERT", "WARNING", "DANGER", "UNKNOWN"];
 const grades = ["A+", "A", "A-", "B+", "B", "B-", "C+", "C", "C-", "D", "F", "NR"];
 const coverageStatuses = ["full", "partial-history", "lagging", "bootstrapping", "disabled", "unknown"];

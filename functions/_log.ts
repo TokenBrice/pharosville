@@ -3,6 +3,7 @@ import {
   getEdgeCache,
   jsonErrorResponse,
   reportEdgeCacheFailure,
+  sha256Hex,
   waitUntilOrVoid,
   withSecurityHeaders,
   type PagesContextWithWaitUntil,
@@ -70,11 +71,6 @@ function clientIp(request: Request): string {
   if (cfIp) return cfIp;
   const forwardedFor = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwardedFor || "unknown";
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**

@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { getChainResilienceTier, resolveChainId } from "./chains";
-import { getBackingLabelShort, getGovernanceLabelShort, isThreatBand } from "./classification";
 import { canonicalPlaceId, canonicalSubjectUrl, canonicalizeSubjectSearch, formatSubject, parseSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectKind } from "./selection-link";
 
 describe("durable subject codec", () => {
@@ -8,9 +7,6 @@ describe("durable subject codec", () => {
     expect(canonicalPlaceId(name)).toBe(name);
     expect(resolveChainId(name)).toBeNull();
     expect(getChainResilienceTier(name)).toBe(2);
-    expect(getBackingLabelShort(name)).toBe(name);
-    expect(getGovernanceLabelShort(name)).toBe(name);
-    expect(isThreatBand(name)).toBe(false);
   });
   it("keeps place.constructor a string and resolves chain aliases without case sensitivity", () => {
     expect(parseSubject("place.constructor")).toEqual({ kind: "place", id: "constructor" });

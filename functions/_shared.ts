@@ -61,7 +61,7 @@ export function getEdgeCache(): EdgeCache | null {
  * present and does nothing. Pages Functions logs are streamed, so a literal to
  * grep for in `wrangler pages deployment tail` is the whole observability story.
  */
-export const EDGE_CACHE_FAILURE_EVENT = "PHAROSVILLE_EDGE_CACHE_FAILED";
+const EDGE_CACHE_FAILURE_EVENT = "PHAROSVILLE_EDGE_CACHE_FAILED";
 
 export function reportEdgeCacheFailure(scope: string, error: unknown): void {
   console.error(`${EDGE_CACHE_FAILURE_EVENT} ${JSON.stringify({
@@ -113,6 +113,11 @@ export function ifNoneMatch(request: Request, etag: string | null): boolean {
   return false;
 }
 
+export async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function buildPathCacheKey(url: URL, origin: string): Request {
   return new Request(new URL(`${url.pathname}${url.search}`, origin).toString(), {
     method: "GET",
@@ -153,7 +158,7 @@ export function boundedCacheControl(cacheControl: string | null, maxAgeSec: numb
  * `caches.default` drops every `1xx` Warning on the way in (RFC 7234 §4.3.4), so `Warning: 110` alone would come back
  * as a fresh copy. The private header carries it through storage; `restoreStaleWarning` turns it back on every read.
  */
-export const STALE_MARKER_HEADER = "x-pharosville-stale";
+const STALE_MARKER_HEADER = "x-pharosville-stale";
 export const STALE_WARNING = '110 - "Response is stale"';
 
 function restoreStaleWarning(response: Response): Response {
@@ -176,7 +181,7 @@ export async function readEdgeCache(cache: EdgeCache | null, cacheKey: Request, 
  * How long a last-good copy may stand in for live data. Past this, presenting
  * old markets as current is a worse answer than an honest error.
  */
-export const LAST_GOOD_MAX_AGE_SEC = 24 * 60 * 60;
+const LAST_GOOD_MAX_AGE_SEC = 24 * 60 * 60;
 
 const LAST_GOOD_STORED_AT_HEADER = "x-pharosville-last-good-stored-at";
 const LAST_GOOD_BASE_AGE_HEADER = "x-pharosville-last-good-base-age";

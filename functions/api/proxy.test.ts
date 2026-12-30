@@ -13,7 +13,7 @@ import { PHAROSVILLE_ENDPOINT_REGISTRY, PHAROSVILLE_PROJECTION_EPOCH } from "../
 import { endpointProjector, type ProjectionJson } from "./_project";
 import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
 import { PHAROSVILLE_API_PAYLOAD_SCHEMAS } from "../../shared/types/pharosville";
-import { isRenderableWorldPayload } from "../../src/lib/world-payload-guard";
+import { sanitizePayload } from "../../src/harbour/data/fetch";
 import { panelUpstreamFixtures, PANEL_COIN_ID } from "../../src/harbour/__fixtures__/panels";
 import { PHAROSVILLE_PANEL_ENDPOINT_KEYS, PHAROSVILLE_PANEL_ENDPOINT_REGISTRY, panelEndpointPath } from "../../shared/lib/pharosville-panel-endpoints";
 import { panelEndpointProjector } from "./_project-panels";
@@ -283,7 +283,7 @@ describe("PharosVille API proxy", () => {
     expect(result).toEqual(expected);
     expect(input).toEqual(original);
     expect(PHAROSVILLE_API_PAYLOAD_SCHEMAS[key].safeParse(result).success).toBe(true);
-    expect(isRenderableWorldPayload(key, result)).toBe(true);
+    expect(() => sanitizePayload(key, structuredClone(result))).not.toThrow();
     expect(endpointProjector(key)(result)).toEqual(result);
   });
 
@@ -796,7 +796,7 @@ describe("PharosVille API proxy", () => {
     expect(body.methodologyVersion).toBe("9.8");
     expect(body._meta).toEqual({ updatedAt: 1_700_000_000, ageSeconds: 5, status: "fresh" });
     expect(PHAROSVILLE_API_PAYLOAD_SCHEMAS.safetyGrades.safeParse(body).success).toBe(true);
-    expect(isRenderableWorldPayload("safetyGrades", body)).toBe(true);
+    expect(() => sanitizePayload("safetyGrades", structuredClone(body))).not.toThrow();
   });
 
   it.each(["stalled", "interrupted", "truncated"])("serves stale last-good while a %s background refresh fails without replacing it", async (kind) => {

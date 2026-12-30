@@ -56,10 +56,9 @@ export class FeedError extends Error {
 }
 
 /**
- * Structural check + repair. Deliberately more tolerant than src/lib/world-payload-guard: the live
- * /api/stablecoins carries rows like `chainCirculating.Arbitrum.current: null`, which that guard
- * rejects wholesale (one null hides all 625 boats). Here a non-finite chain amount is dropped (it
- * reads as "no supply there"), never the payload. A register that lost every row, or lists a coin twice, is corrupt
+ * Structural check + repair. Deliberately tolerant: the live /api/stablecoins carries rows like
+ * `chainCirculating.Arbitrum.current: null`, and one null must not hide the whole fleet. A non-finite
+ * chain amount is dropped (it reads as "no supply there"), never the payload. A register that lost every row, or lists a coin twice, is corrupt
  * rather than empty: it is rejected, so the last good fleet stays. The input is never changed.
  */
 export function sanitizePayload(key: PharosVilleApiEndpointKey, data: unknown): unknown {
@@ -89,7 +88,7 @@ export function sanitizePayload(key: PharosVilleApiEndpointKey, data: unknown): 
   return rec;
 }
 
-/** Same-origin GET with the freshness evidence of src/lib/api.ts (body _meta, X-Data-Age, Age, Warning). */
+/** Same-origin GET with the source freshness evidence (body _meta, X-Data-Age, Age, Warning). */
 export const defaultFetcher: Fetcher = async (path, maxAgeSec, signal) => {
   const url = new URL(path, "https://pharosville.local");
   if (!path.startsWith("/api/") || url.origin !== "https://pharosville.local" || !url.pathname.startsWith("/api/")) throw new FeedError(`not a same-origin /api/ path: ${path}`, "invalid-payload");

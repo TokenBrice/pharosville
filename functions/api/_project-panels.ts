@@ -1,13 +1,7 @@
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
 import type { PanelEndpointKey } from "../../shared/lib/pharosville-panel-endpoints";
-import type { ProjectionJson } from "./_project";
+import { isObject, pick, type JsonObject, type ProjectionJson } from "./_project";
 
-type JsonObject = { [key: string]: ProjectionJson };
-const isObject = (value: ProjectionJson): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
-function pick(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
-  if (!isObject(value)) return value;
-  return Object.fromEntries(fields.filter((field) => Object.hasOwn(value, field)).map((field) => [field, value[field]]));
-}
 function httpsUrl(value: ProjectionJson): boolean {
   if (typeof value !== "string") return false;
   try {

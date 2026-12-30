@@ -2,7 +2,7 @@ import socialCardsAsset from "../shared/data/stablecoins/social-cards.json";
 import { CHAIN_META, resolveChainId } from "../shared/lib/chains";
 import { canonicalPlaceId, canonicalSubjectUrl, formatSubject, parseSubject, parseSubjectAlias, SUBJECT_ALIASES, type Subject, type SubjectAlias } from "../shared/lib/selection-link";
 import { nightShell, pinnedHour, wantsNightPoster } from "./_poster";
-import { discardBody, ifNoneMatch } from "./_shared";
+import { discardBody, ifNoneMatch, sha256Hex } from "./_shared";
 
 type SocialIdentityTable = {
   core: Record<string, [string, string]>;
@@ -56,7 +56,7 @@ interface HtmlRewriterInstance {
 
 declare const HTMLRewriter: new () => HtmlRewriterInstance;
 
-export interface SocialCardCopy {
+interface SocialCardCopy {
   description: string;
   title: string;
   url: string;
@@ -237,15 +237,14 @@ function variantEtag(etag: string | null, suffix: string): string | null {
   return etag && /^(?:W\/)?"[!#-~\x80-\xff]*"$/.test(etag) ? `${etag.slice(0, -1)}-${suffix}"` : null;
 }
 
-export function nightEtag(etag: string | null): string | null {
+function nightEtag(etag: string | null): string | null {
   return variantEtag(etag, "night");
 }
 
 /** Hash all checked-in copy, including the canonical URL and the alias-specific welcome line. */
 async function cardEtag(etag: string | null, card: SocialCardCopy): Promise<string | null> {
   if (!etag) return null;
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(card)));
-  const key = Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const key = (await sha256Hex(JSON.stringify(card))).slice(0, 32);
   return variantEtag(etag, `card-${key}`);
 }
 

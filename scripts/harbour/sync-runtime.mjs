@@ -1,23 +1,14 @@
 /** Builders for the slim browser-side stablecoin registry cuts derived during pharos-watch sync. */
-import { readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isActiveRegistryCoin } from "./sync-listing-policy.mjs";
 import { safeHttpsUrl } from "./sync-prelaunch.mjs";
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const readJson = (rel) => JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
 const sortAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 export const RUNTIME_SLIM = "shared/data/stablecoins/runtime-slim.json";
 export const RUNTIME_ACTIVE_IDS = "shared/data/stablecoins/runtime-active-ids.json";
 
 /** Active allowlist in canonical order (with upstream Policy 2.0 exclusion filtering when listingDecisions is supplied). */
-export function buildRuntimeActiveIds(
-  coins = readJson("shared/data/stablecoins/coins.generated.json"),
-  order = readJson("shared/data/stablecoins/canonical-order.json"),
-  listingDecisions = null,
-) {
+export function buildRuntimeActiveIds(coins, order, listingDecisions = null) {
   const byId = new Map(coins.map((coin) => [coin.id, coin]));
   const classById = listingDecisions?.listingClassById ?? null;
   const isActive = (coin) => isActiveRegistryCoin(coin)
@@ -42,7 +33,7 @@ export function buildRuntimeActiveIds(
   return `${JSON.stringify(ids, null, 1)}\n`;
 }
 
-/** The fields the browser reads from a pre-launch coin (src/harbour/ui/yard.ts) or a frozen one (shared/lib/cemetery-runtime.ts's shape). */
+/** The fields the browser reads from a pre-launch coin (src/harbour/ui/yard.ts) or a frozen one (src/harbour/ui/static-data.ts). */
 const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "launchPhase", "launchPhaseDetail", "expectedLaunchDate", "milestones", "obituary", "contracts"];
 
 /**
@@ -50,11 +41,7 @@ const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "launch
  * in canonical order, trimmed to SLIM_KEYS (flags to pegCurrency), so the full registry never ships.
  * Returns the file's exact text.
  */
-export function buildRuntimeSlim(
-  coins = readJson("shared/data/stablecoins/coins.generated.json"),
-  order = readJson("shared/data/stablecoins/canonical-order.json"),
-  listingDecisions = null,
-) {
+export function buildRuntimeSlim(coins, order, listingDecisions = null) {
   const byId = new Map(coins.map((c) => [c.id, c]));
   const classById = listingDecisions?.listingClassById ?? null;
   const include = (c) => {

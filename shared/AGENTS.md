@@ -13,8 +13,8 @@ Applies to `shared/**`.
 
 - `shared/lib/**` must stay runtime-neutral and avoid frontend-only or Worker-only globals unless explicitly abstracted.
 - Import shared runtime logic as `@shared/lib/...` from frontend code; import shared type/schema modules as `@shared/types...`. Avoid relative cross-boundary imports.
-- Classification labels and colors live in `shared/lib/classification.ts`; do not redefine them locally.
-- Keep PharosVille API contract changes aligned with `shared/types/pharosville.ts` and `shared/lib/pharosville-api-contract.ts`.
+- `shared/types/pharosville.ts` holds the API payload schemas. Keep constants the edge needs in the Zod-free `shared/types/pharosville-endpoint-keys.ts`; `functions/**` must not load `zod`.
+- Active stablecoin ids come only from `shared/lib/stablecoins/runtime-active-ids.ts`. The full upstream registry is not copied here.
 
 ## Common Checks
 
