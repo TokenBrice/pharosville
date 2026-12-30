@@ -215,9 +215,9 @@ Freshness, caching and validators:
   treats an exposed 304 as JSON.
 - Projection epoch `pv5` namespaces cache keys and ETags. Old-epoch representations are ignored, so a
   first post-cutover outage may have no compatible last-good copy and reports unavailable.
-- Last-good answers always send the full 200 body with `Warning: 110`, `no-store` and their age, even
-  when a browser validator matches. A world answer still inside its revalidation grace window carries
-  no warning ([SECURITY_HEADERS.md](./SECURITY_HEADERS.md)).
+- Last-good answers send the full 200 body with `no-store` and their age even when a browser validator
+  matches. They carry `Warning: 110` except during a world refresh within the grace window with no
+  stale marker ([SECURITY_HEADERS.md](./SECURITY_HEADERS.md)).
 
 ## On-demand panel readings
 
@@ -242,9 +242,11 @@ omitted. The fixture test caps the projected DEX map at 16 KB gzip and live smok
 response at 30 KB. No per-coin DEX endpoint is invented.
 
 The panel proxy shares the world proxy's 8-second upstream deadline, security headers, projected-byte
-ETags, `pv5` cache namespace and 24-hour last-good retention. Upstream 5xx or transport failure can
-serve last-good with `Warning: 110` and `no-store`; 4xx remains 4xx. In-memory visit caches never
-exceed producer cadence and never store Warning-110 bodies.
+ETags, `pv5` cache namespace and 24-hour last-good retention. Panel cache misses are synchronous.
+Upstream 401/403/429 (proxy credentials or quota), 5xx, transport failures and unusable responses
+yield last-good with `Warning: 110` and `no-store`, or a JSON 502. Both preserve current `Retry-After`.
+Other 4xx keep their status without fallback. Invalid or non-JSON 4xx bodies become controlled JSON
+errors. In-memory visit caches never exceed producer cadence and never store Warning-110 bodies.
 
 `fetchPanelReading(key, id, signal)` returns `{state, reason, sourceUpdatedAtMs, data}` with state
 `current`, `stale` or `unavailable`. A payload with unknown age is `unavailable` with reason
@@ -281,14 +283,16 @@ pharos.watch is **“See this coin in PharosVille”**.
   lowercase and structurally checked, with a selection of at most 128 characters;
   never guess slugs or symbols. For a friendly alias the edge also resolves an
   unambiguous ticker, a chain name or a place name, and the client adopts its answer.
-  Membership resolves after the current
-  fleet, layout and detail module are ready.
+  During history navigation, `coin` and `ship` also accept an exact, case-insensitive
+  ticker match unique in the current fleet. Membership resolves after the fleet,
+  layout and detail module are ready.
 - **Copy link** emits the canonical origin with subject and chart only: no camera,
   time, quality or development state. Only **Copy restrike link** on a postcard
   carries a camera pose and lens. Links always open the latest readings.
 - The homepage stays the HTML canonical and every subject keeps the same OG image.
 - Old `#sel=` fragments are read when the query has no `sel` or alias; they never
-  reach the edge, so they unfurl generically. `lighthouse` normalizes to
+  reach the edge, so they unfurl generically. Writing chart state consumes legacy
+  `#chart=1` and preserves unrelated fragment parameters. `lighthouse` normalizes to
   `place.pharos`. The removed `pigeonnier` opens no panel and says so.
 - Deliberate selections and close push history; ship stepping replaces the entry.
   Back/Forward restore subjects without adding entries. Unknown subjects open no

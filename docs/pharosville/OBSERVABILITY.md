@@ -36,14 +36,20 @@ request may carry both a failure and a fallback outcome: do not add them as sepa
 Latency is total relay time (`lt100ms`, `lt1s`, `lt8s`, `gte8s`). Endpoint is an allowlisted key or
 `unlisted`, never a subject, path or query, and no ray, country, IP or user agent is recorded.
 
-These records describe the visitor's response only. A world endpoint answered by
-stale-while-revalidate logs `cache-hit` (plus `stale-fallback` when the copy is stale-stamped or past
-its grace window); the **background refresh emits no outcome record**. Its failures appear only as
-unsampled `pharosville-api-proxy` error lines (`upstream_timeout`, `upstream_fetch_failed`,
-`upstream_5xx`, `upstream_http_failed`), which do carry `ray` and `country`, and as Warning 110 on
-later responses. So during an outage check those lines as well as the outcome counts.
-`PHAROSVILLE_EDGE_CACHE_FAILED` (cache read/write failures) is also unsampled. All logs are
-console-only: a Pages tail is not a retained aggregate, and there is no RUM or analytics.
+Count visitor requests with weighted `PHAROSVILLE_PROXY_RESPONSE` records. A world
+stale-while-revalidate (SWR) answer counts as `cache-hit`, plus `stale-fallback` if it carries
+Warning 110. Each failed background refresh adds a full-rate `PHAROSVILLE_PROXY_OUTCOME` with
+its own latency and **no** additional visitor response. A successful refresh adds no response count.
+
+- `upstream-4xx` includes proxy credential/quota failures (401/403/429) and ordinary rejections.
+  Check the unsampled `pharosville-api-proxy` failure line for `upstream_http_failed` and
+  `upstreamStatus`. Upstream 5xx emits `upstream-5xx` and `upstream_5xx`.
+- `timeout` corresponds to `upstream_timeout`. For `fetch-error` (5xx), inspect
+  `upstream_fetch_failed` and `errorKind` for transport errors, malformed JSON or invalid responses
+  (including redirects, 204 and 200 error envelopes).
+- Failure lines can carry `ray` and `country`. `PHAROSVILLE_EDGE_CACHE_FAILED` reports cache read
+  and write failures without sampling. Logs are console-only. Pages tails provide no retained
+  aggregate, and there is no RUM or analytics.
 
 Watch for these sustained signals when a retained/weighted log view is available:
 
@@ -68,9 +74,9 @@ On an incident:
    `--strict-freshness` to distinguish contract/availability failure from delayed publications.
 2. Check root delivery and `/api/chains` status, Warning and source age. A Warning-110 200 is
    degraded service; inspect upstream-failure outcomes before calling it recovery.
-3. In a Function tail, distinguish `not-configured` (check server bindings), forwarded upstream
-   4xx (key/allowlist/upstream request), upstream 5xx/timeout/fetch error, cache failure and schema
-   projection failure. Do not copy credentials into tickets, commands or logs.
+3. In a Function tail, check server bindings for `not-configured`, credentials for 401/403 and
+   quota for 429. Separate request rejections from upstream failures, cache failures and projection
+   errors. Keep credentials out of tickets, commands and logs.
 4. Check the three on-demand panel canaries below; panel failure must not become a world signal.
    Check KV storage signal/readback separately: ingest acceptance alone is not persistence.
 5. Fix forward through the protected release path; check headers and branch posture with the
@@ -93,9 +99,10 @@ get 405.
 The registry and cron map are authoritative for producer caps. Normal cache keys are
 `https://pharosville.pharos.watch/api/__projection/pv5` plus the exact path/query; last-good keys
 prepend `/api/__last-good` to that epoch path, and both prefixes return 404/no-store to public
-requests. Last-good copies survive at most 24 hours. 5xx/timeout/fetch errors may return saved 200
-JSON with Warning 110 and no-store; upstream 4xx is forwarded without fallback. Panel reads are
-synchronous, so every upstream result has an outcome record.
+requests. Panel cache misses are synchronous. Upstream 401/403/429, 5xx, timeouts and failed or
+invalid fetches return saved 200 JSON up to 24 hours old with Warning 110 and no-store, or JSON
+502 without a copy. Both preserve current `Retry-After`. Other upstream 4xx keep their status
+without fallback. The proxy replaces malformed or non-JSON 4xx bodies with controlled JSON.
 
 States, evidence rules and retained fields are specified in
 [CONTRACTS.md](./CONTRACTS.md#on-demand-panel-readings). An empty depeg history is not a failed
@@ -203,10 +210,11 @@ IP to one report per 10 seconds; a silent day is normal, and a burst of identica
 signal.
 
 Delivery is serialized, spaced by at least ten seconds, honours `429 Retry-After`, stops on permanent
-4xx and tries transient failures at most three times; leaving the page cancels it. Browser and server
-keep only category, controlled code, release, time and sanitized source locations, never free-text
-messages, selection URLs, user agents or IP-derived dimensions. Bodies stay below 4 KiB. Local history
-keeps ten entries for at most 24 hours.
+4xx and tries transient failures at most three times. A `hidden` document pauses the queue until
+visible again. `pagehide` drops queued reports and leaves any in-flight `keepalive` POST running.
+Browser and server keep only category, controlled code, release, time and sanitized source locations.
+They omit free-text messages, selection URLs, user agents and IP-derived dimensions. Bodies stay
+below 4 KiB. Local history keeps ten entries for at most 24 hours.
 
 PharosVille has no usage analytics or RUM. Check the Cloudflare dashboard separately for injected
 analytics: repository checks cannot inspect dashboard settings.

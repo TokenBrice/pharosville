@@ -227,6 +227,41 @@ describe("2.1 navigation links", () => {
 });
 
 describe("history ownership across interrupted loads", () => {
+  it("resolves only unique ship alias tickers on popstate, keeping canonical ids strict", async () => {
+    const f = fixture("/?place=pharos");
+    await settle(f);
+    pop("/?ship=USDC"); await settle(f);
+    expect(f.store.getSnapshot().selected).toEqual({ kind: "boat", id: "usdc-circle" });
+    expect(location.search).toBe("?ship=USDC");
+    pop("/?sel=ship.usdc"); await settle(f);
+    expect(f.store.getSnapshot().selected).toBeNull();
+    f.model.boats.push({ ...f.model.boats[0], id: "usdc-other" });
+    pop("/?ship=USDC"); await settle(f);
+    expect(f.store.getSnapshot()).toMatchObject({ selected: null, linkNotice: "This subject is unavailable in the current harbour." });
+  });
+
+  it.each([["/#chart=1", ""], ["/#chart=1&foo=bar", "#foo=bar"]])(
+    "keeps Names off across reload and Back/Forward from %s", (legacy, rest) => {
+      const f = fixture(legacy);
+      expect(location.search + location.hash).toBe("?chart=1" + rest);
+      expect(f.store.getSnapshot().chartMode).toBe(true);
+      f.store.set({ chartMode: false });
+      const off = location.pathname + location.search + location.hash;
+      expect(off).toBe("/" + rest);
+      f.dispose(); fixtures.splice(fixtures.indexOf(f), 1);
+      const next = fixture(off);
+      expect(next.store.getSnapshot().chartMode).toBe(false);
+      pop(legacy);
+      expect(next.store.getSnapshot().chartMode).toBe(true);
+      next.store.set({ chartMode: false });
+      expect(location.search + location.hash).toBe(rest);
+      pop("/?chart=1");
+      expect(next.store.getSnapshot().chartMode).toBe(true);
+      pop(off);
+      expect(next.store.getSnapshot().chartMode).toBe(false);
+    },
+  );
+
   it("preserves unrelated URL state when rejecting a subject and toggling Names", async () => {
     const f = fixture("/?sel=bad&chart=1&cmp=usdc-circle&intro=0#notes");
     await settle(f);

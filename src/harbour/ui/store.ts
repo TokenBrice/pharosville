@@ -320,7 +320,9 @@ export class HarbourUIStore {
   getSnapshot = (): UIState => this.state;
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
   set(patch: Partial<UIState>, syncUrl = true): void {
-    if (syncUrl && patch.chartMode != null && patch.chartMode !== this.state.chartMode) this.setChartMode(patch.chartMode);
+    if (syncUrl && patch.chartMode != null && patch.chartMode !== this.state.chartMode) {
+      this.commitUrl(new URL(location.href), "replace", patch.chartMode);
+    }
     // Opening research takes camera intent; the ledger must never trigger an unsolicited flight.
     if (patch.ledgerOpen && (this.pendingSubject || readingSession)) this.pendingLedger = true;
     if (patch.ledgerOpen && this.state.selected) this.selectionEpoch = null;
@@ -645,21 +647,20 @@ export class HarbourUIStore {
     if (raw) url.searchParams.set("sel", raw); else url.searchParams.delete("sel");
     // a friendly alias (?coin=, ?chain=, …) is canonicalized once into sel; unrelated parameters stay
     for (const alias of SUBJECT_ALIAS_PARAMS) url.searchParams.delete(alias);
-    if (this.state.chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
-    if (new URLSearchParams(url.hash.slice(1)).has("sel")) url.hash = "";
-    this.commitUrl(url, mode);
+    this.commitUrl(url, mode, this.state.chartMode, true);
   }
 
-  private commitUrl(url: URL, mode: "push" | "replace"): void {
+  private commitUrl(url: URL, mode: "push" | "replace", chartMode: boolean, consumeSubject = false): void {
+    if (chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
+    const hash = new URLSearchParams(url.hash.slice(1));
+    if (hash.has("chart") || (consumeSubject && hash.has("sel"))) {
+      hash.delete("chart");
+      if (consumeSubject) hash.delete("sel");
+      url.hash = hash.toString();
+    }
     if (url.href === location.href) return;
     try { history[mode === "push" ? "pushState" : "replaceState"](history.state, "", url); }
     catch { /* Keep local navigation usable if history is restricted. */ }
-  }
-
-  private setChartMode(chartMode: boolean): void {
-    const url = new URL(location.href);
-    if (chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
-    this.commitUrl(url, "replace");
   }
 
   private subjectNotice(line: string): void {
@@ -1057,7 +1058,7 @@ export class HarbourUIStore {
         }
       }
     }
-    if (hit?.kind === "boat" && target === hit && intent?.alias === "coin" && !model.boats.some((b) => b.id === hit.id)) {
+    if (hit?.kind === "boat" && target === hit && (intent?.alias === "coin" || intent?.alias === "ship") && !model.boats.some((b) => b.id === hit.id)) {
       const matches = model.boats.filter((b) => b.symbol.toLowerCase() === hit.id.toLowerCase());
       if (matches.length === 1) target = { kind: "boat", id: matches[0].id };
     }

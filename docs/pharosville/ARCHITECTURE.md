@@ -44,8 +44,10 @@ endpoints use PoP stale-while-revalidate: a fresh-cache miss answers from the
 edge last-good copy (marked `x-pharos-revalidating: 1`, `no-store`) while one
 background refresh per key updates both cache copies; past the 300 s grace
 window, or after a failed refresh, the copy carries `Warning: 110`. The three
-on-demand panel endpoints stay synchronous so an upstream 4xx is forwarded
-honestly. Header details: [SECURITY_HEADERS.md](./SECURITY_HEADERS.md).
+on-demand panel endpoints fetch synchronously on cache misses. Proxy credential
+and quota errors (401/403/429) follow the outage path to stale last-good or a JSON
+502. Other foreground 4xx retain their status with a controlled JSON replacement
+for non-JSON bodies. See [SECURITY_HEADERS.md](./SECURITY_HEADERS.md).
 
 ## Assets and delivery
 

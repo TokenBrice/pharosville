@@ -340,6 +340,26 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(pocket).toHaveBeenCalledWith(1, 3);
   });
 
+  it("cuts user volume to exact zero immediately and glides back without moving the speaker gate", () => {
+    const { ac, amb, graph } = ambience({}, { volumeStep: 10 });
+    const volume = asNode(graph.nodes.userVolume).gain;
+    const gate = asNode(graph.nodes.fadeGate).gain;
+    graph.setVolumeStep(4, 3);
+    volume.cancelScheduledValues.mockClear();
+    volume.setTargetAtTime.mockClear();
+    ac.currentTime = 2;
+    amb.setVolumeStep(0);
+    expect(volume.cancelScheduledValues).toHaveBeenCalledExactlyOnceWith(2);
+    expect(volume.setValueAtTime).toHaveBeenCalledExactlyOnceWith(0, 2);
+    expect(volume.cancelScheduledValues).toHaveBeenCalledBefore(volume.setValueAtTime);
+    expect(volume.setTargetAtTime).not.toHaveBeenCalled();
+    expect(graph.gateTarget).toBe(1);
+    expect(gate.linearRampToValueAtTime).not.toHaveBeenCalled();
+    ac.currentTime = 4;
+    amb.setVolumeStep(10);
+    expect(volume.setTargetAtTime).toHaveBeenLastCalledWith(1, 4, 0.05);
+  });
+
   it("disposes its beds, voices and engine once, never closing the context (the controller owns it)", async () => {
     const { ac, amb, g } = ambience();
     const beds = vi.spyOn(g.beds!, "dispose"), engine = vi.spyOn(amb.engine, "dispose");

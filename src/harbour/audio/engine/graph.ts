@@ -271,7 +271,12 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     get heldBytes(): number { return air?.heldBytes ?? 0; },
     get gateTarget(): number { return gateTarget; },
 
-    setVolumeStep(step: number, t = ac.currentTime) { glide(userVolume.gain, volumeGain(step), t, 0.05); },
+    setVolumeStep(step: number, t = ac.currentTime) {
+      const g = userVolume.gain, v = volumeGain(step);
+      g.cancelScheduledValues(t);
+      if (v === 0) g.setValueAtTime(0, t);
+      else g.setTargetAtTime(v, t, 0.05);
+    },
     setBalance(mode: BalanceMode, t = ac.currentTime) {
       balance = BALANCE[mode];
       glide(musicFader.gain, dbToGain(balance.musicDb), t);

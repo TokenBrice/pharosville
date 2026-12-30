@@ -608,16 +608,21 @@ export class AudioBeds {
       const again = [...this.retiringTaki];
       if (at < this.takiStopAt - 0.05) {
         // back within the fade: the same two reads play on (a second pair would sum with them, +3 dB)
-        for (const s of again) { s.onended = null; s.stop(at + TAKI_FOREVER_SEC); }
-        this.taki = again;
-        this.retiringTaki.clear();
-      } else for (const s of again) this.freeTaki(s);
-      if (!this.taki.length) for (const { buf, rate, off, input } of this.takiReads) {
-        const s = this.ac.createBufferSource();
-        s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
-        s.connect(input);
-        s.start(at, buf.duration > 0 ? off % buf.duration : 0);
-        this.taki.push(s);
+        try {
+          for (const s of again) { s.onended = null; s.stop(at + TAKI_FOREVER_SEC); }
+          this.taki = again;
+          this.retiringTaki.clear();
+        } catch { /* A read already ended. Replace the pair below. */ }
+      }
+      if (!this.taki.length) {
+        for (const s of again) this.freeTaki(s);
+        for (const { buf, rate, off, input } of this.takiReads) {
+          const s = this.ac.createBufferSource();
+          s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
+          s.connect(input);
+          s.start(at, buf.duration > 0 ? off % buf.duration : 0);
+          this.taki.push(s);
+        }
       }
       this.state.takiRunning = true;
     } else if (!on && this.taki.length) {
@@ -658,8 +663,11 @@ export class AudioBeds {
     env.gain.setValueAtTime(peak, start + hold);
     // exponential to the last 50 ms, then a straight line to silence (a ramp to `end` alone would replace the decay)
     env.gain.setTargetAtTime(0, start + hold, rel / 5);
-    env.gain.setValueAtTime(peak * Math.exp((-5 * (rel - 0.05)) / rel), end - 0.05);
-    env.gain.linearRampToValueAtTime(0, end);
+    const actualRel = end - (start + hold);
+    if (actualRel > 0.05) {
+      env.gain.setValueAtTime(peak * Math.exp((-5 * (actualRel - 0.05)) / rel), end - 0.05);
+      env.gain.linearRampToValueAtTime(0, end);
+    }
     const p = ac.createStereoPanner(); p.pan.value = cpan(pan, LOW_PAN); // D2 + A2: under 250 Hz, near the centre
     lp.connect(env).connect(p).connect(dest);
     const wave = ac.createPeriodicWave(new Float32Array(REED.length + 1), Float32Array.from([0, ...REED]), { disableNormalization: true });

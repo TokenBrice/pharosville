@@ -84,7 +84,9 @@ current and immediately preceding release. Without it, tabs still open on the li
 release lose their not-yet-fetched lazy assets, such as `kit-full.pack` or the
 port monuments. Redeploying an unchanged asset generation carries the live
 release's own `previous` forward. Malformed registries, missing objects or hash
-mismatches fail the deploy.
+mismatches fail the deploy. Only on the first deployment to a new origin, pass
+`--allow-initial` to `retain-assets.mjs` to accept a missing live registry (404
+or the Pages HTML fallback).
 
 For an authorized asset-changing rollback that keeps both generations, rebuild the
 target release, run `retain-assets.mjs` against the live release and publish. A
@@ -159,9 +161,13 @@ wrecks, live-only yard records and unknown subjects keep the generic card.
 When the visitor's hour, from the edge's `cf.timezone` or a pinned `?t=`, falls on
 the harbour's night (night share ≥ 0.5, `functions/_poster.ts`), the same route
 names `poster-night-*` and marks the root `data-pv-hour="night"` before first
-paint. An unknown zone keeps the day poster. The night body carries
-`<asset etag>-night` and no `Last-Modified`. A day request naming no recognised
-subject gets the asset response untouched.
+paint. An unknown zone keeps the day poster. On `/`, `GET` and `HEAD` select the
+same representation, ETag and conditional status. `HEAD` omits the body. Social
+cards append `-card-<digest>` to the asset ETag. Night adds a final `-night`.
+Rewrites drop `Last-Modified`. Unpinned HTML, including a plain day visit, uses
+`Cache-Control: private, max-age=0, must-revalidate` because the visitor's zone
+and hour can change the response. Pinned rewrites use `public` with the same
+revalidation requirement.
 
 Check it after a deploy that touches this route:
 
@@ -174,9 +180,8 @@ curl -sI 'https://pharosville.pharos.watch/?t=22' | grep -i 'etag\|content-secur
 curl -sI 'https://pharosville.pharos.watch/?sel=ship.usdc-circle' | grep -i 'content-security-policy\|x-frame-options\|permissions-policy'
 ```
 
-`curl -sI` sends `HEAD`. Until the route answers `HEAD` exactly like `GET`, the
-`?t=22` probe returns the day ETag; read the night ETag from a `GET` instead
-(`curl -s -D - -o /dev/null <url>`). The security headers are the same either way.
+Expect the same night ETag from `curl -sI` and `curl -s -D - -o /dev/null` for
+`?t=22`. A matching `If-None-Match` should return 304 for either method.
 
 The Permissions-Policy must show `fullscreen=(self)` and `screen-wake-lock=(self)`,
 reserved for a Stay mode the Harbour has not ported yet
@@ -233,6 +238,14 @@ Because pull requests opened with `GITHUB_TOKEN` do not emit `pull_request`
 events, `sync-pharos-data.yml` automatically triggers `deploy-cloudflare.yml`
 via `workflow_dispatch` on the `sync/pharos-watch` branch whenever a sync PR is
 opened or updated (and skips the rebuild/PR when no synced files changed).
+
+Changes to compiler inputs trigger `world:build`, `world:check` and `world:publish`.
+If that step fails, the workflow still opens or updates the data PR with a
+failure banner and dispatches validation, then the job exits 1. Before merging,
+fix the build and republish the world on the sync branch. Review generated
+changes on every sync PR. If `src/harbour/data/layout.json` changed, verify the
+layout, update the pinned digests in `scripts/audio/v3-snapshots.mts` by hand
+and run `npm run audio:snapshot` and `npm run audio:gate`.
 
 ## References
 
