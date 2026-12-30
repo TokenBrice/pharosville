@@ -1,6 +1,6 @@
 # The Harbour in PharosVille
 
-Last updated: 2026-12-16
+Last updated: 2026-12-30
 
 The Harbour is printed as a **woodblock**: an Edo-style colour print of the
 Middle Sea, with the Pharos of Alexandria at its centre. The v3 world is the
@@ -26,8 +26,8 @@ crests, washi tooth over the whole sheet. Keep the press unified:
 - **Light is a Pass-B overlay.** Fire, lamp glows, wakes and lettering are
   additive or transparent overlays printed over the inked plate, never keylined.
 - **Palette and moods.** `WOODBLOCK_MOODS` in
-  `src/harbour/world/woodblock-palette.ts` holds the six keys — dawn, noon,
-  dusk, night, storm, stale — for ink shadow, cool shadow, sun plane, paper
+  `src/harbour/world/woodblock-palette.ts` holds the seven keys — dawn, noon,
+  dusk, blueHour, night, storm, stale — for ink shadow, cool shadow, sun plane, paper
   highlight, sky zenith and horizon, sea deep and mid, contour cream. Change
   pigment there, not per material.
 - **One horizon.** The sky is one dome with one unified horizon haze; the sea,

@@ -14,8 +14,13 @@ Important security boundary: browser code calls same-origin /api/* only. Cloudfl
 Key docs:
 - README: https://github.com/TokenBrice/pharosville#readme
 - Architecture: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/ARCHITECTURE.md
+- Contracts: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/CONTRACTS.md
+- Runtime facts: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/RUNTIME_FACTS.md
 - Testing: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/TESTING.md
 - Operations: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/OPERATIONS.md
+- Observability: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/OBSERVABILITY.md
+- Security headers: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/SECURITY_HEADERS.md
+- Releases: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/RELEASES.md
 - Art direction: https://github.com/TokenBrice/pharosville/blob/main/docs/pharosville/ART_DIRECTION.md
 - Security policy: https://github.com/TokenBrice/pharosville/blob/main/SECURITY.md
 - Contributing: https://github.com/TokenBrice/pharosville/blob/main/CONTRIBUTING.md

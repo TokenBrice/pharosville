@@ -1,6 +1,6 @@
 # PharosVille Security Headers Policy
 
-Last updated: 2026-12-17
+Last updated: 2026-12-30
 
 ## Scope
 
@@ -31,7 +31,7 @@ The document carries no inline script, so `script-src` pins no `'sha256-…'` so
 
 Every Permissions-Policy feature is denied with `()` except two, which are same-origin only with `(self)`: `fullscreen` and `screen-wake-lock`. They are kept for the Garden-era Stay mode (fullscreen, screen awake), which the Harbour has not ported yet; tighten them to `()` only together with the validator. Under `()` the deployed site refused both requests; the dev server sends no headers, so Stay only worked locally. No other origin may use either feature. The static validator (`SELF_ONLY_PERMISSIONS_POLICY_FEATURES` in `scripts/pharosville/check-security-headers.mjs`) requires `(self)` for these two and `()` for everything else. The JSON API and `/_log` responses add the same Permissions-Policy string from `BASE_SECURITY_RESPONSE_HEADERS` in `functions/_shared.ts`, together with HSTS, `nosniff`, `X-Frame-Options: DENY`, the referrer policy and CORP `same-origin`; they serve no document, so the two `(self)` grants are inert there.
 
-Opt-in sound adds no header source. Its `AudioContext` is created only inside user activation — a Sound click, `M`, popover mode selection, or a remembered-on gesture outside the sound controls — and its lazy procedural chunks are same-origin script. The AudioWorklet lookahead limiter (`src/harbour/audio/worklets/audio-limiter.worklet.ts`) loads through Vite's `?worker&url` as a hashed same-origin static module asset under `/assets/` (served with the `/assets/*` headers): zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers` relaxation, because `script-src 'self'` already admits it. `npm run audio:csp` builds a spike and verifies the asset, MIME/nosniff, CSP headers and a limiter render under `scripts/perf/origin.mjs` (or the exact `public/_headers` parser when no local API key is configured). Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
+Opt-in sound adds no header source. Its `AudioContext` is created only inside user activation — a Sound click, `M`, popover mode selection, or a remembered-on gesture outside the sound controls — and its lazy procedural chunks are same-origin script. The two AudioWorklets, the lookahead limiter (`src/harbour/audio/worklets/audio-limiter.worklet.ts`) and the FDN reverb (`src/harbour/audio/worklets/audio-reverb.worklet.ts`), load through Vite's `?worker&url` as hashed same-origin static module assets under `/assets/` (served with the `/assets/*` headers): zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers` relaxation, because `script-src 'self'` already admits them. `npm run audio:csp` builds a spike and verifies both assets, MIME/nosniff, CSP headers and an offline render under `scripts/perf/origin.mjs` (or the exact `public/_headers` parser when no local API key is configured). Verify sound on the deployed site after any `autoplay` policy change; that path has not been measured under production headers.
 
 After explicit Sound opt-in, `default-src 'self'` and `connect-src 'self'` already permit optional same-origin files from `/harbour/audio/` (hashed into `/harbour/_immutable/*` at build time) without CSP changes, `blob:`, `data:`, `SharedArrayBuffer` or third-party origins.
 
@@ -48,7 +48,7 @@ Static cache policy in `public/_headers`:
 
 Never apply immutable caching to stable `/harbour/*` names.
 The build's single generated registry selects all hashed references and the deployment retains exactly
-the current and previous release's objects (see `OPERATIONS.md`).
+the current and previous release's objects (see [OPERATIONS.md](./OPERATIONS.md#immutable-media-and-the-two-release-window)).
 
 Addressed `.glb.br` objects use `Content-Type: model/gltf-binary`; `.pack.br` and `.bin.br` use
 `application/octet-stream`. All three carry `Content-Encoding: br`, so the browser's HTTP stack
@@ -64,7 +64,7 @@ The scene, worker and WASM CSP is unchanged.
 - Add `x-pharosville-proxy: 1`.
 - Forward only the allowlisted upstream response headers: `age`, `cache-control`, `content-type`, `etag`, `retry-after`, `warning`, and `x-data-age`.
 - Clamp `max-age`/`s-maxage` to the endpoint's cache TTL; `no-store` or `private` responses are never cached at the edge.
-- Keep `content-type` as JSON for allowlisted endpoints.
+- Only a 200 JSON body is projected and cached. An upstream `4xx` keeps its status and is forwarded with the allowlisted headers and its body **unprojected**, so a non-JSON `4xx` passes through with its own `content-type`; `nosniff` and the API CSP keep it inert. Clients must branch on status before parsing. The Function's own errors are always JSON.
 
 Cache and freshness semantics:
 
@@ -79,6 +79,8 @@ Cache and freshness semantics:
 - Accepts same-origin `POST` only.
 - Requires JSON, max body `4 KiB`, and rate-limits by client IP hash with a 10-second edge-cache window (`cache-control: public, max-age=10` on the rate-limit marker).
 - Projects and truncates known fields before logging; it does not echo payloads.
+- Answers `204` when accepted, else `400`, `403` (cross-origin), `405`, `413`, `415` or `429` (`retry-after: 10`).
+- Does not send `cross-origin-opener-policy`, nor `Allow: POST` on the `405`, yet. When `functions/_log.ts` gains them (`same-origin`, as on `/api/*`), make them required here.
 - Uses `cache-control: no-store` and CSP `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`.
 
 ## Implementation locations

@@ -9,12 +9,17 @@ This docs index is for public readers, contributors, and agents arriving from Gi
 - [Testing](./pharosville/TESTING.md) - focused checks, visual checks, and release validation
 - [Releases](./pharosville/RELEASES.md) - protected release workflow, recovery, historical backfill, and drift audit
 - [Operations](./pharosville/OPERATIONS.md) - Cloudflare Pages setup, deploy, live smoke, rollback, and credential rotation
+- [Observability](./pharosville/OBSERVABILITY.md) - uptime monitoring, client error reports, KV digest, and alerts
+- [Contracts](./pharosville/CONTRACTS.md) - runtime, access, data, sound, and subject-link contracts
+- [Runtime facts](./pharosville/RUNTIME_FACTS.md) - generated limits, budgets, and inventories
 - [Security headers](./pharosville/SECURITY_HEADERS.md) - static and API response header policy
 - [The Harbour art brief](./pharosville/ART_DIRECTION.md) - chart language, fixed views and visual review
 - [GitHub media](./pharosville/GITHUB_MEDIA.md) - social preview, README image, and screenshot guidance
 
 ## Contributor Links
 
+- [Maintenance guide](./pharosville/README.md)
+- [Agent onboarding](./pharosville/AGENT_ONBOARDING.md)
 - [Repository README](../README.md)
 - [Contributing](../CONTRIBUTING.md)
 - [Security policy](../SECURITY.md)

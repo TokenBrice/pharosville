@@ -1,6 +1,6 @@
 # PharosVille Testing and Visual Review
 
-Last updated: 2026-12-17
+Last updated: 2026-12-30
 
 Use the smallest check that proves the contract you changed. The production
 world is The Harbour (`src/harbour/`), one three.js WebGL2 Engine; if WebGL2
@@ -13,7 +13,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | --- | --- | --- |
 | Harbour data, model, sim, readings | `npx vitest run src/harbour` | focused scenario test |
 | Engine, systems, shaders, fleet, UI | `npx vitest run src/harbour` | `npm run preview` (real GPU) |
-| Archipelago compiler, world cells | `npx vitest run --project archipelago` | `npm run test:world`, `npm run world:check` |
+| Archipelago compiler, world cells | `npx vitest run --project archipelago` | `npm run test:world`, `npm run world:check -- --stage .` |
 | Script tooling (`scripts/`) | `npm run test:script-tests` | the script's own `--help` |
 | Shell, viewport gate, first paint | `npm test -- src/client.test.tsx` | `npm run check:viewport-gate`, `npm run test:visual` |
 | Runtime GLB, texture, poster, logo | `npm run check:runtime-media` | `npm run preview` |
@@ -30,7 +30,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Node script tests | `npm run test:script-tests` | request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (guards live in `npm run test:guard-scripts`; static checks run in parallel via `scripts/run-static-checks.mjs` inside `npm run validate:verify`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
 | Playwright dist suite | `npm run test:visual:dist` | built `dist/` visual specs (Chromium by default) |
-| Playwright dist CI lane | `npm run test:visual:dist:ci` | Chromium + Firefox `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` (`--grep-invert @hardware-required --workers=2`; 36 tests; wired into CI `visual` job). `subject-links.spec.ts` is tagged `@hardware-required`, so it is excluded here and runs only as local hardware coverage |
+| Playwright dist CI lane | `npm run test:visual:dist:ci` | `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` in Chromium and Firefox (36 tests; CI `visual` job). `subject-links.spec.ts` is `@hardware-required`: local hardware coverage only |
 | Playwright dist accessibility (Firefox) | `npm run test:visual:dist:accessibility:firefox` | Firefox `@visual-accessibility` run in the local deploy gate |
 
 **GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
@@ -39,10 +39,8 @@ Ubuntu CI `validate` job installs `glslang-tools`, and the test fails hard when
 `CI=true` and `glslangValidator` is missing. Install `glslang` locally so local
 runs exercise the same check.
 
-**Pre-push hook.** `npm run hooks:install` (`git config core.hooksPath .githooks`)
-enables `.githooks/pre-push`: `npm run validate:deploy-gate` before pushing
-`main`, `npm run validate:changed` for other branches. See
-[OPERATIONS.md](./OPERATIONS.md#pre-push-hook).
+**Pre-push hook.** `npm run hooks:install` enables `.githooks/pre-push`; its
+checks and refusals are in [OPERATIONS.md](./OPERATIONS.md#pre-push-hook).
 
 The 700-hull simulation benchmark runs first in its own Vitest group so that
 other workers do not compete for CPU during the measurement. To run it alone,
@@ -61,11 +59,6 @@ only, never pixels:
 - an admitted desktop viewport mounts the world canvas, or, without WebGL2,
   keeps the poster with an honest failure message and the links.
 
-`npm run test:visual:dist:ci` runs the non-hardware DOM and accessibility specs
-(`harbour-dom.spec.ts`, `overlay-accessibility.spec.ts`; 36 tests) against `dist/`
-in Chromium and Firefox. `subject-links.spec.ts` is tagged `@hardware-required`,
-so CI excludes it; it runs only as local hardware coverage.
-
 ## Looks and frame time: real GPU only
 
 Never judge how the Harbour looks or how fast it runs through a Playwright
@@ -73,11 +66,12 @@ browser: the bundled Chromium and `channel: "chrome"` both fall back to
 SwiftShader and report fiction. Use `npm run preview`, which runs
 `scripts/harbour/shot.mjs`. Every capture goes through
 `scripts/harbour/shared-browser.mjs`: ONE persistent **headless** Chrome per
-profile, started through the operator's wrapper on the real GPU (ANGLE/Vulkan
-on Linux). Each capture opens a tab in it under a shared lock, so captures are
-serialised and no window ever opens on the operator's desktop. Never
-`chromium.launch`, run headed Playwright or start `google-chrome` yourself;
-`node scripts/harbour/shared-browser.mjs stop` stops the shared browsers.
+profile on the real GPU (ANGLE/Vulkan on Linux), launched directly from the
+`CHROME_PATH` binary (default in `scripts/harbour/chrome-path.mjs`). Each capture
+opens a tab under a shared lock, so captures are serialised and no window opens
+on the operator's desktop. Never `chromium.launch`, run headed Playwright or
+start `google-chrome` yourself; `node scripts/harbour/shared-browser.mjs stop`
+stops the shared browsers.
 `shot.mjs` refuses to report a software frame, saves a PNG and prints the GPU
 identity, frame-time p50/p95/max and `window.__harbourStats` (draws,
 triangles, first frame, pixel ratio, GPU ms):
@@ -128,11 +122,7 @@ details, sound choices, stale/outage details, existing recovery content, the hel
 and controls sheet with its preferences and the native postcard dialog, with
 keyboard, Escape and focus-return assertions, and checks that search and the
 sheet fit 600×720, 720×600 and 1100×640 in normal and reduced motion. It works
-against either dev or dist and adds no production route. `test:visual:dist:ci`
-runs it beside `harbour-dom.spec.ts` in Chromium and Firefox for CI's `visual`
-job (36 tests; the `@hardware-required` `subject-links.spec.ts` is local hardware
-coverage only); the local deploy gate runs `test:visual:dist`
-(Chromium) and `test:visual:dist:accessibility:firefox`.
+against either dev or dist and adds no production route.
 
 `tests/fixtures/scenarios/` holds shared `{epoch, steps:[{atMs,responses}]}`
 replays for current, valid-empty, pending, two-poll depeg/recovery,
@@ -146,21 +136,26 @@ with `{epoch,responses}` remain supported. Pure checks run through
 `node scripts/check-request-classifier.test.mjs`,
 `node scripts/check-scenario-replay.test.mjs` and the unit suite.
 
-**Known cost, stated plainly:** CI cannot catch GPU-only regressions. Before
-release, manually run `validate:deploy-gate` on the operator's real GPU: its
-Harbour tripwire starts the production-faithful origin from the build, runs
-three cold fast4g loads at 1600×1000/DPR1, and fails if the first-fleet median
-exceeds `scripts/perf/baselines/branch-load.json` by more than **15%**. The static
-byte gate runs too, including in CI. CI records `SKIP_PERF_CI`; unavailable or
-software-only GPU records `SKIP_PERF_NO_GPU` (exit78), never a GPU PASS. The
-full gate preserves `PASS_PERF_SKIPPED` when GPU measurement is skipped.
-To exercise only this socket against a separate production build, run
-`node scripts/pharosville/validate-deploy-gate.mjs --perf-only --dist /tmp/nfs-t1 --port 4195`;
-JSON evidence is written under `outputs/perf/deploy-gate/`. The origin is
-stopped afterward and needs the same server-side API configuration as
-`perf:origin`. The persisted baseline is **contended reference evidence**:
-this tolerant short regression check is not quiet-machine release confidence
-or a frame-time/visual-equivalence check. Keep the other manual GPU lanes.
+### Local deploy gate
+
+CI cannot catch GPU-only regressions. Before release, run
+`npm run validate:deploy-gate` on the operator's real GPU. Its load tripwire
+serves the build through the production-faithful origin, runs three cold fast4g
+loads at 1600×1000/DPR1, and fails if the first-fleet median exceeds
+`scripts/perf/baselines/branch-load.json` by more than **15%**. That baseline is a
+quiet, uncontended n=5 receipt, so run the gate on a quiet machine. It is a short
+regression check, not frame-time or visual-equivalence evidence.
+
+| Situation | Result |
+| --- | --- |
+| `CI=true` | static byte check only, then `SKIP_PERF_CI`, exit 78 before any audio or GPU arm |
+| No real GPU | `SKIP_PERF_NO_GPU`, exit 78, never a GPU PASS |
+| Perf child skipped | the full gate continues and reports `PHAROSVILLE_DEPLOY_GATE: PASS_PERF_SKIPPED` with a warning, not a measured pass |
+
+To run only this arm against a separate production build:
+`node scripts/pharosville/validate-deploy-gate.mjs --perf-only --dist /tmp/nfs-t1 --port 4195`.
+JSON evidence goes to `outputs/perf/deploy-gate/`. The origin needs the same
+server-side API configuration as `perf:origin` and is stopped afterward.
 
 ## Audio QA
 
@@ -170,11 +165,11 @@ opened) and keeps JSON/WAV/spectrogram evidence under `outputs/audio/`:
 
 | Command | Purpose |
 | --- | --- |
-| `npm run audio:snapshot` | verify the v3 layout snapshot digest and write the snapshot receipt |
-| `npm run audio:capture` | run `scripts/audio/mix-report.mjs` (`--stage`, `--scenes`, `--wav`, `--snapshot`, `--audit`) |
+| `npm run audio:snapshot` | verify the v3 layout snapshot digest and print it (`--json` for machine output); writes no file |
+| `npm run audio:capture` | run `scripts/audio/mix-report.mjs` (`--stage`, `--scenes`, `--wav`, `--audit`; `--snapshot` also writes `v3-snapshot-receipt.json`) |
 | `npm run audio:report` | render fixed-scale `summary.png`, spectrogram/band heatmap, `normalized.json` and `index.md` from a report |
 | `npm run audio:sim` | full 4 seeds × 8 h pure-Node score simulation (`scripts/audio/score-sim.mts`) |
-| `npm run audio:gate` | full 29-scene `p4-garden` gate with snapshot verification (pass `-- --hybrid` for Option C) |
+| `npm run audio:gate` | full 29-scene `p4-garden` gate with snapshot verification (procedural by default; pass `-- --hybrid` for the shipped score) |
 | `npm run audio:audit` | `p4-garden` hybrid audit with 32-bit float WAVs under `outputs/audio-review/audit` |
 | `npm run audio:csp` | `scripts/audio/check-worklet-csp.mjs`: build a throwaway `?worker&url` worklet page and verify production headers/CSP |
 
@@ -186,9 +181,12 @@ and requires `limiterMode === "worklet"` on every scene, plus the honest
 unavailable veil gates such as `unavailable-differs-from-calm` (≥ 1.5 LU or
 ≥ 25 Hz centroid against `music-on`). The diagnostic `--allow-native-limiter`
 only bypasses the early abort so the full report completes; `mixTargets` still
-fails native-limiter renders and `mix-report.mjs` still exits 1. Passing
-`--scenes` narrows the required-scene set to that subset, which is how the
-deploy-gate arm stays fast.
+fails native-limiter renders and `mix-report.mjs` still exits 1.
+
+`--scenes` narrows the required scenes to that subset and skips cross-scene
+targets whose prerequisite scenes are not selected, so a subset pass is not a
+full-gate pass. `--hybrid` renders the shipped Option C score and is the release
+authority; a procedural pass covers the fallback score only.
 
 The score laws run two ways: Vitest drives `runScoreSim({ fast: true })`
 (2 seeds × 4 h; the plan budget is `< 2 s` isolated locally and `< 8 s` in CI,
@@ -196,22 +194,19 @@ with no wall-clock assertion) in `src/harbour/audio/mix-report.test.ts`,
 while `npm run audio:sim` runs the full 4 seeds × 8 h simulation in Node.
 
 **Deploy-gate audio arm.** `scripts/pharosville/validate-deploy-gate.mjs` runs
-the fast 1-seed audio gate (`mix-report.mjs --stage p4-garden --hybrid --scenes
-calm,music-on,music-alone,unavailable,stale-kento,recovery-one-third,lamp-wave,storm,storm-music,first10s-with-music,stroll-garden,night-summer
---out outputs/perf/deploy-gate/audio-gate.json`) inside its perf tripwire. It is
-scoped to audio changes (`hasAudioChanges(cwd)` checks the branch diff against
-`origin/main`/`main` and the working tree, failing closed to true when a
-committed `HEAD` lacks both base refs); unchanged branches log
-`SKIP_AUDIO_UNCHANGED` and keep a green perf run green, while `--audio` forces
-it inside `--perf-only` and `--audio-only` runs the audio gate alone. When audio
-changed and operator Chrome is absent it logs `SKIP_AUDIO_NO_CHROME` and exits
-78. Under `CI=true` / `GITHUB_ACTIONS=true` it logs `SKIP_AUDIO_CI` and returns
-78 before starting a browser; the audio checks in PR CI are pure Node and never
-launch one (the Playwright browser lanes are separate). `--perf-only` runs the
-static byte check, then under CI logs `SKIP_PERF_CI` and returns 78 before the
-audio/GPU arms. The outer deploy gate consumes that child exit 78 as a skipped
-perf tripwire, continues, and reports `PHAROSVILLE_DEPLOY_GATE: PASS_PERF_SKIPPED`
-with a warning annotation rather than a measured pass.
+the worklet CSP check, then a one-seed `mix-report.mjs --stage p4-garden --hybrid`
+over 12 scenes, writing `outputs/perf/deploy-gate/audio-gate.json`. It runs only
+when audio changed against `origin/main`/`main` or in the working tree (failing
+closed to true when neither base ref exists).
+
+| Situation | Result |
+| --- | --- |
+| Audio unchanged | `SKIP_AUDIO_UNCHANGED`; a green perf run stays green |
+| `--audio` (with `--perf-only`) / `--audio-only` | forces the arm / runs it alone |
+| Audio changed, no operator Chrome | `SKIP_AUDIO_NO_CHROME`, exit 78 |
+| CI | `SKIP_AUDIO_CI`, exit 78 before starting a browser |
+
+The audio checks in PR CI are pure Node and never launch a browser.
 
 ## Performance harness and shader matrix
 
@@ -234,7 +229,8 @@ closed on regressions, unbudgeted files or missing budget keys). It runs in
 browser, GPU or API key.
 
 `perf:frame`, `perf:golden`, `perf:soak` and `perf:compare` run manual real-GPU
-lanes through `scripts/harbour/shot.mjs` and its shared lock. For real-driver
+lanes through `scripts/harbour/shot.mjs` and its shared lock; unavailable
+hardware or CI reports **SKIP (exit 78), never PASS**. For real-driver
 GLSL ES 3.00 compile/link checks beyond `glslangValidator`, run the shader
 matrix harness against a running Vite dev server:
 
@@ -245,11 +241,6 @@ node scripts/harbour/shader-matrix.mjs --url http://localhost:5173/
 It opens a blank document at the dev origin in the shared real-GPU browser and
 exits `0` (PASS), `1` (FAIL), or `78` (no real GPU).
 
-**CI has no GPU.** Only static byte budgets run there. GPU lanes are manual
-real-hardware checks and report **SKIP (exit 78), never PASS**, when unavailable
-or in CI. A static/DOM pass or `PASS_PERF_SKIPPED` is not GPU performance
-confidence; release confidence still requires the appropriate manual lanes.
-
 ## Release confidence
 
 ```bash
@@ -259,4 +250,4 @@ npm run smoke:live -- --url https://pharosville.pharos.watch
 
 Report the checks actually run and anything intentionally skipped. A green
 local run does not authorize a manual tag or GitHub Release; follow
-`RELEASES.md`.
+[RELEASES.md](./RELEASES.md).

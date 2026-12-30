@@ -1,6 +1,6 @@
 # PharosVille Route Contract
 
-Last updated: 2026-12-16
+Last updated: 2026-12-30
 
 PharosVille is a living stablecoin harbour at
 `https://pharosville.pharos.watch/`: a woodblock-printed archipelago of eight
@@ -16,8 +16,8 @@ and the ledger.
   holds `PHAROS_API_KEY` and proxies the allowlisted reads.
 - The world loads only after both the physical screen and current viewport
   independently satisfy the 720×600 size profile (long side × short side),
-  which admits desktops, laptops, unfolded foldables and tablets. Dimensions are sorted, so these remain direct size tests,
-  not an orientation or aspect-ratio gate. Blocked viewports render DOM guidance
+  which admits desktops, laptops, unfolded foldables and tablets. Dimensions are
+  sorted, so these are size tests, not an orientation or aspect-ratio gate. Blocked viewports render DOM guidance
   without fetching world data or importing three.js and its media.
 - First paint is a poster of the harbour (an illustration, no live numbers)
   that crossfades into the first live frame. The production renderer is
@@ -39,9 +39,14 @@ and the ledger.
 
 ## Interaction and motion
 
-- The resting frame is the world plus one corner wordmark with a live dot (D11).
-  Hover shows a tag; click opens the side panel; `L` the ledger, `/` search,
-  `C` chart labels; Escape closes the top layer.
+- The resting frame is the world plus three small HUD corners, the Three-Point
+  Maritime Folio. `CornerMark` (top left) holds the wordmark, live dot, Search
+  `/`, Ledger `L`, Help `?` and one Live Harbour Dispatch line. `PortolanStrip`
+  (bottom left) goes to the eight chain ports, The Pharos, The Shoals and Wreck
+  Cove. `NauticalInstruments` (bottom right) hold the altitude views `1`–`3`, the
+  compass, Names `C`, Eight Views `W`, Home `H`, print `P`, Sound `M` and the light.
+- Exact readings stay on demand (D11): hover shows a tag, click opens the side
+  panel, and Escape closes the top layer.
 - Pan and zoom stay inside the harbour; the sim is deterministic in wall-clock
   time, so a reload never teleports the fleet.
 

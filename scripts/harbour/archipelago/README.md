@@ -16,8 +16,8 @@ the `archipelago` project (run by `npm test` against the committed world);
 manifest equality, tamper rejection, and install/rollback checks.
 The preview mirrors the install paths. The PNG source lives under
 `assets/harbour/` for the existing compression check. The lossless WebP,
-three GLBs and gzip siblings, the instanced flora table, light pools, fairways
-and BVH live under `public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
+three GLBs and gzip siblings, the instanced flora and ground-cover tables,
+fairways and BVH live under `public/harbour/`. Layout and simulation seeds live under `src/harbour/data/`.
 PNG row zero faces south. The simulator reads flipped rows from the north.
 Fairways store distance divided by 48 m, contour phase repeating every
 12 m, squared falloff and harbour coverage. Preserve RGB at zero alpha.
@@ -34,7 +34,8 @@ reads it), `_window_emissive` kind `emissive`, which the
 renderer's name match gives the "window" role, at most 0.35 on the Night
 Luminance Ladder). Attributes are POSITION,
 NORMAL, linear `COLOR_0` (alpha = baked AO in [0.30, 1]) and `_OBJECTID`, a raw
-unnormalized UNSIGNED_BYTE constant per authored object in [8, 250]. The
+unnormalized UNSIGNED_BYTE constant per authored object in [8, 179] (180-249 are
+the fleet's). The
 lantern primitive's emissive factor is `#ffe7ab`. The pipeline is `weld()`,
 `quantize()` (16-bit positions, 10-bit colour) and `meshopt()` with every
 extension registered; the three GLBs together stay at least `GLB_HEADROOM`
@@ -188,7 +189,7 @@ keep their charted water whatever the lean (`coveStackCentre`).
   110, the 2-mod-6 mast-stump slot becomes a `wreck_dinghy` at 0.58 so ranks
   134-135 fit clear of every neighbour.
 - The 20-post memorial arc on the ridge.
-- Twelve `wreck_cove_*` props, including the warden's hut and the lifeboat
+- Fourteen `wreck_cove_*` props, including the warden's hut and the lifeboat
   station, both lit.
 
 Every slot keeps `COVE_GAP` (0.6 m) clear of every other across every form its
@@ -226,7 +227,7 @@ its crest.
 ## Ground cover
 
 `groundcover.ts` writes `archipelago-groundcover.bin` (HBGC v1, the runtime's
-`decodeGroundCover` format and the Blender `encode_hbgc_v1` layout: 32 B header,
+`decodeGroundCover` format: 32 B header,
 7 x 4 u16 cumulative strata, 12 B/anchor planar delta streams, Morton order per
 stratum). It reads the finished ground: a 0.5 m top-surface grid of every
 terrain and relief triangle (height, smooth normal, `COLOR_0` and its baked AO;
@@ -349,11 +350,11 @@ and all asset hashes with the digest and derived seed key blanked to avoid
 recursion. The install manifest also hashes the final serialized files.
 Elapsed times stay out of both hashes.
 
-## Phase 1C cutover
+## Publish and roll back
 
 Keep the preview for rollback. Stop parallel writers and readers during
-cutover. Each file switches by atomic rename and the manifest switches
-last. Multiple directories cannot switch in one filesystem operation.
+publication: each file switches by atomic rename and the manifest switches last,
+but multiple directories cannot switch in one filesystem operation.
 
 ```sh
 npm run world:publish -- --stage outputs/archipelago-preview
@@ -361,11 +362,36 @@ npm run world:publish -- --stage outputs/archipelago-preview
 npm run world:rollback -- --stage outputs/archipelago-preview
 ```
 
-The publication set is the three cell GLBs and their gzip siblings,
-`occlusion.bvh`, `archipelago-flora.bin`, `archipelago-groundcover.bin`, `sea-sdf.webp`, `fairways.png`,
-`light-pools.json`, the layout and the simulation seeds; all are hashed into
-the manifest and switched (and rolled back) together.
+The 15 targets are switched, and rolled back, together:
+
+| Directory | Targets |
+| --- | --- |
+| `public/harbour/` | `archipelago-west.glb`, `archipelago-east.glb`, `archipelago-outer.glb`, their three `.glb.gz` siblings, `occlusion.bvh`, `archipelago-flora.bin`, `archipelago-groundcover.bin`, `sea-sdf.webp`, `fairways.png` |
+| `assets/harbour/` | `sea-sdf.png`, `archipelago-manifest.json` (hashes the other 14; last) |
+| `src/harbour/data/` | `sim-seeds.json`, `layout.json` |
 
 Publication revalidates the build, verifies the original installed hashes,
 and preserves prior bytes in `previous/`. Rollback verifies the backup and
 refuses to replace intervening edits. Use a fresh preview after rollback.
+
+## Recover an interrupted publish
+
+A publish that throws restores the installed files and removes its lock itself.
+One that is killed (SIGKILL, power loss) can leave the
+`.archipelago-publish.lock` directory in the repository root, `*.<uuid>.tmp`
+siblings beside the targets, and a mix of old and new targets. Later publishes
+then fail on the lock, and rollback refuses the mixed files. There is no
+`--recover` command yet; recover by hand:
+
+1. Confirm no publisher is still running (`pgrep -af archipelago`). The lock
+   records no PID.
+2. Remove the lock: `rmdir .archipelago-publish.lock`.
+3. List leftovers with `git status --short` and delete only the `*.<uuid>.tmp`
+   siblings of the 15 targets.
+4. Restore the 15 targets. If the installed world was committed, use
+   `git restore -- <the 15 targets>`; if it held uncommitted work, copy them from
+   the preview's `previous/`, which is complete before the first target switches.
+5. Run `npm run world:check -- --stage .`, then publish from a fresh preview.
+
+A publish that fails before switching anything can leave `previous/` in the
+preview, which blocks a retry from it. Build a fresh preview.

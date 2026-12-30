@@ -1,6 +1,6 @@
 # PharosVille Releases
 
-Last updated: 2026-12-17
+Last updated: 2026-12-30
 
 This is the canonical runbook for versioned releases. A PharosVille version is
 released only when all three records exist and agree:
@@ -36,9 +36,11 @@ changelog and version files.
 1. Create a `release/vX.Y.Z` branch from current `main`.
 2. Update `CHANGELOG.md`, `src/content/pharosville-changelog.ts`, and
    `src/content/pharosville-version.ts` in the release pull request.
-3. Run focused checks while editing, then run:
+3. Run focused checks while editing. The version bump changes
+   `RUNTIME_FACTS.md`, so regenerate it (and commit it) before validating:
 
    ```bash
+   npm run docs:runtime-facts
    npm run validate:release
    ```
 
@@ -49,9 +51,7 @@ changelog and version files.
    lint, and unit/contract tests (`validate:verify`); `build` owns the
    production build, bundle budgets, and `perf:bytes` (`validate:build`);
    `visual` runs the built artifact's GPU-less DOM/accessibility contract
-   (`harbour-dom.spec.ts` + `overlay-accessibility.spec.ts`, 36 tests) in Chromium
-   and Firefox; `subject-links.spec.ts` is `@hardware-required` and runs only as
-   local hardware coverage.
+   in Chromium and Firefox ([TESTING.md](./TESTING.md#test-inventory)).
    Required approvals are zero only while the repository has a single
    write-capable collaborator; `npm run check:branch-protection` manually verifies
    a viable review policy and requires approval once another reviewer exists.
