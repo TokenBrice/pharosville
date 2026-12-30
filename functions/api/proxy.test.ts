@@ -17,6 +17,7 @@ import { isRenderableWorldPayload } from "../../src/lib/world-payload-guard";
 import { panelUpstreamFixtures, PANEL_COIN_ID } from "../../src/harbour/__fixtures__/panels";
 import { PHAROSVILLE_PANEL_ENDPOINT_KEYS, PHAROSVILLE_PANEL_ENDPOINT_REGISTRY, panelEndpointPath } from "../../shared/lib/pharosville-panel-endpoints";
 import { panelEndpointProjector } from "./_project-panels";
+import { buildRefreshFailureCacheKey, lastGoodGeneration, storeEdgeCopies, type EdgeCopy } from "../_shared";
 import { PHAROSVILLE_PANEL_SCHEMAS } from "../../shared/types/pharosville-panels";
 
 type OnRequest = typeof import("./[[path]]").onRequest;
@@ -64,6 +65,11 @@ const lastGoodCacheUrl = (url: string) => {
   return `https://pharosville.pharos.watch/api/__last-good${projected.pathname}${projected.search}`;
 };
 
+/** Where a failed refresh of the last-good copy now in `cache` is recorded. */
+const failureCacheUrl = (cache: MemoryEdgeCache, url: string) => (
+  buildRefreshFailureCacheKey(new Request(lastGoodCacheUrl(url)), lastGoodGeneration(cache.responses.get(lastGoodCacheUrl(url))!.headers)).url
+);
+
 class MemoryEdgeCache {
   readonly putUrls: string[] = [];
   readonly responses = new Map<string, Response>();
@@ -78,6 +84,34 @@ class MemoryEdgeCache {
     const headers = new Headers(response.headers);
     if (/^\s*1\d\d/.test(headers.get("warning") ?? "")) headers.delete("warning");
     this.responses.set(request.url, new Response(await response.text(), { status: response.status, statusText: response.statusText, headers }));
+  }
+
+  async delete(request: Request): Promise<boolean> {
+    return this.responses.delete(request.url);
+  }
+}
+
+/** Holds the first `put` whose URL matches until `release`, after the caller has already decided to write. */
+class PausableEdgeCache extends MemoryEdgeCache {
+  private held: { matches: (url: string) => boolean; reached: () => void; gate: Promise<void> } | null = null;
+
+  pausePut(matches: (url: string) => boolean): { reached: Promise<void>; release: () => void } {
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    const arrival = new Promise<void>((done) => { reached = done; });
+    this.held = { matches, reached, gate };
+    return { reached: arrival, release };
+  }
+
+  override async put(request: Request, response: Response): Promise<void> {
+    const held = this.held;
+    if (held?.matches(request.url)) {
+      this.held = null;
+      held.reached();
+      await held.gate;
+    }
+    return super.put(request, response);
   }
 }
 
@@ -98,7 +132,8 @@ const ALL_ENDPOINTS = [
   ...PHAROSVILLE_API_CLIENT_ENDPOINTS.map(({ key, path }) => ({ key, path })),
   ...PHAROSVILLE_PANEL_ENDPOINT_KEYS.map((key) => ({ key, path: panelEndpointPath(key, PANEL_COIN_ID)! })),
 ];
-const generationBody = (generation: string, updatedAt = 1) => ({ _meta: { generation, updatedAt }, peggedAssets: [] });
+const PUBLISHED_JUST_NOW = Math.floor(Date.now() / 1_000);
+const generationBody = (generation: string, updatedAt = PUBLISHED_JUST_NOW) => ({ _meta: { generation, updatedAt }, peggedAssets: [] });
 
 async function expireLastGood(cache: MemoryEdgeCache, url: string, storedAgeSeconds = 3_600): Promise<void> {
   const key = lastGoodCacheUrl(url);
@@ -1374,14 +1409,15 @@ describe("upstream responses that are not answers", () => {
     expect(errors.mock.calls.map(([line]: unknown[]) => (JSON.parse(String(line)) as { status: number }).status)).toEqual([502, 200]);
   });
 
-  it.each(NOT_ANSWERS)("stamps last-good stale and counts an outcome when a background refresh gets a %s", async (_name, upstream) => {
+  it.each(NOT_ANSWERS)("marks last-good stale and counts an outcome when a background refresh gets a %s", async (_name, upstream) => {
     const cache = new MemoryEdgeCache(); installEdgeCache(cache);
     await prime(cache, CHAINS_URL, { chains: [], globalChange7dPct: 3 });
     const log = vi.spyOn(console, "log"); log.mockClear();
     vi.spyOn(Math, "random").mockReturnValue(0.99);
     expect((await request(CHAINS_URL, upstream())).headers.get("warning")).toBeNull();
-    expect(cache.putUrls).toEqual([lastGoodCacheUrl(CHAINS_URL)]);
-    expect(cache.responses.get(lastGoodCacheUrl(CHAINS_URL))!.headers.get("x-pharosville-stale")).toBe("1");
+    // recorded beside the copy, which is never rewritten
+    expect(cache.putUrls).toEqual([failureCacheUrl(cache, CHAINS_URL)]);
+    expect(cache.responses.get(lastGoodCacheUrl(CHAINS_URL))!.headers.get("x-pharosville-stale")).toBeNull();
     const records = log.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
     expect(records).toEqual([expect.objectContaining({ event: "PHAROSVILLE_PROXY_OUTCOME", endpoint: "chains", sampleRate: 1 })]);
     expect(["fetch-error", "upstream-4xx"]).toContain(records[0]!.outcome);
@@ -1419,7 +1455,7 @@ describe("upstream responses that are not answers", () => {
     expect(hit.headers.get("x-pharosville-stale")).toBeNull();
   });
 
-  it("does not stamp a copy a peer isolate renewed while this refresh was failing", async () => {
+  it("does not mark a copy a peer isolate renewed while this refresh was failing", async () => {
     vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
     const cache = new MemoryEdgeCache(); installEdgeCache(cache);
     await prime(cache, CHAINS_URL, { chains: [], globalChange7dPct: 1 });
@@ -1545,12 +1581,218 @@ describe("upstream responses that are not answers", () => {
     expect(cache.putUrls).toHaveLength(stored ? 2 : 0);
   });
 
-  it.each(["no-store", "private", "no-cache"])("marks last-good stale when a refresh answers %s, which may not replace it", async (control) => {
+  it.each(["no-store", "private", "no-cache"])("lets go of last-good when a healthy refresh answers %s, and passes the live answer through", async (control) => {
     const cache = new MemoryEdgeCache(); installEdgeCache(cache);
-    await prime(cache, CHAINS_URL, { chains: [] });
-    await request(CHAINS_URL, Response.json({ chains: [] }, { headers: { "cache-control": control } }));
-    expect(cache.putUrls).toEqual([lastGoodCacheUrl(CHAINS_URL)]);
-    expect((await onRequest(makeContext(CHAINS_URL))).headers.get("warning")).toContain("110");
-    expect(errors.mock.calls.flat().join(" ")).toContain('"errorKind":"uncacheable"');
+    await prime(cache, CHAINS_URL, { chains: [], globalChange7dPct: 1 });
+    // an earlier failure of the same copy must go with it
+    await request(CHAINS_URL, Response.json({ error: "down" }, { status: 503 }));
+    expect(cache.responses.size).toBe(2);
+    errors.mockClear();
+    const live = (change: number) => Response.json({ chains: [], globalChange7dPct: change }, { headers: { "cache-control": control } });
+
+    const isolate = await newIsolate();
+    expect(await (await request(CHAINS_URL, live(2), isolate)).json()).toEqual({ chains: [], globalChange7dPct: 1 });
+    expect(cache.responses.size).toBe(0);
+    for (const change of [3, 4]) {
+      const next = await request(CHAINS_URL, live(change), isolate);
+      expect(next.status).toBe(200);
+      expect(next.headers.get("warning")).toBeNull();
+      expect(next.headers.get("cache-control")).toBe(control);
+      expect(await next.json()).toEqual({ chains: [], globalChange7dPct: change });
+    }
+    expect(cache.responses.size).toBe(0);
+    expect(errors).not.toHaveBeenCalled(); // a healthy answer is not an upstream failure
+  });
+
+  it("lets go of a panel's last-good when a foreground answer may not be stored", async () => {
+    const cache = new MemoryEdgeCache(); installEdgeCache(cache);
+    await prime(cache, RESERVES_URL, MINIMAL_PAYLOADS.stablecoinReserves);
+    const live = await request(RESERVES_URL, Response.json(MINIMAL_PAYLOADS.stablecoinReserves, { headers: { "cache-control": "no-cache" } }));
+    expect(live.status).toBe(200);
+    expect(live.headers.get("warning")).toBeNull();
+    expect(cache.responses.size).toBe(0);
+  });
+
+  it("keeps a copy a peer stored while an uncacheable answer was on its way", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
+    const cache = new MemoryEdgeCache(); installEdgeCache(cache);
+    await prime(cache, CHAINS_URL, { chains: [], globalChange7dPct: 1 });
+    vi.advanceTimersByTime(1_000_000);
+    let resolve!: (response: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockReturnValueOnce(new Promise((done) => { resolve = done; }));
+    const waiting: Promise<unknown>[] = [];
+    await onRequest(makeContext(CHAINS_URL, { waitUntilPromises: waiting }));
+    vi.advanceTimersByTime(100);
+    await request(CHAINS_URL, Response.json({ chains: [], globalChange7dPct: 2 }), await newIsolate());
+    resolve(Response.json({ chains: [], globalChange7dPct: 3 }, { headers: { "cache-control": "no-cache" } }));
+    await Promise.all(waiting);
+    expect(await cache.responses.get(lastGoodCacheUrl(CHAINS_URL))!.json()).toEqual({ chains: [], globalChange7dPct: 2 });
+  });
+
+  it("keeps a peer's success when the record of an older failed refresh lands after it", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
+    const cache = new PausableEdgeCache(); installEdgeCache(cache);
+    await prime(cache, CHAINS_URL, { _meta: { updatedAt: 1_799_999_990 }, chains: [], globalChange7dPct: 123 });
+    vi.advanceTimersByTime(901_000);
+    const paused = cache.pausePut((url) => url.includes("/api/__last-good/"));
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("down"));
+    const waiting: Promise<unknown>[] = [];
+    await onRequest(makeContext(CHAINS_URL, { waitUntilPromises: waiting }));
+    await paused.reached;
+
+    vi.advanceTimersByTime(100);
+    const peer = await newIsolate();
+    await request(CHAINS_URL, Response.json({ _meta: { updatedAt: 1_800_000_900 }, chains: [], globalChange7dPct: 124 }), peer);
+    paused.release();
+    await Promise.all(waiting);
+
+    const copy = cache.responses.get(lastGoodCacheUrl(CHAINS_URL))!;
+    expect(copy.headers.get("x-pharosville-stale")).toBeNull();
+    // neither the isolate whose refresh failed, still inside its cooldown, nor any other calls the newer copy stale
+    for (const isolate of [onRequest, peer]) {
+      cache.responses.delete(epochCacheUrl(CHAINS_URL));
+      vi.spyOn(globalThis, "fetch").mockReturnValueOnce(new Promise(() => {}));
+      const response = await isolate(makeContext(CHAINS_URL, { waitUntilPromises: [] }));
+      expect(response.headers.get("warning")).toBeNull();
+      expect(await response.json()).toMatchObject({ globalChange7dPct: 124 });
+    }
+  });
+
+  it("finishes a paused success before a later one from the same isolate writes", async () => {
+    vi.useFakeTimers({ now: 1_800_000_000_000, toFake: ["Date"] });
+    const cache = new PausableEdgeCache(); installEdgeCache(cache);
+    const waiting: Promise<unknown>[] = [];
+    const paused = cache.pausePut((url) => url === lastGoodCacheUrl(CHAINS_URL));
+    const answer = (updatedAt: number) => Response.json({ _meta: { updatedAt }, chains: [] });
+    const fetcher = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(answer(100));
+    await onRequest(makeContext(CHAINS_URL, { waitUntilPromises: waiting }));
+    await paused.reached;
+    cache.responses.clear();
+    vi.advanceTimersByTime(50);
+    fetcher.mockResolvedValueOnce(answer(200));
+    expect(await (await onRequest(makeContext(CHAINS_URL, { waitUntilPromises: waiting }))).json()).toMatchObject({ _meta: { updatedAt: 200 } });
+    paused.release();
+    await Promise.all(waiting);
+    for (const key of [epochCacheUrl(CHAINS_URL), lastGoodCacheUrl(CHAINS_URL)]) {
+      expect(await cache.responses.get(key)!.json(), key).toMatchObject({ _meta: { updatedAt: 200 } });
+    }
+  });
+
+  describe("simultaneous successes", () => {
+    const keys = [new Request(epochCacheUrl(CHAINS_URL)), new Request(lastGoodCacheUrl(CHAINS_URL))] as const;
+    const copy = (publishedAt: number): EdgeCopy => ({ body: String(publishedAt), headers: new Headers({ etag: `"${publishedAt}"` }), publishedAt });
+    const stored = (cache: MemoryEdgeCache) => Promise.all(keys.map((key) => cache.responses.get(key.url)?.clone().text()));
+
+    it.each([[100, 200], [200, 100]])("keeps publication 200 when %s is held mid-write and %s is ready behind it", async (first, second) => {
+      const cache = new PausableEdgeCache();
+      const paused = cache.pausePut((url) => url === keys[1].url);
+      const fetchStartedAt = Date.now() / 1_000 - 1;
+      const writes = [first, second].map((publishedAt) => storeEdgeCopies(cache, ...keys, copy(publishedAt), fetchStartedAt));
+      await paused.reached;
+      await new Promise((done) => setTimeout(done, 5));
+      expect(cache.responses.has(keys[1].url)).toBe(false); // the second is waiting, not writing past the first
+      paused.release();
+      await Promise.all(writes);
+      expect(await stored(cache)).toEqual(["200", "200"]);
+    });
+
+    it("gives up on a write that hangs, and never lets it stand once it lands late", async () => {
+      vi.useFakeTimers();
+      const cache = new PausableEdgeCache();
+      const paused = cache.pausePut((url) => url === keys[1].url);
+      const fetchStartedAt = Date.now() / 1_000 - 1;
+      const hung = storeEdgeCopies(cache, ...keys, copy(100), fetchStartedAt);
+      await paused.reached;
+      const next = storeEdgeCopies(cache, ...keys, copy(200), fetchStartedAt);
+      await vi.advanceTimersByTimeAsync(4_000);
+      await next;
+      expect(await stored(cache)).toEqual(["200", "200"]);
+      paused.release();
+      await hung;
+      expect(await stored(cache)).toEqual([undefined, undefined]);
+    });
+  });
+
+  it.each([
+    { source: "metadata", body: (at: number) => ({ _meta: { updatedAt: at } }), headers: {} },
+    { source: "a top-level updatedAt", body: (at: number) => ({ updatedAt: at }), headers: {} },
+    { source: "a builtAt the projection drops", body: (at: number) => ({ builtAt: at }), headers: {} },
+    { source: "X-Data-Age", body: () => ({}), headers: { "x-data-age": "1200" } },
+    { source: "X-Data-Age and Age", body: () => ({}), headers: { "x-data-age": "1000", age: "200" } },
+    { source: "both, counted once", body: (at: number) => ({ _meta: { updatedAt: at } }), headers: { "x-data-age": "1000", age: "200" } },
+  ])("dates a copy the same from $source", async ({ body, headers }) => {
+    const now = 1_800_000_000;
+    for (const { sourceAge, residence, stale } of [
+      { sourceAge: 1_200, residence: 920, stale: true },
+      { sourceAge: 1_200, residence: 0, stale: false },
+      { sourceAge: 1_200, residence: 1, stale: true },
+    ]) {
+      vi.useFakeTimers({ now: now * 1_000, toFake: ["Date"] });
+      const cache = new MemoryEdgeCache(); installEdgeCache(cache);
+      const isolate = await newIsolate();
+      await request(CHAINS_URL, Response.json({ chains: [], ...body(now - sourceAge) }, { headers }), isolate);
+      const visible = [...cache.responses.get(epochCacheUrl(CHAINS_URL))!.headers.keys()];
+      cache.responses.delete(epochCacheUrl(CHAINS_URL));
+      vi.advanceTimersByTime(residence * 1_000);
+      const response = await request(CHAINS_URL, Response.json({ chains: [] }), isolate);
+      expect(response.headers.get("warning"), `${residence} s`).toBe(stale ? '110 - "Response is stale"' : null);
+      expect([...visible, ...response.headers.keys()].filter((name) => name.startsWith("x-pharosville-last-good"))).toEqual([]);
+    }
+  });
+
+  it.each([429, 503])("forwards the current Retry-After of a %s, cold and warm", async (status) => {
+    const cache = new MemoryEdgeCache(); installEdgeCache(cache);
+    const refused = (delay?: string) => Response.json({ error: "later" }, { status, headers: delay ? { "retry-after": delay } : {} });
+    const cold = await request(RESERVES_URL, refused("75"));
+    expect([cold.status, cold.headers.get("retry-after")]).toEqual([502, "75"]);
+    expect((await request(RESERVES_URL, refused("soon"))).headers.get("retry-after")).toBeNull();
+
+    // the saved answer's own delay is as old as the copy
+    await prime(cache, RESERVES_URL, MINIMAL_PAYLOADS.stablecoinReserves, { "retry-after": "5" });
+    const date = new Date(Date.now() + 60_000).toUTCString();
+    for (const [delay, forwarded] of [["75", "75"], [date, date], ["soon", null], [undefined, null]] as const) {
+      const warm = await request(RESERVES_URL, refused(delay));
+      expect(warm.status).toBe(200);
+      expect(warm.headers.get("warning")).toBe('110 - "Response is stale"');
+      expect(warm.headers.get("retry-after")).toBe(forwarded);
+      await warm.text();
+    }
+  });
+
+  it("answers 304 only to a well-formed validator", async () => {
+    const cache = new MemoryEdgeCache(); installEdgeCache(cache);
+    const etag = (await request(CHAINS_URL, Response.json({ chains: [] }))).headers.get("etag")!;
+    for (const [condition, status] of [
+      ["garbage*token", 200], ['"wrong"*"etag"', 200], [`${etag}trailing-junk`, 200], ['"other", *', 200],
+      [etag, 304], [`"other, one", W/${etag}`, 304], ["*", 304],
+    ] as const) {
+      const response = await onRequest(makeContext(CHAINS_URL, { headers: { "if-none-match": condition } }));
+      expect(response.status, condition).toBe(status);
+      await response.text();
+    }
+  });
+
+  it.each([
+    { copy: "short-cache copy of another epoch", url: CHAINS_URL, normal: true, etag: '"pv3-old"', storedAt: () => 0 },
+    { copy: "last-good copy of another epoch", url: CHAINS_URL, normal: false, etag: '"pv3-old"', storedAt: (now: number) => now },
+    { copy: "panel last-good copy of another epoch", url: RESERVES_URL, normal: false, etag: '"pv3-old"', storedAt: (now: number) => now },
+    { copy: "last-good copy past its cap", url: CHAINS_URL, normal: false, etag: `"${EPOCH}-x"`, storedAt: (now: number) => now - 90_000 },
+    { copy: "last-good copy with no store time", url: CHAINS_URL, normal: false, etag: `"${EPOCH}-x"`, storedAt: () => 0 },
+  ])("cancels the body of a discarded $copy", async ({ url, normal, etag, storedAt }) => {
+    const at = storedAt(Math.floor(Date.now() / 1_000));
+    const opened: string[] = [], cancelled: string[] = [];
+    installEdgeCache({
+      match: async ({ url: key }: Request) => {
+        if (key !== (normal ? epochCacheUrl(url) : lastGoodCacheUrl(url))) return undefined;
+        opened.push(key);
+        return new Response(new ReadableStream({ cancel() { cancelled.push(key); } }), {
+          headers: { etag, ...(at ? { "x-pharosville-last-good-stored-at": String(at) } : {}) },
+        });
+      },
+      put: async () => {}, delete: async () => false,
+    } as unknown as MemoryEdgeCache);
+    expect((await request(url, new Error("down"))).status).toBe(502);
+    expect(opened.length).toBeGreaterThan(0);
+    expect(cancelled).toEqual(opened);
   });
 });

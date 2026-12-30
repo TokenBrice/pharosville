@@ -2,6 +2,7 @@ import socialCardsAsset from "../shared/data/stablecoins/social-cards.json";
 import { CHAIN_META, resolveChainId } from "../shared/lib/chains";
 import { canonicalPlaceId, canonicalSubjectUrl, formatSubject, parseSubject, parseSubjectAlias, SUBJECT_ALIASES, type Subject, type SubjectAlias } from "../shared/lib/selection-link";
 import { nightShell, pinnedHour, wantsNightPoster } from "./_poster";
+import { discardBody, ifNoneMatch } from "./_shared";
 
 type SocialIdentityTable = {
   core: Record<string, [string, string]>;
@@ -248,19 +249,6 @@ async function cardEtag(etag: string | null, card: SocialCardCopy): Promise<stri
   return variantEtag(etag, `card-${key}`);
 }
 
-function ifNoneMatch(request: Request, etag: string | null): boolean {
-  const condition = request.headers.get("if-none-match")?.trim();
-  if (!condition) return false;
-  if (condition === "*") return true;
-  if (!etag) return false;
-  // Weak comparison. A comma inside a quoted opaque tag belongs to the tag.
-  const target = etag.replace(/^W\//, "");
-  for (const match of condition.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[!#-~\x80-\xff]*")[ \t]*(?=,|$)/g)) {
-    if (match[1] === target) return true;
-  }
-  return false;
-}
-
 // A string response makes workerd synthesize Content-Length on GET alone. Stream the
 // transformed shell so GET and HEAD both omit the obsolete asset length.
 async function nightBody(response: Response): Promise<ReadableStream<Uint8Array>> {
@@ -274,7 +262,7 @@ async function nightBody(response: Response): Promise<ReadableStream<Uint8Array>
 }
 
 function withoutBody(response: Response, headers: Headers, notModified = false): Response {
-  void response.body?.cancel().catch(() => {});
+  discardBody(response);
   return new Response(null, {
     headers,
     status: notModified ? 304 : response.status,

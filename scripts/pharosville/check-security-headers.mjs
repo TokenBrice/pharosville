@@ -359,6 +359,19 @@ export function validateStaticHeadersText(text) {
 const LOG_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'";
 const quotedHeaders = (source) => Object.fromEntries([...source.matchAll(/^\s*"([a-z-]+)": "([^"]*)",?$/gm)].map(([, name, value]) => [name, value]));
 
+const functionBody = (source, name) => new RegExp(`^(?:export )?function ${name}\\([\\s\\S]*?\\n\\}$`, "m").exec(source)?.[0] ?? "";
+
+/** `/_log` sends the shared policy only while both of its response builders go through the shared helpers. */
+function logSendsBaseHeaders(shared, log) {
+  return /for \(const \[name, value\] of Object\.entries\(BASE_SECURITY_RESPONSE_HEADERS\)\)/.test(functionBody(shared, "withSecurityHeaders"))
+    && /^\s*return withSecurityHeaders\(/m.test(functionBody(shared, "jsonErrorResponse"))
+    && /^\s*return withSecurityHeaders\(/m.test(functionBody(log, "noContent"))
+    && /^\s*return jsonErrorResponse\(/m.test(functionBody(log, "rejected"))
+    && ["withSecurityHeaders", "jsonErrorResponse"].every((name) => (
+      new RegExp(`^import \\{[^}]*\\b${name}\\b[^}]*\\} from "\\./_shared";$`, "m").test(log)
+    ));
+}
+
 /** `_headers` never reaches a Function response, so the Functions repeat the policy; hold the copies to the static one. */
 export function validateFunctionHeaders({ shared, api, log }, staticText) {
   const findings = [];
@@ -373,6 +386,15 @@ export function validateFunctionHeaders({ shared, api, log }, staticText) {
   const logHeaders = quotedHeaders(log);
   if (logHeaders["content-security-policy"] !== LOG_CSP) findings.push(`functions/_log.ts CSP must be "${LOG_CSP}"`);
   if (logHeaders["cache-control"] !== "no-store") findings.push("functions/_log.ts cache-control must be no-store");
+  const coop = "cross-origin-opener-policy";
+  // A value of its own must be the right one; without one, the shared policy has to supply it.
+  if (Object.hasOwn(logHeaders, coop) ? logHeaders[coop] !== "same-origin" : base[coop] !== "same-origin" || !logSendsBaseHeaders(shared, log)) {
+    findings.push(`functions/_log.ts must send ${coop}: same-origin`);
+  }
+  if (!/request\.method !== "POST"\) \{\s*return rejected\([^;]*\b405,\s*\{\s*"?allow"?:\s*"POST"\s*\}\s*\);/i.test(log)
+    || !/^\s*return jsonErrorResponse\([^;]*,\s*headers\);/m.test(functionBody(log, "rejected"))) {
+    findings.push("functions/_log.ts 405 must send Allow: POST");
+  }
   return findings;
 }
 

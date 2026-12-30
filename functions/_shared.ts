@@ -7,6 +7,7 @@ export interface PagesContextWithWaitUntil {
 export interface EdgeCache {
   match(request: Request): Promise<Response | undefined>;
   put(request: Request, response: Response): Promise<void>;
+  delete(request: Request): Promise<boolean>;
 }
 
 export const BASE_SECURITY_RESPONSE_HEADERS = {
@@ -81,6 +82,37 @@ export function waitUntilOrVoid(
   }
 }
 
+/** The work's value, or null once `ms` has passed. The work itself keeps running. */
+export async function settledWithin<T>(work: Promise<T>, ms: number): Promise<{ value: T } | null> {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work.then((value) => ({ value })),
+      new Promise<null>((resolve) => { timeoutId = setTimeout(() => resolve(null), ms); }),
+    ]);
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+/** Releases the stream behind a response nobody will read. */
+export function discardBody(response: Response | undefined): void {
+  void response?.body?.cancel().catch(() => {});
+}
+
+export function ifNoneMatch(request: Request, etag: string | null): boolean {
+  const condition = request.headers.get("if-none-match")?.trim();
+  if (!condition) return false;
+  if (condition === "*") return true;
+  if (!etag) return false;
+  // Weak comparison. A comma inside a quoted opaque tag belongs to the tag.
+  const target = etag.replace(/^W\//, "");
+  for (const match of condition.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[!#-~\x80-\xff]*")[ \t]*(?=,|$)/g)) {
+    if (match[1] === target) return true;
+  }
+  return false;
+}
+
 export function buildPathCacheKey(url: URL, origin: string): Request {
   return new Request(new URL(`${url.pathname}${url.search}`, origin).toString(), {
     method: "GET",
@@ -148,6 +180,11 @@ export const LAST_GOOD_MAX_AGE_SEC = 24 * 60 * 60;
 
 const LAST_GOOD_STORED_AT_HEADER = "x-pharosville-last-good-stored-at";
 const LAST_GOOD_BASE_AGE_HEADER = "x-pharosville-last-good-base-age";
+const LAST_GOOD_SOURCE_AGE_HEADER = "x-pharosville-last-good-source-age";
+const LAST_GOOD_PUBLISHED_AT_HEADER = "x-pharosville-last-good-published-at";
+
+/** A cache write that never settles must not hold the refresh lock, or the writes behind it, for the life of the isolate. */
+export const EDGE_WRITE_TIMEOUT_MS = 4_000;
 
 /**
  * Reserved prefix for the long-TTL copy, on the app's own origin. `caches.default`
@@ -169,25 +206,75 @@ export function buildLastGoodCacheKey(url: URL, origin: string): Request {
   );
 }
 
+/**
+ * Names the one stored copy a refresh failed to replace. The generation is part of the key, so finding the entry is the
+ * comparison: a marker written late, or by an older refresh, can only ever speak for its own generation. It sits under
+ * the reserved last-good prefix, which the proxy refuses to serve.
+ */
+export function buildRefreshFailureCacheKey(lastGoodCacheKey: Request, generation: string): Request {
+  const url = new URL(lastGoodCacheKey.url);
+  const path = url.pathname.slice(LAST_GOOD_CACHE_PATH_PREFIX.length);
+  url.pathname = `${LAST_GOOD_CACHE_PATH_PREFIX}/__refresh-failed/${encodeURIComponent(generation)}${path}`;
+  return new Request(url.toString(), { method: "GET" });
+}
+
 export interface EdgeCopy {
   body: string;
   headers: Headers;
+  /** `publicationTime` of the upstream payload, read before the projection drops any of its fields. */
+  publishedAt: number | null;
 }
 
 const nowSeconds = (): number => Date.now() / 1000;
 
-function lastGoodStoredAt(response: Response): number | null {
-  const storedAt = Number(response.headers.get(LAST_GOOD_STORED_AT_HEADER));
-  return Number.isFinite(storedAt) && storedAt > 0 ? storedAt : null;
+/** A header holding a non-negative number of seconds, else null. */
+function headerSeconds(headers: Headers, name: string): number | null {
+  const raw = headers.get(name);
+  const seconds = raw === null || !raw.trim() ? NaN : Number(raw);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
-function publicationTime(body: string): number | null {
-  try {
-    const updatedAt = (JSON.parse(body) as { _meta?: { updatedAt?: unknown } | null } | null)?._meta?.updatedAt;
-    return typeof updatedAt === "number" && Number.isFinite(updatedAt) ? updatedAt : null;
-  } catch {
-    return null;
-  }
+function lastGoodStoredAt(response: Response): number | null {
+  return headerSeconds(response.headers, LAST_GOOD_STORED_AT_HEADER) || null;
+}
+
+/** The write time alone is not enough: two isolates can store different answers in the same millisecond. */
+export function lastGoodGeneration(headers: Headers): string {
+  return `${headers.get(LAST_GOOD_STORED_AT_HEADER) ?? ""}:${headers.get("etag") ?? ""}`;
+}
+
+/** Epoch seconds the payload says it was published; the oldest wins where it names more than one. */
+export function publicationTime(payload: unknown): number | null {
+  const { _meta, updatedAt, builtAt } = (payload ?? {}) as { _meta?: { updatedAt?: unknown } | null; updatedAt?: unknown; builtAt?: unknown };
+  const times = [_meta?.updatedAt, updatedAt, builtAt].filter((time): time is number => typeof time === "number" && Number.isFinite(time) && time > 0);
+  return times.length > 0 ? Math.min(...times) : null;
+}
+
+interface PublicationTurn { run: Promise<void>; overtaken: boolean }
+const publicationTurns = new Map<string, PublicationTurn>();
+
+/**
+ * Runs this isolate's writes for one endpoint one at a time, so each compares itself with a copy that has landed. A turn
+ * that outlasts the write timeout is overtaken instead of awaited: its request may be gone and never settle it. The Cache
+ * API has no conditional write, so between isolates the comparison is still only as good as the moment it was made.
+ */
+function publishInTurn(lastGoodCacheKey: Request, publish: (turn: PublicationTurn) => Promise<void>): Promise<void> {
+  const key = lastGoodCacheKey.url;
+  const previous = publicationTurns.get(key);
+  const turn: PublicationTurn = { run: Promise.resolve(), overtaken: false };
+  publicationTurns.set(key, turn);
+  turn.run = (async () => {
+    if (previous && !await settledWithin(previous.run.catch(() => {}), EDGE_WRITE_TIMEOUT_MS)) previous.overtaken = true;
+    await publish(turn);
+  })().finally(() => { if (publicationTurns.get(key) === turn) publicationTurns.delete(key); });
+  return turn.run;
+}
+
+async function deleteEdgeCopies(cache: EdgeCache, keys: Request[]): Promise<void> {
+  await Promise.all(keys.map(async (key) => {
+    try { await cache.delete(key); }
+    catch (error) { reportEdgeCacheFailure("edge-delete", error); }
+  }));
 }
 
 /**
@@ -195,16 +282,13 @@ function publicationTime(body: string): number | null {
  * it replaces that copy only with a later publication time. Outside that race every answer is stored, which lets an
  * upstream correct a publication time it got wrong.
  */
-async function supersededDuringFetch(cache: EdgeCache, lastGoodCacheKey: Request, body: string, fetchStartedAtSec: number): Promise<boolean> {
+async function supersededDuringFetch(cache: EdgeCache, lastGoodCacheKey: Request, publishedAt: number | null, fetchStartedAtSec: number): Promise<boolean> {
   const existing = await readEdgeCache(cache, lastGoodCacheKey, "last-good-read");
   if (!existing) return false;
-  if ((lastGoodStoredAt(existing) ?? 0) <= fetchStartedAtSec) {
-    void existing.body?.cancel();
-    return false;
-  }
-  const published = publicationTime(body);
-  const existingPublished = publicationTime(await existing.text());
-  return published === null || existingPublished === null || published <= existingPublished;
+  discardBody(existing);
+  if ((lastGoodStoredAt(existing) ?? 0) <= fetchStartedAtSec) return false;
+  const existingPublishedAt = headerSeconds(existing.headers, LAST_GOOD_PUBLISHED_AT_HEADER);
+  return publishedAt === null || existingPublishedAt === null || publishedAt <= existingPublishedAt;
 }
 
 /**
@@ -218,44 +302,68 @@ export async function storeEdgeCopies(
   copy: EdgeCopy,
   fetchStartedAtSec: number,
 ): Promise<void> {
-  if (!cache || await supersededDuringFetch(cache, lastGoodCacheKey, copy.body, fetchStartedAtSec)) return;
-  const headers = new Headers(copy.headers);
-  if (hasStaleWarning(headers.get("warning"))) headers.set(STALE_MARKER_HEADER, "1");
-  const lastGoodHeaders = new Headers(headers);
-  lastGoodHeaders.set("cache-control", `public, max-age=${LAST_GOOD_MAX_AGE_SEC}`);
-  lastGoodHeaders.set(LAST_GOOD_STORED_AT_HEADER, nowSeconds().toFixed(3));
-  lastGoodHeaders.set(LAST_GOOD_BASE_AGE_HEADER, String(Math.max(0, Number(headers.get("age")) || 0)));
-  await Promise.all([
-    cache.put(cacheKey, new Response(copy.body, { status: 200, headers }))
-      .catch((error) => reportEdgeCacheFailure("normal-write", error)),
-    cache.put(lastGoodCacheKey, new Response(copy.body, { status: 200, headers: lastGoodHeaders }))
-      .catch((error) => reportEdgeCacheFailure("last-good-write", error)),
-  ]);
+  if (!cache) return;
+  await publishInTurn(lastGoodCacheKey, async (turn) => {
+    if (await supersededDuringFetch(cache, lastGoodCacheKey, copy.publishedAt, fetchStartedAtSec) || turn.overtaken) return;
+    const headers = new Headers(copy.headers);
+    if (hasStaleWarning(headers.get("warning"))) headers.set(STALE_MARKER_HEADER, "1");
+    const storedAt = nowSeconds();
+    const age = headerSeconds(headers, "age") ?? 0;
+    const lastGoodHeaders = new Headers(headers);
+    lastGoodHeaders.set("cache-control", `public, max-age=${LAST_GOOD_MAX_AGE_SEC}`);
+    lastGoodHeaders.set(LAST_GOOD_STORED_AT_HEADER, storedAt.toFixed(3));
+    lastGoodHeaders.set(LAST_GOOD_BASE_AGE_HEADER, String(age));
+    // Either source can date a reading, and a missing one is unknown rather than zero, so the older of the two stands.
+    lastGoodHeaders.set(LAST_GOOD_SOURCE_AGE_HEADER, Math.max(
+      (headerSeconds(headers, "x-data-age") ?? 0) + age,
+      copy.publishedAt === null ? 0 : storedAt - copy.publishedAt,
+    ).toFixed(3));
+    if (copy.publishedAt !== null) lastGoodHeaders.set(LAST_GOOD_PUBLISHED_AT_HEADER, String(copy.publishedAt));
+    await Promise.all([
+      cache.put(cacheKey, new Response(copy.body, { status: 200, headers }))
+        .catch((error) => reportEdgeCacheFailure("normal-write", error)),
+      cache.put(lastGoodCacheKey, new Response(copy.body, { status: 200, headers: lastGoodHeaders }))
+        .catch((error) => reportEdgeCacheFailure("last-good-write", error)),
+    ]);
+    // These landed after a later turn gave up on them and may have replaced its copies, so the next visitor fetches anew.
+    if (turn.overtaken) await deleteEdgeCopies(cache, [cacheKey, lastGoodCacheKey]);
+  });
 }
 
 /**
- * Once a refresh fails, the stored copy is no longer known-good. Stamping the copy itself shows every isolate the stale
- * warning without waiting for the grace window. A copy stored after this refresh began is a peer's success, not the one
- * that failed to refresh, so it is left alone.
+ * Upstream answered well but forbids keeping the answer, so an earlier copy must not go on standing in for it. A copy
+ * stored after this fetch began is a peer's later word on that and stays.
  */
-export async function markLastGoodStale(cache: EdgeCache | null, lastGoodCacheKey: Request, refreshStartedAtSec: number): Promise<void> {
-  const response = await readEdgeCache(cache, lastGoodCacheKey, "last-good-read");
-  if (!cache || !response) return;
-  if (hasStaleWarning(response.headers.get("warning")) || (lastGoodStoredAt(response) ?? 0) > refreshStartedAtSec) {
-    void response.body?.cancel();
-    return;
-  }
-  const headers = new Headers(response.headers);
-  headers.set("warning", STALE_WARNING);
-  headers.set(STALE_MARKER_HEADER, "1");
-  await cache.put(lastGoodCacheKey, new Response(response.body, { status: response.status, statusText: response.statusText, headers }))
-    .catch((error) => reportEdgeCacheFailure("last-good-write", error));
+export async function dropEdgeCopies(cache: EdgeCache | null, cacheKey: Request, lastGoodCacheKey: Request, fetchStartedAtSec: number): Promise<void> {
+  if (!cache) return;
+  await publishInTurn(lastGoodCacheKey, async () => {
+    const existing = await readEdgeCache(cache, lastGoodCacheKey, "last-good-read");
+    if (!existing) return;
+    discardBody(existing);
+    if ((lastGoodStoredAt(existing) ?? 0) > fetchStartedAtSec) return;
+    await deleteEdgeCopies(cache, [cacheKey, lastGoodCacheKey, buildRefreshFailureCacheKey(lastGoodCacheKey, lastGoodGeneration(existing.headers))]);
+  });
+}
+
+/**
+ * Once a refresh fails, the copy it set out to replace is no longer known-good. A marker beside the copy tells every
+ * isolate without waiting for the grace window; the copy itself is never rewritten, so a slow marker cannot undo a peer's
+ * success. It lasts as long as the copy it speaks for can.
+ */
+export async function markRefreshFailed(cache: EdgeCache | null, lastGoodCacheKey: Request, generation: string): Promise<void> {
+  await cache?.put(buildRefreshFailureCacheKey(lastGoodCacheKey, generation), new Response(generation, {
+    headers: { "cache-control": `public, max-age=${LAST_GOOD_MAX_AGE_SEC}` },
+  })).catch((error) => reportEdgeCacheFailure("refresh-failure-write", error));
 }
 
 export interface LastGoodEdgeEntry {
+  /** Carries `Warning: 110` when upstream sent it or a refresh of this very copy has failed. */
   response: Response;
+  generation: string;
   storedAgeSeconds: number;
   baseCacheAgeSeconds: number;
+  /** A conservative upper bound on the reading's age: what it was when stored, plus the time in this cache. */
+  sourceAgeSeconds: number;
 }
 
 /**
@@ -266,12 +374,27 @@ export async function readLastGoodEdgeCache(
   cache: EdgeCache | null,
   cacheKey: Request,
 ): Promise<LastGoodEdgeEntry | null> {
-  const response = await readEdgeCache(cache, cacheKey, "last-good-read");
-  if (!response) return null;
-  const storedAt = lastGoodStoredAt(response);
-  if (storedAt === null) return null;
-  const storedAgeSeconds = Math.max(0, Math.floor(nowSeconds() - storedAt));
-  if (storedAgeSeconds > LAST_GOOD_MAX_AGE_SEC) return null;
-  const baseCacheAgeSeconds = Math.max(0, Number(response.headers.get(LAST_GOOD_BASE_AGE_HEADER)) || 0);
-  return { response, storedAgeSeconds, baseCacheAgeSeconds };
+  const stored = await readEdgeCache(cache, cacheKey, "last-good-read");
+  if (!stored) return null;
+  const storedAt = lastGoodStoredAt(stored);
+  const storedAgeSeconds = storedAt === null ? Infinity : Math.max(0, Math.floor(nowSeconds() - storedAt));
+  if (storedAgeSeconds > LAST_GOOD_MAX_AGE_SEC) {
+    discardBody(stored);
+    return null;
+  }
+  const generation = lastGoodGeneration(stored.headers);
+  const failure = await readEdgeCache(cache, buildRefreshFailureCacheKey(cacheKey, generation), "refresh-failure-read");
+  discardBody(failure);
+  const headers = new Headers(stored.headers);
+  if (failure) headers.set("warning", STALE_WARNING);
+  const baseCacheAgeSeconds = headerSeconds(headers, LAST_GOOD_BASE_AGE_HEADER) ?? 0;
+  // Copies stored before the source age was kept still have the two reported ages.
+  const initialAge = headerSeconds(headers, LAST_GOOD_SOURCE_AGE_HEADER) ?? (headerSeconds(headers, "x-data-age") ?? 0) + baseCacheAgeSeconds;
+  return {
+    response: new Response(stored.body, { status: stored.status, statusText: stored.statusText, headers }),
+    generation,
+    storedAgeSeconds,
+    baseCacheAgeSeconds,
+    sourceAgeSeconds: initialAge + storedAgeSeconds,
+  };
 }

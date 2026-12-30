@@ -755,6 +755,14 @@ test("the Pages Functions repeat the static security policy", () => {
     ["api", "img-src 'self' data:", "img-src 'self' data: blob:", /\[\[path\]\]\.ts CSP: img-src uses unapproved source blob:/],
     ["log", "default-src 'none'", "default-src 'self'", /_log\.ts CSP must be/],
     ["log", '"no-store"', '"public, max-age=60"', /_log\.ts cache-control must be no-store/],
+    ["shared", '  "cross-origin-opener-policy": "same-origin",\n', "", /_log\.ts must send cross-origin-opener-policy/],
+    ["shared", "Object.entries(BASE_SECURITY_RESPONSE_HEADERS)", "[]", /_log\.ts must send cross-origin-opener-policy/],
+    ["log", "return withSecurityHeaders(new Response(null, { status: 204 }), LOG_SECURITY_RESPONSE_HEADERS)", "return new Response(null, { status: 204, headers: LOG_SECURITY_RESPONSE_HEADERS })", /_log\.ts must send cross-origin-opener-policy/],
+    ["log", "return jsonErrorResponse(message, status, LOG_SECURITY_RESPONSE_HEADERS, headers)", "return Response.json({ error: message }, { status, headers })", /_log\.ts must send cross-origin-opener-policy/],
+    ["log", '  "cache-control": "no-store",', '  "cache-control": "no-store",\n  "cross-origin-opener-policy": "unsafe-none",', /_log\.ts must send cross-origin-opener-policy/],
+    ["log", ', { Allow: "POST" }', "", /_log\.ts 405 must send Allow: POST/],
+    ["log", 'Allow: "POST"', 'Allow: "GET"', /_log\.ts 405 must send Allow: POST/],
+    ["log", "LOG_SECURITY_RESPONSE_HEADERS, headers)", "LOG_SECURITY_RESPONSE_HEADERS)", /_log\.ts 405 must send Allow: POST/],
   ]) {
     assert.ok(sources[key].includes(from), from);
     assert.match(validateFunctionHeaders({ ...sources, [key]: sources[key].replace(from, to) }, staticText).join("\n"), expected);
