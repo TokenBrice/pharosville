@@ -10,7 +10,7 @@ import {
   CLOUD_LAYERS, rangeFootDepression, rangeTop, SKY_FRONT, skyFrontAhead, SUN_RADIUS, WOODBLOCK_SKY_FRAG, type WoodblockSkyDome,
 } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { blueHourShare } from "../world/woodblock-materials";
 import { HORIZON_PAPER, WOODBLOCK_MOODS } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
@@ -177,7 +177,7 @@ describe("v3 dome painted solar path (P1-05 dawn / dusk split)", () => {
   /** A preset camera's position and its Passage-strip top ray (rad above level) at an aspect. */
   const camOf = (aspect: number | null) => {
     const base = layout.camera.presets.heart!;
-    const q = aspect === null ? base : fitPresetToAspect(base, aspect, heroPoints(layout), footPoints(layout));
+    const q = aspect === null ? base : fitPresetToAspect(base, aspect, heroPoints(layout));
     const p = q.pitchDeg * D, y = q.yawDeg * D;
     return {
       x: q.target[0] + Math.sin(y) * Math.cos(p) * q.distance, y: q.target[1] + Math.sin(p) * q.distance,

@@ -11,12 +11,11 @@ import { backlightBearing } from "./weather-system";
 const SUN = new THREE.Color(1.0, 0.95, 0.85);
 const AMB = new THREE.Color(0.35, 0.42, 0.52);
 
-function precip(woodblock?: boolean) {
+function precip() {
   const tex = new THREE.Texture();
   return new Precipitation({
     uAOTex: { value: tex }, uAOBounds: { value: new THREE.Vector4() }, uPoolTex: { value: tex }, uPoolBounds: { value: new THREE.Vector4() },
     uWindowGlow: { value: 0 }, beam: getBeamUniforms({ services: new Map() } as unknown as Parameters<typeof getBeamUniforms>[0]), noise: tex,
-    ...(woodblock === undefined ? {} : { woodblock }),
   });
 }
 function rain(p: Precipitation, snow = 0) {
@@ -28,41 +27,37 @@ function rain(p: Precipitation, snow = 0) {
 }
 
 describe("v3 woodblock rain needles", () => {
-  it("keeps the v2 fall program untouched and gives v3 its own needle fragment", () => {
-    const v2 = precip(), off = precip(false), v3 = precip(true);
-    const m2 = v2.fall.material as THREE.ShaderMaterial, m3 = v3.fall.material as THREE.ShaderMaterial;
-    expect(m2.fragmentShader).not.toBe(FALL_FRAG_WOODBLOCK);
-    expect((off.fall.material as THREE.ShaderMaterial).fragmentShader).toBe(m2.fragmentShader);
-    expect(m2.name).toBe("hb_weather_fall");
-    expect(m3.fragmentShader).toBe(FALL_FRAG_WOODBLOCK);
-    expect(m3.vertexShader).toBe(m2.vertexShader);
-    expect(m2.uniforms.uNeedleCol).toBeUndefined();
-    expect(`#${(m3.uniforms.uNeedleCol!.value as THREE.Color).getHexString()}`).toBe(RAIN_NEEDLE_HEX);
+  it("binds the woodblock needle fragment and its silver ink", () => {
+    const p = precip();
+    const material = p.fall.material as THREE.ShaderMaterial;
+    expect(material.name).toBe("hb_weather_fall_wb");
+    expect(material.fragmentShader).toBe(FALL_FRAG_WOODBLOCK);
+    expect(`#${(material.uniforms.uNeedleCol!.value as THREE.Color).getHexString()}`).toBe(RAIN_NEEDLE_HEX);
     expect(isAlarmScarlet(RAIN_NEEDLE_HEX)).toBe(false);
     // `half` is reserved in GLSL ES: never an identifier in the needle program
     expect(FALL_FRAG_WOODBLOCK).not.toMatch(/\bhalf\b/);
     expect(FALL_FRAG_WOODBLOCK).toMatch(/uniform vec3 uNeedleCol;/);
-    for (const p of [v2, off, v3]) p.dispose();
+    p.dispose();
   });
 
-  it("leans v3 needles at one near-vertical woodcut angle down the live wind and cuts them longer, leaving the splashes' wind and v2 alone", () => {
-    const v2 = precip(), v3 = precip(true);
-    const u2 = rain(v2), u3 = rain(v3);
-    const ground3 = (v3.ground.material as THREE.ShaderMaterial).uniforms;
-    expect(u2.uWindV!.value).toBe((v2.ground.material as THREE.ShaderMaterial).uniforms.uWindV!.value);
-    const shared = ground3.uWindV!.value as THREE.Vector2, needle = u3.uWindV!.value as THREE.Vector2;
+  it("leans and lengthens the rain needles while splashes and snow keep the common wind", () => {
+    const p = precip();
+    const fall = rain(p);
+    const ground = (p.ground.material as THREE.ShaderMaterial).uniforms;
+    const shared = ground.uWindV!.value as THREE.Vector2, needle = fall.uWindV!.value as THREE.Vector2;
+    expect(needle).not.toBe(shared);
     // down the wind, at the Hiroshige lean (not the drift's ~50° sideways slash)
     expect(needle.clone().normalize().dot(shared.clone().normalize())).toBeCloseTo(1, 6);
-    const lean = THREE.MathUtils.radToDeg(Math.atan(needle.length() / (u3.uFall!.value as THREE.Vector3).x));
+    const lean = THREE.MathUtils.radToDeg(Math.atan(needle.length() / (fall.uFall!.value as THREE.Vector3).x));
     expect(lean).toBeCloseTo(woodblockNeedleSlantDeg(new THREE.Vector2(0.8, -0.4)), 6);
     expect(lean).toBeGreaterThanOrEqual(WOODBLOCK_RAIN.minSlantDeg);
     expect(lean).toBeLessThanOrEqual(WOODBLOCK_RAIN.maxSlantDeg);
-    expect((u2.uWindV!.value as THREE.Vector2).x).toBeCloseTo(shared.x, 5);
-    expect((u3.uFall!.value as THREE.Vector3).z).toBeCloseTo((u2.uFall!.value as THREE.Vector3).z * WOODBLOCK_RAIN.exposure, 6);
+    expect(shared.x).toBeCloseTo(0.8 * 0.11 * 650, 5);
+    expect((fall.uFall!.value as THREE.Vector3).z).toBeCloseTo((0.029 + 0.015) * WOODBLOCK_RAIN.exposure, 6);
     // all snow: the flakes keep the common drift
-    const snow = rain(v3, 1e6);
+    const snow = rain(p, 1e6);
     expect((snow.uWindV!.value as THREE.Vector2).x).toBeCloseTo(shared.x, 3);
-    v2.dispose(); v3.dispose();
+    p.dispose();
   });
 });
 

@@ -1,9 +1,9 @@
 /**
  * Shared viewport-gate thresholds.
  *
- * `src/client.tsx` applies these before it imports the Harbour data/runtime
- * chunk. The guard `scripts/check-viewport-gate.mjs` verifies that lazy
- * boundary remains intact.
+ * `src/main.tsx` checks both screen and window before loading React or
+ * preloading the Harbour. `scripts/check-viewport-gate.mjs` verifies this
+ * admission boundary.
  *
  * Runtime-neutral: no React or DOM imports.
  */

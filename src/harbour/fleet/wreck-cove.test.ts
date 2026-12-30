@@ -233,7 +233,7 @@ describe("Wreck Cove stories", () => {
     const writes: Array<[string, boolean, number]> = [];
     let lamp: unknown = "unset";
     const svc = new CoveService((m, hi) => writes.push([m.id, m.memorial, hi]), (l) => { lamp = l; });
-    const mk = (id: string, memorial: boolean, l: [number, number, number] | null) => ({ id, inst: 0, item: "x", x: 0, y: 0, z: 0, h: 0, scale: 1, top: 2, len: 5, memorial, perch: null, lamp: l, lit: memorial, board: -1 });
+    const mk = (id: string, memorial: boolean, l: [number, number, number] | null) => ({ id, inst: 0, item: "x", x: 0, y: 0, z: 0, h: 0, scale: 1, top: 2, len: 5, memorial, lamp: l, lit: memorial, board: -1 });
     svc.set([mk("a", false, null), mk("a", true, [1, 2, 3]), mk("b", false, [4, 5, 6])]);
     expect(svc.mark("a")?.memorial).toBe(false);
     svc.focus("b", "a");

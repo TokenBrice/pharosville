@@ -8,7 +8,7 @@ import type { Engine } from "../engine/engine";
 import { CameraInput } from "../engine/input";
 import type { EngineContext, WorldSystem } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import { PH_DOCKED } from "../sim/sim";
@@ -391,7 +391,7 @@ describe("Wave 1 gate: the director, the Eight Views, double-click and the Red P
   it("double-click in the Atlas keeps the clicked water under the pointer once landed, though pitch and lens change", () => {
     const f = gate();
     f.archipelago();
-    f.rig.applyPreset(fitPresetToAspect(toCameraPreset(L.camera.presets.atlas), 1.6, heroPoints(L), footPoints(L)), true);
+    f.rig.applyPreset(fitPresetToAspect(toCameraPreset(L.camera.presets.atlas), 1.6, heroPoints(L)), true);
     vi.spyOn(f.store.picking, "pick").mockReturnValue(null);
     const ray = new THREE.Raycaster(), sea = new THREE.Plane(new THREE.Vector3(0, 1, 0), -L.seaLevel);
     const ground = (x: number, y: number) => {

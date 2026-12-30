@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { getBeamUniforms } from "../beam/uniforms";
-import { Lightning } from "./lightning";
+import { Lightning, WOODBLOCK_BOLT_K_MAX } from "./lightning";
 import {
   FAR_FLOOR, FAR_STREAK, farDepthAlpha, farStreakShare, PRECIP_BUDGET, Precipitation, RAIN_BOX, rainBoxAlphaK, rainBoxHeight, SQUALL_COUNT, SQUALL_FRAG,
   SQUALL_THRESHOLD, SQUALL_VERT, type PrecipFrame,
@@ -179,6 +179,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
       night: 0.5,
     });
     const mat = l.mesh.material as THREE.ShaderMaterial;
+    expect(mat.uniforms.uBoltK.value).toBeLessThanOrEqual(WOODBLOCK_BOLT_K_MAX);
     expect(mat.uniforms.uTopE.value).toBeGreaterThan(1.5);
     expect(l.flash).toBeGreaterThan(0.4);
     // reduced motion suppresses flashes completely
@@ -367,7 +368,7 @@ describe("P1-09 Hiroshige rain sheets: a full-frame box and a static print under
   it("never lets a turning wind drag the held print sideways, however long the clock has run", () => {
     const p = makePrecip();
     const u = (p.fall.material as THREE.ShaderMaterial).uniforms, drift = u.uDrift!.value as THREE.Vector2;
-    // both programs' drops move by the integrated drift alone: no wind × clock term is left to jump
+    // drops move by the integrated drift alone: no wind × clock term is left to jump
     const vert = (p.fall.material as THREE.ShaderMaterial).vertexShader;
     expect(vert).not.toMatch(/vel \* uPTime|uWindV[.xy]* \* uPTime/);
     const box = () => (u.uBoxSize!.value as THREE.Vector3).x * 10;

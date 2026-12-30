@@ -103,7 +103,7 @@ describe("civic resource lifetime", () => {
   const fixture = () => {
     const fx = { refs: 0, noise: new THREE.Texture(), release: vi.fn() };
     const assets = { gltf: vi.fn(), json: vi.fn().mockResolvedValue({ kinds: { hall: { nodes: [], file: "hall.glb" } } }), releaseGltf: vi.fn() };
-    const mats = { apply: vi.fn(), staticDepth: { add: vi.fn() } };
+    const mats = { apply: vi.fn() };
     const services = new Map<string, unknown>([["motion", {}], ["layout", { civic: [plot] }], ["fx:textures", Promise.resolve(fx)], ["materials", mats]]);
     const ctx = { scene: new THREE.Scene(), assets, services } as unknown as EngineContext;
     return { fx, assets, ctx, mats };
@@ -119,7 +119,7 @@ describe("civic resource lifetime", () => {
     expect(ctx.services.has("civic")).toBe(false);
   });
 
-  it("does not port late plots or register depth proxies after teardown", async () => {
+  it("does not port late plots after teardown", async () => {
     const { fx, ctx, assets, mats } = fixture(), system = civic();
     assets.gltf.mockImplementation(async () => {
       system.dispose(ctx);
@@ -129,7 +129,6 @@ describe("civic resource lifetime", () => {
     expect(assets.gltf).toHaveBeenCalledOnce();
     expect(fx.release).toHaveBeenCalledOnce();
     expect(mats.apply).not.toHaveBeenCalled();
-    expect(mats.staticDepth.add).not.toHaveBeenCalled();
     expect(ctx.scene.children).toHaveLength(0);
   });
 

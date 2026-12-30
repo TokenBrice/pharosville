@@ -7,7 +7,7 @@ import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { ATLAS_FIT_GLSL, FRAG_SHIRO, SHIRO_NUKI, VERT_NIGHT_INK } from "./lettering";
 import layout from "../data/layout.json";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
 import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
@@ -149,7 +149,7 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   let portraitSolved: { placed: LabelSpec[]; views: ReturnType<typeof fittedLabelViews>; scale: number; camDist: number } | undefined;
   const getPortrait = () => {
     if (!portraitSolved) {
-      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L), footPoints(L));
+      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L));
       const scale = atlasFitScale(L, PORTRAIT), camDist = letteringDistance(fitted.distance, scale);
       const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
       const views = fittedLabelViews(L, PORTRAIT);
@@ -196,7 +196,7 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   });
 
   it("keeps the close-view falloff: below the Atlas the fit is not applied, and a wide window reads raw", () => {
-    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, heroPoints(L), footPoints(L)).distance;
+    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, heroPoints(L)).distance;
     const d = letteringDistance(heart, atlasFitScale(L, 600 / 720));
     expect(smoothstep(460, 1000, d)).toBe(0);
     expect(atlasFitScale(L, 16 / 10)).toBeLessThan(1.01);

@@ -1209,19 +1209,16 @@ export interface WreckItem {
   bare: THREE.BufferGeometry | null;
   hullTop: number;
   bboxMaxY: number;
-  topVertex: THREE.Vector3;
   /** The lantern centre in the item frame (glTF, origin = ground under it), if it has one. */
   light: THREE.Vector3 | null;
 }
 
-/** Draft and perch use the hull without its epitaph. Labels include the full post. */
+/** Draft uses the hull without its epitaph. Labels include the full post. */
 export function wreckMetrics({ full, bare }: { full: THREE.BufferGeometry; bare: THREE.BufferGeometry | null }) {
   const hull = bare ?? full;
   if (!full.boundingBox) full.computeBoundingBox();
   if (!hull.boundingBox) hull.computeBoundingBox();
-  const p = hull.attributes.position, topVertex = new THREE.Vector3(0, -Infinity, 0);
-  for (let i = 0; i < p.count; i++) if (p.getY(i) > topVertex.y) topVertex.set(p.getX(i), p.getY(i), p.getZ(i));
-  return { hullTop: hull.boundingBox!.max.y, bboxMaxY: full.boundingBox!.max.y, topVertex };
+  return { hullTop: hull.boundingBox!.max.y, bboxMaxY: full.boundingBox!.max.y };
 }
 
 /** Reject stale metadata before adding any deferred geometry to the live reserved batch. */

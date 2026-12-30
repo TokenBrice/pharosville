@@ -1,6 +1,6 @@
 import { altitudeAt, type CameraPreset, type CameraRig } from "../engine/camera-rig";
 import type { CameraAltitudeKnot, HarbourLayout } from "../layout/types";
-import { fitPresetToAspect, footPoints, heroPoints, waterlineRail } from "../layout/framing";
+import { fitPresetToAspect, heroPoints, waterlineRail } from "../layout/framing";
 
 export interface ScreenRect { left: number; top: number; right: number; bottom: number }
 export interface SubjectBounds { center: [number, number, number]; radius: number }
@@ -96,7 +96,7 @@ export function moveToView(rig: CameraRig, layout: HarbourLayout, view: CameraVi
     const rail = waterlineRail(layout);
     if (rail) { rig.enterWaterlineRail(rail, { reducedMotion }); return true; }
   }
-  const pose = fitPresetToAspect(p, rig.camera.aspect, heroPoints(layout), footPoints(layout));
+  const pose = fitPresetToAspect(p, rig.camera.aspect, heroPoints(layout));
   if (layout.version === 3 && rig.atlasMix > 0.5 && (view === "heart" || view === "passage")) {
     const [x,y,z] = pose.target;
     rig.glideTo(pose, { reducedMotion, arc: [x - 32, y + 12, z + 24] });

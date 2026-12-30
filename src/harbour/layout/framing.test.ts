@@ -4,7 +4,7 @@ import layout from "../data/layout.json";
 import { CameraRig, type CameraPreset } from "../engine/camera-rig";
 import type { EngineContext } from "../engine/types";
 import { SkyCameraFrame } from "../sky/camera-frame";
-import { archipelagoOutline, ATLAS_FILL, ATLAS_PITCH_DEG, compositionGuide, kakemonoStack, fitPresetToAspect, footPoints, heroPoints, waterlineRail } from "./framing";
+import { archipelagoOutline, ATLAS_FILL, ATLAS_PITCH_DEG, compositionGuide, kakemonoStack, fitPresetToAspect, heroPoints, waterlineRail } from "./framing";
 import { toCameraPreset } from "./layout-system";
 import type { HarbourLayout, Vec3 } from "./types";
 
@@ -12,7 +12,6 @@ import type { HarbourLayout, Vec3 } from "./types";
 const L = layout as unknown as HarbourLayout;
 const heart = toCameraPreset(L.camera.presets.heart);
 const hero = heroPoints(L);
-const foot = footPoints(L);
 
 /** NDC bounds of `pts` from preset `p` (the same placement as the camera rig). */
 function ndc(p: CameraPreset, aspect: number, pts: readonly Vec3[]) {
@@ -28,7 +27,6 @@ describe("aspect-aware framing (the Shoals stay in frame)", () => {
   it("finds the hero composition in the layout", () => {
     expect(hero.length).toBeGreaterThanOrEqual(6);
     expect("archipelago" in hero).toBe(true);
-    expect(foot.length).toBeGreaterThan(40);
   });
 
   it("leaves a preset alone without the hero composition or a real aspect", () => {
@@ -39,7 +37,7 @@ describe("aspect-aware framing (the Shoals stay in frame)", () => {
   it("holds the centre of the Shoals inside both minimum layouts and tall windows", () => {
     const shoals = L.landmarks.find(l => l.id === "shoals")!;
     for (const a of [720 / 600, 600 / 720, 780 / 1200]) {
-      const fit = fitPresetToAspect(heart, a, hero, foot);
+      const fit = fitPresetToAspect(heart, a, hero);
       const reef = ndc(fit, a, [shoals.position]);
       expect(reef.x).toBeLessThan(0.9);
       expect(reef.y).toBeLessThan(0.9);
@@ -54,7 +52,7 @@ describe("E02: the card's painted ridges are the only far land", () => {
     const camera = new THREE.PerspectiveCamera(heart.fovDeg, aspect, 1, 20000);
     const rig = new CameraRig(camera), frame = new SkyCameraFrame();
     const ctx = { camera, rig, uniforms: { uResolution: { value: new THREE.Vector2(1000 * aspect, 1000) } }, services: new Map([["layout", L]]) } as unknown as EngineContext;
-    const landing = fitPresetToAspect(heart, aspect, hero, foot);
+    const landing = fitPresetToAspect(heart, aspect, hero);
     const far = Math.max(L.camera.maxDistance ?? 0, landing.distance * 1.15);
     const pans = [[min[0], min[1]], [min[0], max[1]], [max[0], min[1]], [max[0], max[1]]];
     const views: CameraPreset[] = [landing, { ...landing, distance: far }, ...pans.map(([x, z]) => ({ ...heart, target: [x, heart.target[1], z] as Vec3, distance: far }))];
@@ -139,7 +137,7 @@ describe("the Floating Atlas (v3)", () => {
 
   it.each([[1600, 1000], [1280, 720], [720, 600], [600, 720]])("centres all islands to %i × %i, filling 85 % with no horizon", (w, h) => {
     const aspect = w / h;
-    const p = fitPresetToAspect(atlas, aspect, hero, foot);
+    const p = fitPresetToAspect(atlas, aspect, hero);
     expect(p.pitchDeg).toBeGreaterThanOrEqual(ATLAS_PITCH_DEG);
     expect(p.yawDeg).toBe(0);
     // the horizon is above the frame's top edge
@@ -158,7 +156,7 @@ describe("the Floating Atlas (v3)", () => {
   });
 
   it.each([[600, 2160], [600, 2560]])("still fits every island in a tall, narrow %i × %i window", (w, h) => {
-    const b = ndcOf(fitPresetToAspect(atlas, w / h, hero, foot), w / h);
+    const b = ndcOf(fitPresetToAspect(atlas, w / h, hero), w / h);
     expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeLessThanOrEqual(ATLAS_FILL + 0.01);
     expect(Math.max(-b.x0, b.x1, -b.y0, b.y1)).toBeGreaterThan(ATLAS_FILL - 0.02);
   });
@@ -166,7 +164,7 @@ describe("the Floating Atlas (v3)", () => {
   it.each([[1600, 1000], [1280, 720], [720, 600], [600, 720]])("keeps Tron, Base and Arbitrum clear of the suyari scroll margins at %i × %i", (w, h) => {
     expect(ATLAS_FILL).toBeGreaterThanOrEqual(0.84);
     expect(ATLAS_FILL).toBeLessThanOrEqual(0.86);
-    const aspect = w / h, p = fitPresetToAspect(atlas, aspect, hero, foot);
+    const aspect = w / h, p = fitPresetToAspect(atlas, aspect, hero);
     const cam = new THREE.PerspectiveCamera(p.fovDeg, aspect, 1, 20000);
     const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg), t = new THREE.Vector3(...p.target);
     cam.position.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(t);
@@ -183,7 +181,7 @@ describe("the Floating Atlas (v3)", () => {
   });
 
   it("lands the rig on the fitted Atlas with its pitch as a soft tilt over the curve, so zooming in eases it out", () => {
-    const p = fitPresetToAspect(atlas, 1.6, hero, foot);
+    const p = fitPresetToAspect(atlas, 1.6, hero);
     const r = new CameraRig(new THREE.PerspectiveCamera(44, 1.6));
     r.applyPreset(p, true);
     expect(r.tiltDeg).toBeCloseTo(p.pitchDeg - 58);
@@ -200,7 +198,7 @@ describe("the Waterline rail (v3)", () => {
     const w = L.camera.presets.waterline;
     expect(rail).not.toBeNull();
     const r = new CameraRig(new THREE.PerspectiveCamera(58, 1.6));
-    r.applyPreset(fitPresetToAspect(toCameraPreset(w), 1.6, hero, foot), true);
+    r.applyPreset(fitPresetToAspect(toCameraPreset(w), 1.6, hero), true);
     expect(new THREE.Vector3(...rail.points[0]).distanceTo(r.camera.position)).toBeLessThan(1e-6);
     expect(rail.fovDeg).toBe(w.fovDeg);
     expect(rail.lookPitchDeg).toBe(w.pitchDeg);

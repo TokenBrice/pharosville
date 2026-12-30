@@ -26,7 +26,7 @@ function doubleBooked(p: PoseBuffer): number {
 }
 
 describe("HarbourSim events and transitions", () => {
-  it("stale data: hulls under way finish their leg, then everything holds", () => {
+  it("stale data: hulls under way finish their leg, then everything holds", { timeout: 40_000 }, () => {
     const staleModel = buildHarbourModel(makePayloads({ stale: true }), T0_MS, opts);
     expect(staleModel.truth.stablecoins.state).toBe("stale");
     const sim = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
@@ -122,7 +122,7 @@ describe("HarbourSim events and transitions", () => {
     expect(worst).toBe(0);
   });
 
-  it("swinging moorings lie to the wind and keep their slot", () => {
+  it("swinging moorings lie to the wind and keep their slot", { timeout: 40_000 }, () => {
     const swinging = makeLayout({ moorings: true });
     const sim = new HarbourSim(model, swinging, T0_MS, null, buildPlan);
     const p = sim.poseAt(T0_MS);

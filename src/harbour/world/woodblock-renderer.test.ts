@@ -49,7 +49,7 @@ import {
   WASHI_TOOTH_NIGHT,
 } from "../engine/shaders/washi";
 import { CameraRig } from "../engine/camera-rig";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import layoutJson from "../data/layout.json";
 import {
@@ -602,7 +602,7 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
     for (const [w, h] of [[600, 720], [720, 600], [1600, 1000]] as const) {
       const aspect = w / h;
       const rig = new CameraRig(new THREE.PerspectiveCamera(passage.fovDeg, aspect), v3.camera);
-      const p = fitPresetToAspect(passage, aspect, heroPoints(v3), footPoints(v3));
+      const p = fitPresetToAspect(passage, aspect, heroPoints(v3));
       rig.applyPreset(p, true);
       rig.zoom(1.0005, 6, true);   // a user nudge re-derives pitch from the semantic distance
       expect(woodblockAtlasMix(rig)).toBe(0);
@@ -611,7 +611,7 @@ describe("Phase 2B woodblock press: altitude, ramp, dusk sea, contours, gasumi a
         expect(rig.distance).toBeGreaterThan(410);
         expect(atlasMixFor(rig.distance)).toBeGreaterThan(0);
       }
-      rig.applyPreset(fitPresetToAspect(atlas, aspect, heroPoints(v3), footPoints(v3)), true);
+      rig.applyPreset(fitPresetToAspect(atlas, aspect, heroPoints(v3)), true);
       expect(woodblockAtlasMix(rig)).toBe(1);
     }
     // knot-less rigs keep the distance ramp

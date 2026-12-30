@@ -138,12 +138,11 @@ export class WeatherSystem implements WorldSystem {
     const mats = getHarbourMaterials(ctx);
     this.woodblock = ctx.services.get("layout")?.version === 3;
     this.precip = new precipMod.Precipitation({
-      woodblock: this.woodblock,
       uAOTex: mats.ao.uAOTex, uAOBounds: mats.ao.uAOBounds, uPoolTex: mats.pool.uPoolTex, uPoolBounds: mats.pool.uPoolBounds,
       uWindowGlow: ctx.uniforms.uWindowGlow, beam: getBeamUniforms(ctx), noise: this.fx.noise,
       ocean: ctx.services.get("ocean")?.shared,
     });
-    this.lightning = new lightningMod.Lightning(this.woodblock);
+    this.lightning = new lightningMod.Lightning();
     this.lightning.forced = import.meta.env.DEV && this.q.get("strike") === "1";
     this.rainbow = new rainbowMod.Rainbow();
     ctx.scene.add(this.precip.fall, this.precip.ground, this.precip.squall, this.lightning.mesh, this.rainbow.mesh);
@@ -318,7 +317,7 @@ export class WeatherSystem implements WorldSystem {
     this.lightning.update({
       dt, rate: s.strikesPerMin, strikeKm: s.strikeKm, suppressed: reduced, camera: cam, horizon,
       halfFovDeg: halfH, bandTopDeg: bandTop, fwdAz, night: U.uNight.value,
-      avoidTh: pharosTh, woodblock: this.woodblock,
+      avoidTh: pharosTh,
       ...(this.woodblock ? { backlightTh: backlightBearing(true, s.band, pharosTh, halfH) } : {}),
     });
     U.uLightning.value = this.lightning.flash;

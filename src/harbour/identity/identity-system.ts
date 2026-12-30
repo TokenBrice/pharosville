@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import type { BridgeV3, HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { GroundService } from "../world/ground";
@@ -155,10 +155,9 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
   const viewAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1.6;
   const canFit = Array.isArray(full.landmarks) && !!full.camera;
   const hero = canFit ? heroPoints(full as HarbourLayout) : [];
-  const foot = canFit ? footPoints(full as HarbourLayout) : [];
   const view = (raw: Preset, want: PlaceView["want"]): PlaceView => {
     const base = { target: [...raw.target] as [number, number, number], distance: raw.distance, fovDeg: raw.fovDeg, pitchDeg: raw.pitchDeg, yawDeg: raw.yawDeg };
-    const p = canFit ? fitPresetToAspect(base, viewAspect, hero, foot) : base;
+    const p = canFit ? fitPresetToAspect(base, viewAspect, hero) : base;
     const cam = new THREE.PerspectiveCamera(p.fovDeg, viewAspect, 1, 10000);
     const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg);
     const t = new THREE.Vector3(p.target[0], p.target[1], p.target[2]);
@@ -193,7 +192,7 @@ export function atlasFitScale(layout: IdentityLayout, aspect: number): number {
   const full = layout as unknown as Partial<HarbourLayout> & { camera?: { presets?: Record<string, { target: [number, number, number]; distance: number; fovDeg: number; pitchDeg: number; yawDeg: number }> } };
   const overview = full.camera?.presets?.overview;
   if (full.version !== 3 || !overview || !Array.isArray(full.landmarks) || !(Number.isFinite(aspect) && aspect > 0)) return 1;
-  const fitted = fitPresetToAspect({ ...overview, target: [...overview.target] as [number, number, number] }, aspect, heroPoints(full as HarbourLayout), footPoints(full as HarbourLayout));
+  const fitted = fitPresetToAspect({ ...overview, target: [...overview.target] as [number, number, number] }, aspect, heroPoints(full as HarbourLayout));
   return Math.max(1, fitted.distance / overview.distance);
 }
 

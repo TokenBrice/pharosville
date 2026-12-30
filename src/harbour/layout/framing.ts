@@ -7,9 +7,6 @@ import type { HarbourLayout, Vec2, Vec3 } from "./types";
  * fitArchipelago, which cranes the camera so the hero composition stays inside the frame, and fits the Floating Atlas
  * to every island. The horizon, disc and portrait stack come from compositionGuide.
  */
-/** Every n-th coast vertex is enough to find the island's foot. */
-const FOOT_STRIDE = 4;
-
 /** The hero composition's anchor points, from the layout. */
 export function heroPoints(layout: HarbourLayout): Vec3[] {
   // The enclosing square contains every point of the 44 m Shoals disc even in perspective.
@@ -18,18 +15,6 @@ export function heroPoints(layout: HarbourLayout): Vec3[] {
   const pts: Vec3[] = [[x, layout.seaLevel, z], [x, 110, z], [-8, 0, -50], [-92, 9, 105], [76, 11, 42]];
   for (const dx of [-44, 44]) for (const dz of [-44, 44]) pts.push([sx+dx, layout.seaLevel, sz+dz]);
   return Object.assign(pts, { archipelago: layout });
-}
-
-/**
- * The island's coast and its harbour basins (x, 0, z), whose docked fleets are part of the subject (open water beyond
- * them is not). The archipelago fit does not read them; callers still pass them to fitPresetToAspect.
- */
-export function footPoints(layout: HarbourLayout): Vec3[] {
-  const pts: Vec3[] = [];
-  const coast = layout.island?.coast ?? [];
-  for (let i = 0; i < coast.length; i += FOOT_STRIDE) pts.push([coast[i][0], 0, coast[i][1]]);
-  for (const zone of layout.seaZones ?? []) if (zone.kind === "harbour") for (const [x, z] of zone.polygon) pts.push([x, 0, z]);
-  return pts;
 }
 
 const cam = new THREE.PerspectiveCamera();
@@ -60,7 +45,7 @@ function bounds(p: CameraPreset, aspect: number, pts: readonly Vec3[]): { x0: nu
  * The preset refitted for `aspect` (see the module note). `pts` must come from heroPoints, which carries the layout the
  * fit reads; any other point list leaves the preset as it is.
  */
-export function fitPresetToAspect(p: CameraPreset, aspect: number, pts: readonly Vec3[], _foot?: readonly Vec3[]): CameraPreset {
+export function fitPresetToAspect(p: CameraPreset, aspect: number, pts: readonly Vec3[]): CameraPreset {
   const layout = (pts as readonly Vec3[] & { archipelago?: HarbourLayout }).archipelago;
   return layout && aspect > 0 ? fitArchipelago(p, aspect, pts, layout) : p;
 }

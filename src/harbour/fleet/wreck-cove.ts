@@ -551,8 +551,6 @@ export interface CoveMark {
   /** Its length on the ground (m). */
   len: number;
   memorial: boolean;
-  /** Its highest point (world): where a gull stands on her (wrecks big enough to perch on). */
-  perch: [number, number, number] | null;
   /** Its epitaph lantern's centre (world), when it carries a post. */
   lamp: [number, number, number] | null;
   /** Lit at dusk (a memorial post), and its nameboard slot (-1: none). */
@@ -673,6 +671,3 @@ export function buildWreath(): THREE.Mesh {
   mesh.castShadow = true;
   return mesh;
 }
-
-/** Wrecks a gull may stand on (big enough, and with a high point that is hull or spar, not rag). */
-export const PERCH_ITEMS = new Set(["wreck_great_hulk", "wreck_capsized", "wreck_stern_section", "wreck_burned", "wreck_merchant_sunk", "wreck_mast_stump"]);

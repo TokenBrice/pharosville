@@ -82,10 +82,6 @@ describe("fleet batch ownership", () => {
         const full = source(item.id), hull = source(`${item.id}#bare`) ?? full;
         expect(item.bboxMaxY).toBe(full.boundingBox!.max.y);
         expect(item.hullTop).toBe(hull.boundingBox!.max.y);
-        const pos = hull.attributes.position;
-        let i = 0;
-        while (i < pos.count && pos.getY(i) !== item.hullTop) i++;
-        expect(item.topVertex).toEqual(new THREE.Vector3().fromBufferAttribute(pos, i));
       }
     } finally {
       copy.mockRestore(); dispose.mockRestore();

@@ -10,7 +10,7 @@ import type { HarbourSim } from "../sim/sim";
 import type { FleetUniforms } from "./fleet-material";
 import { loadWreckKit, type Kit, type WreckItem } from "./hull-kit";
 import { hash01, wreckScale } from "./variants";
-import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
+import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
 
 /**
  * How far a water-staged sand wreck settles below the sea (m): 0.8 m at scale 1, but never more than a third of her own
@@ -357,14 +357,9 @@ export class FleetCoveStage {
         const lx = it.light.x * p.scale, ly = it.light.y * p.scale, lz = it.light.z * p.scale;
         lamp = [p.x + lx * c + lz * sn, y + ly, p.z - lx * sn + lz * c];
       }
-      let perch: [number, number, number] | null = null;
-      if (wreck && PERCH_ITEMS.has(p.item) && it.loa * p.scale > 6) {
-        const tv = it.topVertex, th = p.h - Math.PI / 2, c = Math.cos(th), sn = Math.sin(th);
-        perch = [p.x + (tv.x * c + tv.z * sn) * p.scale, y + tv.y * p.scale, p.z + (-tv.x * sn + tv.z * c) * p.scale];
-      }
       if (p.coin) {
         marks.push({ id: p.coin.id, inst, item: p.item, x: p.x, y, z: p.z, h: p.h, scale: p.scale, top: Math.max(1.5, it.bboxMaxY * p.scale),
-          len: it.loa * p.scale, memorial: !wreck, perch, lamp, lit: p.lit, board, wash });
+          len: it.loa * p.scale, memorial: !wreck, lamp, lit: p.lit, board, wash });
       }
       if (p.lit && lamp) staging.lamps.push(lamp);
       yield;

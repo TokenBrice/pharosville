@@ -141,8 +141,6 @@ export class GpuPassProfiler {
           n === "hb_wake_decay_rgba" ? "wake-decay"
           : n === "hb_wake_stationary" ? "wake-stationary"
           : n === "hb_wake_ribbon" ? "wake-ribbons"
-          : n === "hb_godrays_mask" ? "godrays-mask"
-          : n === "hb_godrays_blur" ? "godrays-blur"
           : n === "hb_fsr_easu" ? "fsr1-easu"
           : n === "hb_fsr_rcas" ? "fsr1-rcas"
           : n === "SeaShadowMask" ? "SeaShadowMask"
