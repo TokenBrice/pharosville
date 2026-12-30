@@ -6,6 +6,13 @@ import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import os from "node:os";
 
+export function summarizeLoadOutcome(samples) {
+  if (samples.some((s) => s.status === "FAIL")) return { status: "FAIL", exitCode: 1 };
+  if (!samples.length || samples.some((s) => s.status === "SKIP")) return { status: "SKIP", exitCode: 78 };
+  return { status: "PASS", exitCode: 0 };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
 const { values } = parseArgs({ options: {
   paced: { type: "boolean" }, snapshot: { type: "string" },
   help: { type: "boolean" }, url: { type: "string", default: "http://127.0.0.1:4180/?t=12&view=heart&intro=0" },
@@ -120,7 +127,6 @@ function distribution(numbers) {
   return n ? { n, median: (sorted[Math.floor((n - 1) / 2)] + sorted[Math.floor(n / 2)]) / 2, min: sorted[0], max: sorted[n - 1] } : { n: 0, median: null, min: null, max: null };
 }
 const metrics = ["posterLoadedMs", "engineStartNavMs", "firstFrameMs", "firstFleetFrameMs", "completeFleetMs", "controlsReadyMs", "decorationsEnabledMs", "crossfadeStartMs", "posterRemovedMs", "wireBytes", "requests", "true304Count"];
-let exitCode = 0;
 outer: for (let round = 1; round <= runs; round++) {
   for (const config of selected) for (const arm of arms) {
     const order = round % 2 ? urls : [...urls].reverse();
@@ -139,8 +145,8 @@ outer: for (let round = 1; round <= runs; round++) {
       const sample = { id, label: target.label, url: target.url, config, arm, round, report: `${base}.json`, loadavgBefore, loadavgAfter,
         contended: [...loadavgBefore, ...loadavgAfter].some((load) => load > maxLoad), exitCode: result.code, status: "FAIL" };
       summary.samples.push(sample);
-      if (result.code === 78) { sample.status = "SKIP"; summary.status = "SKIP"; exitCode = 78; break outer; }
-      if (result.code !== 0) { sample.error = `shot exited ${result.code ?? result.signal}`; exitCode = 1; continue; }
+      if (result.code === 78) { sample.status = "SKIP"; break outer; }
+      if (result.code !== 0) { sample.error = `shot exited ${result.code ?? result.signal}`; continue; }
       try {
         const report = JSON.parse(await readFile(`${base}.json`, "utf8"));
         const observed = report.evalResult;
@@ -157,7 +163,7 @@ outer: for (let round = 1; round <= runs; round++) {
           true304Count: rows.filter((row) => (row.networkStatus ?? row.trueStatus ?? row.status) === 304).length,
           boot: report.stats?.boot ?? null, gpu: report.gpu, waterfall: rows, resources: observed.resources });
         console.log(`${id}: engine ${Math.round(sample.engineStartNavMs)} ms; fleet ${Math.round(sample.firstFleetFrameMs)} ms; crossfade ${Math.round(sample.crossfadeStartMs)} ms; removed ${Math.round(sample.posterRemovedMs)} ms${sample.contended ? " [CONTENDED]" : ""}`);
-      } catch (error) { sample.error = error.message; exitCode = 1; }
+      } catch (error) { sample.status = "FAIL"; sample.error = error.message; }
     }
   }
 }
@@ -171,7 +177,8 @@ summary.meta.machine.loadavgEnd = os.loadavg();
 summary.meta.machine.contended = summary.samples.some((s) => s.contended);
 summary.meta.machine.classification = summary.meta.machine.contended ? "contended" : "quiet";
 summary.meta.machine.caveat = "Load averages are a contention heuristic, not proof of GPU/thermal isolation.";
-summary.status = exitCode === 78 ? "SKIP" : exitCode ? "FAIL" : "PASS";
+const { status, exitCode } = summarizeLoadOutcome(summary.samples);
+summary.status = status;
 if (values.baseline) {
   const baseline = JSON.parse(await readFile(resolve(values.baseline), "utf8"));
   summary.baseline = { file: resolve(values.baseline), differences: summary.groups.map((group) => {
@@ -188,3 +195,4 @@ await mkdir(dirname(out), { recursive: true });
 await writeFile(out, JSON.stringify(summary, null, 2) + "\n");
 console.log(`${summary.status}: ${out} (${summary.meta.machine.classification}; load ceiling ${maxLoad})`);
 process.exitCode = exitCode;
+}

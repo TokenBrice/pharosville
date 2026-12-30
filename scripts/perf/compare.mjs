@@ -62,11 +62,17 @@ export async function compareCaptures(a, positionals = []) {
     try { return JSON.parse(await readFile(path.replace(/\.png$/i, ".provenance.json"), "utf8")); } catch { return null; }
   };
   let rows = [], page = 0;
+  async function flushSheet() {
+    let top = 0;
+    const composites = rows.map((r) => { const item = { input: r.input, top, left: 0 }; top += r.height; return item; });
+    await sharp({ create: { width: 1440, height: top, channels: 3, background: "#20242b" } }).composite(composites).png().toFile(resolve(out, `contact-${String(++page).padStart(3, "0")}.png`));
+    rows = [];
+  }
   for (const name of names) {
     const leftPath = beforeDir ? resolve(before, name) : before, rightPath = afterDir ? resolve(after, name) : after;
     const provenance = compareProvenance(await receipt(leftPath), await receipt(rightPath));
     const [left, right] = await Promise.all([sharp(leftPath).toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true }), sharp(rightPath).toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true })]);
-    if (left.info.width !== right.info.width || left.info.height !== right.info.height || left.info.channels !== 3 || right.info.channels !== 3) { summary.pairs.push({ file: name, error: "dimensions/channels differ", before: left.info, after: right.info }); continue; }
+    if (left.info.width !== right.info.width || left.info.height !== right.info.height || left.info.channels !== 3 || right.info.channels !== 3) { summary.pairs.push({ file: name, provenance, error: "dimensions/channels differ", before: left.info, after: right.info }); continue; }
     const width = left.info.width, height = left.info.height, channels = left.data.length;
     let sum = 0, squares = 0, changed = 0, max = 0;
     const difference = Buffer.alloc(channels);
@@ -106,18 +112,9 @@ export async function compareCaptures(a, positionals = []) {
     const tiles = await Promise.all([leftPath, rightPath, diffPath].map((path) => sharp(path).resize(tileWidth, tileHeight).png().toBuffer()));
     const row = await sharp({ create: { width: tileWidth * 3, height: tileHeight + labelHeight, channels: 3, background: "#20242b" } }).composite([{ input: label, top: 0, left: 0 }, ...tiles.map((input, i) => ({ input, top: labelHeight, left: i * tileWidth }))]).png().toBuffer();
     rows.push({ input: row, height: tileHeight + labelHeight });
-    if (rows.length === 4 || name === names.at(-1)) {
-      let top = 0;
-      const composites = rows.map((r) => { const item = { input: r.input, top, left: 0 }; top += r.height; return item; });
-      await sharp({ create: { width: 1440, height: top, channels: 3, background: "#20242b" } }).composite(composites).png().toFile(resolve(out, `contact-${String(++page).padStart(3, "0")}.png`));
-      rows = [];
-    }
+    if (rows.length === 4) await flushSheet();
   }
-  if (rows.length) {
-    let top = 0;
-    const composites = rows.map((r) => { const item = { input: r.input, top, left: 0 }; top += r.height; return item; });
-    await sharp({ create: { width: 1440, height: top, channels: 3, background: "#20242b" } }).composite(composites).png().toFile(resolve(out, `contact-${String(page + 1).padStart(3, "0")}.png`));
-  }
+  if (rows.length) await flushSheet();
   summary.verification = summary.pairs.some((pair) => pair.provenance?.status === "UNVERIFIED") ? "UNVERIFIED" : summary.pairs.some((pair) => pair.provenance?.status === "INCOMPATIBLE") ? "INCOMPATIBLE" : "VERIFIED";
   summary.screenPass = !missingBefore.length && !missingAfter.length && !incompatible.length && summary.pairs.every((pair) => pair.screenPass);
   summary.exitCode = summary.pairs.some((pair) => pair.provenance?.exitCode === 78) ? 78 : summary.verification !== "VERIFIED" || missingBefore.length || missingAfter.length || incompatible.length || summary.pairs.some((pair) => pair.error) || (a.assert && !summary.screenPass) ? 1 : 0;

@@ -58,7 +58,7 @@ async function main() {
   --snapshot FILE             {weather} in FILE selects a matching CALM/DANGER replay in built matrices
   --multi-draw-disabled --live-clock
   --prof 1|gpu|none --timerless --machine contended|quiet --width 1600 --height 1000
-  --probes baseline,island-fragment-flat,ocean-fragment-flat,island-vertex-work,ocean-vertex-work,island-fragment-work,ocean-fragment-work
+  --probes baseline,ocean-fragment-flat,ocean-vertex-work,ocean-fragment-work
   --init-script FILE --ready-timeout 120
 All runs are uncapped and sequential. Medians are medians of run summaries, not pooled frames.
 GPU sums are completed submission intervals, NOT presentation/FPS. Sample counts and pending/disjoint
@@ -72,15 +72,20 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
   }
   const list = (s) => s.split(",").map((v) => v.trim()).filter(Boolean);
   const views = list(a.views), hours = list(a.hours), seasons = list(a.seasons), weather = list(a.dews ?? a.weather), profiles = list(a.profiles), dprs = list(a.dprs), probes = list(a.probes);
+  if ([views, hours, seasons, weather, profiles, dprs, probes].some((items) => !items.length)) throw new Error("Empty frame matrix dimension");
   if (![a.runs, a.seconds, a.width, a.height, a["ready-timeout"]].every((v) => Number(v) > 0) || !Number.isInteger(Number(a.runs))) throw new Error("runs/dimensions/durations must be positive (runs an integer)");
   if (!["contended", "quiet"].includes(a.machine) || !["1", "gpu", "none"].includes(a.prof) || !["auto", "high", "medium", "low"].includes(a.quality)) throw new Error("invalid machine, profiler, or quality");
   if (profiles.some((v) => !["standard", "igpu"].includes(v)) || dprs.some((v) => !["1", "2"].includes(v)) || views.some((v) => !["heart", "overview", "closest"].includes(v))) throw new Error("invalid profile, DPR, or view");
-  const allowedProbes = ["baseline", "island-fragment-flat", "ocean-fragment-flat", "island-vertex-work", "ocean-vertex-work", "island-fragment-work", "ocean-fragment-work"];
+  const allowedProbes = ["baseline", "ocean-fragment-flat", "ocean-vertex-work", "ocean-fragment-work"];
   if (probes.some((v) => !allowedProbes.includes(v))) throw new Error("unknown source probe");
   if (![a["cpu-throttle"], a["max-gpu-ratio"]].every((v) => Number.isFinite(Number(v)) && Number(v) > 0)) throw new Error("Invalid CPU throttle/GPU ratio");
   const out = resolve(a.out);
   await mkdir(out, { recursive: true });
-  const init = (a["multi-draw-disabled"] ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === "WEBGL_multi_draw" ? null : original.call(this, name); }; })();` : "") + (a["init-script"] ? await readFile(resolve(a["init-script"]), "utf8") : "") + (a.timerless ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === 'EXT_disjoint_timer_query_webgl2' ? null : original.call(this, name); }; })();` : "");
+  const init = [
+    a["multi-draw-disabled"] ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === "WEBGL_multi_draw" ? null : original.call(this, name); }; })();` : "",
+    a["init-script"] ? await readFile(resolve(a["init-script"]), "utf8") : "",
+    a.timerless ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === 'EXT_disjoint_timer_query_webgl2' ? null : original.call(this, name); }; })();` : "",
+  ].filter(Boolean).join("\n");
   const initFile = resolve(out, "capture-init.js");
   if (init) await writeFile(initFile, init);
   const summary = { meta: { tool: "frame", date: new Date().toISOString(), origin: a.origin, machine: a.machine, warmupMs: Number(a.settle), cpuThrottle: Number(a["cpu-throttle"]), maxLoad: Math.min(4, os.availableParallelism() * 0.75), loadavgStart: os.loadavg(), contended: false, uncapped: !a.paced, paced: !!a.paced, apiLatency: a.snapshot ? "replayed" : "live", prof: a.prof, timerless: !!a.timerless, quality: a.quality, displayDprs: dprs, thermal: "not recorded", browser: "shared Chrome; GPU identity in each run", notes: "No CI GPU pass implied. Compare quiet same-state runs only." }, scenarios: [] };
@@ -139,10 +144,9 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
   if (closest) { e.ctx.rig.goalDistance = e.ctx.rig.minDistance; e.ctx.rig.distance = e.ctx.rig.minDistance; e.ctx.rig.update(0); }
   let probeMaterials = 0;
   if (probe !== "baseline") {
-    const ocean = probe.startsWith("ocean-");
     const selected = new Map();
     e.ctx.scene.traverse((object) => {
-      if (!object.isMesh || (ocean ? object.name !== "ocean" : !/^island(?:_|-merged-|$)/i.test(object.name))) return;
+      if (!object.isMesh || object.name !== "ocean") return;
       const clone = (source) => {
         if (selected.has(source)) return selected.get(source);
         const material = source.clone();
@@ -152,9 +156,7 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
           original.call(source, shader, renderer);
           if (probe.endsWith("fragment-flat")) {
             const before = shader.fragmentShader;
-            shader.fragmentShader = ocean
-              ? before.replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(0.35, 0.45, 0.5, 1.0);")
-              : before.replace("#include <opaque_fragment>", "gl_FragColor = vec4(0.35, 0.45, 0.5, diffuseColor.a);");
+            shader.fragmentShader = before.replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(0.35, 0.45, 0.5, 1.0);");
             if (shader.fragmentShader === before) throw new Error(`Source contract changed for ${probe}`);
           } else {
             const vertex = probe.endsWith("vertex-work"), key = vertex ? "vertexShader" : "fragmentShader";

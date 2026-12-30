@@ -11,7 +11,7 @@ const sharedUse = {
   contextOptions: {
     reducedMotion: "reduce" as const,
   },
-  trace: "on-first-retry" as const,
+  trace: "retain-on-failure" as const,
 };
 
 export default defineConfig({

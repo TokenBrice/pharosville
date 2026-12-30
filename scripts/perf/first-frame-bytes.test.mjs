@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { collectBytes, emittedReferences } from "./first-frame-bytes.mjs";
+import { collectBytes, emittedReferences, evaluateBudgets } from "./first-frame-bytes.mjs";
 
 test("emitted graph follows relative worker, preload arrays, seed, CSS and italic URLs without filename guesses", () => {
   const graph = new Set(["/assets/a.js", "/assets/b.json", "/assets/c.css", "/fonts/i.woff2"]);
@@ -124,3 +124,21 @@ test("scans public/og-card.png into media without adding it to harbourMediaStore
     assert.equal(withOg.totals.harbourMediaStoredBytes, withoutOg.totals.harbourMediaStoredBytes);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+const measured = { legacyTotals: { stored: 12, gzip: 9 }, legacyCategories: { shell: 2, geometry: 7 }, media: [{ url: "/a", storedBytes: 3 }] };
+const caps = { totals: measured.legacyTotals, categories: measured.legacyCategories, media: { "/a": 3 } };
+for (const [name, patch, failures] of [
+  ["missing total", { totals: { gzip: 9 } }, ["stored"]],
+  ["missing category", { categories: { shell: 2 } }, ["category:geometry"]],
+  ["empty sections", { totals: {}, categories: {} }, ["stored", "gzip", "category:shell", "category:geometry"]],
+  ["missing section", { totals: undefined }, ["stored", "gzip"]],
+  ["retired keys", { totals: { ...caps.totals, stale: 1 }, categories: { ...caps.categories, gone: 1 } }, ["stale", "category:gone"]],
+  ["new and retired media", { media: { "/b": 3 } }, ["/a", "/b"]],
+]) {
+  test(`budgets fail closed on ${name}`, () => {
+    assert.equal(evaluateBudgets(measured, caps).status, "PASS");
+    const result = evaluateBudgets(measured, { ...caps, ...patch });
+    assert.equal(result.status, "FAIL");
+    assert.deepEqual(result.failed.map((row) => row.name), failures);
+  });
+}

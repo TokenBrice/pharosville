@@ -22,8 +22,6 @@ export async function mountOverlayHarness(element: HTMLElement) {
   const feed = new HarbourFeed({ setTimer: () => 0, clearTimer: () => {} });
   await feed.start();
   const listeners = new Set<() => void>(), soundListeners = new Set<() => void>();
-  let state: UIState = { model: buildHarbourModel(feed.payloads, Date.now()), hover: null, shipChoices: [], selected: null, searchOpen: false, ledgerOpen: false, ledger: newLedgerContext(), chartMode: false, reducedMotion: true, tick: 0, follow: null, announce: "", capturing: false, watch: null };
-  const set = (patch: Partial<UIState>) => { state = { ...state, ...patch }; listeners.forEach((fn) => fn()); };
   let mode: SoundMode = "off";
   let postcardFailure = false;
   const postcards = new Set<() => void>();
@@ -38,16 +36,32 @@ export async function mountOverlayHarness(element: HTMLElement) {
     subscribe(fn) { soundListeners.add(fn); return () => { soundListeners.delete(fn); }; },
     cue() {}, stop() {}, dispose() {},
   };
-  const services = new Map<string, unknown>([["feed", feed], ["sound", sound]]);
-  const ctx = { services, timeOfDay: { hour: 12 } } as unknown as EngineContext;
+  const services: EngineContext["services"] = new Map();
+  services.set("feed", feed);
+  services.set("sound", sound);
+  const ctx = { services, timeOfDay: { hour: 12 } } as EngineContext;
   const motion = ensureMotionService(ctx);
-  motion.setStill(true);
+  // DOM-only environments without media queries start without transitions.
+  let state: UIState = {
+    model: buildHarbourModel(feed.payloads, Date.now()), hover: null, shipChoices: [], selected: null,
+    searchOpen: false, ledgerOpen: false, ledger: newLedgerContext(), chartMode: false,
+    reducedMotion: motion.reduced || typeof matchMedia === "undefined", still: motion.still,
+    tick: 0, follow: null, announce: "", capturing: false, watch: null,
+  };
+  const set = (patch: Partial<UIState>) => { state = { ...state, ...patch }; listeners.forEach((fn) => fn()); };
+  const unsubscribeMotion = motion.subscribe((reducedMotion) => set({ reducedMotion, still: motion.still }));
   // Stands in for the renderer: each model revision's whole fleet is drawn (a composer-completed frame).
   let revision = 0;
   const present = () => { const boats = state.model?.boats.length ?? 0; publishPresentation(ctx, { status: "complete", revision: ++revision, displayed: boats, expected: boats }); };
   present();
-  const store = {
-    ctx, motion,
+  // The provider expects a concrete class with private engine state. Check its entire public UI surface here.
+  const store: Omit<HarbourUIStore, "engine"> = {
+    ctx, motion, tagSpace: null,
+    picking: {
+      beginFrame() {}, endFrame() {}, dispose() {}, setHover() {}, setSelected() {},
+      pick: () => null, screenPosition: () => null, worldPosition: () => null, waterline: () => null, hidden: () => false,
+    },
+    measurePanel: () => () => {},
     getSnapshot: () => state,
     subscribe(fn: () => void) { listeners.add(fn); return () => { listeners.delete(fn); }; },
     set,
@@ -61,8 +75,13 @@ export async function mountOverlayHarness(element: HTMLElement) {
       set({ selected, searchOpen: false, ledgerOpen: !locate, ledgerOrigin: true });
     },
     returnToLedger() { set({ selected: null, ledgerOpen: true, ledgerOrigin: false, ledger: { ...state.ledger!, returning: true } }); },
-    select(selected: PickHit | null) { set({ selected, searchOpen: false }); },
-    boat: (id: string) => state.model?.boats.find((b) => b.id === id),
+    select(selected) { set({ selected, searchOpen: false, shipChoices: [] }); },
+    coinsOnChain(chain) {
+      store.updateLedger({ tab: "Coins", filters: { ...newLedgerContext().filters, chain }, returning: false });
+      store.updateLedgerView("Coins", { query: "", scroll: 0, row: null });
+      set({ selected: null, ledgerOpen: true, ledgerOrigin: false });
+    },
+    boat: (id: string) => state.model?.boats.find((b) => b.id === id) ?? null,
     whereaboutsOf: () => ({ kind: "unknown", place: null }), boatsInZone: () => [], underWay: () => 0,
     onFrame: () => () => {}, onFrameWrite: () => () => {},
     onPostcard(fn: () => void) { postcards.add(fn); return () => { postcards.delete(fn); }; },
@@ -71,16 +90,40 @@ export async function mountOverlayHarness(element: HTMLElement) {
       const frame = document.createElement("canvas"); frame.width = 320; frame.height = 180;
       return { frame, receipt: postcardReceipt(state.model, 12, Date.now(), readPresentation(ctx), state.selected, state.chartMode) };
     },
-    holdHover() {},
-    noteInput() {}, dismissHover: () => false, stopAutomation() {}, stopWatch() {}, goHome() {}, keyPan() {}, keyZoom() {}, stepHull() {}, toggleFollow() {}, requestPostcard() { postcards.forEach((fn) => fn()); }, toggleWatch() {}, setFollow(follow: string | null) { set({ follow }); },
-  } as unknown as HarbourUIStore;
+    requestPostcard() { postcards.forEach((fn) => fn()); },
+    holdHover() {}, noteInput() {}, dismissHover: () => false,
+    isOpenable: () => true, look(hit) { store.select(hit); },
+    startGuide(guideStop = 0) { set({ guideStop }); }, closeGuide() { set({ guideStop: null }); },
+    showVesselVoyage(voyage) { set({ voyage }); return true; },
+    setFollow(follow) { set({ follow }); },
+    toggleFollow() { set({ follow: !state.follow && state.selected?.kind === "boat" ? state.selected.id : null }); },
+    resumeFollowing() { set({ follow: state.resumeFollow?.id ?? null, resumeFollow: null }); },
+    dismissResume() { set({ resumeFollow: null }); },
+    startWatch() {}, stopWatch() { set({ watch: null, watchPaused: false }); },
+    toggleWatch() { if (state.watch) store.stopWatch(); else store.startWatch(); },
+    toggleWatchPause() { set({ watchPaused: !state.watchPaused }); },
+    toggleLongWatch() { set({ longWatch: !state.longWatch }); },
+    watchNext() {}, watchPrevious() {}, watchProgress: () => null, inspectWatch() {},
+    stopAutomation() { set({ watch: null, follow: null }); },
+    toggleLoupe(loupe = !state.loupe) { set({ loupe }); }, loupeGeometry: () => null,
+    setChartLens(chartLens) { set({ chartLens }); },
+    setProofLens(lens) {
+      set({ proofLens: lens === "sumi-zuri" ? "sumi" : lens === "aizuri-e" ? "aizuri" : lens === "nishiki-e" ? "full" : lens });
+    },
+    setVigil(vigil) { set({ vigil }); },
+    hullsInView: () => state.model?.boats.map((boat) => boat.id) ?? [],
+    homeView: () => ({ target: [0, 0, 0], distance: 100, fovDeg: 25, pitchDeg: 45, yawDeg: 0 }),
+    arrivalCue() {}, faceNorth() {}, flyTo() {}, focusUp() {}, cyclePlace() {}, goHome() {}, goToArchipelago() {},
+    goToView: () => false, moveTo() {}, orbitStep() {}, zoomToward() {}, keyPan() {}, keyZoom() {}, stepHull() {},
+    dispose() { unsubscribeMotion(); motion.dispose(); feed.stop(); },
+  };
   let showRecovery: (value: boolean) => void = () => {};
   let fail: () => void = () => {};
   function Fault({ active }: { active: boolean }) { if (active) throw new Error("Test overlay fault"); return null; }
   function Harness() {
     const [recovery, setRecovery] = useState(false), [fault, setFault] = useState(false);
     showRecovery = setRecovery; fail = () => setFault(true);
-    return <StoreContext.Provider value={store}>
+    return <StoreContext.Provider value={store as HarbourUIStore}>
       {recovery ? <ArrivalModuleFailure /> : <SectionErrorBoundary name="Overlay" supportingText="Reload to try the harbour again."><Fault active={fault} /><HarbourUI /></SectionErrorBoundary>}
     </StoreContext.Provider>;
   }
@@ -92,6 +135,6 @@ export async function mountOverlayHarness(element: HTMLElement) {
     postcardFailure: (active: boolean) => { postcardFailure = active; },
     fail: () => fail(),
     async refresh() { await Promise.all(["stablecoins", "chains", "stability", "pegSummary", "stress", "safetyGrades", "mintBurn"].map((key) => feed.refresh(key as Parameters<typeof feed.refresh>[0]))); set({ model: buildHarbourModel(feed.payloads, Date.now()), tick: state.tick + 1 }); present(); },
-    dispose() { root.unmount(); motion.dispose(); feed.stop(); },
+    dispose() { root.unmount(); store.dispose(); },
   };
 }

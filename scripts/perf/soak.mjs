@@ -77,7 +77,10 @@ async function main() {
     await rm(initFile, { force: true });
   }
   const samples = report.evalResult.samples;
-  const result = summarizeSoak(samples, { warmup, phases: mounted ? ["mounted"] : ["mounted", "disposed"], failures: report.evalResult.failures });
+  const result = summarizeSoak(samples, {
+    warmup, cycles, phases: mounted ? ["mounted"] : ["mounted", "disposed"], failures: report.evalResult.failures,
+    faults: options.faults, consoleErrors: report.consoleErrors ?? ["Missing console evidence"],
+  });
   const summary = { meta: { tool: "soak", date: new Date().toISOString(), origin: a.origin, machine: a.machine, profile: a.profile, gpu: report.gpu, provenance: report.provenance, diagnostic: !!a.diagnostic, elapsedMs: report.evalResult.elapsedMs, ...options, notes: "Late-half post-warmup trends; heap without forced GC includes garbage. Logical renderer counters are not resident VRAM or proof of no leaks. Listener count is CDP page DOM listeners, not worker/browser-global listeners." }, samples, ...result, scenarios: report.evalResult.scenarios, consoleErrors: report.consoleErrors };
   await writeFile(resolve(out, "summary.json"), JSON.stringify(summary, null, 2));
   console.log(`Soak ${summary.verdict}: ${resolve(out, "summary.json")}`);

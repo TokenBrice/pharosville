@@ -33,7 +33,10 @@ const rules = [...parseCloudflareHeaders(await readFile(resolve(root, "public/_h
   pattern: new RegExp(`^${route.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*")}$`),
   headers: Object.fromEntries(headers),
 }));
-const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".gz": "application/gzip", ".glb": "model/gltf-binary", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json" };
+const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".gz": "application/gzip", ".glb": "model/gltf-binary", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".ico": "image/x-icon", ".webmanifest": "application/manifest+json",
+  ".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".m4a": "audio/mp4", ".webm": "audio/webm",
+  ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".bin": "application/octet-stream", ".bvh": "application/octet-stream", ".ktx2": "image/ktx2",
+};
 const compressBr = promisify(brotliCompress), compressGzip = promisify(gzip);
 function accepts(header, encoding) {
   const entries = String(header ?? "").split(",").map((entry) => entry.trim().split(";"));
@@ -67,7 +70,9 @@ const server = http.createServer(async (req, res) => {
       await send(req, res, response.status, await response.arrayBuffer(), Object.fromEntries(response.headers));
       return;
     }
-    const path = decodeURIComponent(url.pathname);
+    let path;
+    try { path = decodeURIComponent(url.pathname); }
+    catch { res.writeHead(400); res.end("Bad Request"); return; }
     for (const rule of rules) if (rule.pattern.test(path)) {
       for (const [name, value] of Object.entries(rule.headers)) res.setHeader(name, value);
     }
