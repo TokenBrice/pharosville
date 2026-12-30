@@ -1428,9 +1428,9 @@ test("canary, CodeQL, Dependabot and workspace setup", () => {
   assert.equal(yamlAt(first.source, "continue-on-error"), "true");
   assert.equal(confirm.if, "steps.first-smoke.outcome == 'failure'");
   assert.equal(yamlAt(confirm.source, "continue-on-error"), null, "a sustained failure fails the run");
-  // Past the edge cache life the confirmation would meet expired copies again and fail on Warning 110.
+  // Upstream sends s-maxage=300; past that edge cache life the confirmation meets expired copies again and fails on Warning 110.
   const waitSec = Number(confirm.run.match(/^\s*sleep (\d+)$/m)?.[1]);
-  assert.ok(waitSec > 0 && waitSec < CRON_INTERVALS_CLIENT["sync-stablecoins"], `confirmation wait ${waitSec}s`);
+  assert.ok(waitSec > 0 && waitSec < Math.min(300, CRON_INTERVALS_CLIENT["sync-stablecoins"]), `confirmation wait ${waitSec}s`);
   assert.ok(Number(yamlAt(canary.source, "timeout-minutes")) * 60 >= waitSec + 600, "the job outlives the wait, the probe and the readback");
   const readback = canary.steps.find((step) => /kv-readback\.mjs/.test(step.run ?? ""));
   assert.equal(readback?.if, "${{ !cancelled() && steps.kv-config.outputs.configured == 'true' && steps.log-probe.outputs.storage == 'accepted' }}");
@@ -3067,7 +3067,7 @@ test("production asset delivery over plain HTTP", async () => {
   const good = { "content-encoding": "br", "content-type": "model/gltf-binary", "cache-control": "public, max-age=31536000, immutable" };
   const served = {
     ok: () => new Response("ok", { headers: good }),
-    late: (attempt) => (attempt < 3 ? new Response("", { status: 404 }) : new Response("late", { headers: good })),
+    late: (attempt) => (attempt < 4 ? new Response("", { status: 404 }) : new Response("late", { headers: good })),
     identity: () => new Response("identity", { headers: { ...good, "content-encoding": "gzip" } }),
     short: () => new Response("sho", { headers: good }),
     brief: () => new Response("brief", { headers: { ...good, "cache-control": "public, max-age=60" } }),
@@ -3089,8 +3089,8 @@ test("production asset delivery over plain HTTP", async () => {
     ["brief", "cache-control public"],
     ["down", "request failed: ECONNRESET"],
   ]);
-  assert.deepEqual(waits, [5_000, 15_000], "three attempts, waiting between them");
-  assert.deepEqual([attempts.ok, attempts.late], [1, 3], "only failed objects are fetched again");
+  assert.deepEqual(waits, [5_000, 15_000, 25_000], "four attempts, waiting between them");
+  assert.deepEqual([attempts.ok, attempts.late], [1, 4], "only failed objects are fetched again");
 
   for (const [policy, accepted] of [
     ["public, max-age=31536000, immutable", true],
