@@ -9,7 +9,7 @@ import { resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import type { OutputBundle, OutputChunk } from "rollup";
 import { onRequest as pharosVilleApiProxy } from "./functions/api/[[path]]";
-import { loadWorktreeSharedPharosEnv } from "./scripts/pharosville/local-api-env.mjs";
+import { resolveLocalPharosEnv } from "./scripts/pharosville/local-api-env.mjs";
 import { glslComments } from "./scripts/vite/glsl-comments";
 import { staticDataProjections } from "./scripts/vite/static-data-plugin";
 import { posterVariantDev } from "./scripts/vite/poster-variant-plugin";
@@ -68,19 +68,11 @@ function localPharosVilleApiProxy(env: { PHAROS_API_BASE?: string; PHAROS_API_KE
           return;
         }
 
-        if (!env.PHAROS_API_KEY?.trim()) {
-          res.statusCode = 500;
-          res.setHeader("content-type", "application/json");
-          res.end(JSON.stringify({
-            error: "Local PharosVille API proxy is not configured",
-            hint: "Set PHAROS_API_KEY in .env.local, main worktree .env.local, or .git/pharosville.env.local.",
-          }));
-          return;
-        }
-
         try {
           const host = req.headers.host ?? "localhost";
+          const validator = req.headers["if-none-match"];
           const request = new Request(new URL(req.url, `http://${host}`), {
+            ...(validator ? { headers: { "if-none-match": validator } } : {}),
             ...(req.method !== undefined ? { method: req.method } : {}),
           });
           const response = await pharosVilleApiProxy({
@@ -92,6 +84,14 @@ function localPharosVilleApiProxy(env: { PHAROS_API_BASE?: string; PHAROS_API_KE
           res.statusCode = response.status;
           res.statusMessage = response.statusText;
           response.headers.forEach((value, key) => res.setHeader(key, value));
+          // Preserve the Pages Function's 404/405 checks before giving local setup advice.
+          if (response.status === 500 && !env.PHAROS_API_KEY?.trim()) {
+            res.end(JSON.stringify({
+              error: "Local PharosVille API proxy is not configured",
+              hint: "Set PHAROS_API_KEY in .env.local, main worktree .env.local, or .git/pharosville.env.local.",
+            }));
+            return;
+          }
           res.end(Buffer.from(await response.arrayBuffer()));
         } catch (error) {
           server.config.logger.error(error instanceof Error ? error.stack ?? error.message : String(error));
@@ -132,8 +132,8 @@ function localCheckoutIdentity(): Plugin {
             }
           }
           const sources = git(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]).split("\0")
-            .filter((path) => path && allowed(path) && (/^(src|shared|public|functions)\//.test(path)
-              || ["index.html", "vite.config.ts", "package.json", "package-lock.json"].includes(path))).sort();
+            .filter((path) => path && allowed(path) && (/^(src|shared|public|functions|scripts\/vite)\//.test(path)
+              || ["data/brand-colors.json", "data/logos.json", "index.html", "vite.config.ts", "package.json", "package-lock.json"].includes(path))).sort();
           const digest = createHash("sha256");
           for (const path of sources) {
             try {
@@ -164,17 +164,26 @@ function desktopChunkModulePreload(): Plugin {
   let staging = "";
   let outDir = resolve(root, "dist");
   let registry: Registry = { urls: {}, models: {}, preloads: [], files: [] };
+  function clearStaging() {
+    if (staging) rmSync(staging, { recursive: true, force: true });
+    staging = "";
+  }
   return {
     name: "pharosville-desktop-chunk-modulepreload",
     apply: "build",
     enforce: "pre",
     config() {
       staging = mkdtempSync(resolve(tmpdir(), "pv-assets-"));
-      execFileSync(process.execPath, [resolve(root, "scripts/harbour/build-asset-registry.mjs"), "--output", staging], { stdio: "inherit" });
-      registry = JSON.parse(readFileSync(resolve(staging, "asset-registry.json"), "utf8")) as Registry;
-      // Only the lazy loader needs the audio manifest. Keep the full registry for rewriting and pruning.
-      const eagerUrls = Object.fromEntries(Object.entries(registry.urls).filter(([url]) => !url.startsWith("/harbour/audio/")));
-      return { define: { __PV_ASSET_REGISTRY__: JSON.stringify({ urls: eagerUrls, models: registry.models }) } };
+      try {
+        execFileSync(process.execPath, [resolve(root, "scripts/harbour/build-asset-registry.mjs"), "--output", staging], { stdio: "inherit" });
+        registry = JSON.parse(readFileSync(resolve(staging, "asset-registry.json"), "utf8")) as Registry;
+        // Only the lazy loader needs the audio manifest. Keep the full registry for rewriting and pruning.
+        const eagerUrls = Object.fromEntries(Object.entries(registry.urls).filter(([url]) => !url.startsWith("/harbour/audio/")));
+        return { define: { __PV_ASSET_REGISTRY__: JSON.stringify({ urls: eagerUrls, models: registry.models }) } };
+      } catch (error) {
+        clearStaging();
+        throw error;
+      }
     },
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
@@ -196,12 +205,15 @@ function desktopChunkModulePreload(): Plugin {
         map: code.generateMap({ source: id, includeContent: true, hires: true }),
       } : null;
     },
-    closeBundle() {
-      if (staging) rmSync(staging, { recursive: true, force: true });
-      const removed = pruneDeployBloat(outDir, registry);
-      if (removed.files > 0) {
-        console.log(`[assets] pruned ${removed.files} deploy-only files (${(removed.bytes / 1024 / 1024).toFixed(1)} MiB) from dist/`);
-      }
+    closeBundle: clearStaging,
+    writeBundle: {
+      order: "post",
+      handler() {
+        const removed = pruneDeployBloat(outDir, registry);
+        if (removed.files > 0) {
+          console.log(`[assets] pruned ${removed.files} deploy-only files (${(removed.bytes / 1024 / 1024).toFixed(1)} MiB) from dist/`);
+        }
+      },
     },
     transformIndexHtml: { order: "post", handler(_html, context) {
       const bundle = context.bundle;
@@ -230,6 +242,7 @@ function desktopChunkModulePreload(): Plugin {
     generateBundle: {
       order: "post",
       handler(_options, bundle) {
+        assertCemeteryIsolation(bundle);
         for (const entry of Object.values(bundle)) {
           if (entry.type !== "asset" || !entry.fileName.endsWith(".html")) continue;
           const source = typeof entry.source === "string" ? entry.source : new TextDecoder().decode(entry.source);
@@ -240,6 +253,28 @@ function desktopChunkModulePreload(): Plugin {
       },
     },
   };
+}
+
+const cemeteryNarrativesId = "\0virtual:pharosville-cemetery-narratives";
+
+/** Follow static imports only. DetailPanels may still load the full book on demand. */
+function assertCemeteryIsolation(bundle: OutputBundle) {
+  const roots = new Set(["index", "react-entry", pharosVilleDesktopChunkName]);
+  const seen = new Set<string>();
+  function visit(chunk: OutputChunk) {
+    if (seen.has(chunk.fileName)) return;
+    seen.add(chunk.fileName);
+    if (chunk.name === "cemetery-narratives" || chunk.moduleIds.includes(cemeteryNarrativesId)) {
+      throw new Error("Desktop startup statically imports cemetery-narratives via " + chunk.fileName);
+    }
+    for (const file of chunk.imports) {
+      const dependency = bundle[file];
+      if (dependency && isOutputChunk(dependency)) visit(dependency);
+    }
+  }
+  for (const entry of Object.values(bundle)) {
+    if (isOutputChunk(entry) && roots.has(entry.name)) visit(entry);
+  }
 }
 
 const mountedAudioUiModules = new Set([
@@ -267,7 +302,7 @@ const audioChunkFileName = /^assets\/(?:ambience|music|feed|audio-shared|audio-l
 
 /**
  * Build-only guard over Rollup's rendered module graph (immune to Terser identifier mangling):
- * any core audio module must live in one of the six audited lazy audio chunks, so neither the
+ * any core audio module must live in one of the eight audited lazy audio chunks, so neither the
  * entry/Harbour/mount chunks nor an unlisted audio chunk can escape the Audio JS budget.
  */
 export function enforceCoreAudioIsolation(): Plugin {
@@ -281,8 +316,8 @@ export function enforceCoreAudioIsolation(): Plugin {
         if (coreAudioModules.length > 0 && !audioChunkFileName.test(output.fileName)) {
           this.error(
             `Core audio module(s) landed in unlisted JS chunk ${output.fileName}: ${coreAudioModules.join(", ")}. ` +
-              "Keep audio engine/bank/synth/feed/music modules in the six audited audio chunks " +
-              "(ambience, music, feed, audio-shared, audio-limiter.worklet, audio-reverb.worklet) so the Audio JS cap covers them.",
+              "Keep audio engine/bank/synth/feed/music modules in the eight audited audio chunks " +
+              "(ambience, music, feed, audio-shared, audio-limiter.worklet, audio-reverb.worklet, sounding-stone, unplayed-names) so the Audio JS cap covers them.",
           );
         }
       }
@@ -429,11 +464,7 @@ export function desktopChunkPreloadTags(bundle: OutputBundle, ...chunks: OutputC
 }
 
 export default defineConfig(({ mode }) => {
-  const env = {
-    ...loadWorktreeSharedPharosEnv(root),
-    ...loadEnv(mode, root, "PHAROS_API_"),
-    ...process.env,
-  };
+  const env = resolveLocalPharosEnv(root, loadEnv(mode, root, "PHAROS_API_"));
 
   return {
     plugins: [
@@ -441,10 +472,7 @@ export default defineConfig(({ mode }) => {
       glslComments(),
       posterVariantDev(),
       localCheckoutIdentity(),
-      localPharosVilleApiProxy({
-        PHAROS_API_BASE: env.PHAROS_API_BASE ?? "https://api.pharos.watch",
-        ...(env.PHAROS_API_KEY !== undefined ? { PHAROS_API_KEY: env.PHAROS_API_KEY } : {}),
-      }),
+      localPharosVilleApiProxy(env),
       desktopChunkModulePreload(),
       enforceCoreAudioIsolation(),
       react(),
@@ -481,18 +509,21 @@ export default defineConfig(({ mode }) => {
             if (/\/src\/harbour\/audio\/(?:engine\/(?:filters|hybrid-loader|mix|one-third|rng|spatial)|synth\/kit|music\/music-clock)\.ts(?:\?|$)/.test(normalizedId)) {
               return "audio-shared";
             }
-            if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/")) {
+            if (normalizedId.includes("/node_modules/react/") || normalizedId.includes("/node_modules/react-dom/")) {
               return "vendor-react";
             }
-            if (id.includes("/node_modules/three/") || id.includes("/node_modules/postprocessing/")) {
+            if (normalizedId.includes("/node_modules/three/") || normalizedId.includes("/node_modules/postprocessing/")) {
               return "vendor-rendering";
             }
             // DetailPanels owns the full narrative books; keep raw JSON/prose tables in their own
             // lazy chunks so compact virtual projections and full obituaries never bloat DetailPanels.
-            if (id.includes("/src/harbour/data/prelaunch.json")) {
+            if (normalizedId.includes("/src/harbour/data/prelaunch.json")) {
               return "prelaunch";
             }
-            if (id.includes("virtual:pharosville-cemetery-narratives")) {
+            if (normalizedId === "\0virtual:pharosville-cemetery") {
+              return "cemetery-summary";
+            }
+            if (normalizedId === cemeteryNarrativesId) {
               return "cemetery-narratives";
             }
             return undefined;

@@ -1,5 +1,30 @@
-import { describe, expect, it } from "vitest";
-import { assertImmutableHtml, desktopChunkPreloadTags, rewriteImmutableHtml } from "../../vite.config";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { rollup } from "rollup";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { buildArrivalShellCss } from "../../scripts/harbour/build-asset-registry.mjs";
+import { resolveLocalPharosEnv } from "../../scripts/pharosville/local-api-env.mjs";
+import { PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
+import viteConfig, { assertImmutableHtml, desktopChunkPreloadTags, rewriteImmutableHtml } from "../../vite.config";
+
+vi.mock("../../scripts/pharosville/local-api-env.mjs", () => ({ resolveLocalPharosEnv: vi.fn(() => ({})) }));
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+function plugin(name) {
+  return viteConfig({ mode: "test" }).plugins.find((entry) => entry.name === name);
+}
+
+const desktopPlugin = () => plugin("pharosville-desktop-chunk-modulepreload");
 
 const hash = "0123456789abcdef01234567";
 const dayAvif = `/harbour/_immutable/${hash}/harbour/poster-960.avif`;
@@ -76,6 +101,7 @@ describe("immutable HTML asset rewrite", () => {
 describe("desktop world preload hints", () => {
   const chunk = (fileName, { isEntry = false, isDynamicEntry = false, imports = [], css = [], metadata = true } = {}) => ({
     type: "chunk",
+    moduleIds: [],
     fileName,
     name: fileName.replace(/-[^-]+\.js$/, ""),
     isEntry,
@@ -84,6 +110,31 @@ describe("desktop world preload hints", () => {
     ...(metadata ? { viteMetadata: { importedCss: new Set(css), importedAssets: new Set() } } : {}),
   });
   const hints = (tags, kind) => tags.filter((tag) => tag.attrs["data-pv-preload"] === kind).map((tag) => tag.attrs.href);
+
+  it("separates the cemetery books and normalizes Windows module paths", () => {
+    const { manualChunks } = viteConfig({ mode: "production" }).build.rollupOptions.output;
+    expect(manualChunks("\0virtual:pharosville-cemetery")).toBe("cemetery-summary");
+    expect(manualChunks("\0virtual:pharosville-cemetery-narratives")).toBe("cemetery-narratives");
+    expect(manualChunks("C:\\src\\harbour\\data\\prelaunch.json")).toBe("prelaunch");
+    expect(manualChunks("C:\\node_modules\\three\\index.js")).toBe("vendor-rendering");
+    expect(manualChunks("C:\\node_modules\\react\\index.js")).toBe("vendor-react");
+  });
+
+  it.each(["index", "react-entry", "harbour-app"])("keeps narratives out of %s even through cyclic imports", (name) => {
+    const entry = chunk(name + "-hash.js", { imports: ["shared.js"] });
+    const shared = chunk("shared.js", { imports: [entry.fileName] });
+    const book = chunk("cemetery-narratives-hash.js");
+    const bundle = { [entry.fileName]: entry, [shared.fileName]: shared, [book.fileName]: book };
+    const assets = desktopPlugin();
+    const check = () => assets.generateBundle.handler({}, bundle);
+    shared.dynamicImports = [book.fileName];
+    expect(check).not.toThrow();
+    shared.imports.push(book.fileName);
+    expect(check).toThrow(/cemetery-narratives/);
+    shared.imports.pop();
+    shared.moduleIds.push("\0virtual:pharosville-cemetery-narratives");
+    expect(check).toThrow(/cemetery-narratives/);
+  });
 
   it("recursively collects deduplicated CSS while skipping the HTML entry chunk", () => {
     const bundle = {
@@ -122,5 +173,128 @@ describe("desktop world preload hints", () => {
     const tags = desktopChunkPreloadTags(bundle, bundle["harbour-app-hash.js"]);
     expect(hints(tags, "preload")).toEqual([]);
     expect(hints(tags, "modulepreload")).toEqual(["/harbour-app-hash.js"]);
+  });
+});
+
+it("minifies arrival CSS while preserving media rules, custom properties and exact immutable URLs", async () => {
+  const short = "/fonts/a.woff";
+  const long = short + "2";
+  const font = `/harbour/_immutable/${hash}${long}`;
+  const css = `
+    /* internal notes */
+    @property --pv-feather { syntax: "<length>"; inherits: false; initial-value: 0px; }
+    @media (min-width: 720px) {
+      :is(.a, .b) {
+        --pv-feather: 2px;
+        width: calc(100% - var(--pv-feather));
+        background: url("${long}"), url(${short}), url('${font}'), url(/fonts/aXwoff2);
+      }
+    }`;
+  const out = await buildArrivalShellCss(css, {
+    [short]: `/harbour/_immutable/${hash}${short}`,
+    [long]: font,
+    "/a.woff2": "/double-prefixed",
+  });
+  expect(out.length).toBeLessThan(css.length + 2 * (font.length - long.length));
+  expect(out).not.toContain("internal notes");
+  expect(out).not.toContain("double-prefixed");
+  expect(out).toContain("@property --pv-feather");
+  expect(out).toMatch(/@media\s*\(min-width:\s*720px\)/);
+  expect(out).toContain("calc(100% - var(--pv-feather))");
+  expect(out.split(font)).toHaveLength(3);
+  expect(out).toContain(`url(/harbour/_immutable/${hash}${short})`);
+  expect(out).toContain("url(/fonts/aXwoff2)");
+});
+
+describe("asset staging and output cleanup", () => {
+  it("removes staging immediately if the registry command fails before Rollup starts", () => {
+    const assets = desktopPlugin();
+    let staging;
+    execFileSync.mockImplementationOnce((_, args) => {
+      staging = args.at(-1);
+      throw new Error("registry failed");
+    });
+    expect(() => assets.config()).toThrow("registry failed");
+    expect(staging).toMatch(/pv-assets-/);
+    expect(existsSync(staging)).toBe(false);
+  });
+
+  it("preserves the previous dist on a failed Rollup build and prunes only after a write", async () => {
+    const assets = desktopPlugin();
+    mkdirSync("outputs", { recursive: true });
+    const root = mkdtempSync("outputs/vite-");
+    const prior = join(root, "dist/harbour/previous.glb.gz");
+    let staging;
+    try {
+      mkdirSync(join(root, "dist/harbour"), { recursive: true });
+      writeFileSync(prior, "previous");
+      execFileSync.mockImplementationOnce((_, args) => {
+        staging = args.at(-1);
+        writeFileSync(join(staging, "asset-registry.json"), JSON.stringify({ urls: {}, models: {}, files: [] }));
+      });
+      assets.config();
+      assets.configResolved({ root, build: { outDir: "dist" } });
+      await expect(rollup({ input: join(root, "missing.js"), plugins: [assets] })).rejects.toThrow(/Could not resolve entry/);
+      expect(existsSync(staging)).toBe(false);
+      expect(existsSync(prior)).toBe(true);
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      assets.writeBundle.handler();
+      expect(existsSync(prior)).toBe(false);
+    } finally {
+      assets.closeBundle();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+async function serve(plugin, url, { method = "GET", headers = {} } = {}) {
+  const use = vi.fn();
+  plugin.configureServer({ middlewares: { use } });
+  const response = {
+    headers: new Headers(),
+    setHeader(name, value) { this.headers.set(name, value); },
+    end(body) { this.body = body.toString(); },
+  };
+  await use.mock.calls[0][0]({ url, method, headers }, response);
+  return response;
+}
+
+it("hashes the imported data tables and Vite plugins in the checkout identity", async () => {
+  const identity = plugin("local-pharosville-checkout-identity");
+  async function sourceHash(path) {
+    execFileSync.mockReturnValueOnce("").mockReturnValueOnce(path).mockReturnValueOnce("head");
+    const response = await serve(identity, "/__pharosville/checkout");
+    return JSON.parse(response.body).sourceHash;
+  }
+  const empty = await sourceHash("");
+  for (const path of ["data/brand-colors.json", "data/logos.json", "scripts/vite/poster-variant-plugin.ts"]) {
+    expect(await sourceHash(path)).not.toBe(empty);
+  }
+  expect(await sourceHash("scripts/vite/.env.local")).toBe(empty);
+});
+
+describe("local dev API proxy", () => {
+  it("forwards If-None-Match to the projected cache and returns a bodyless 304", async () => {
+    const etag = `"${PHAROSVILLE_PROJECTION_EPOCH}-cached"`;
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn());
+    vi.stubGlobal("caches", { default: { match: async () => Response.json({}, { headers: { etag } }) } });
+    resolveLocalPharosEnv.mockReturnValueOnce({ PHAROS_API_BASE: "https://api.pharos.watch", PHAROS_API_KEY: "unused" });
+    const proxy = plugin("local-pharosville-api-proxy");
+    const response = await serve(proxy, "/api/stablecoins", { headers: { "if-none-match": `"other", W/${etag}` } });
+    expect(response.statusCode).toBe(304);
+    expect(response.headers.get("etag")).toBe(etag);
+    expect(response.body).toBe("");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("checks method and allowlist before the local configuration hint", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const proxy = plugin("local-pharosville-api-proxy");
+    expect((await serve(proxy, "/api/unlisted")).statusCode).toBe(404);
+    expect((await serve(proxy, "/api/stablecoins", { method: "POST" })).statusCode).toBe(405);
+    const response = await serve(proxy, "/api/stablecoins");
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body).hint).toContain(".env.local");
   });
 });

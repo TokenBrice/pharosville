@@ -6,6 +6,7 @@ import { dirname, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, brotliDecompressSync, constants } from "node:zlib";
+import { transform } from "esbuild";
 import sharp from "sharp";
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
@@ -19,6 +20,17 @@ const br = (bytes) => brotliCompressAsync(bytes, { params: { [constants.BROTLI_P
 async function walk(dir) {
   return (await Promise.all((await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
+}
+
+export async function buildArrivalShellCss(css, urls) {
+  // Match only original URL arguments, never an immutable path's suffix or a replacement.
+  const keys = Object.keys(urls).sort((a, b) => b.length - a.length).map(RegExp.escape);
+  if (keys.length) {
+    const pattern = new RegExp(`(\\burl\\(\\s*["']?)(${keys.join("|")})(?=[?#"')\\s])`, "g");
+    css = css.replace(pattern, (_, prefix, path) => prefix + urls[path]);
+  }
+  const { code } = await transform(css, { loader: "css", minify: true });
+  return code;
 }
 
 export async function buildAssetRegistry(output) {
@@ -156,8 +168,7 @@ export async function buildAssetRegistry(output) {
     for (const [from, to] of Object.entries(registry.urls)) text = text.replaceAll(JSON.stringify(from), JSON.stringify(to));
     registry.urls[original] = await emit(original.slice(1), Buffer.from(text));
   }
-  let css = await readFile(resolve(root, "public/arrival-shell.css"), "utf8");
-  for (const [from, to] of Object.entries(registry.urls)) css = css.replaceAll(from, to);
+  const css = await buildArrivalShellCss(await readFile(resolve(root, "public/arrival-shell.css"), "utf8"), registry.urls);
   registry.urls["/arrival-shell.css"] = await emit("arrival-shell.css", Buffer.from(css));
   const v3 = layout.version === 3;
   // v3 (Archipelago): sea + manifests first; cells, lighthouse, occlusion BVH and fairways trail at low priority.
