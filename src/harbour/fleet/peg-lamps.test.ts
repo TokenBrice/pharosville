@@ -1,4 +1,8 @@
-import type * as THREE from "three";
+import * as THREE from "three";
+import { createSelectionRingMaterial, SELECTION_RING_BRASS } from "./fleet-system";
+import { LENS_MISSING, LENS_PALETTES } from "./chart-lens";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
+import { linear } from "./livery";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FrameState } from "../engine/types";
 import { PH_ANCHORED } from "../sim/sim";
@@ -71,4 +75,24 @@ describe("D11 a lapsed peg reading puts out the stern / anchor lamps at once", (
     }
     f.dispose();
   });
+});
+
+it("ages and restores the selected ring and chart paint during a held frame using service truth", () => {
+  const f = anchoredAtNight();
+  const material = createSelectionRingMaterial({ value: new THREE.Vector2(800, 2) });
+  const ring = new THREE.Mesh(new THREE.PlaneGeometry(), material);
+  Object.assign(f.boat.source, { activeDepeg: true, supply: 130, supplyPrevWeek: 100 });
+  Object.assign(f.system, { selected: "coin", ring, ringK: 1 });
+  f.context.services.set("ocean", { ...f.ocean, heightAt: () => 0 } as never);
+  f.context.uniforms.uNight.value = 0;
+  f.sim.resumeHolding = true;
+  f.system.setChartLens("tide");
+  for (const state of ["current", "stale", "current"]) {
+    f.context.services.set("model", { truth: { stablecoins: { state }, pegSummary: { state } } } as never);
+    f.system.update(frame, f.context);
+    const ink = state === "current" ? LENS_PALETTES.tide[0] : LENS_MISSING;
+    expect([...f.data.slice(4, 7)]).toEqual(linear(ink.cloth).map(Math.fround));
+    expect("#" + material.uniforms.uColor.value.getHexString()).toBe(state === "current" ? ALARM_SCARLET_BAND.canonicalHex : SELECTION_RING_BRASS);
+  }
+  ring.geometry.dispose(); material.dispose(); f.dispose();
 });

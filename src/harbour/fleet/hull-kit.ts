@@ -306,7 +306,7 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
           if (opts.lod && pc >= 1 && pc < 2.5) pc += 10; // LOD topsides: the stripe is painted in the shader
           else if (opts.lod && pc > 7.5 && pc < 8.5) pc = 9; // LOD rig: may be struck far away when furled
           const ao = aoAttr ? aoAttr.getX(vi) : 1;
-          PA.push(pc, rigR > 0 && pc > 7.5 && pc < 10.5 ? rigR : P[P.length - 3] / halfLoa, ao);
+          PA.push(pc, pc > 7.5 && pc < 10.5 ? rigR : P[P.length - 3] / halfLoa, ao);
           if (tholes) PV.push(tholes[vi * 3], tholes[vi * 3 + 1], tholes[vi * 3 + 2]);
           else if (yardPivots) PV.push(yardPivots[vi * 3], yardPivots[vi * 3 + 1], yardPivots[vi * 3 + 2]);
           else PV.push(vpivot.x, vpivot.y, vpivot.z);
@@ -1107,9 +1107,24 @@ function variantFor(h: ManifestHull, full: THREE.BufferGeometry | null, lod: THR
 /** Load the manifest, the eager LOD hull pack and the shared props; full hulls stay deferred (null). */
 export async function loadKitLod(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
   const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
-  const bake = <T>(work: () => T): Promise<T> => preparation
-    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
-  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
+  const owned = new Set<THREE.BufferGeometry>();
+  const bake = async (work: () => THREE.BufferGeometry) => {
+    const geometry = preparation ? await preparation.submit(work, { signal: assets.signal }) : work();
+    owned.add(geometry);
+    return geometry;
+  };
+  // Wait for sibling bakes before cleanup, including when source release fails.
+  const collect = async <T>(jobs: Promise<T>[]) => {
+    const results = await Promise.allSettled(jobs);
+    return results.map((result) => {
+      if (result.status === "rejected") {
+        for (const geometry of owned) geometry.dispose();
+        throw result.reason;
+      }
+      return result.value;
+    });
+  };
+  const hullEntries = await collect(manifest.hulls.map(async (h) => {
     const isLod = !!h.lod;
     const url = KIT_BASE + (h.lod ?? h.file);
     const gltf = await assets.gltf(url);
@@ -1125,7 +1140,7 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
       return [h.id, variantFor(h, isLod ? null : geometry, isLod ? geometry : null, top)] as const;
     } finally { await releaseSource(assets, url); }
   }));
-  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
+  const propEntries = await collect(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
     const url = KIT_BASE + p.file;
     const gltf = await assets.gltf(url);
     try {
@@ -1139,7 +1154,7 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
 export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number }
 
 /** Bake the deferred full hulls (kit-full.pack) one hull at a time, ready to replace the LOD placeholders. */
-export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService): Promise<Map<string, LoadedFullHull>> {
+export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService, current = () => true): Promise<Map<string, LoadedFullHull>> {
   const pending = kit.manifest.hulls.filter((h) => kit.hulls.has(h.id) && !kit.hulls.get(h.id)!.full);
   const out = new Map<string, LoadedFullHull>();
   const background = { signal: assets.signal, priority: "background" as const };
@@ -1149,11 +1164,24 @@ export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: Pr
     // One hull at a time: starting all 34 full GLBs together floods the parse queue and GPU upload frontier.
     for (const h of pending) {
       const url = KIT_BASE + h.file;
-      const gltf = await submit(() => assets.gltf(url));
-      try {
-        const geometry = await submit(() => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
-        out.set(h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 });
-      } finally { await releaseSource(assets, url); }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!current()) throw new DOMException("Fleet disposed", "AbortError");
+        try {
+          const gltf = await submit(() => assets.gltf(url));
+          try {
+            if (!current()) throw new DOMException("Fleet disposed", "AbortError");
+            const geometry = await submit(() => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
+            out.set(h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 });
+          } finally { await releaseSource(assets, url); }
+          break;
+        } catch (error) {
+          if (!current() || assets.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+          if (out.has(h.id) || attempt === 1) {
+            console.warn("[harbour] full hull upgrade incomplete", h.id, error);
+            break;
+          }
+        }
+      }
     }
     return out;
   } catch (error) {

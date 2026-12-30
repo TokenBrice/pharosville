@@ -51,7 +51,7 @@ export class MastSignals {
   private readonly slots: Slot[] = [];
   private readonly byId = new Map<string, Slot>();
   private readonly drawn = new Set<number>();
-  private key = "";
+  private previous: Pick<StormFlag, "id" | "shape">[] = [];
   private primed = false;
   private readonly o = new THREE.Vector3();
   private readonly ax = new THREE.Vector3();
@@ -85,9 +85,11 @@ export class MastSignals {
 
   /** Once a frame, before the hulls: the readings' flags (worst first) and the hoist clock. */
   sync(flags: readonly StormFlag[], dt: number, reduced: boolean): void {
-    const key = flags.map((f) => `${f.id}:${f.shape}`).join(",");
-    if (key !== this.key) {
-      this.key = key;
+    const n = Math.min(flags.length, MAST_SIGNALS_MAX);
+    let changed = n !== this.previous.length;
+    for (let i = 0; i < n && !changed; i++) changed = flags[i].id !== this.previous[i].id || flags[i].shape !== this.previous[i].shape;
+    if (changed) {
+      this.previous = flags.slice(0, n).map(({ id, shape }) => ({ id, shape }));
       const want = new Map(flags.slice(0, MAST_SIGNALS_MAX).map((f) => [f.id, f.shape] as const));
       // Reserve every returning hull before assigning newcomers, even if it was lowering.
       for (const s of this.slots) s.up = s.id !== null && want.has(s.id);
@@ -124,14 +126,13 @@ export class MastSignals {
    * One posed hull: `m` = the hull's world matrix (kit frame, scale `scale`), `masthead` its masthead anchor in the
    * kit frame, `pxPerM` the screen px per metre at the hull. Returns true while the signal needs its mast.
    */
-  hull(id: string, m: THREE.Matrix4, masthead: THREE.Vector3, scale: number, loa: number, pxPerM = Infinity): boolean {
+  hull(id: string, m: THREE.Matrix4, masthead: THREE.Vector3, _scale: number, loa: number, pxPerM = Infinity): boolean {
     const s = this.byId.get(id);
     if (!s || s.p <= 0.002) return false;
     const si = this.slots.indexOf(s);
     this.o.copy(masthead).applyMatrix4(m);
     m.extractBasis(this.ax, this.ay, this.az);
-    const k = 1 / (scale || 1);
-    this.ax.multiplyScalar(k); this.ay.multiplyScalar(k); this.az.multiplyScalar(k);
+    this.ax.normalize(); this.ay.normalize(); this.az.normalize();
     const e = s.p * s.p * (3 - 2 * s.p);
     s.size = mastSignalSize(loa, pxPerM);
     const h = s.size * e;

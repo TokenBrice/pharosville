@@ -282,3 +282,18 @@ describe("HarbourSim", () => {
     expect(motion.speed.maxA).toBeLessThan(0.6); // m/s per second
   });
 });
+
+it("finds Titan bow and stern contacts across the former 36 m grid boundary", () => {
+  const pair = buildHarbourModel(makePayloads({ n: 2 }), T0_MS, opts);
+  pair.boats[0].id = "usdt-tether"; pair.boats[1].id = "usdc-circle";
+  const sim = new HarbourSim(pair, layout, T0_MS, null, memoPlanner("grid-titans"));
+  const p = sim.pose, internal = sim as unknown as {
+    separate(): void; pushF: Float32Array; sepW: Float32Array;
+  };
+  p.phase.fill(PH_SAILING);
+  p.heading.fill(Math.PI / 2);
+  p.position.set([7.95, 0, 0, 44.05, 0, 0]);
+  internal.pushF.fill(1); internal.sepW.fill(1);
+  internal.separate();
+  expect(Math.abs(p.drift[1]) + Math.abs(p.drift[3])).toBeGreaterThan(0);
+});

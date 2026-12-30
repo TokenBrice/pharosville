@@ -220,6 +220,7 @@ describe("Wreck Cove stories", () => {
 
   it("lays a fresh wreath only for a death within 90 days", () => {
     const now = Date.UTC(2026, 9, 14);
+    expect(freshDeath([{ deathDate: "invalid" }, { deathDate: "2026-09-01" }, { deathDate: "2026-09" }], now)?.deathDate).toBe("2026-09");
     expect(freshDeath([{ deathDate: "2026-05" }, { deathDate: "2025-01" }], now)).toBeNull();
     expect(freshDeath([{ deathDate: "2026-08" }, { deathDate: "2025-01" }], now)?.deathDate).toBe("2026-08");
     expect(freshDeath([{ deathDate: "2026-10-01" }], now)?.deathDate).toBe("2026-10-01");

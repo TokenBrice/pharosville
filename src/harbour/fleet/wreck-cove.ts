@@ -3,6 +3,7 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 import type { HullClass } from "../layout/types";
 import { hash01 } from "./variants";
 import { scarletSafe } from "./livery";
+import { woodblockSolid } from "../world/materials";
 import { daysSinceDeath } from "../model/obituary";
 import { anniversaryToday } from "../model/anniversary";
 import { FAMILY_KIT, formFor, heroForm, heroSpread, isHero, ITEM_LOA, KIT_PLAN, TIER_SPREAD } from "./wreck-forms";
@@ -271,7 +272,7 @@ export function overflowSlots(slots: readonly CoveSlot[], want: number, env: Cov
   const placed = [...slots];
   const footing = (x: number, z: number) => !env || ((env.inside?.(x, z) ?? true) && env.ground(x, z) >= 0.2 && env.coast(x, z) < 0);
   for (let k = 0; out.length < want && k < bases.length * 2; k++) {
-    const b = bases[(k * 7) % bases.length], rank = slots.length + out.length + 1;
+    const b = bases[k % bases.length], rank = slots.length + out.length + 1;
     const step = (ITEM_LOA[b.kit!] ?? 5) * (b.scale ?? 1) + 1.8;
     // along her keel line either way, then abeam either way, then two lengths out
     for (const [along, abeam] of [[1, 0], [-1, 0], [0, 1], [0, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]) {
@@ -631,10 +632,12 @@ export const WREATH_DAYS = 90;
 /** The newest death when it is within WREATH_DAYS of `now` (data: deathDate; a month-only date counts from its last day). */
 export function freshDeath<T extends { deathDate: string }>(dead: readonly T[], now: number, days = WREATH_DAYS): T | null {
   let best: T | null = null;
-  for (const d of dead) if (!best || d.deathDate > best.deathDate) best = d;
-  if (!best) return null;
-  const age = daysSinceDeath(best.deathDate, now);
-  return age != null && age >= -31 && age <= days ? best : null;
+  let youngest = Infinity;
+  for (const d of dead) {
+    const age = daysSinceDeath(d.deathDate, now);
+    if (age != null && age >= -31 && age <= days && age < youngest) { best = d; youngest = age; }
+  }
+  return best;
 }
 
 /** P0-06: the wreath's Bengara ribbon (bow, tails), through the One Scarlet firewall (raw S 0.443 / 0.447 > 0.44). */
@@ -673,7 +676,7 @@ export function buildWreath(): THREE.Mesh {
   }
   const geo = mergeGeometries(parts.map((p) => { p.deleteAttribute("uv"); return p; }))!;
   for (const p of parts) p.dispose();
-  const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, flatShading: true }));
+  const mesh = new THREE.Mesh(geo, woodblockSolid(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0, flatShading: true }), "cove-wreath"));
   mesh.name = "cove-wreath";
   mesh.castShadow = true;
   return mesh;
@@ -746,21 +749,25 @@ export function toroSiteFrom(poly: ReadonlyArray<readonly [number, number]>, y =
   return { x: (x0 + x1) / 2, z: (z0 + z1) / 2, rx: (x1 - x0) * 0.25, rz: (z1 - z0) * 0.3, y };
 }
 
+const toroPhases = Array.from({ length: TORO_MAX }, (_, i) => hash01(`toro${i}`));
+const toroPhase = (i: number) => toroPhases[i] ?? hash01(`toro${i}`);
+
 /** How far (m) lantern i has drifted down its lane since it was last set adrift, at clock t (s). */
 const toroRun = (site: ToroSite, i: number, t: number) => {
   const len = 2 * site.rz;
-  return (((hash01(`toro${i}`) * len + TORO_DRIFT * t) % len) + len) % len;
+  return (((toroPhase(i) * len + TORO_DRIFT * t) % len) + len) % len;
 };
 
 /** Lantern i's drift (x, z, fade 0..1, yaw) at clock t (s): lanes across the site, each set adrift in its turn. */
-export function toroAt(site: ToroSite, i: number, n: number, t: number): [number, number, number, number] {
+export function toroAt(site: ToroSite, i: number, n: number, t: number, out: [number, number, number, number] = [0, 0, 0, 0]): [number, number, number, number] {
   const lane = n > 1 ? (i / (n - 1)) * 2 - 1 : 0, len = 2 * site.rz;
-  const j = hash01(`toro${i}`), wob = 0.18 * Math.sin(0.05 * t + 6.28 * j);
+  const j = toroPhase(i), wob = 0.18 * Math.sin(0.05 * t + 6.28 * j);
   const s = toroRun(site, i, t), u = s / len;
   const x = site.x + site.rx * (0.92 * lane + wob * 0.3), z = site.z + site.rz - s;
   // set on the water at the current's head, gone at its tail
   const fade = Math.min(1, u / 0.08, (1 - u) / 0.12);
-  return [x, z, Math.max(0, fade), 0.6 * Math.sin(0.03 * t + 9 * j) + j * 6.28];
+  out[0] = x; out[1] = z; out[2] = Math.max(0, fade); out[3] = 0.6 * Math.sin(0.03 * t + 9 * j) + j * 6.28;
+  return out;
 }
 
 /**
@@ -879,6 +886,7 @@ export class ToroNagashi {
   readonly uniforms = { uToroGlow: { value: 0 }, uToroGold: { value: new THREE.Color(TORO_PIGMENTS.glow) } };
   private n = 0;
   private t = 0;
+  private readonly drift: [number, number, number, number] = [0, 0, 0, 0];
   private readonly released: number[] = [];
   private readonly m4 = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
@@ -971,7 +979,7 @@ export class ToroNagashi {
     if (moving) this.t += dt;
     this.uT.value = this.t;
     for (let i = 0; i < this.n; i++) {
-      const at = toroAt(this.site, i, this.n, this.t);
+      const at = toroAt(this.site, i, this.n, this.t, this.drift);
       const yaw = at[3];
       let [x, z, fade] = at;
       for (const [kx, kz, kr] of keepOff) {
@@ -996,7 +1004,8 @@ export class ToroNagashi {
   }
 
   dispose(): void {
-    this.reflectMesh.removeFromParent();
+    this.mesh.removeFromParent(); this.mesh.dispose();
+    this.reflectMesh.removeFromParent(); this.reflectMesh.dispose();
     this.reflectMesh.geometry.dispose();
     (this.reflectMesh.material as THREE.Material).dispose();
     this.mesh.geometry.dispose();

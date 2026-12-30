@@ -106,6 +106,7 @@ export class Fenders {
   }
 
   dispose(): void {
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     if (this.ownsMaterial) (this.mesh.material as THREE.Material).dispose();
   }

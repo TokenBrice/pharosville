@@ -24,6 +24,13 @@ describe("independent LOD metadata (LOD-first kit)", () => {
     for (const h of manifest.hulls) {
       const fullGltf = await parse(h.file), lodGltf = await parse(h.lod!);
       const fg = bakeGltf(fullGltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
+      const paint = fg.getAttribute("aPaint");
+      let low = 0, high = 0;
+      for (let i = 0; i < paint.count; i++) if (paint.getX(i) > 7.5 && paint.getX(i) < 10.5) {
+        low = Math.min(low, paint.getY(i)); high = Math.max(high, paint.getY(i));
+      }
+      expect(low, h.id).toBeGreaterThanOrEqual(0);
+      expect(high, h.id).toBeLessThanOrEqual(0.5);
       const cloth = fg.userData.cloth as [number, number, number];
       const ef = fg.userData.emblem as EmblemFrame;
       const meta = deriveLodMetadata(lodGltf, h);
@@ -176,4 +183,35 @@ describe("LOD-first kit loaders", () => {
     for (const full of fulls.values()) full.geometry.dispose();
     for (const h of hulls.values()) h.lod?.dispose();
   });
+});
+
+it("disposes completed LOD bakes on sibling failure and bounds retries to failed full hulls", async () => {
+  const ids = ["usd_fisher_skiff", "usd_akatos_boat"], m = subset(ids);
+  const store = mockAssets(m, [], []), load = store.gltf;
+  const disposed = vi.fn();
+  const submit = async (bake: () => THREE.BufferGeometry) => {
+    const geometry = bake();
+    geometry.addEventListener("dispose", disposed);
+    return geometry;
+  };
+  store.gltf = vi.fn(load).mockRejectedValueOnce(new Error("unavailable"));
+  await expect(loadKitLod(store, { submit } as unknown as PreparationService)).rejects.toThrow("unavailable");
+  expect(disposed).toHaveBeenCalledTimes(1);
+  store.gltf = load;
+  const kit = await loadKitLod(store);
+  const failed = m.hulls[1].file, warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  store.gltf = vi.fn(async (url: string) => {
+    if (url.endsWith(failed)) throw new Error("unavailable");
+    return load(url);
+  });
+  try {
+    const full = await loadKitFull(store, kit);
+    expect(store.gltf).toHaveBeenCalledTimes(3);
+    expect([...full.keys()]).toEqual([ids[0]]);
+    for (const h of full.values()) h.geometry.dispose();
+  } finally {
+    warn.mockRestore();
+    for (const h of kit.hulls.values()) h.lod?.dispose();
+    for (const p of kit.props.values()) p.geometry.dispose();
+  }
 });

@@ -4,7 +4,7 @@ import type { PreparedPlan } from "../sim/plan-paths";
 import { deferred } from "../engine/deferred";
 import { abortable } from "../engine/transport";
 
-export interface PreparedFleet { revision: number; commit(): void; dispose(): void }
+export interface PreparedFleet { revision: number; canCommit?(): boolean; commit(): void; dispose(): void }
 export type PrepareFleet = (model: HarbourModel, plan: PreparedPlan | undefined, revision: number, signal?: AbortSignal) => Promise<PreparedFleet>;
 
 /**

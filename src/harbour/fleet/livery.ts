@@ -73,6 +73,7 @@ export function linear(hex: string): [number, number, number] {
  * hovered / selected hull is shown at full chroma by the fleet shader (fleet-far.ts hbDyeChroma).
  */
 export const DYE_MAX_SAT = 0.5;
+const scratchColor = new THREE.Color();
 const DYE_L: [number, number] = [0.38, 0.62];
 
 /**
@@ -84,7 +85,7 @@ export function flagPigment(hex: string, out = new THREE.Color()): THREE.Color {
   // P2-07 (D3=A): on the v3 press her colours fly in the same OKLCH mineral pigment as her sail (v2 untouched)
   if (woodblockPress && HEX6.test(hex)) return out.set(mineralPigment(hex));
   const hsl = { h: 0, s: 0, l: 0 };
-  new THREE.Color(hex).getHSL(hsl, THREE.SRGBColorSpace);
+  scratchColor.set(hex).getHSL(hsl, THREE.SRGBColorSpace);
   return out.setHSL(hsl.h, Math.min(hsl.s, DYE_MAX_SAT), hsl.l, THREE.SRGBColorSpace);
 }
 
@@ -229,7 +230,7 @@ export function inScarletGuard(hex: string): boolean {
 export function scarletSafe(hex: string): string {
   if (!inScarletGuard(hex) && clothScarletSafe(hex)) return hex.toLowerCase();
   const { hDeg, s: s0, l } = hexToHsl(hex);
-  const c = new THREE.Color();
+  const c = scratchColor;
   for (let s = Math.min(s0, SCARLET_GUARD.maxSaturation); s >= 0; s -= 0.01) {
     c.setHSL(hDeg / 360, s, l, THREE.SRGBColorSpace);
     const out = `#${c.getHexString(THREE.SRGBColorSpace)}`;
@@ -277,7 +278,7 @@ export interface SailDyeOptions { reserve?: boolean; titan?: string | null; seco
 
 const HEX6 = /^#[0-9a-f]{6}$/i;
 const hexOfHsl = (hDeg: number, s: number, l: number): string =>
-  `#${new THREE.Color().setHSL(hDeg / 360, s, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
+  `#${scratchColor.setHSL(hDeg / 360, s, l, THREE.SRGBColorSpace).getHexString(THREE.SRGBColorSpace)}`;
 /** sRGB distance (0..441) between two hexes. */
 export function hexDistance(a: string, b: string): number {
   const x = parseInt(a.slice(1), 16), y = parseInt(b.slice(1), 16);
@@ -531,7 +532,7 @@ export function composedClothHex(hex: string, o: ClothComposite = {}): string {
     const y = lumaOf(c), cap = 1 + (Math.min(1, WB_NIGHT_CLOTH.maxY / Math.max(y, 1e-4)) - 1) * night;
     c = c.map((v) => v * cap);
   }
-  const out = new THREE.Color(...c as [number, number, number]);
+  const out = scratchColor.setRGB(c[0], c[1], c[2]);
   return `#${out.getHexString(THREE.SRGBColorSpace)}`;
 }
 /** CPU twin of the night cloth's pull toward moonlit indigo: wbAizuri(c, 1 − WB_NIGHT_CLOTH.indigo × night). */
@@ -617,8 +618,8 @@ export function sailDye(hex: string, family?: string, opts: SailDyeOptions = {})
     hex = scarletSafe(hex);
   }
   const hsl = { h: 0, s: 0, l: 0 };
-  new THREE.Color(hex).getHSL(hsl, THREE.SRGBColorSpace);
-  const out = new THREE.Color();
+  scratchColor.set(hex).getHSL(hsl, THREE.SRGBColorSpace);
+  const out = scratchColor;
   if (hsl.l > 0.8) {
     out.setHSL(hsl.h, Math.min(hsl.s, DYE_MAX_SAT), 0.42, THREE.SRGBColorSpace);
     return { rgb: [out.r, out.g, out.b], mode: 2 };

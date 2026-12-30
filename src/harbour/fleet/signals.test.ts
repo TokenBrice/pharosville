@@ -109,3 +109,14 @@ it("cancels active launch dressing under reduction while keeping the analytical 
   expect(b.isDressed("launch")).toBe(false);
   b.dispose();
 });
+
+it("keeps signal normals unit length on a nonuniformly trimmed hull", () => {
+  const signals = new MastSignals(mat);
+  signals.sync([flag("a", "cone")], 0, true);
+  expect(signals.hull("a", new THREE.Matrix4().makeScale(2, 1.92, 1.9), new THREE.Vector3(), 2, 18)).toBe(true);
+  const normals = signals.mesh.geometry.getAttribute("normal"), n = new THREE.Vector3();
+  for (let i = 0; i < shapeData("cone").pos.length / 3; i++) {
+    expect(n.fromBufferAttribute(normals, i).length()).toBeCloseTo(1, 5);
+  }
+  signals.dispose();
+});

@@ -419,5 +419,5 @@ export class HouseFlags {
     }
   }
 
-  dispose(): void { this.mesh.geometry.dispose(); this.mat.dispose(); }
+  dispose(): void { this.mesh.dispose(); this.mesh.geometry.dispose(); this.mat.dispose(); }
 }

@@ -186,9 +186,18 @@ export class RouteLine {
   private drawT = 0;
   private k = 0;
 
+  private height = 0;
+  private observer?: ResizeObserver;
+
+  resize(): void { this.height = this.ctx.renderer.domElement.clientHeight || globalThis.innerHeight || 1; }
+
   private fallbackSdf: THREE.DataTexture | null = null;
 
   constructor(private readonly ctx: EngineContext, private readonly read: (id: string) => Itinerary | null) {
+    if (typeof ResizeObserver !== "undefined" && ctx.renderer?.domElement) {
+      this.observer = new ResizeObserver(() => this.resize());
+      this.observer.observe(ctx.renderer.domElement);
+    }
     const oc = ctx.services?.get("ocean")?.shared;
     if (!oc) {
       this.fallbackSdf = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { needsUpdate: true });
@@ -246,7 +255,8 @@ export class RouteLine {
     u.uK.value = this.k;
     u.uStitch.value = this.backing ? 1 : 0;
     u.uBoatS.value = this.backing ? -1e6 : boat ? this.placeOf(boat[0], boat[1]) : 0;
-    const cam = this.ctx.camera, h = this.ctx.renderer.domElement.clientHeight || innerHeight;
+    if (!this.height) this.resize();
+    const cam = this.ctx.camera, h = this.height;
     const dist = cam.position.distanceTo(this.ctx.rig.target);
     u.uPixel.value.set(2 / (h * cam.aspect), 2 / h);
     u.uDash.value = DASH_PX * dist * 2 / (h * cam.projectionMatrix.elements[5]);
@@ -328,5 +338,5 @@ export class RouteLine {
     this.mesh = null;
   }
 
-  dispose(): void { this.disposeMesh(); this.mat.dispose(); this.fallbackSdf?.dispose(); }
+  dispose(): void { this.observer?.disconnect(); this.disposeMesh(); this.mat.dispose(); this.fallbackSdf?.dispose(); }
 }

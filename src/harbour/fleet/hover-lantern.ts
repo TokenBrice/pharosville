@@ -25,14 +25,11 @@ export class HoverLantern {
   private boat: string | null = null;
   private x = 0;
   private z = 0;
-  private last = -1;
 
-  update(ctx: EngineContext, hovered: { id: string; cx: number; cy: number; cz: number; top: number } | undefined): void {
+  update(ctx: EngineContext, hovered: { id: string; cx: number; cy: number; cz: number; top: number } | undefined, delta: number): void {
     const lights = ctx.services.get("lights");
     if (!lights) return;
-    const now = performance.now();
-    const dt = this.last < 0 ? 0 : Math.min(0.1, (now - this.last) / 1000);
-    this.last = now;
+    const dt = Math.max(0, Math.min(0.1, delta));
     if (!hovered) this.release();
     else {
       const y = hovered.cy + Math.min(3, hovered.top * 0.2);
@@ -58,6 +55,13 @@ export class HoverLantern {
   /** Smoothstep-eased output: soft at both ends. */
   private set(lights: LightsService, l: Lamp): void {
     lights.setIntensity?.(l.id, l.k * l.k * (3 - 2 * l.k));
+  }
+
+  dispose(ctx: EngineContext): void {
+    this.release();
+    const lights = ctx.services.get("lights");
+    for (const lamp of this.fading) lights?.remove(lamp.id);
+    this.fading.length = 0;
   }
 
   private release(): void {

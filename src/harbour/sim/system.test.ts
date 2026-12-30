@@ -52,11 +52,18 @@ vi.mock("./sim", () => ({ PH_APPROACHING: 3, PH_DOCKED: 0, PH_MOORED: 4, Harbour
   pose = { count: 0 };
   plan: { key: string };
   setModel = vi.fn((model: Model) => { this.model = model; this.plan = { key: model.planKey }; this.pose.count = model.boats.length; });
+  setStale = vi.fn();
+  transaction(apply: () => void) {
+    const { model, plan } = this;
+    try { apply(); } catch (error) { this.model = model; this.plan = plan; this.pose.count = model.boats.length; throw error; }
+    return () => {};
+  }
   poseAt = vi.fn(() => this.pose);
   constructor(model: Model, _layout?: unknown, _nowMs?: number, _coast?: unknown, _planner?: unknown, fields?: unknown) {
     this.model = model; this.plan = { key: model.planKey }; state.sims.push(this); state.simFields.push(fields);
   }
   knownPlainPaths() { return []; }
+  adoptionRequests() { return []; }
   resumeOpacity = 1;
   planRevision = 1;
   seedPaths = vi.fn();
@@ -225,6 +232,9 @@ describe("single-owner prepared adoption", () => {
     expect(commits).toEqual([1]);
     expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: null, stress: null, mintBurn: null } });
+    const snapshot = ctx.services.get("model-payloads")!;
+    expect(Object.isFrozen(snapshot)).toBe(true);
+    expect(snapshot.stress).toBeUndefined();
     await settle();
     expect(system.readiness.revision).toBe(1);
     expect(commits).toEqual([1]);
@@ -237,6 +247,8 @@ describe("single-owner prepared adoption", () => {
     expect(commits).toEqual([1, 2]);
     expect(system.readiness).toEqual({ revision: 2, boats: 2, prepared: true });
     expect(ctx.services.get("model")).toMatchObject({ readings: { safetyGrades: 3, stress: 6, mintBurn: 5 } });
+    expect(ctx.services.get("model-payloads")?.stress).toBe(state.feed!.payloads.stress);
+    expect(snapshot.stress).toBeUndefined();
   });
 
   it("releases content-deferred updates after the 3s partial-fleet wait once the committed revision renders", async () => {
@@ -589,8 +601,13 @@ describe("ongoing paths and tab return", () => {
     vi.setSystemTime(Date.now() + hiddenMs);
     setHidden(false);
     const at = Date.now(), before = vi.mocked(sim.poseAt).mock.calls.length;
+    const captured = ctx.services.get("model-payloads");
     system.update({ ...frame, nowMs: at }, ctx);
     system.update({ ...frame, nowMs: at + 100 }, ctx);
+    if (hiddenMs > 40_000) {
+      expect(sim.setStale).toHaveBeenCalledWith(true, at);
+      expect(ctx.services.get("model-payloads")).toBe(captured);
+    }
     expect(sim.poseAt).toHaveBeenCalledTimes(before);
     expect(sim.resumeOpacity).toBeCloseTo(0.2);
     vi.mocked(sim.pathRequests).mockReturnValue({ now: [[0, 1, "medium", 0]], soon: [] });
@@ -637,4 +654,26 @@ describe("worker plan fingerprint", () => {
     expect(fingerprint(["circuit", "circuit"])).not.toBe(fingerprint(["circuit", "shoals"]));
     expect(fingerprint(["shoals", "circuit"])).not.toBe(fingerprint(["circuit", "shoals"]));
   });
+});
+
+it("rejects superseded fleet candidates and resyncs a throwing commit without publishing a split revision", async () => {
+  const bridge = new FleetPreparation();
+  ctx.services.set("fleet-preparation", bridge);
+  const commit = vi.fn().mockImplementationOnce(() => { throw new Error("lost fleet"); });
+  let attempts = 0;
+  bridge.register(async (_model, _plan, revision) => ({ revision, canCommit: () => ++attempts > 1, commit, dispose() {} }));
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  await ready();
+  expect(state.sims[0].setModel).not.toHaveBeenCalled();
+  const initial = ctx.services.get("model");
+  await settle();
+  expect(commit).toHaveBeenCalledTimes(1);
+  expect(system.readiness.revision).toBe(0);
+  expect(state.sims[0].model).toBe(initial);
+  expect(ctx.services.get("model")).toBe(initial);
+  expect(ctx.services.get("model-payloads")).toEqual({});
+  await settle();
+  expect(commit).toHaveBeenCalledTimes(2);
+  expect(system.readiness.revision).toBe(1);
+  expect(ctx.services.get("model")).toBe(state.sims[0].model);
 });

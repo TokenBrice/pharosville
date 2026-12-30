@@ -73,6 +73,7 @@ describe("selected routes and backing lines", () => {
     for (const [distance, height] of [[120, 1080], [1500, 600]]) {
       ctx.camera.position.set(0, 0.6 * distance, 0.8 * distance);
       ctx.renderer.domElement.clientHeight = height;
+      line.resize();
       line.update(1, true, false, [40, 0]);
       const metresPerPixel = 2 * distance * Math.tan(Math.PI / 8) / height;
       expect(u.uDash.value / metresPerPixel).toBeCloseTo(13);
@@ -276,7 +277,7 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
     sys.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     sys.selected = "coin";
     sys.byId = new Map([["coin", { cx: 0, cz: 0, loa: 12, wrecked, source }]]);
-    sys.updateRing({ delta: 1, elapsed: 0, nowMs: 0 }, { services: new Map(), camera: { position: new THREE.Vector3(0, 80, 60) }, uniforms: { uNight: { value: night } } }, 8);
+    sys.updateRing({ delta: 1, elapsed: 0, nowMs: 0 }, { services: new Map([["model", sys.model]]), camera: { position: new THREE.Vector3(0, 80, 60) }, uniforms: { uNight: { value: night } } }, 8);
     const c = (mat.uniforms.uColor.value as THREE.Color).clone();
     mat.dispose();
     return c;

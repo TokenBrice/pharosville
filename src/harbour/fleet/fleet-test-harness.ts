@@ -1,3 +1,4 @@
+import { hullProportions } from "./proportions";
 import * as THREE from "three";
 import { vi } from "vitest";
 import type { Services } from "../engine/services";
@@ -84,7 +85,9 @@ export function fleetFrameFixture(opts: FleetFrameFixtureOptions) {
     masthead: new THREE.Vector3(0, 6, 0), bowCleat: new THREE.Vector3(4, 1, 0),
     sternCleat: new THREE.Vector3(-4, 1, 0), sternLantern: new THREE.Vector3(-4.5, 2.5, 0), beam: 2,
   };
+  const prop = hullProportions("coin");
   const boat = {
+    propBeam: prop.beam, propMast: prop.mast, basePaint: new Float32Array(24),
     id: "coin", source: { id: "coin", hullClass: "small" }, inst: 0, variant, scale: 1, loa: 10, beam: 2,
     geomFull: 0, geomLod: 0, geomWreck: 0, geomCur: 0,
     wrecked: false, swing: 0, heel: 0, hi: opts.hi ?? 0, px: 0, pz: 0, vx: 0, vz: 0, seen: true, phi: 0.5, slot: -1,
@@ -116,7 +119,7 @@ export function fleetFrameFixture(opts: FleetFrameFixtureOptions) {
   const realRiding = opts.riding !== false ? new RidingLights(createWorldUniforms(), 16) : null;
   if (realRiding && opts.woodblock) realRiding.setLadder(woodblockGlobals.uWbExposure);
   const patch: Record<string, unknown> = {
-    mesh, model, modelRevision: 7, boats: [boat], byId: new Map([[boat.id, boat]]),
+    ctx: context, mesh, model, modelRevision: 7, boats: [boat], byId: new Map([[boat.id, boat]]),
     logosAsked: true, coveState: "done", lines: { begin() {}, end() {} },
     riding: realRiding ?? { begin() {}, end() {} },
   };

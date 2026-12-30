@@ -165,3 +165,31 @@ it("adopts refill paths from a replacement worker without replacing an unchanged
   sim.setModel(sim.model, T0_MS, { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: [], paths: build([...req.now, ...req.soon]) });
   expect(sim.plan).toBe(plan); expect(sim.pathRequests(T0_MS)).toEqual({ now: [], soon: [] });
 });
+
+it("unfreezes without teleporting to an uncached UTC leg on refill", () => {
+  const { sim, build } = prepared();
+  sim.setStale(true, T0_MS);
+  const t = T0_MS + 3_600_000;
+  const before = sim.poseAt(t).position.slice();
+  sim.setStale(false, t);
+  const requests = sim.pathRequests(t);
+  sim.seedPaths(sim.plan, build([...requests.now, ...requests.soon]));
+  const after = sim.poseAt(t + 16).position;
+  for (let i = 0; i < after.length; i += 3) {
+    expect(Math.hypot(after[i] - before[i], after[i + 2] - before[i + 2])).toBeLessThan(5);
+  }
+});
+
+it("never freezes an unposed row at the origin on a cold worker miss", () => {
+  const { sim } = prepared();
+  const stale = buildHarbourModel(makePayloads({ n: 40, stale: true }), T0_MS, { pieredChains: PIERED, dead: [] });
+  const cold = new HarbourSim(buildHarbourModel({}, T0_MS), makeLayout({ berthsPerClass: 3 }), T0_MS);
+  cold.setModel(stale, T0_MS, { plan: sim.plan, rafts: sim.rafts(), paths: [] });
+  const p = cold.poseAt(T0_MS);
+  expect(cold.frozen).toBe(true);
+  expect(cold.stats.pathMisses).toBeGreaterThan(0);
+  for (let i = 0; i < p.count; i++) {
+    expect(Math.hypot(p.position[3 * i], p.position[3 * i + 2])).toBeGreaterThan(1);
+    expect(p.slot[i]).toBeGreaterThanOrEqual(0);
+  }
+});

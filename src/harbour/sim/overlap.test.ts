@@ -4,6 +4,7 @@ import layoutJson from "../data/layout.json";
 import seedJson from "../data/sim-seeds.json";
 import type { HarbourLayout } from "../layout/types";
 import { buildHarbourModel } from "../model/build";
+import { HULL_STATION_OFFSETS } from "./hull-clearance";
 import { footprint } from "./footprint";
 import { buildSimLayout } from "./layout-graph";
 import { seedOutings } from "./outings";
@@ -74,5 +75,56 @@ for (const epoch of [1794165544398, 1794189387491, T0_MS]) it(`separates the fle
       }
     }
   }
-  expect(failures).toEqual([]);
+  expect.soft(failures).toEqual([]);
+  if (epoch !== 1794165544398) return;
+  const seek = (offset: number) => {
+    const now = epoch + offset;
+    const entries = paths(now);
+    sim.seedPaths(sim.plan, entries, reservePlanHolds(L, sailing, entries));
+    return sim.poseAt(now);
+  };
+  const i = sim.indexOf("usdt-tether"), j = sim.indexOf("usdc-circle"), k = sim.indexOf("btcusd-btcfi");
+  expect(Math.min(i, j, k)).toBeGreaterThanOrEqual(0);
+  const pos = seek(9_501_776).position, x = pos[i * 3], z = pos[i * 3 + 2];
+  seek(9_501_792);
+  expect.soft(Math.hypot(pos[i * 3] - x, pos[i * 3 + 2] - z)).toBeLessThan(1);
+  const p = seek(14_872_000);
+  let gap = Infinity;
+  for (const u of HULL_STATION_OFFSETS) for (const v of HULL_STATION_OFFSETS) {
+    const a = u * plan.boats[i].loa, b = v * plan.boats[j].loa;
+    const dx = pos[i * 3] - pos[j * 3] + a * Math.sin(p.heading[i]) - b * Math.sin(p.heading[j]);
+    const dz = pos[i * 3 + 2] - pos[j * 3 + 2] + a * Math.cos(p.heading[i]) - b * Math.cos(p.heading[j]);
+    gap = Math.min(gap, Math.hypot(dx, dz) - (beams[i] + beams[j]) / 2);
+  }
+  expect.soft(gap).toBeGreaterThan(-0.1);
+  const time = 1794167446043;
+  const cold = new HarbourSim(buildHarbourModel({}, epoch), layout, epoch, coast);
+  const prepared = { plan, rafts: L.slots.slice(base), paths: initial, holds };
+  const extra = cold.adoptionRequests(prepared, model, time).map((r): typeof initial[number] => {
+    const result = buildPlanLegPath(L, base, ...r);
+    return [pathKey(...r), result.path, result.bad];
+  });
+  cold.setModel(model, time, { ...prepared, paths: [...initial, ...extra] });
+  sim.seedPaths(sim.plan, extra);
+  seek(time - epoch - 10_000);
+  const warm = seek(time - epoch), fresh = cold.poseAt(time);
+  expect(fresh.lines).toEqual(warm.lines);
+  expect(fresh.heel).toEqual(warm.heel);
+  const h = seek(3_600_000).heading[k];
+  expect.soft(Math.abs(Math.sin(seek(3_600_016).heading[k] - h))).toBeLessThan(0.1);
+  // Exercise every displayed pose, including lane offsets and mooring sheer.
+  let max = 0, id = "", worst = 0, maxTurn = 0, heading = p.heading[k];
+  const prev = pos.slice();
+  for (let ms = 32; ms <= 120_000; ms += 16) {
+    sim.poseAt(epoch + 3_600_000 + ms);
+    maxTurn = Math.max(maxTurn, Math.abs(Math.atan2(Math.sin(p.heading[k] - heading), Math.cos(p.heading[k] - heading))));
+    heading = p.heading[k];
+    for (let a = 0; a < p.count; a++) {
+      const d = Math.hypot(pos[3 * a] - prev[3 * a], pos[3 * a + 2] - prev[3 * a + 2]);
+      if (d > max) { max = d; id = p.ids[a]; worst = ms; }
+    }
+    prev.set(pos);
+  }
+  expect(max, `${id} at +${worst} ms`).toBeLessThan(1);
+  expect(maxTurn).toBeLessThan(0.1);
 }, 240_000);

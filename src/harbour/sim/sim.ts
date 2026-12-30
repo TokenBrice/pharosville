@@ -12,17 +12,17 @@ import { HullStations, HULL_STATION_OFFSETS as SEP_K } from "./hull-clearance";
 import type { HarbourLayout, HullClass } from "../layout/types";
 import { u01 } from "../model/classify";
 import { isTokenizedFund, type BoatState, type HarbourModel } from "../model/types";
-import { buildSimLayout, nearestNode, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
+import { buildSimLayout, nearestNode, slotsOverlap, CLASS_ORDER, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
 import { clearance, hullClearance, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
 import { seedOutings, type OutingSeed } from "./outings";
 import { legControlPoints } from "./routes";
 import { ACCEL, buildPath, evalLeg, hullMargin, IO_LANE, IO_LOA, IO_S, IO_SEP, IO_T, legTiming, samplePath, LEG_APPROACH, LEG_CAST_OFF, LEG_HOLD, LEG_HOLD_END, LEG_TURN, newLegTiming, type LegTiming, type PathRec } from "./path";
-import { boatLocalTime, emptyPlan, hydratePlan, seedLegTimes, CYCLE_S, findSegment, MANOEUVRE_S, SEG_DOCK, SPEED, type BoatPlan, type Plan, type RepLeg } from "./plan";
+import { boatLocalTime, emptyPlan, hydratePlan, seedLegTimes, CYCLE_S, findSegment, MANOEUVRE_S, SEG_DOCK, SPEED, forwardClock, ZONE_PAD_S, type BoatPlan, type Plan, type RepLeg, type ZoneReservation } from "./plan";
 import { hypot } from "./math";
 import { snapshotStill, writeStill, type StillPose } from "./still-pose";
-import { slotFootprint } from "./footprint";
-import { inZone, polylineUnderBridges } from "./bridges";
-import { pathClear, buildPlanLegPath, pathKey, planPathRequests, PREFETCH_S, reservePlanHolds, sailSetAt, type PathRequest, type PreparedPlan } from "./plan-paths";
+import { slotFootprint, isTitanBoat } from "./footprint";
+import { inZone, pathZoneRanges, polylineUnderBridges } from "./bridges";
+import { pathClear, buildPlanLegPath, pathKey, PREFETCH_S, reservePlanHolds, sailSetAt, type PathRequest, type PreparedPlan } from "./plan-paths";
 
 export const PHASES = ["docked", "casting-off", "sailing", "approaching", "moored", "anchored"] as const;
 export type Phase = (typeof PHASES)[number];
@@ -124,6 +124,8 @@ const LANE_V_MID = 3.0, LANE_V_SPAN = 1.6;
 const LANE_JITTER = 1.2;
 /** Give-way passes per frame (the second settles shoves the first one caused). */
 const SEP_PASSES = 2;
+const CELL = 48, G = 34, O = CELL * G / 2;
+const DOCK_HORIZON = SETTLE_S + LINES_IN_S;
 /** A voyage begun under way (re-plan, depeg, recovery) eases her give-way shove in over this long (s). */
 const PUSH_FADE_S = 12;
 /** The most a moored hull sheers round her buoy away from a hull passing close (rad). */
@@ -269,12 +271,16 @@ export class HarbourSim {
   resumeRevision = 0;
   resumeOpacity = 1;
   resumeHolding = false;
+  private spareExtras = new Set<number>();
   private shoalsOf = new Map<string, number>();
   private wreckOf = new Map<string, number>();
   private reserveOf = new Map<string, number>();
   /** Slots authored by the layout; rafts and extra anchorages are appended after them. */
   private baseSlots = 0;
   private posed = false;
+  private hasPose = new Uint8Array(0);
+  private displayWind = PREVAILING_WIND_FROM;
+  private readonly legKeys = new WeakMap<BoatPlan, string[]>();
   private readonly tmp = new Float64Array(16);
   private readonly hullStations = new HullStations();
   /** Per hull, this frame: lane weight (0..1) of the leg being sailed, and the separation scratch. */
@@ -297,9 +303,10 @@ export class HarbourSim {
   private carryT0 = -1e9;
   /** How far a hull at rest has settled on her mooring (restPose blend): her sheer from passers scales by it. */
   private settled = new Float32Array(0);
-  private cellHead = new Int32Array(4096);
+  private cellHead = new Int32Array(G * G);
   /** Rejected plan-path keys: these routes are never sailed, including across plain-path cache reuse. */
   private badOuting = new Set<string>();
+  private zoneHolds = new Map<string, number>();
   private holdSlots = new Map<string, number>();
   /** Last frame's phase per hull (255 = not yet posed): arrivals are counted from it. */
   private prevPhase = new Uint8Array(0);
@@ -420,25 +427,70 @@ export class HarbourSim {
    * Current and upcoming plan legs for the persistent worker. A late reply holds the last coherent pose.
    */
   pathRequests(nowMs: number): { now: PathRequest[]; soon: PathRequest[] } {
-    const requests = planPathRequests(this.plannedBoats(), nowMs, (key) => this.pathCache.has(key));
-    const pins = planPathRequests(this.plannedBoats(), nowMs, () => false);
-    this.pathPins = new Set([...pins.now, ...pins.soon].map((r) => pathKey(...r)));
-    for (const plan of this.plannedBoats()) {
-      const n = plan.segStart.length;
-      if (n < 2) continue;
-      const c = findSegment(plan, boatLocalTime(plan, nowMs / 1000));
-      for (let k = 1; k < n; k++) {
-        const seg = (c + k) % n;
-        if (plan.segKind[seg] !== SEG_DOCK) { this.pathPins.add(pathKey(plan.segFrom[seg], plan.segSlot[seg], plan.cls, plan.segLoop[seg], plan.loa, plan.beam)); break; }
-      }
+    const now = new Map<string, PathRequest>(), soon = new Map<string, PathRequest>();
+    const request = (plan: BoatPlan, seg: number, urgent: boolean, fetch = true) => {
+      const key = this.legKey(plan, seg);
+      this.pathPins.add(key);
+      if (!fetch || this.pathCache.has(key) || now.has(key)) return;
+      if (urgent) soon.delete(key);
+      else if (soon.has(key)) return;
+      (urgent ? now : soon).set(key, [plan.segFrom[seg], plan.segSlot[seg], plan.cls, plan.segLoop[seg], plan.loa, plan.beam]);
+    };
+    this.pathPins.clear();
+    for (const r of this.rt) {
+      const plan = r.plan, n = plan.segStart.length;
+      if (r.mode !== MODE_PLAN || n < 2) continue;
+      const u = boatLocalTime(plan, nowMs / 1000), c = findSegment(plan, u);
+      const docked = plan.segKind[c] === SEG_DOCK;
+      const next = (c + (docked ? 1 : 2)) % n, dock = (next + n - 1) % n;
+      const cap = (plan.segEnd[dock] - plan.segStart[dock]) * 0.25;
+      const until = (plan.segStart[next] - u + CYCLE_S) % CYCLE_S;
+      if (!docked) request(plan, c, true);
+      else if (u - plan.segStart[c] < cap + DOCK_HORIZON) request(plan, (c + n - 1) % n, true);
+      request(plan, next, docked && until < cap + DOCK_HORIZON, until < cap + Math.max(PREFETCH_S, DOCK_HORIZON));
     }
-    const queued = new Set([...requests.now, ...requests.soon].map((r) => pathKey(...r)));
-    for (const [key, request] of this.itineraryRequests) { this.pathPins.add(key); if (!this.pathCache.has(key) && !queued.has(key)) { requests.soon.push(request); queued.add(key); } }
-    return requests;
+    for (const [key, leg] of this.itineraryRequests) {
+      this.pathPins.add(key);
+      if (!this.pathCache.has(key) && !now.has(key)) soon.set(key, leg);
+    }
+    return { now: [...now.values()], soon: [...soon.values()] };
   }
 
-  private *plannedBoats(): Iterable<BoatPlan> {
-    for (const r of this.rt) if (r.mode === MODE_PLAN) yield r.plan;
+  private legKey(plan: BoatPlan, seg: number): string {
+    let keys = this.legKeys.get(plan);
+    if (!keys) this.legKeys.set(plan, keys = []);
+    return keys[seg] ??= pathKey(plan.segFrom[seg], plan.segSlot[seg], plan.cls, plan.segLoop[seg], plan.loa, plan.beam);
+  }
+
+  /** The allocation worker's initial list predates the extended settling horizon. Ask
+   * for missing dock approaches before publication. Only an overbooked plan needs the
+   * entire circuit to reconstruct reservations (the worker omits its diagnostic log). */
+  adoptionRequests(prepared: PreparedPlan, model: HarbourModel, nowMs: number): PathRequest[] {
+    const known = new Set(this.knownPlainPaths());
+    for (const [key] of prepared.paths) known.add(key);
+    const requests: PathRequest[] = [];
+    const add = (p: BoatPlan, seg: number) => {
+      const key = this.legKey(p, seg);
+      if (known.has(key)) return;
+      known.add(key);
+      requests.push([p.segFrom[seg], p.segSlot[seg], p.cls, p.segLoop[seg], p.loa, p.beam]);
+    };
+    for (const [i, p] of prepared.plan.boats.entries()) {
+      const n = p.segStart.length;
+      if (n < 2) continue;
+      if (prepared.plan.stats.zoneConflicts && p.kind === "circuit") {
+        for (let j = 0; j < n; j++) if (p.segKind[j] !== SEG_DOCK) add(p, j);
+        continue;
+      }
+      const boat = model.boats[i];
+      if (boat.state === "shoals" || boat.state === "wrecked") continue;
+      const u = boatLocalTime(p, nowMs / 1000), c = findSegment(p, u);
+      if (p.segKind[c] !== SEG_DOCK) { add(p, c); continue; }
+      const horizon = (p.segEnd[c] - p.segStart[c]) / 4 + DOCK_HORIZON;
+      if (u - p.segStart[c] < horizon) add(p, (c + n - 1) % n);
+      if (p.segEnd[c] - u < horizon) add(p, (c + 1) % n);
+    }
+    return requests;
   }
 
   /** Plan leg paths built elsewhere for this very plan (sim/warm-legs): the same values legPathFor would build. */
@@ -480,6 +532,39 @@ export class HarbourSim {
   slotOf(i: number): Slot | null { const s = this.pose.slot[i]; return s >= 0 ? this.layout.slots[s] ?? null : null; }
   berthId(i: number): string | null { return this.slotOf(i)?.id ?? null; }
 
+  /** Synchronous adoption only. Keep the installed sim identity and immutable paths, but
+   * roll back mutable playback state on failure. Listeners run after services are published. */
+  transaction(apply: () => void): () => void {
+    const events: SimEvent[] = [], listeners = this.listeners;
+    const before = { ...this };
+    const slots = this.layout.slots.slice(), pose = structuredClone(this.pose), tugs = structuredClone(this.tugs);
+    const stats = { ...this.stats }, wind = { strength: this.wind.strength, veer: this.wind.veer };
+    const unavailable = new Set(this.routeUnavailable);
+    this.prefetch = this.prefetch.slice(); this.prefetchKeys = new Set(this.prefetchKeys);
+    this.listeners = new Set([(event) => events.push(event)]);
+    this.rt = this.rt.map((r) => ({ ...r, legTm: { ...r.legTm }, voyage: r.voyage && { ...r.voyage } }));
+    this.pathCache = new Map(this.pathCache); this.badOuting = new Set(this.badOuting);
+    this.pathPins = new Set(this.pathPins); this.missingPaths = new Set(this.missingPaths);
+    this.holdSlots = new Map(this.holdSlots); this.shoalsOf = new Map(this.shoalsOf);
+    this.wreckOf = new Map(this.wreckOf); this.reserveOf = new Map(this.reserveOf);
+    this.itineraryRequests = new Map(this.itineraryRequests); this.itineraryCache = new Map(this.itineraryCache);
+    this.prevPhase = this.prevPhase.slice(); this.hasPose = this.hasPose.slice();
+    this.carryX = this.carryX.slice(); this.carryZ = this.carryZ.slice();
+    this.sepX = this.sepX.slice(); this.sepZ = this.sepZ.slice();
+    try { apply(); }
+    catch (error) {
+      Object.assign(this, before);
+      Object.assign(this.pose, pose); Object.assign(this.tugs, tugs);
+      Object.assign(this.stats, stats); Object.assign(this.wind, wind);
+      this.layout.slots.splice(0, this.layout.slots.length, ...slots);
+      this.routeUnavailable.clear();
+      for (const id of unavailable) this.routeUnavailable.add(id);
+      this.poseVersion++;
+      throw error;
+    } finally { this.listeners = listeners; }
+    return () => { for (const event of events) for (const cb of listeners) cb(event); };
+  }
+
   /** New snapshot. Diffs against the previous model start one-off voyages; first load never does. */
   setModel(model: HarbourModel, nowMs: number, prepared?: PreparedPlan, reduced = false): void {
     this.install(model, nowMs, false, prepared, reduced);
@@ -516,18 +601,15 @@ export class HarbourSim {
       return;
     }
     if (!first && this.posed) this.poseAt(nowMs); // current poses under the old model
-    const oldPose = first ? null : this.snapshotPose(reduced);
-    // the lane offset + give-way shove each hull was shown with (a re-plan moves her neighbours: the
-    // shove she gets from them changes; it eases over rather than jumping)
-    const oldSep = new Map<string, [number, number]>();
-    if (!first) for (let i = 0; i < this.pose.count && i < this.sepX.length; i++) if (this.sepX[i] !== 0 || this.sepZ[i] !== 0) oldSep.set(this.pose.ids[i], [this.sepX[i], this.sepZ[i]]);
-
+    const oldPose = first ? null : this.snapshotPose(true);
     const oldSlots = reduced ? new Map([...(oldPose ?? [])].map(([id, at]) => [id, this.layout.slots[at.slot]])) : new Map<string, Slot>();
     const voyageSlots = new Map(prevRt.filter((r) => r.voyage && r.voyage.endSlot >= this.baseSlots).map((r) => [r.id, this.layout.slots[r.voyage!.endSlot]]));
     const replan = first || !this.plan || this.plan.key !== model.planKey;
     this.model = model;
     this.poseVersion++;
     if (replan) {
+      this.spareExtras = new Set();
+      for (const id of this.zoneHolds.keys()) this.routeUnavailable.delete(id);
       this.holdSlots.clear();
       this.planRevision++; this.itineraryCache.clear(); this.itineraryRequests.clear(); this.missingPaths.clear(); this.pathPins.clear();
       // drop rafts and extra anchorages made for the previous plan (and forget who was on them)
@@ -563,6 +645,7 @@ export class HarbourSim {
       const o = old != null ? prevRt[old] : null;
       const plan = this.plan.boats[i];
       const keepVoyage = o?.voyage ? { ...o.voyage } : null;
+      if (replan && this.frozen && keepVoyage && b.state !== "shoals" && b.state !== "wrecked") keepVoyage.endMode = END_PLAN;
       const destination = voyageSlots.get(b.id);
       if (keepVoyage && replan && destination) {
         const existing = this.layout.slots.findIndex((slot) => slot.id === destination.id && slot.x === destination.x && slot.z === destination.z && slot.heading === destination.heading);
@@ -571,7 +654,7 @@ export class HarbourSim {
       }
       return {
         id: b.id, cls: b.hullClass, loa: plan.loa, plan,
-        mode: keepVoyage ? MODE_VOYAGE : o && !replan ? o.mode : MODE_PLAN, cursor: 0, legSeg: -1, legPath: null, legTm: newTiming(), legEarly: 0.5, legLate: 0.5, legLocal: 0.5, legD: 0.5, // doubles from the start: keeps the fields unboxed
+        mode: keepVoyage ? MODE_VOYAGE : o && !replan ? o.mode : MODE_PLAN, cursor: !replan && o ? o.cursor : 0, legSeg: reduced && !replan && o ? o.legSeg : -1, legPath: null, legTm: newTiming(), legEarly: 0.5, legLate: 0.5, legLocal: 0.5, legD: 0.5, // doubles from the start: keeps the fields unboxed
         prefetchSeg: -1, legStay: false,
         voyage: keepVoyage, holdSlot: o && !replan ? o.holdSlot : -1, holdPhase: o && !replan ? o.holdPhase : PH_DOCKED, holdSince: o && !replan ? o.holdSince : -1e9,
         // on the Shoals: 8-15° of list, more the further off peg
@@ -583,7 +666,18 @@ export class HarbourSim {
         tow: isTokenizedFund(b) ? null : (o?.tow ?? null), safePose: o?.safePose, reducedPlan: reduced && !replan && (o?.reducedPlan || o?.mode === MODE_PLAN) || false, reducedStill: false,
       };
     });
+    const phases = this.prevPhase;
     this.resizePose(n);
+    this.hasPose = new Uint8Array(n);
+    this.prevPhase = new Uint8Array(n).fill(255);
+    for (let i = 0; i < n; i++) {
+      const id = this.rt[i].id, at = oldPose?.get(id);
+      if (!at?.still) continue;
+      writeStill(this.pose, i, at.still);
+      this.hasPose[i] = 1;
+      this.prevPhase[i] = phases[prevIndex.get(id)!];
+    }
+    if (replan) this.zoneHolds = this.saturatedHolds(prepared);
     this.assignShoalsAndWrecks();
     for (const r of this.rt) if (r.voyage && !r.reserve) {
       if (r.voyage.kind === EV_TOW) this.wreckOf.set(r.id, r.voyage.endSlot);
@@ -619,6 +713,8 @@ export class HarbourSim {
       this.frozen = stale;
       return;
     }
+    // On a new plan resync from the displayed holds exactly once, then apply its own freshness.
+    if (replan) this.frozen = false;
     const prevById = new Map(prev.boats.map((b) => [b.id, b]));
     for (let i = 0; i < n; i++) {
       const b = model.boats[i];
@@ -653,12 +749,11 @@ export class HarbourSim {
     // hulls carrying on under the plan ease from the offset they were shown with; voyages start from it
     this.carryT0 = t;
     for (let i = 0; i < n; i++) {
-      const o = oldSep.get(model.boats[i].id);
+      const o = oldPose?.get(model.boats[i].id);
       const keep = !!o && this.rt[i].mode === MODE_PLAN;
-      this.carryX[i] = keep ? o[0] : 0; this.carryZ[i] = keep ? o[1] : 0;
+      this.carryX[i] = keep ? o.px : 0; this.carryZ[i] = keep ? o.pz : 0;
     }
-    if (replan && this.frozen) { this.frozen = false; this.poseAt(nowMs); this.freeze(t); }
-    else if (stale && !this.frozen) { this.poseAt(nowMs); this.freeze(t); }
+    if (stale && !this.frozen) { this.poseAt(nowMs); this.freeze(t); }
     else if (!stale && this.frozen) { this.poseAt(nowMs); this.unfreeze(t); }
   }
 
@@ -719,7 +814,6 @@ export class HarbourSim {
       p.position = new Float32Array(n * 3); p.heading = new Float32Array(n); p.heel = new Float32Array(n);
       p.sailState = new Float32Array(n); p.speed = new Float32Array(n); p.phase = new Uint8Array(n);
       p.slot = new Int32Array(n).fill(-1); p.event = new Uint8Array(n); p.lines = new Float32Array(n); p.outing = new Uint8Array(n); p.drift = new Float32Array(n * 2); p.pitch = new Float32Array(n);
-      this.prevPhase = new Uint8Array(n).fill(255);
     }
     if (this.laneW.length !== n) {
       this.pendingPose = new Float32Array(n * 5); this.pendingBoat = new Uint8Array(n);
@@ -731,36 +825,91 @@ export class HarbourSim {
     }
   }
 
-  /** Where every hull is shown now (x, z include the give-way shove px, pz: a voyage starts from there). */
+  /** Where every hull is shown now (x, z include lane and give-way offsets px, pz: a voyage starts from there). */
   private snapshotPose(still = false): Map<string, { x: number; z: number; px: number; pz: number; h: number; speed: number; slot: number; phase: number; moving: boolean; still?: StillPose }> {
     const m = new Map<string, { x: number; z: number; px: number; pz: number; h: number; speed: number; slot: number; phase: number; moving: boolean; still?: StillPose }>();
     const p = this.pose;
     for (let i = 0; i < p.count; i++) {
       const ph = p.phase[i];
-      const k = i < this.pushX.length ? i : -1;
+      if (!this.hasPose[i]) continue;
       const r = this.rt[i], v = r.voyage;
       const tm = v?.tm ?? r.legTm, path = v?.path ?? r.legPath, local = v ? this.t - v.t0 : r.legLocal;
       const astern = !!path?.rev && local >= tm.tHold + tm.tW0 + tm.tTurn && local < tm.tHold + tm.tW0 + tm.tTurn + tm.tAstern;
-      m.set(p.ids[i], { x: p.position[i * 3], z: p.position[i * 3 + 2], px: k >= 0 ? this.pushX[k] : 0, pz: k >= 0 ? this.pushZ[k] : 0, h: p.heading[i], speed: r.reducedStill ? r.safePose?.speed ?? p.speed[i] : p.speed[i] * (astern ? -1 : 1), ...(still ? { still: snapshotStill(p, i) } : {}), slot: p.slot[i], phase: ph, moving: ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING });
+      m.set(p.ids[i], { x: p.position[i * 3], z: p.position[i * 3 + 2], px: p.drift[i * 2], pz: p.drift[i * 2 + 1], h: p.heading[i], speed: r.reducedStill ? r.safePose?.speed ?? p.speed[i] : p.speed[i] * (astern ? -1 : 1), ...(still ? { still: snapshotStill(p, i) } : {}), slot: p.slot[i], phase: ph, moving: ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING });
     }
     return m;
+  }
+
+  /** Never sail a clashing reservation. Keep the first booking in fleet order and
+   * give each displaced circuit exclusive water, even after its berth window ends. */
+  private saturatedHolds(prepared?: PreparedPlan): Map<string, number> {
+    const holds = new Map<string, number>(), zones = this.layout.zones;
+    if (!this.plan.stats.zoneConflicts || !zones?.length) return holds;
+    const windows: ZoneReservation[] = this.plan.zones ?? [];
+    if (!this.plan.zones) {
+      const paths = new Map(prepared?.paths.map(([key, path]) => [key, path]));
+      for (const r of this.rt) {
+        const p = r.plan;
+        if (p.kind !== "circuit") continue;
+        const probe = { ...r, legTm: newTiming() };
+        for (let seg = 0; seg < p.segKind.length; seg++) {
+          if (p.segKind[seg] === SEG_DOCK) continue;
+          const key = this.legKey(p, seg), path = paths.get(key) ?? this.pathCache.get(key);
+          if (!path) throw new Error("Incomplete saturated plan");
+          const ranges = pathZoneRanges(zones, path.pts, path.n, p.loa / 2 + 1);
+          if (!ranges.length) continue;
+          this.timeLeg(probe, seg, path);
+          const tm = probe.legTm, pre = tm.tHold + tm.tW0 + tm.tTurn + (path.rev ? tm.tAstern : 0);
+          const start = p.segStart[seg] - probe.legEarly - p.offset;
+          for (const { zone, i0, i1 } of ranges) {
+            const from = (i0 ? pre + forwardClock(tm, path.q[i0]) : 0) - ZONE_PAD_S;
+            const to = (i1 === path.n - 1 ? probe.legD : pre + forwardClock(tm, path.q[i1])) + ZONE_PAD_S;
+            const a = ((start + from) % CYCLE_S + CYCLE_S) % CYCLE_S;
+            windows.push({ zone: zones[zone].id, boat: r.id, seg, a, b: a + to - from });
+          }
+        }
+      }
+    }
+    const booked = new Map<string, ZoneReservation[]>();
+    for (const w of windows) {
+      if (holds.has(w.boat)) continue;
+      const list = booked.get(w.zone) ?? [];
+      if (!list.some((v) => v.boat !== w.boat && (v.a < w.b && w.a < v.b || v.b > w.a + CYCLE_S || w.b > v.a + CYCLE_S))) {
+        list.push(w); booked.set(w.zone, list); continue;
+      }
+      const r = this.rt[this.indexOf(w.boat)], from = this.layout.slots[r.plan.segFrom[w.seg]];
+      const index = this.openWaterSlot("reserve", holds.size, from.x, from.z, r);
+      const slot = this.layout.slots[index];
+      slot.id = `hold/zone/${r.id}`;
+      holds.set(r.id, index);
+    }
+    return holds;
   }
 
   /** Shoals berths by supply (biggest nearest the reef's heart); wreck slots by id. */
   private assignShoalsAndWrecks(): void {
     const L = this.layout;
-    const keep = new Map<string, number>();
-    const used = new Set<number>();
-    for (const r of this.rt) if (r.shoals && this.shoalsOf.has(r.id)) { const s = this.shoalsOf.get(r.id)!; keep.set(r.id, s); used.add(s); }
-    const free = L.shoals.filter((s) => !used.has(s));
+    this.spareExtras = new Set(L.slots.filter((s) => s.index >= this.baseSlots && s.id.includes("/extra/")).map((s) => s.index));
+    for (const r of this.rt) {
+      if (r.voyage) this.spareExtras.delete(r.voyage.endSlot);
+      const slot = (r.shoals ? this.shoalsOf : r.wrecked ? this.wreckOf : r.reserve ? this.reserveOf : null)?.get(r.id);
+      if (slot !== undefined) this.spareExtras.delete(slot);
+    }
+    const keep = new Map<string, number>(), used = new Map<number, BoatRt>();
+    const clear = (index: number, r: BoatRt) => {
+      const s = L.slots[index];
+      if (!s || used.has(index) || s.conflicts.some((c) => used.has(c))) return false;
+      for (const [other, hull] of used) if (slotsOverlap(s, r, L.slots[other], hull)) return false;
+      return true;
+    };
+    for (const r of this.rt) if (r.shoals) {
+      const prev = r.voyage?.kind === EV_TO_SHOALS ? r.voyage.endSlot : this.shoalsOf.get(r.id);
+      if (prev !== undefined && clear(prev, r)) { keep.set(r.id, prev); used.set(prev, r); }
+    }
     for (const r of this.rt) {
       if (!r.shoals || keep.has(r.id)) continue;
-      // a spot whose swing circle clears every hull already aground, if there is one left
-      let k = free.findIndex((s) => !L.slots[s].conflicts.some((c) => used.has(c)));
-      if (k < 0) k = 0;
-      let s = free.splice(k, 1)[0];
-      if (s == null) s = this.ringSlot("shoals", keep.size, r);
-      keep.set(r.id, s); used.add(s);
+      const s = L.shoals.find((index) => clear(index, r)) ?? this.ringSlot("shoals", keep.size, r);
+      keep.set(r.id, s); used.set(s, r);
     }
     this.shoalsOf = keep;
     const wk = new Map<string, number>();
@@ -797,6 +946,15 @@ export class HarbourSim {
     this.reserveOf = res;
   }
 
+  private storeExtra(slot: Slot): number {
+    const index = this.spareExtras.values().next().value ?? this.layout.slots.length;
+    this.spareExtras.delete(index);
+    slot.index = index;
+    if (this.layout.slots.some((s) => s.index !== index && s.id === slot.id)) slot.id += `/${index}`;
+    this.layout.slots[index] = slot;
+    return index;
+  }
+
   /** Extra anchorage around a zone's centroid when its authored slots run out. */
   private ringSlot(zone: "shoals" | "wreck" | "reserve", k: number, hull?: { loa: number; beam: number }): number {
     const L = this.layout;
@@ -805,7 +963,7 @@ export class HarbourSim {
     for (const s of src) { cx += L.slots[s].x; cz += L.slots[s].z; }
     if (src.length) { cx /= src.length; cz /= src.length; }
     let x = cx, z = cz;
-    if (L.v3) return this.openWaterSlot(zone, k, cx, cz, hull);
+    if (L.v3 || zone === "shoals") return this.openWaterSlot(zone, k, cx, cz, hull);
     if (zone === "reserve") {
       const foot = slotFootprint("large", L), reach = foot.loa * 0.5 + 2.5, g = L.graph;
       const v = L.view;
@@ -827,9 +985,10 @@ export class HarbourSim {
         if (L.hard(px, pz) < 14) return false;
         for (let d = 0; d < 8; d++) {
           const h = L.windFrom + d * (Math.PI / 4);
-          if (hullClearance(L.hard, px + Math.sin(h) * 2.5, pz + Math.cos(h) * 2.5, h, foot.loa, foot.beam) <= 1.5) return false;
+          if (hullClearance(L.hard, px - Math.sin(h) * 2.5, pz - Math.cos(h) * 2.5, h, foot.loa, foot.beam) <= 1.5) return false;
         }
         for (const s of L.slots) {
+          if (this.spareExtras.has(s.index)) continue;
           const other = (s.loa ?? L.loa[s.cls]) * 0.5 + s.swing;
           if (hypot(px - s.x, pz - s.z) < reach + other + 5) return false;
         }
@@ -856,12 +1015,11 @@ export class HarbourSim {
     const node = nearestNode(L.graph, x, z);
     const slot: Slot = {
       index: L.slots.length, id: `${zone}/extra/${k + 1}`, where: zone, cls: zone === "reserve" ? "large" : "medium", kind: zone,
-      x, z, heading: L.windFrom, swing: zone === "shoals" ? 3 : zone === "reserve" ? 2.5 : 0, inNode: node, outNode: node,
+      x, z, heading: L.windFrom, swing: zone === "reserve" ? 2.5 : 0, inNode: node, outNode: node,
       approach: node >= 0 ? [[L.graph.x[node], L.graph.z[node]], [x, z]] : [[x, z]], astern: false,
       mode: zone === "wreck" ? "beached" : "anchor", warp: null, line: null, conflicts: [],
     };
-    L.slots.push(slot);
-    return slot.index;
+    return this.storeExtra(slot);
   }
 
   /**
@@ -897,9 +1055,10 @@ export class HarbourSim {
       const turns = swing > 0 ? 8 : 1;
       for (let d = 0; d < turns; d++) {
         const h = L.windFrom + d * (Math.PI / 4);
-        if (hullClearance(L.hard, px + Math.sin(h) * swing, pz + Math.cos(h) * swing, h, loa, beam) <= 1.5) return false;
+        if (hullClearance(L.hard, px - Math.sin(h) * swing, pz - Math.cos(h) * swing, h, loa, beam) <= 1.5) return false;
       }
       for (const s of L.slots) {
+        if (this.spareExtras.has(s.index)) continue;
         const other = (s.loa ?? L.loa[s.cls]) * 0.5 + s.swing;
         if (hypot(px - s.x, pz - s.z) < reach + other + 5) return false;
       }
@@ -921,12 +1080,7 @@ export class HarbourSim {
         }
       }
     }
-    if (!Number.isFinite(x)) {
-      // no open water left at all (cannot happen on a charted archipelago): share the zone's first slot
-      const s0 = (zone === "shoals" ? L.shoals : zone === "reserve" ? L.reserve : L.wrecks)[0];
-      if (s0 != null) return s0;
-      x = cx; z = cz;
-    }
+    if (!Number.isFinite(x)) throw new Error(`No safe overflow anchorage for ${zone}`);
     const node = nearestNode(L.graph, x, z);
     const slot: Slot = {
       index: L.slots.length, id: `${zone}/extra/${k + 1}`, where: zone, cls: zone === "reserve" ? "large" : "medium", kind: zone,
@@ -934,8 +1088,7 @@ export class HarbourSim {
       approach: node >= 0 ? [[L.graph.x[node], L.graph.z[node]], [x, z]] : [[x, z]], astern: false,
       mode: zone === "wreck" ? "beached" : "anchor", warp: null, line: null, conflicts: [], loa, beam,
     };
-    L.slots.push(slot);
-    return slot.index;
+    return this.storeExtra(slot);
   }
 
   /** No voyage: the hull is wherever its state says right now. */
@@ -951,8 +1104,7 @@ export class HarbourSim {
   // ------------------------------------------------------------------ voyages
 
   /** `loop`: 0, or 1 + the loop variant the leg sails (plan.segLoop: an outing's loop, or a scenic leg's offshore loop). */
-  private legPathFor(fromSlot: number, toSlot: number, r: BoatRt, loop = 0): PathRec | null {
-    const key = pathKey(fromSlot, toSlot, r.cls, loop, r.loa, r.beam);
+  private legPathFor(fromSlot: number, toSlot: number, r: BoatRt, loop = 0, key = pathKey(fromSlot, toSlot, r.cls, loop, r.loa, r.beam)): PathRec | null {
     let p = this.pathCache.get(key);
     // The injected planner is the synchronous, test-only reference implementation.
     if (!p && this.planner) {
@@ -1071,6 +1223,7 @@ export class HarbourSim {
   private rejoin(i: number, t: number, at: { x: number; z: number; h: number; speed?: number; slot: number; moving: boolean }): void {
     const r = this.rt[i];
     const p = r.plan;
+    if (this.zoneHolds.has(r.id)) { this.placeStatic(i); return; }
     if (p.kind === "none") { this.placeStatic(i); return; }
     if (this.frozen) { this.voyageTo(i, t, at, this.freeSlotNear(p.staticSlot >= 0 ? p.staticSlot : p.segSlot[0], r), EV_REJOIN, END_HOLD, PH_DOCKED, null); return; }
     if (p.kind === "static" && !p.outing) { this.voyageTo(i, t, at, p.staticSlot, EV_REJOIN, END_PLAN, PH_DOCKED, null); return; }
@@ -1090,7 +1243,8 @@ export class HarbourSim {
       this.voyageTo(i, t, at, p.segSlot[k], EV_REJOIN, END_PLAN, PH_DOCKED, Math.max(start, t + minD));
       return;
     }
-    this.placeStatic(i);
+    // No reachable window in this cycle. Keep the shown pose instead of snapping to UTC.
+    this.voyageTo(i, t, at, -1, EV_REJOIN, END_HOLD, PH_ANCHORED, null);
   }
 
   private launch(i: number, t: number): void {
@@ -1110,12 +1264,12 @@ export class HarbourSim {
     const r = this.rt[i];
     r.mode = MODE_PLAN; r.voyage = null;
     this.setPoseTime(t);
-    this.evalBoat(i);
+    if (!this.evalBoat(i)) { this.rejoin(i, t, at); return; }
     const p = this.pose;
     // (a raft index from the old plan can name a different raft now: same slot means same place)
     const same = !at.moving && p.slot[i] === at.slot && at.slot < this.baseSlots && (p.phase[i] === PH_DOCKED || p.phase[i] === PH_MOORED);
     const close = hypot(p.position[i * 3] - (at.x - (at.px ?? 0)), p.position[i * 3 + 2] - (at.z - (at.pz ?? 0))) < 0.01;
-    if (same || close) return;
+    if (same || close || this.zoneHolds.has(r.id)) return;
     this.rejoin(i, t, at);
   }
 
@@ -1124,12 +1278,22 @@ export class HarbourSim {
   private freeSlotNear(slotIdx: number, r: BoatRt, taken?: Set<number>): number {
     const L = this.layout;
     const want = L.slots[slotIdx];
-    const held = taken ?? this.heldSlots();
+    if (!want) return -1;
+    const held = taken ?? this.heldSlots(), hero = isTitanBoat(r.id);
     const free = (i: number) => {
-      const s = L.slots[i], h = s.heading;
-      const capacity = s && slotFootprint(s.cls, L);
-      return s && (s.loa ?? capacity.loa) >= r.loa && (s.beam ?? capacity.beam) >= (r.beam ?? L.beam[r.cls]) && (s.loa ?? L.loa[s.cls]) >= L.loa[r.cls] && !held.has(i) && !s.conflicts.some((c) => held.has(c)) &&
-        hullClearance(L.hard, s.x - Math.sin(h) * s.swing, s.z - Math.cos(h) * s.swing, h, r.loa, r.beam ?? L.beam[r.cls]) >= -0.15;
+      const s = L.slots[i];
+      if (!s || held.has(i) || s.conflicts.some((c) => held.has(c))) return false;
+      const h = s.heading, capacity = slotFootprint(s.cls, L), beam = r.beam ?? L.beam[r.cls];
+      if (hero && i < this.baseSlots) {
+        const step = CLASS_ORDER.indexOf(r.cls) - CLASS_ORDER.indexOf(s.cls);
+        if (step < 0 || step > 2) return false;
+      } else if ((s.loa ?? capacity.loa) < r.loa || (s.beam ?? capacity.beam) < beam || (s.loa ?? L.loa[s.cls]) < L.loa[r.cls]) return false;
+      for (const other of this.rt) {
+        if (other === r) continue;
+        const at = other.mode === MODE_HOLD ? other.holdSlot : other.voyage?.endSlot ?? -1;
+        if (at >= 0 && held.has(at) && slotsOverlap(s, r, L.slots[at], other)) return false;
+      }
+      return hullClearance(L.hard, s.x - Math.sin(h) * s.swing, s.z - Math.cos(h) * s.swing, h, r.loa, beam) >= -0.15;
     };
     if (free(slotIdx)) return slotIdx;
     const pool = L.pools.get(want.where);
@@ -1151,7 +1315,8 @@ export class HarbourSim {
     this.poseVersion++;
     this.frozen = true;
     const p = this.pose;
-    const held = new Set<number>();
+    const at = this.snapshotPose();
+    const held = this.heldSlots();
     const moving: number[] = [];
     for (let i = 0; i < this.rt.length; i++) {
       const r = this.rt[i];
@@ -1166,11 +1331,11 @@ export class HarbourSim {
       const r = this.rt[i];
       if (r.mode === MODE_VOYAGE && r.voyage) {
         if (r.voyage.endMode === END_HOLD) { held.add(r.voyage.endSlot); continue; }
-        if (!held.has(r.voyage.endSlot)) { r.voyage.endMode = END_HOLD; held.add(r.voyage.endSlot); continue; }
+        if (this.freeSlotNear(r.voyage.endSlot, r, held) === r.voyage.endSlot) { r.voyage.endMode = END_HOLD; held.add(r.voyage.endSlot); continue; }
       }
       // under way on a plan leg: keep sailing it if its berth is free, else divert
       const dest = p.slot[i];
-      if (r.mode === MODE_PLAN && r.legPath && !r.legStay && dest >= 0 && !held.has(dest) && !this.layout.slots[dest].conflicts.some((c) => held.has(c))) {
+      if (r.mode === MODE_PLAN && r.legPath && !r.legStay && dest >= 0 && this.freeSlotNear(dest, r, held) === dest) {
         // no waiting at the far end: the berth is only ours on arrival
         const tm = { ...r.legTm, tHoldEnd: 0 };
         r.voyage = { path: r.legPath, tm, t0: t - r.legLocal, D: r.legD - r.legTm.tHoldEnd, endSlot: dest, endMode: END_HOLD, endPhase: PH_DOCKED, kind: EV_STALE, startHeading: 0 };
@@ -1180,7 +1345,7 @@ export class HarbourSim {
       }
       const target = this.freeSlotNear(dest >= 0 ? dest : (r.plan.staticSlot >= 0 ? r.plan.staticSlot : r.plan.segSlot[0] ?? 0), r, held);
       held.add(target);
-      this.voyageTo(i, t, { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i], speed: p.speed[i], slot: -1, moving: true }, target, EV_STALE, END_HOLD, PH_ANCHORED, null);
+      this.voyageTo(i, t, { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i], speed: at.get(r.id)?.speed ?? 0, slot: -1, moving: true }, target, EV_STALE, END_HOLD, PH_ANCHORED, null);
     }
   }
 
@@ -1215,7 +1380,7 @@ export class HarbourSim {
     }
     if (t !== this.sweepT) { this.sweepT = t; this.sweep = 0.1 * Math.sin((TAU * t) / 432); }
     const tide = set + 0.24 * Math.sin((TAU * t) / 1800 + s.x / 130 + s.z / 170);
-    this.tmp[10] = this.layout.windFrom + windVeer(t - r.lag) + tide + this.sweep
+    this.tmp[10] = this.wind.fromRad + windVeer(t - r.lag) + tide + this.sweep
       + r.yawA * Math.sin((TAU * t) / r.yawP + r.phi) + 0.07 * Math.sin((TAU * t) / r.yawP2 + r.phi * 2.3);
   }
   /** swingHeading's fixed set per authored slot (NaN: not yet taken) and its per-instant sweep. */
@@ -1301,6 +1466,12 @@ export class HarbourSim {
       this.restPose(i, r, this.layout.slots[code === LEG_HOLD_END ? dest : from], PH_DOCKED);
       return;
     }
+    // During the first and last seconds on a planned leg the berth still
+    // constrains the hull. Bring in separation smoothly after the lines slip.
+    if (from >= 0) {
+      const u = Math.min(1, Math.max(0, Math.min(this.legT - tm.tHold, -tau) / 2));
+      this.pushF[i] = u * u * (3 - 2 * u);
+    }
     p.lines[i] = 0;
     if (tau > -BUMP_T0 && dest >= 0) {
       // the last moment of the glide in: she touches the fenders
@@ -1315,7 +1486,7 @@ export class HarbourSim {
     // heel to leeward with the sail drawing (decorative; wind strength follows DEWS weather), by the point of
     // sail (07-M1): ∝ sin²θ, most on a beam reach, upright head to wind and on a dead run (and so continuous
     // through a tack or a gybe: no snap from one side to the other)
-    const sa = Math.sin(this.wind.displayFromRad - o[2]);
+    const sa = Math.sin(this.displayWind - o[2]);
     p.heel[i] = sa * Math.abs(sa) * o[4] * (0.05 + 0.1 * this.wind.strength);
     if (this.vKind === EV_TO_SHOALS) {
       // adrift (07-M7): sail half loose and flogging, her head wandering, the list of the Shoals coming on
@@ -1344,7 +1515,7 @@ export class HarbourSim {
     this.cycleTime = ((t % CYCLE_S) + CYCLE_S) % CYCLE_S;
   }
 
-  private evalBoat(i: number): void {
+  private evalBoat(i: number): boolean {
     const t = this.t;
     const r = this.rt[i];
     const p = this.pose;
@@ -1353,7 +1524,7 @@ export class HarbourSim {
       writeStill(p, i, r.safePose.still);
       p.slot[i] = r.safePose.slot ?? p.slot[i];
       this.pendingBoat[i] = 1; this.laneW[i] = 0; this.sepW[i] = 0; this.settled[i] = 0;
-      return;
+      return true;
     }
     p.event[i] = EV_NONE;
     p.outing[i] = 0;
@@ -1362,8 +1533,8 @@ export class HarbourSim {
     p.pitch[i] = 0; p.position[i * 3 + 1] = 0;
     if (r.mode === MODE_VOYAGE && r.voyage) {
       const v = r.voyage;
-      const tl = t - v.t0;
-      if (tl < 0 && v.launch) { this.slide(i, v.launch, 1 + tl / SLIDE_S, v.endSlot); p.event[i] = EV_LAUNCH; return; }
+      const tl = Math.max(v.launch ? -SLIDE_S : 0, t - v.t0);
+      if (tl < 0 && v.launch) { this.slide(i, v.launch, 1 + tl / SLIDE_S, v.endSlot); p.event[i] = EV_LAUNCH; return true; }
       if (tl < v.D) {
         this.legT = tl; this.vKind = v.kind; this.vFromShoals = !!v.fromShoals;
         this.writeLeg(i, r, v.path, v.tm, v.endSlot); p.event[i] = v.kind;
@@ -1374,14 +1545,13 @@ export class HarbourSim {
         if (v.launch) { const k = Math.min(1, Math.max(0, (tl - 10) / 20)); p.sailState[i] = Math.min(p.sailState[i], k * k * (3 - 2 * k)); }
         const f = Math.min(1, tl / PUSH_FADE_S);
         this.pushF[i] = f * f * (3 - 2 * f);
-        return;
+        return true;
       }
       r.voyage = null;
       if (v.endMode === END_HOLD || this.frozen) { r.mode = MODE_HOLD; r.holdSlot = v.endSlot; r.holdPhase = v.endPhase; r.holdSince = v.t0 + arrivalT(v.tm, v.path); }
       else {
         r.mode = MODE_PLAN;
-        this.evalBoat(i);
-        if (p.slot[i] !== v.endSlot || (p.phase[i] !== PH_DOCKED && p.phase[i] !== PH_MOORED && p.phase[i] !== PH_ANCHORED)) {
+        if (!this.evalBoat(i) || p.slot[i] !== v.endSlot || (p.phase[i] !== PH_DOCKED && p.phase[i] !== PH_MOORED && p.phase[i] !== PH_ANCHORED)) {
           // the window moved on while we sailed: resync from where the voyage ended
           const s = L.slots[v.endSlot];
           r.mode = MODE_HOLD; r.holdSlot = v.endSlot; r.holdPhase = PH_DOCKED;
@@ -1392,20 +1562,27 @@ export class HarbourSim {
           const nv = r.voyage as Voyage | null;
           if (r.mode === MODE_VOYAGE && nv) { this.legT = 0; this.writeLeg(i, r, nv.path, nv.tm, nv.endSlot); p.event[i] = nv.kind; }
         }
-        return;
+        return true;
       }
     }
     if (r.mode === MODE_HOLD) {
-      if (r.holdSlot < 0) { if (r.safePose) { p.position[i * 3] = r.safePose.x; p.position[i * 3 + 2] = r.safePose.z; p.heading[i] = r.safePose.h; } p.slot[i] = -1; p.speed[i] = 0; p.heel[i] = 0; p.sailState[i] = 1; p.phase[i] = PH_ANCHORED; p.lines[i] = 0; return; }
+      if (r.holdSlot < 0) { if (r.safePose) { p.position[i * 3] = r.safePose.x; p.position[i * 3 + 2] = r.safePose.z; p.heading[i] = r.safePose.h; } p.slot[i] = -1; p.speed[i] = 0; p.heel[i] = 0; p.sailState[i] = 1; p.phase[i] = PH_ANCHORED; p.lines[i] = 0; return true; }
       this.blend = 1;
       this.dockT = t - r.holdSince;
       this.restPose(i, r, L.slots[r.holdSlot], r.holdPhase);
-      return;
+      return true;
     }
     // MODE_PLAN
+    const held = this.zoneHolds.get(r.id);
+    if (held !== undefined) {
+      this.routeUnavailable.add(r.id);
+      this.blend = 1;
+      this.restPose(i, r, L.slots[held], PH_ANCHORED);
+      return true;
+    }
     const plan = r.plan;
-    if (plan.kind === "static" && !plan.outing) { this.blend = 1; this.restPose(i, r, L.slots[plan.staticSlot], PH_DOCKED); return; }
-    if (plan.kind === "none") { p.speed[i] = 0; p.phase[i] = PH_ANCHORED; p.slot[i] = -1; p.lines[i] = 0; return; }
+    if (plan.kind === "static" && !plan.outing) { this.blend = 1; this.restPose(i, r, L.slots[plan.staticSlot], PH_DOCKED); return true; }
+    if (plan.kind === "none") { p.speed[i] = 0; p.phase[i] = PH_ANCHORED; p.slot[i] = -1; p.lines[i] = 0; return true; }
     const u = (this.cycleTime + plan.offset) % CYCLE_S; // boatLocalTime, inlined
     let c = r.cursor;
     if (!(plan.segStart[c] <= u && u < plan.segEnd[c])) {
@@ -1418,15 +1595,25 @@ export class HarbourSim {
       const s = L.slots[plan.segSlot[c]];
       const into = u - plan.segStart[c], toEnd = plan.segEnd[c] - u;
       const cap = 0.25 * (plan.segEnd[c] - plan.segStart[c]);
+      let lateOff = 0, earlyOff = 0;
       if (nSeg > 1) {
         const prv = (c - 1 + nSeg) % nSeg, nxt = (c + 1) % nSeg;
-        // a long leg may arrive a little after its window opens, or cast off a little before it closes
-        if (into < cap) {
-          if (!this.ensureLeg(r, prv)) return;
-          if (into < r.legLate && !r.legStay) { this.legT = plan.segEnd[prv] - plan.segStart[prv] + r.legEarly + into; this.planLeg(i, r, prv); return; }
-        } else if (toEnd < cap) {
-          if (!this.ensureLeg(r, nxt)) return;
-          if (toEnd < r.legEarly && !r.legStay) { this.legT = r.legEarly - toEnd; this.planLeg(i, r, nxt); return; }
+        // Borrowed dock time shifts the entire settling interval, including lines and bump.
+        if (into < cap + DOCK_HORIZON) {
+          if (!this.ensureLeg(r, prv)) { if (into < cap) return false; }
+          else if (!r.legStay) {
+            lateOff = r.legLate;
+            if (into < lateOff) { this.legT = plan.segEnd[prv] - plan.segStart[prv] + r.legEarly + into; this.planLeg(i, r, prv); return true; }
+            this.dockT = into - lateOff + r.legTm.tHoldEnd;
+          }
+        }
+        if (toEnd < cap + DOCK_HORIZON) {
+          if (!this.ensureLeg(r, nxt)) { if (toEnd < cap) return false; }
+          else if (!r.legStay) {
+            earlyOff = r.legEarly;
+            if (toEnd < earlyOff) { this.legT = earlyOff - toEnd; this.planLeg(i, r, nxt); return true; }
+            this.castT = toEnd - earlyOff + r.legTm.tHold;
+          }
         }
       }
       if (this.planner && toEnd < PREFETCH_S && nSeg > 1 && r.prefetchSeg !== (c + 1) % nSeg) {
@@ -1434,29 +1621,24 @@ export class HarbourSim {
         r.prefetchSeg = nxt;
         if (!this.pathCache.has(key) && !this.prefetchKeys.has(key)) { this.prefetchKeys.add(key); this.prefetch.push([i, plan.segFrom[nxt], plan.segSlot[nxt], sc]); }
       }
-      const lateOff = r.legSeg === (c - 1 + nSeg) % nSeg && !r.legStay ? r.legLate : 0, earlyOff = r.legSeg === (c + 1) % nSeg && !r.legStay ? r.legEarly : 0;
-      if (nSeg > 1 && !r.legStay) {
-        // when she came in (the leg's spare time at the berth was spent here already) / casts off
-        if (r.legSeg === (c - 1 + nSeg) % nSeg && r.legPath) this.dockT = into - lateOff + r.legTm.tHoldEnd;
-        else if (r.legSeg === (c + 1) % nSeg) this.castT = toEnd - earlyOff + r.legTm.tHold;
-      }
       const w = s.swing > 0 ? Math.min(1, Math.max(0, Math.min(into - lateOff, toEnd - earlyOff)) / SETTLE_S) : 1;
       this.blend = w * w * (3 - 2 * w);
       this.restPose(i, r, s, PH_DOCKED);
-      return;
+      return true;
     }
-    if (!this.ensureLeg(r, c)) return;
+    if (!this.ensureLeg(r, c)) return false;
     if (r.legStay) {
       if (!plan.outing) {
         const from = L.slots[plan.segFrom[c]];
-        r.safePose = this.posed ? { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i] } : { x: from.x, z: from.z, h: from.heading };
+        r.safePose = this.hasPose[i] ? { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i] } : { x: from.x, z: from.z, h: from.heading };
         r.mode = MODE_HOLD; r.holdSlot = this.holdSlots.get(r.id) ?? -1; r.holdPhase = PH_ANCHORED;
         this.evalBoat(i);
       } else { this.blend = 1; this.restPose(i, r, L.slots[plan.segFrom[c]], PH_DOCKED); }
-      return;
+      return true;
     }
     this.legT = u - plan.segStart[c] + r.legEarly;
     this.planLeg(i, r, c);
+    return true;
   }
 
   /**
@@ -1466,9 +1648,21 @@ export class HarbourSim {
    */
   private ensureLeg(r: BoatRt, seg: number): boolean {
     if (r.legSeg === seg && r.legPath) return true;
-    const L = this.layout, plan = r.plan, nSeg = plan.segStart.length;
-    const path = this.legPathFor(plan.segFrom[seg], plan.segSlot[seg], r, plan.segLoop[seg]);
+    const plan = r.plan;
+    const key = this.legKey(plan, seg);
+    if (this.missingPaths.has(key)) return false;
+    const path = this.legPathFor(plan.segFrom[seg], plan.segSlot[seg], r, plan.segLoop[seg], key);
     if (!path) return false;
+    this.timeLeg(r, seg, path);
+    r.legPath = path; r.legSeg = seg;
+    r.legStay = this.badOuting.has(key);
+    if (r.legStay && !plan.outing) this.routeUnavailable.add(r.id);
+    else this.routeUnavailable.delete(r.id);
+    return true;
+  }
+
+  private timeLeg(r: BoatRt, seg: number, path: PathRec): void {
+    const L = this.layout, plan = r.plan, nSeg = plan.segStart.length;
     const from = L.slots[plan.segFrom[seg]], to = L.slots[plan.segSlot[seg]];
     const D = plan.segEnd[seg] - plan.segStart[seg];
     const tm = legTiming(path, 1e9, r.loa, r.legTm, from.heading, to.heading);
@@ -1481,11 +1675,6 @@ export class HarbourSim {
     r.legEarly = early; r.legLate = Math.min(capL, extra - early);
     r.legD = D + r.legEarly + r.legLate;
     legTiming(path, r.legD, r.loa, r.legTm, from.heading, to.heading);
-    r.legPath = path; r.legSeg = seg;
-    r.legStay = this.badOuting.has(pathKey(plan.segFrom[seg], plan.segSlot[seg], r.cls, plan.segLoop[seg], r.loa, r.beam));
-    if (r.legStay && !plan.outing) this.routeUnavailable.add(r.id);
-    else this.routeUnavailable.delete(r.id);
-    return true;
   }
 
   private planLeg(i: number, r: BoatRt, seg: number): void {
@@ -1507,7 +1696,6 @@ export class HarbourSim {
   private separate(): void {
     const p = this.pose, n = p.count, rt = this.rt, L = this.layout;
     const pos = p.position, sx = this.sepX, sz = this.sepZ, lx = this.laneX, lz = this.laneZ;
-    const G = 36, CELL = 36, O = 640; // a cell spans the longest give-way reach
     const head = this.cellHead, next = this.cellNext;
     head.fill(-1);
     p.drift.fill(0);
@@ -1563,7 +1751,7 @@ export class HarbourSim {
             const rj = rt[j];
             const xj = pos[j * 3] + sx[j], zj = pos[j * 3 + 2] + sz[j];
             const dx = xi - xj, dz = zi - zj;
-            const reach = (r.loa + rj.loa) / 2 + gap + ramp;
+            const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + gap + ramp;
             if (dx * dx + dz * dz > reach * reach) continue;
             const oj = j * HullStations.stride, gx = stations[oj + 10], gz = stations[oj + 11];
             // deepest overlap of the stations: the nearest pair (one square root, not 25: the same value)
@@ -1582,25 +1770,26 @@ export class HarbourSim {
             // already on; dead level, the lower index goes to starboard
             const lat0 = (x0 - pos[j * 3] - lx[j]) * stx + (z0 - pos[j * 3 + 2] - lz[j]) * stz;
             // (a still hull: decisively off the side she is on, never half a shove)
-            let sgn = Math.tanh(lat0 / 0.5 + (i < j ? 0.3 : -0.3));
+            let sgn = Math.tanh(lat0 / 1.5 + (i < j ? 0.3 : -0.3));
             // running together, the faster hull passes to port of the slower (a side that holds while the
             // paths converge or cross at a shallow angle; the lane order only breaks a tie). Twins (off one
             // plan: the same lane line at the same pace) break it decisively, or they run on stacked.
-            const dv = p.speed[j] - p.speed[i];
+            // Instantaneous speed steps at path samples. Cruise speed is fixed for the leg.
+            const dv = this.legV[j] - this.legV[i];
             const tie = 0.2 + TWIN_TIE * Math.max(0, 1 - Math.abs(lat0) / 1.5) * Math.max(0, 1 - Math.abs(dv) / 0.3);
-            const sPar = Math.tanh(dv / 0.2 + lat0 / 3 + (i < j ? tie : -tie));
+            const sPar = Math.tanh(dv / 0.35 + lat0 / 3 + (i < j ? tie : -tie));
             const cosd = fx * gx + fz * gz;
             // bigger hull, right of way: the yield share by size (squared, so a skiff gives nearly all of it)
             const li = r.loa * r.loa, lj = rj.loa * rj.loa;
             const sizeW = lj / (li + lj);
             let w = 1;
             if (mj) {
-              const wPar = Math.min(1, Math.max(0, (cosd - 0.45) / 0.4)), wHead = Math.min(1, Math.max(0, (-cosd - 0.45) / 0.4));
+              const wPar = Math.min(1, Math.max(0, (cosd - 0.45) / 0.4)), wHead = Math.min(1, Math.max(0, (-cosd - 0.15) / 0.8));
               // head-on, both to starboard; crossing, aim astern of the other (stable through the crossing)
               const sCross = Math.tanh(-4 * (stx * gx + stz * gz));
               sgn = wPar * sPar + wHead + (1 - wPar - wHead) * sCross;
               // the overtaking hull (the other ahead) keeps clear; a big one overtaking a small one, the small also steps aside
-              const ahead = -(dx * fx + dz * fz) > 0 ? 1 : 0;
+              const ahead = 0.5 + 0.5 * Math.tanh(-(dx * fx + dz * fz) / 4);
               w = wPar * Math.max(0.15 + 0.85 * ahead, sizeW) + (1 - wPar) * sizeW;
               // both give way, so each shoves against the other's shove and the pair settles short of clear
               // water (two equal hulls: ~2/3 of the way): share the whole of it instead
@@ -1635,44 +1824,69 @@ export class HarbourSim {
     }
     this.mooredYield();
     // Summed give-way forces can squeeze a smaller hull between two larger neighbours.
-    // Merge their forbidden lateral intervals before choosing the nearest clear side.
-    for (let pass = 0; pass < SEP_PASSES; pass++) {
-      let shifted = false;
+    // Resolve station penetration first, then protect the centres in a close squeeze.
+    // Merging forbidden intervals makes the whole displacement jump when two sets
+    // of intervals just touch. Instead each neighbour contributes continuously.
+    // One lateral pass for the outline, followed by two passes for centre clearance.
+    for (let pass = 0; pass <= SEP_PASSES; pass++) {
+      const centres = pass > 0;
       for (let m = 0; m < movers; m++) {
         const i = movingIndices[m];
         const r = rt[i], oi = i * HullStations.stride, stx = -stations[oi + 11], stz = stations[oi + 10];
         const xi = pos[i * 3] + sx[i], zi = pos[i * 3 + 2] + sz[i];
         const ci = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
-        let left = 0, right = 0, changed = true;
-        while (changed) {
-          changed = false;
-          for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-            for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-              if (j === i) continue;
-              const phj = p.phase[j], moving = !this.pendingBoat[j] && (phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING);
-              if (moving && (r.loa > rt[j].loa || r.loa === rt[j].loa && i < j)) continue;
-              const dx = xi - pos[j * 3] - sx[j], dz = zi - pos[j * 3 + 2] - sz[j];
-              const gap = (r.beam + rt[j].beam) / 2 + 0.4, along = dx * stz - dz * stx;
-              if (along * along >= gap * gap) continue;
-              const lateral = dx * stx + dz * stz, dl = lateral + left, dr = lateral + right, reach2 = gap * gap - along * along;
-              if (dl * dl >= reach2 && dr * dr >= reach2) continue;
-              const half = Math.sqrt(reach2);
-              const lo = -lateral - half, hi = -lateral + half;
-              if (left > lo && left < hi) { left = lo; changed = true; }
-              if (right > lo && right < hi) { right = hi; changed = true; }
+        let left = 0, right = 0, cx = 0, cz = 0;
+        for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
+          for (let j = head[a * G + b]; j >= 0; j = next[j]) {
+            if (j === i) continue;
+            const phj = p.phase[j], moving = !this.pendingBoat[j] && (phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING);
+            if (moving && (r.loa > rt[j].loa || r.loa === rt[j].loa && i < j)) continue;
+            const dx = xi - pos[j * 3] - sx[j], dz = zi - pos[j * 3 + 2] - sz[j];
+            const other = rt[j], gap = (r.beam + other.beam) / 2 + 0.5;
+            const reach = centres ? gap : (r.loa + other.loa) * SEP_K[4] + gap;
+            if (dx * dx + dz * dz >= reach * reach) continue;
+            if (centres) {
+              const d = Math.sqrt(dx * dx + dz * dz);
+              const scale = (gap - d) / Math.max(gap * 0.18, d);
+              cx += dx * scale; cz += dz * scale;
+              continue;
             }
+            // Each opposing station only needs the closest of our five evenly spaced
+            // stations. At the midpoint either choice yields the same distance.
+            const oj = j * HullStations.stride, spacing = r.loa * SEP_K[3];
+            let nearest = gap * gap;
+            for (let v = 0; v < 5; v++) {
+              const x = dx - stations[oj + v], z = dz - stations[oj + v + 5];
+              const forward = x * stz - z * stx, side = x * stx + z * stz;
+              const d = forward - spacing * Math.max(-2, Math.min(2, Math.round(forward / spacing)));
+              nearest = Math.min(nearest, side * side + d * d);
+            }
+            if (nearest >= gap * gap) continue;
+            const u = Math.min(1, (gap - Math.sqrt(nearest)) / (gap * 0.55)), weight = u * u * (3 - 2 * u);
+            const side = dx * stx + dz * stz;
+            const extent = gap + SEP_K[4] * other.loa * Math.abs(stx * stations[oj + 10] + stz * stations[oj + 11]);
+            left = Math.min(left, (-side - extent) * weight);
+            right = Math.max(right, (-side + extent) * weight);
           }
         }
-        if (left === 0 && right === 0) continue;
-        shifted = true;
-        let shift = -left < right ? left : right;
-        const want = Math.min(hullClearance(L.hard, xi, zi, p.heading[i], r.loa, r.beam), hullMargin(r.loa) * 0.8);
-        if (hullClearance(L.hard, xi + stx * shift, zi + stz * shift, p.heading[i], r.loa, r.beam) < want) shift = shift === left ? right : left;
-        sx[i] += stx * shift; sz[i] += stz * shift;
+        if (centres) {
+          if (!cx && !cz) continue;
+          sx[i] += cx * this.pushF[i]; sz[i] += cz * this.pushF[i];
+        } else {
+          if (left === right) continue;
+          const want = Math.min(hullClearance(L.hard, xi, zi, p.heading[i], r.loa, r.beam), hullMargin(r.loa) * 0.8);
+          const costL = Math.max(0, want - hullClearance(L.hard, xi + stx * left, zi + stz * left, p.heading[i], r.loa, r.beam));
+          const costR = Math.max(0, want - hullClearance(L.hard, xi + stx * right, zi + stz * right, p.heading[i], r.loa, r.beam));
+          // Penalize scarce water on either side. Blend through the tie with a
+          // deterministic per-boat bias. Large hulls need more room to clear their ends.
+          const spread = Math.max(1, (right - left) * 0.8);
+          const t = Math.min(1, Math.max(0, 0.5 + (2 * (costL - costR) - left - right + r.side * 0.3) / spread));
+          const shift = (left + (right - left) * t * t * (3 - 2 * t)) * this.pushF[i] * Math.min(1, (r.loa / L.loa.flagship) ** 2) * (0.5 + 0.5 * this.sepW[i]);
+          sx[i] += stx * shift; sz[i] += stz * shift;
+        }
         this.keepOffHard(i);
         this.pushX[i] = sx[i] - lx[i]; this.pushZ[i] = sz[i] - lz[i];
       }
-      if (!shifted) break; // another pass would test the same intervals
     }
     const drift = p.drift;
     for (let i = 0; i < n; i++) {
@@ -1685,7 +1899,7 @@ export class HarbourSim {
   /**
    * The lane offset and the give-way shove never put any part of the hull (bow, stern, either side)
    * on land or over a deck, nor closer to them than her path already runs: the offset is scaled back
-   * to what the water allows (linearly in the clearance it costs, so it eases rather than snaps).
+   * to the last safe point along the offset, by bisection.
    */
   private keepOffHard(i: number): void {
     const L = this.layout, p = this.pose, r = this.rt[i];
@@ -1696,9 +1910,12 @@ export class HarbourSim {
     const want = Math.min(c0, hullMargin(r.loa) * 0.8);
     const c1 = hullClearance(L.hard, x + ox, z + oz, h, r.loa, r.beam);
     if (c1 >= want) return;
-    let f = c0 - c1 > 1e-6 ? Math.min(1, Math.max(0, (c0 - want) / (c0 - c1))) : 0;
-    // the clearance is not quite linear in the offset: back off until it holds
-    for (let k = 0; k < 6 && f > 0 && hullClearance(L.hard, x + ox * f, z + oz * f, h, r.loa, r.beam) < want; k++) f = k < 5 ? f * 0.7 : 0;
+    let f = 0, hi = 1;
+    for (let k = 0; k < 9; k++) {
+      const mid = (f + hi) / 2;
+      if (hullClearance(L.hard, x + ox * mid, z + oz * mid, h, r.loa, r.beam) >= want) f = mid;
+      else hi = mid;
+    }
     this.sepX[i] = ox * f; this.sepZ[i] = oz * f;
     this.laneX[i] *= f; this.laneZ[i] *= f;
     this.pushX[i] *= f; this.pushZ[i] *= f;
@@ -1710,7 +1927,7 @@ export class HarbourSim {
    */
   private mooredYield(): void {
     const p = this.pose, n = p.count, rt = this.rt, L = this.layout, pos = p.position, stations = this.hullStations.data;
-    const G = 36, CELL = 36, O = 640, head = this.cellHead, next = this.cellNext;
+    const head = this.cellHead, next = this.cellNext;
     for (let i = 0; i < n; i++) {
       if (this.pendingBoat[i]) continue;
       if (p.phase[i] !== PH_MOORED) continue;
@@ -1726,21 +1943,21 @@ export class HarbourSim {
           if (!(phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING)) continue;
           const rj = rt[j];
           const dx = xi - pos[j * 3] - this.sepX[j], dz = zi - pos[j * 3 + 2] - this.sepZ[j];
-          const reach = (r.loa + rj.loa) / 2 + 2;
+          const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + 0.8;
           if (dx * dx + dz * dz > reach * reach) continue;
           const oj = j * HullStations.stride;
-          // deepest overlap between the two hulls' stations, and which way it pushes her (a pair no nearer than
-          // the deepest so far, or than the overlap reach, cannot be deeper: its square root is skipped)
+          // All contacting stations contribute. A soft core avoids a normal flip
+          // as a station passes directly through another station's centre.
           const reachQ = (r.beam + rj.beam) / 2 + 0.8;
-          let pen = 0, nx = 0, nz = 0, best2 = reachQ * reachQ * (1 + 1e-9);
+          let weight = 0, nx = 0, nz = 0;
           for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
             const ex = dx + stations[oi + u] - stations[oj + v], ez = dz + stations[oi + u + 5] - stations[oj + v + 5];
             const d2 = ex * ex + ez * ez;
-            if (d2 > best2) continue;
-            const d = Math.sqrt(d2), q = reachQ - d;
-            if (q > pen && d > 1e-3) { pen = q; nx = ex / d; nz = ez / d; best2 = d2; }
+            if (d2 >= reachQ * reachQ) continue;
+            const q = reachQ - Math.sqrt(d2), w = q * q, f = w * q / Math.sqrt(d2 + 1);
+            nx += f * ex; nz += f * ez; weight += w;
           }
-          px += nx * pen; pz += nz * pen;
+          px += nx / (1 + weight); pz += nz / (1 + weight);
         }
       }
       if (px === 0 && pz === 0) continue;
@@ -1751,18 +1968,27 @@ export class HarbourSim {
       // (one about to slip her mooring, or just picked it up, lies as her leg begins / ended: no sheer)
       let da = Math.max(-MOORED_SHEER, Math.min(MOORED_SHEER, (px * tx + pz * tz) / rl)) * this.settled[i];
       // never sheer into a still neighbour (one swung the other way on her own mooring): ease it off
-      for (let k = 0; k < 4 && da !== 0 && this.sheerHits(i, bx, bz, rx, rz, da, ci, cj); k++) da = k < 3 ? da * 0.5 : 0;
+      if (da && this.sheerHits(i, bx, bz, rx, rz, da, ci, cj)) {
+        let lo = 0, hi = da;
+        for (let k = 0; k < 9; k++) {
+          const mid = (lo + hi) / 2;
+          if (this.sheerHits(i, bx, bz, rx, rz, mid, ci, cj)) hi = mid;
+          else lo = mid;
+        }
+        da = lo;
+      }
       if (da === 0) continue;
       const c = Math.cos(da), sn = Math.sin(da);
       const nrx = rx * c - rz * sn, nrz = rx * sn + rz * c;
       pos[i * 3] = bx + nrx; pos[i * 3 + 2] = bz + nrz;
-      p.heading[i] = Math.atan2(-nrx, -nrz);
+      p.heading[i] -= da;
+      this.hullStations.update(i, p.heading[i], r.loa, n);
     }
   }
 
   /** Would hull i, sheered by `da` round her buoy (bx, bz) from rode (rx, rz), overlap a still hull? */
   private sheerHits(i: number, bx: number, bz: number, rx: number, rz: number, da: number, ci: number, cj: number): boolean {
-    const p = this.pose, rt = this.rt, pos = p.position, G = 36, head = this.cellHead, next = this.cellNext;
+    const p = this.pose, rt = this.rt, pos = p.position, head = this.cellHead, next = this.cellNext;
     const c = Math.cos(da), sn = Math.sin(da), nrx = rx * c - rz * sn, nrz = rx * sn + rz * c;
     const xi = bx + nrx, zi = bz + nrz, hi = Math.atan2(-nrx, -nrz), fx = Math.sin(hi), fz = Math.cos(hi), r = rt[i];
     for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
@@ -1783,6 +2009,7 @@ export class HarbourSim {
 
   /** Poses for every boat at wall-clock nowMs. Returns the shared buffer (overwritten each call). */
   poseAt(nowMs: number): PoseBuffer {
+    if (!Number.isFinite(nowMs)) return this.pose;
     if (nowMs === this.posedAt && this.posedVersion === this.poseVersion &&
       this.posedWindFrom === this.wind.fromRad && this.posedWindStrength === this.wind.strength) {
       this.builtThisFrame = 0;
@@ -1798,19 +2025,19 @@ export class HarbourSim {
     this.pendingBoat.fill(0);
     this.setPoseTime(t);
     this.wind.veer = windVeer(t);
+    this.displayWind = this.wind.displayFromRad;
     for (let i = 0; i < n; i++) {
       const r = this.rt[i];
-      if (!this.planner && r.mode === MODE_PLAN && r.plan.segStart.length > 1) {
-        const u = (this.cycleTime + r.plan.offset) % CYCLE_S;
-        const n = r.plan.segStart.length, c = findSegment(r.plan, u);
-        const cap = (r.plan.segEnd[c] - r.plan.segStart[c]) * 0.25;
-        const seg = r.plan.segKind[c] !== SEG_DOCK ? c : u - r.plan.segStart[c] < cap ? (c - 1 + n) % n : r.plan.segEnd[c] - u < cap ? (c + 1) % n : -1;
-        if (seg >= 0 && !(r.legSeg === seg && r.legPath) && !this.legPathFor(r.plan.segFrom[seg], r.plan.segSlot[seg], r, r.plan.segLoop[seg])) {
-          this.laneW[i] = 0; this.sepW[i] = 0; this.settled[i] = 0;
-          this.pendingBoat[i] = 1;
+      if (!this.evalBoat(i)) {
+        if (!this.hasPose[i]) {
+          const plan = r.plan, c = r.cursor;
+          const slot = plan.segKind[c] === SEG_DOCK ? plan.segSlot[c] : plan.segFrom[c];
+          this.blend = 1;
+          this.restPose(i, r, this.layout.slots[slot], PH_DOCKED);
         }
+        this.pendingBoat[i] = 1;
       }
-      if (!this.pendingBoat[i]) this.evalBoat(i);
+      this.hasPose[i] = 1;
       if (this.pendingBoat[i]) {
         this.pendingPose[i * 5] = this.pose.position[i * 3]; this.pendingPose[i * 5 + 1] = this.pose.position[i * 3 + 2]; this.pendingPose[i * 5 + 2] = this.pose.heading[i];
         this.pendingPose[i * 5 + 3] = this.pose.drift[i * 2]; this.pendingPose[i * 5 + 4] = this.pose.drift[i * 2 + 1];

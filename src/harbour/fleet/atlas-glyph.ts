@@ -28,7 +28,7 @@ export const ATLAS_GLYPH_RAMP: readonly [number, number] = [0.08, 0.92];
 /** Share of the water between two hull centres their swollen footprints may fill. */
 export const ATLAS_GLYPH_GAP = 0.9;
 /** Neighbour reach (m) of the spacing clamp: past it two hulls cannot meet at ATLAS_GLYPH_MAX. */
-export const ATLAS_GLYPH_REACH = 40;
+export const ATLAS_GLYPH_REACH = 46;
 /** Extra horizontal broadening of the sail cloth about its mast at full Atlas (shaders/woodblock-fleet.ts). */
 export const ATLAS_SAIL_BROADEN = 0.2;
 /**
