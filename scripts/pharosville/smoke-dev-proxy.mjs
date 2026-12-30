@@ -114,7 +114,7 @@ function waitForProcessExit(child) {
 
 function killTree(child, signal) {
   try {
-    // npm cannot forward SIGKILL to Vite, so kill the whole group the detached child leads.
+    // npm may exit without stopping Vite, so signal the whole group the detached child leads.
     if (process.platform !== "win32") process.kill(-child.pid, signal);
     else child.kill(signal);
   } catch {
@@ -126,7 +126,7 @@ export async function shutdownProcess(child, graceMs = SHUTDOWN_GRACE_MS) {
   if (!child || hasExited(child)) return;
 
   const exited = waitForProcessExit(child);
-  child.kill("SIGTERM");
+  killTree(child, "SIGTERM");
   let timer;
   const graceExpired = new Promise((resolve) => {
     timer = setTimeout(resolve, graceMs);

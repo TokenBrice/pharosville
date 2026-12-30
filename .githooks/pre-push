@@ -32,13 +32,18 @@ warn() {
   echo "pre-push: warning: $1" >&2
 }
 
-while read -r local_ref local_sha remote_ref remote_sha || [[ -n "${local_ref:-}" ]]; do
-  [[ -n "$local_ref" ]] || continue
-  if [[ ! "$local_sha" =~ ^[0-9a-f]{40,64}$ || ! "$remote_sha" =~ ^[0-9a-f]{40,64}$ ]]; then
-    refuse "cannot parse update '$local_ref $local_sha $remote_ref $remote_sha'."
+# The local ref is whatever the pusher typed (`:/fix bug` is legal), so only the last three fields are
+# space-free. scripts/pharosville/validate-changed.mjs parses the same way.
+sha_pattern='[0-9a-f]{40}([0-9a-f]{24})?'
+update_pattern="^[[:space:]]*([^[:space:]].*) ($sha_pattern) ([^[:space:]]+) ($sha_pattern)[[:space:]]*\$"
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" =~ [^[:space:]] ]] || continue
+  if [[ ! "$line" =~ $update_pattern ]]; then
+    refuse "cannot parse update '$line'."
     continue
   fi
-  updates+=("$local_ref $local_sha $remote_ref $remote_sha")
+  local_sha="${BASH_REMATCH[2]}" remote_ref="${BASH_REMATCH[4]}"
+  updates+=("$line")
 
   if [[ "$remote_ref" == refs/tags/v[0-9]* && "${PHAROSVILLE_ALLOW_MANUAL_TAG_PUSH:-}" != "1" ]]; then
     refuse "$remote_ref is a release tag. .github/workflows/release.yml publishes those after a green main deploy (docs/pharosville/RELEASES.md). Set PHAROSVILLE_ALLOW_MANUAL_TAG_PUSH=1 to override."

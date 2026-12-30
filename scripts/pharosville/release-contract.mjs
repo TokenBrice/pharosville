@@ -108,6 +108,7 @@ export function validateReleaseContract({ changelogSource, versionSource }) {
   }
   for (const release of releases) {
     if (!isCalendarDate(release.date)) errors.push(`CHANGELOG.md ${release.version} has an impossible date: ${release.date}.`);
+    if (!release.title) errors.push(`CHANGELOG.md ${release.version} has an empty title.`);
     if (!release.notes) errors.push(`CHANGELOG.md ${release.version} has no release notes.`);
   }
 

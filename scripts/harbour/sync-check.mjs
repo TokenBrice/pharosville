@@ -8,13 +8,14 @@
  * `runtime-slim.json`, `social-cards.json`, `prelaunch.json`) violate structural or cross-file invariants.
  */
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { LISTING_POLICY_PATH, SOCIAL_CARDS_PATH } from "./sync-listing-policy.mjs";
 import { safeHttpsUrl } from "./sync-prelaunch.mjs";
 import { RUNTIME_ACTIVE_IDS, RUNTIME_SLIM } from "./sync-runtime.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const PUBLIC_DIR = resolve(ROOT, "public");
 const MAX_AGE_DAYS = 30;
 const SYNC_COMMAND = "`npm run sync:pharos-watch -- --source <pharos-watch checkout>`";
 const readJson = (rel) => JSON.parse(readFileSync(join(ROOT, rel), "utf8"));
@@ -36,7 +37,12 @@ function checkUniqueSlugArray(value, label, errors) {
 
 function main() {
   const errors = [];
-  const onDisk = (p) => typeof p === "string" && p.startsWith("/") && existsSync(join(ROOT, "public", p));
+  /** Whether a root-relative URL names a file inside public/; `..` may not climb out of it. */
+  const onDisk = (p) => {
+    if (typeof p !== "string" || !p.startsWith("/")) return false;
+    const file = resolve(PUBLIC_DIR, `.${p}`);
+    return file.startsWith(PUBLIC_DIR + sep) && existsSync(file);
+  };
 
   const logos = readJson("data/logos.json");
   for (const [id, p] of Object.entries(logos)) if (!onDisk(p)) errors.push(`data/logos.json ${id} → ${p} does not exist in public/`);

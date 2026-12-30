@@ -16,7 +16,6 @@ const requiredPaths = [
   "docs/pharosville/ART_DIRECTION.md",
 ];
 
-const fallbackNodeMajor = 24;
 const writableScratchPaths = ["agents", "outputs"];
 const repositoryHooksPath = ".githooks";
 
@@ -76,21 +75,31 @@ function hasLegacyOutputArtifacts(repoRoot) {
   return readdirSync(legacyOutputPath).length > 0;
 }
 
-function detectMinimumNodeMajor(repoRoot) {
+function readEnginesNode(repoRoot) {
   try {
-    const packageJson = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
-    const enginesNode = packageJson?.engines?.node;
-    const majorMatch = typeof enginesNode === "string" ? enginesNode.match(/>=\s*(\d+)/) : null;
-    return majorMatch ? Number(majorMatch[1]) : fallbackNodeMajor;
+    const range = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8")).engines?.node;
+    return typeof range === "string" ? range : null;
   } catch {
-    return fallbackNodeMajor;
+    return null;
   }
+}
+
+/** Whether `version` satisfies a range of `^M.m.p` and `>=M.m.p` clauses joined by `||`; any other clause never matches. */
+export function nodeVersionSatisfies(version, range) {
+  const actual = version.split(".").map(Number);
+  return range.split("||").some((clause) => {
+    const match = /^(\^|>=)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(clause.trim());
+    if (!match) return false;
+    const minimum = match.slice(2).map((part) => Number(part ?? 0));
+    if (match[1] === "^" && actual[0] !== minimum[0]) return false;
+    const difference = minimum.map((part, index) => actual[index] - part).find((delta) => delta !== 0) ?? 0;
+    return difference >= 0;
+  });
 }
 
 function main() {
   const repoRoot = process.cwd();
-  const actualNodeMajor = Number(process.versions.node.split(".")[0]);
-  const minimumNodeMajor = detectMinimumNodeMajor(repoRoot);
+  const enginesNode = readEnginesNode(repoRoot);
   const missingPaths = validateRequiredPaths(repoRoot);
   const scratch = ensureScratchDirectories(repoRoot);
   const status = summarizeGitStatus(repoRoot);
@@ -100,7 +109,7 @@ function main() {
   const dependenciesInstalled = existsSync(resolve(repoRoot, "node_modules/.package-lock.json"));
 
   console.log("PharosVille agent onboarding check");
-  console.log(`- Node: v${process.versions.node} (minimum major ${minimumNodeMajor})`);
+  console.log(`- Node: v${process.versions.node} (supported: ${enginesNode ?? "unknown, package.json declares no engines.node"})`);
   console.log(`- Git worktree: ${status.label}`);
   console.log(`- Git hooks: ${describeHooks(hooksPath)}`);
   console.log(`- Dependencies: ${dependenciesInstalled ? "installed" : "not installed (run `npm ci`)"}`);
@@ -135,10 +144,8 @@ function main() {
   if (legacyOutputWarning) {
     console.log("- Warning: legacy scratch directory 'output/' contains files. New scratch work should use 'outputs/'.");
   }
-  if (actualNodeMajor < minimumNodeMajor) {
-    console.log(
-      `- Warning: minimum supported Node major is ${minimumNodeMajor}, current runtime is ${actualNodeMajor}.`,
-    );
+  if (enginesNode !== null && !nodeVersionSatisfies(process.versions.node, enginesNode)) {
+    console.log(`- Warning: Node v${process.versions.node} is outside the supported range ${enginesNode}.`);
   }
   if (!apiKeyStatus.keyFound) {
     console.log("- Warning: ships/API data will not load in `npm run dev` without PHAROS_API_KEY.");

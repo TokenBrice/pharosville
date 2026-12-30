@@ -116,13 +116,15 @@ jobs:
             *) echo "::error::/_log synthetic storage failed or its signal is missing"; exit 1 ;;
           esac
           echo "storage=$storage" >> "$GITHUB_OUTPUT"
+      # This job has no environment, so it cannot read the deploy job's `production` secrets:
+      # CLOUDFLARE_READBACK_ACCOUNT_ID is the repository-scoped copy of the account id.
       - name: Check KV readback credentials
         id: kv-config
         if: ${{ !cancelled() }}
         env:
           CF_KV_READ_TOKEN: ${{ secrets.CF_KV_READ_TOKEN }}
           CLIENT_ERROR_KV_NAMESPACE_ID: ${{ secrets.CLIENT_ERROR_KV_NAMESPACE_ID }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_READBACK_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           if [ -n "$CF_KV_READ_TOKEN" ] && [ -n "$CLIENT_ERROR_KV_NAMESPACE_ID" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; then
             echo "configured=true" >> "$GITHUB_OUTPUT"
@@ -135,7 +137,7 @@ jobs:
         env:
           CF_KV_READ_TOKEN: ${{ secrets.CF_KV_READ_TOKEN }}
           CLIENT_ERROR_KV_NAMESPACE_ID: ${{ secrets.CLIENT_ERROR_KV_NAMESPACE_ID }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_READBACK_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
           CANARY_RUN_TOKEN: ${{ steps.log-probe.outputs.run-token }}
           CANARY_STORAGE: ${{ steps.log-probe.outputs.storage }}
         run: node scripts/pharosville/kv-readback.mjs

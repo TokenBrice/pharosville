@@ -43,9 +43,9 @@ export const AUDIO_GATE_SCENES = [
 /** A missing real GPU is not a pass, and must never be reported as one. */
 const PREVIEW_SKIP_EXIT_CODE = 78;
 
-/** The audio arm: the worklets load under the shipped CSP, then the mix gate. */
+/** The audio arm: the worklets load under the shipped CSP (from `dist` when that build exists), then the mix gate. */
 export const AUDIO_GATE_STEPS = [
-  { script: "scripts/audio/check-worklet-csp.mjs", args: () => [] },
+  { script: "scripts/audio/check-worklet-csp.mjs", args: ({ dist }) => (dist && existsSync(dist) ? ["--dist", dist] : []) },
   { script: "scripts/audio/mix-report.mjs", args: ({ reportPath }) => [
     "--stage", "p4-garden",
     "--hybrid",
@@ -145,7 +145,10 @@ async function probeRealGpu() {
       reason: gpu ? `WebGL2 renderer: ${gpu}` : "No identifiable real-GPU WebGL2 context." };
   } finally {
     // Closing a CDP client disconnects it; the shared Chrome keeps running.
-    try { await page?.close(); await browser?.close(); } finally { await release(); }
+    try {
+      await page?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+    } finally { await release(); }
   }
 }
 
@@ -159,7 +162,7 @@ function runPerfCommand(cwd, script, args) {
   });
 }
 
-export async function runAudioGate({ cwd, out, force = false }, { run = runPerfCommand, chromePath = CHROME_PATH } = {}) {
+export async function runAudioGate({ cwd, out, dist, force = false }, { run = runPerfCommand, chromePath = CHROME_PATH } = {}) {
   if (!force && !hasAudioChanges(cwd)) {
     console.log("SKIP_AUDIO_UNCHANGED: no audio-scoped diff or working-tree change; audio gate skipped.");
     return 0;
@@ -175,7 +178,7 @@ export async function runAudioGate({ cwd, out, force = false }, { run = runPerfC
   await mkdir(out, { recursive: true });
   const reportPath = resolve(out, "audio-gate.json");
   for (const { script, args } of AUDIO_GATE_STEPS) {
-    const code = await run(cwd, script, args({ reportPath }));
+    const code = await run(cwd, script, args({ dist, reportPath }));
     if (code !== 0) throw new Error(`Audio gate (${script}) exited ${code}; report: ${reportPath}`);
   }
   console.log(`PASS_AUDIO: worklet CSP check and fast 1-seed audio gate passed (limiterMode === "worklet" on every scene).`);
@@ -229,7 +232,7 @@ async function runHarbourPerfTripwire({ cwd, dist, port, out, forceAudio = false
     console.log("SKIP_PERF_CI: GPU checks are manual before release; CI measures static bytes only.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
-  const audioCode = await runAudioGate({ cwd, out, force: forceAudio });
+  const audioCode = await runAudioGate({ cwd, out, dist, force: forceAudio });
   const gpu = await probeRealGpu();
   if (!gpu.available) {
     console.log(`SKIP_PERF_NO_GPU: ${gpu.reason}`);
@@ -325,7 +328,7 @@ const USAGE = [
   "  --audio         run the audio arm even when nothing audio-scoped changed",
   "  --audio-only    run only the audio arm",
   "  --perf-only     run only the byte, audio and GPU tripwires against an existing build",
-  "  --dist <dir>    build to measure with --perf-only (default: dist)",
+  "  --dist <dir>    build to measure with --perf-only (default: dist) or --audio-only (default: a throwaway worklet build)",
   "  --port <n>      port for the local performance origin (default: 4180)",
   "  --out <dir>     report directory (default: outputs/perf/deploy-gate)",
   "  -h, --help      show this help",
@@ -348,7 +351,7 @@ async function runDeployGate(cwd = process.cwd(), { forceAudio = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
-    "perf-only": { type: "boolean" }, dist: { type: "string", default: "dist" },
+    "perf-only": { type: "boolean" }, dist: { type: "string" },
     port: { type: "string", default: "4180" }, out: { type: "string", default: "outputs/perf/deploy-gate" },
     audio: { type: "boolean" }, "audio-only": { type: "boolean" },
     help: { type: "boolean", short: "h" },
@@ -357,7 +360,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(USAGE);
   } else if (values["audio-only"]) {
     try {
-      const code = await runAudioGate({ cwd: process.cwd(), out: resolve(values.out), force: true });
+      const code = await runAudioGate({
+        cwd: process.cwd(), out: resolve(values.out), force: true,
+        dist: values.dist === undefined ? undefined : resolve(values.dist),
+      });
       process.exit(code);
     } catch (error) {
       console.error(`FAIL_AUDIO: ${error.message}`);
@@ -368,7 +374,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
     try {
       const code = await runHarbourPerfTripwire({
-        cwd: process.cwd(), dist: resolve(values.dist), port, out: resolve(values.out),
+        cwd: process.cwd(), dist: resolve(values.dist ?? "dist"), port, out: resolve(values.out),
         forceAudio: values.audio === true,
       });
       // Disconnect this client's CDP transport without shutting down the shared browser.

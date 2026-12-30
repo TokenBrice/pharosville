@@ -32,10 +32,13 @@ for (const file of registry.files) {
     assert.throws(() => readAssetPack(invalid), /directory/);
   }
 }
-assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 34, 38]);
 const packFile = (name) => registry.files.find((file) => file.url.endsWith(`/${name}.br`));
 const kitLodPack = packFile("kit-lod.pack"), kitFullPack = packFile("kit-full.pack"), civicPack = packFile("civic.pack");
 assert.ok(kitLodPack && kitFullPack && civicPack, "three hashed packs");
+assert.equal(packs.size, 3, "no other pack ships");
+const packCounts = Object.fromEntries([["kit-lod", kitLodPack], ["kit-full", kitFullPack], ["civic", civicPack]]
+  .map(([name, pack]) => [name, Object.keys(packs.get(pack.url).entries).length]));
+assert.deepEqual(packCounts, { "kit-lod": 38, "kit-full": 34, civic: 17 }, "pack membership counts");
 const kitManifest = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
 const expectedLod = [
   ...kitManifest.hulls.map((h) => `/harbour/kit/${h.lod}`),
@@ -196,4 +199,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 20 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, ${Object.values(packCounts).join("/")} ${Object.keys(packCounts).join("/")} pack bounds, exact RGBA/coast, 20 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);

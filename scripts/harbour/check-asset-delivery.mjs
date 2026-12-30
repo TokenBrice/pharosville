@@ -27,6 +27,15 @@ async function loadExpected(dist) {
   }));
 }
 
+/** Whether a Cache-Control value lets shared caches keep an object for exactly one year without revalidating it. */
+export function isImmutableCachePolicy(value) {
+  const directives = (value ?? "").toLowerCase().split(",").map((directive) => directive.trim()).filter(Boolean);
+  const names = directives.map((directive) => directive.split("=")[0].trim());
+  return directives.includes("public") && directives.includes("immutable")
+    && directives.includes("max-age=31536000") && names.filter((name) => name === "max-age").length === 1
+    && !names.some((name) => ["private", "no-cache", "no-store"].includes(name));
+}
+
 /** What is wrong with one delivered object, or null. */
 async function httpProblem(file, origin, fetchImpl) {
   try {
@@ -39,10 +48,10 @@ async function httpProblem(file, origin, fetchImpl) {
     }
     const bytes = Buffer.from(await response.arrayBuffer());
     const encoding = response.headers.get("content-encoding"), type = response.headers.get("content-type");
-    const cache = response.headers.get("cache-control") ?? "";
+    const cache = response.headers.get("cache-control");
     if (file.encoding && encoding !== file.encoding) return `content-encoding ${encoding}, expected ${file.encoding}`;
     if (file.type && type !== file.type) return `content-type ${type}, expected ${file.type}`;
-    if (!/\bmax-age=31536000\b/.test(cache) || !/\bimmutable\b/.test(cache)) return `cache-control ${cache || "missing"}, expected a one-year immutable policy`;
+    if (!isImmutableCachePolicy(cache)) return `cache-control ${cache || "missing"}, expected a public one-year immutable policy`;
     if (bytes.length !== file.decodedBytes || sha256(bytes) !== file.decodedHash) return `${bytes.length} decoded bytes do not match the build's ${file.decodedBytes}`;
     return null;
   } catch (error) {
@@ -78,28 +87,34 @@ async function checkBrowserDelivery(expected, origin) {
     browser = await connectShared(); context = await browser.newContext();
     const page = await context.newPage();
     await page.goto(new URL("/robots.txt", origin).href, { waitUntil: "commit" });
-    const results = await page.evaluate(async ({ files, chunkSize }) => {
+    const { cacheControls, ...results } = await page.evaluate(async ({ files, chunkSize }) => {
       Object.defineProperty(window, "DecompressionStream", { value: undefined, configurable: true });
-      const failed = new Array(files.length).fill(null);
+      const failed = new Array(files.length).fill(null), cacheControls = new Array(files.length).fill(null);
       for (let start = 0; start < files.length; start += chunkSize) {
         await Promise.all(files.slice(start, start + chunkSize).map(async (file, offset) => {
           const response = await fetch(file.url), bytes = await response.arrayBuffer();
           const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))].map((n) => n.toString(16).padStart(2, "0")).join("");
+          cacheControls[start + offset] = response.headers.get("cache-control");
           if (response.status !== 200 || hash !== file.decodedHash || bytes.byteLength !== file.decodedBytes
-            || !response.headers.get("cache-control")?.includes("immutable")
             || (file.encoding && response.headers.get("content-encoding") !== file.encoding)
             || (file.type && response.headers.get("content-type") !== file.type)) {
             failed[start + offset] = file.url;
           }
         }));
       }
-      const failures = failed.filter((url) => url !== null);
-      return { userAgent: navigator.userAgent, objects: files.length, jsDecompressionStream: typeof DecompressionStream, failures };
+      return { userAgent: navigator.userAgent, objects: files.length, jsDecompressionStream: typeof DecompressionStream, failures: failed, cacheControls };
     }, { files: expected, chunkSize: CONCURRENCY });
+    results.failures = expected
+      .filter((_file, index) => results.failures[index] !== null || !isImmutableCachePolicy(cacheControls[index]))
+      .map((file) => file.url);
     console.log(JSON.stringify(results, null, 2));
     if (results.failures.length) throw new Error("Browser HTTP asset transport mismatch");
   } finally {
-    await context?.close(); await browser?.close(); await release();
+    // A failed close must not leave the shared capture lock held.
+    try {
+      await context?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+    } finally { await release(); }
   }
 }
 

@@ -13,9 +13,9 @@
  * under test.
  *
  * This does NOT reopen the rule it sits next to: look and frame time are still
- * judged with `npm run preview`, which goes through the operator's own
- * `chrome-flags.conf` and therefore their real conditions. This only stops the
- * correctness lane from being crippled.
+ * judged with `npm run preview`, which launches the operator's real Chrome with
+ * the fixed capture profiles in `scripts/harbour/shared-browser.mjs`. This only
+ * stops the correctness lane from being crippled.
  *
  * Off under CI, whose runners have no GPU to ask for, and overridable either
  * way with `PHAROSVILLE_VISUAL_GPU`.

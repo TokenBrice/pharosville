@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED_BRANCH = "main";
-const REQUIRED_STATUS_CHECKS = ["validate", "visual"];
+const REQUIRED_STATUS_CHECKS = ["validate", "visual", "world"];
 const DEFAULT_APPROVAL_POLICY = {
   maximum: Number.POSITIVE_INFINITY,
   minimum: 0,
@@ -119,7 +119,7 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   };
 }
 
-function validateBranchRulesets(payload, branch, approvalPolicy) {
+export function validateBranchRulesets(payload, branch, approvalPolicy) {
   const rulesets = Array.isArray(payload) ? payload.filter((item) => item && typeof item === "object") : [];
   if (rulesets.length === 0) {
     return { checks: [], failures: ["no branch rulesets are configured for this repository"], activeName: "none" };
@@ -138,7 +138,7 @@ function validateBranchRulesets(payload, branch, approvalPolicy) {
     return { checks: [], failures: [`no active ruleset found for branch ${branch}`], activeName: "none" };
   }
   return {
-    checks: toUnique(validations.flatMap((validation) => validation.checks)),
+    checks: toUnique(active.flatMap((validation) => validation.checks)),
     failures: active.flatMap((validation) => validation.failures.map((failure) => `${validation.name}: ${failure}`)),
     activeName: active.map((validation) => validation.name).join(", "),
   };

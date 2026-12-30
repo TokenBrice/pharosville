@@ -34,7 +34,8 @@ const maxTextFileBytes = 1_500_000;
 
 const privateKeyPattern = new RegExp(["-----BEGIN ", "(?:[A-Z0-9]+ )?PRIVATE KEY", "-----"].join(""), "i");
 const bearerPattern = new RegExp("\\bBearer\\s+([A-Za-z0-9._~+/-]{20,})\\b", "g");
-const npmAuthTokenPattern = new RegExp("(?:^|\\n)\\s*_authToken\\s*=\\s*([^\\s#;]{12,})", "g");
+// `_authToken=…`, or the per-registry form `//registry.npmjs.org/:_authToken=…`.
+const npmAuthTokenPattern = /(?<=^|[\s"'`])(?:\/\/[^\s"'`]+:)?_authToken\s*=\s*["'`]?([^\s#;"'`]{12,})/gm;
 // These prefixes identify a real credential on their own, so placeholder-looking text inside one does not excuse it.
 const vendorTokenPatterns = [
   {
@@ -63,7 +64,7 @@ const requestCredentialPatterns = [
   {
     // `X-API-Key: value`, or a quoted value after the quoted name; `"X-API-Key": env.KEY` is code, not a value.
     label: "API key header",
-    pattern: /(?:\bX-API-Key\s*[:=]\s*|["'`]X-API-Key["'`]\s*:\s*["'`]|\(\s*["'`]X-API-Key["'`]\s*,\s*["'`])([A-Za-z0-9._~+/=-]{12,})/gi,
+    pattern: /(?:\bX-API-Key\s*[:=]\s*|["'`]X-API-Key["'`]\s*:\s*["'`]|\[\s*["'`]X-API-Key["'`]\s*]\s*=\s*["'`]|\(\s*["'`]X-API-Key["'`]\s*,\s*["'`])([A-Za-z0-9._~+/=-]{12,})/gi,
   },
   {
     label: "API key in URL",
@@ -71,18 +72,32 @@ const requestCredentialPatterns = [
   },
 ];
 
-// key, optional closing quote (JSON), separator, optional opening quote, value, same quote
-const sensitiveAssignmentPattern =
-  /(?:^|[\s"'`{,])([A-Z0-9_.-]*(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|auth)[A-Z0-9_.-]*)(["'`]?)\s*([:=])\s*(['"`]?)([^'"`\s#;,)}\]]{8,})(?:\4)/gim;
+const sensitiveKey = "([A-Z0-9_.-]*(?:secret|token|password|passwd|api[_-]?key|private[_-]?key|auth)[A-Z0-9_.-]*)";
+const literalValue = "[^'\"`\\s#;,)}\\]]{8,}";
+// key, optional closing quote (JSON) or `"]` (a computed member), separator, optional opening quote, value, same quote
+const sensitiveAssignmentPattern = new RegExp(
+  `(?:^|[\\s"'\`{,(;|&=>])${sensitiveKey}(["'\`]?)]?\\s*([:=])\\s*(['"\`]?)(${literalValue})(?:\\4)`, "gi",
+);
+const quotedLiteralKey = `(?<![A-Z0-9_.-])${sensitiveKey}`;
+const quotedLiteralPatterns = [
+  // `env.KEY ?? "value"` and `env.KEY || "value"`, also after `env["KEY"]` or `env.KEY?.trim()`
+  new RegExp(`${quotedLiteralKey}(?:["'\`]]|\\??\\.\\w+\\(\\)|\\))*\\s*(?:\\?\\?|\\|\\|)=?\\s*(["'\`])(${literalValue})\\2`, "gi"),
+  // `const apiKey: string = "value"`
+  new RegExp(`${quotedLiteralKey}[?!]?\\s*:\\s*[\\w.<>[\\]|& ]{1,80}=\\s*(["'\`])(${literalValue})\\2`, "gi"),
+];
 
 const placeholderValuePattern =
   /^(?:\$[A-Z0-9_]+|%[A-Z0-9_]+%|<[^>]+>|\{[^}]+\}|your[_-].*|(?:.*[_-])?(?:changeme|dummy|example|fake|fixture|mock|placeholder|redacted|sample|test|todo|xxx|not[_-]?a[_-]?secret)(?:[_-].*)?)$/i;
 
 // A 20-byte 0x address (public contract data), an env-variable name, or a template literal filled in at runtime.
 const nonSecretValuePattern = /^0x[0-9a-fA-F]{40}$|^[A-Z]+(?:_[A-Z]+)+$|\$\{/;
-// Quoted keys are often coin slugs ("idrt-rupiah-token") whose values are another slug or a public file path.
+// Quoted lowercase-hyphenated keys are often coin slugs ("idrt-rupiah-token") whose values are another slug or a public
+// file path. `PHAROS_API_KEY`, `apiKey` and `secret` never are, and `api-key` holding digits is a key.
+const slugKeyPattern = /^[a-z0-9]+(?:-[a-z0-9]+)+$/;
+const credentialSlugKeyPattern = /(?:^|-)(?:access|api|auth|client|passwd|password|private|secret)(?:-|$)/;
 const slugOrPathPattern = /^[a-z]+\d{0,2}(?:-[a-z]+\d{0,2})+$|^\/(?:[\w.-]+\/)+[\w.-]+\.[a-z0-9]{2,5}$/;
 
+/** Whether the heuristic patterns apply. Vendor tokens and private keys are unmistakable, so they are sought in every text file. */
 export function shouldScanCommittedPath(filePath) {
   const normalized = filePath.replaceAll("\\", "/");
   const parts = normalized.split("/");
@@ -128,6 +143,7 @@ export function findSecretFindingsInText(filePath, text) {
     }
   };
   scan(vendorTokenPatterns, () => true);
+  if (!shouldScanCommittedPath(filePath)) return findings;
   scan([
     { label: "bearer token", pattern: bearerPattern },
     { label: "npm auth token", pattern: npmAuthTokenPattern },
@@ -135,25 +151,46 @@ export function findSecretFindingsInText(filePath, text) {
   scan(requestCredentialPatterns, (value) => !placeholderValuePattern.test(value) && !slugOrPathPattern.test(value));
 
   for (const [index, sourceLine] of lines.entries()) {
-    for (const match of sourceLine.matchAll(sensitiveAssignmentPattern)) {
-      const [, key, keyQuote, separator, quote, value] = match;
-      if (!quote && !isUnquotedAssignment(filePath, sourceLine, key, separator, value)) continue;
-      if (keyQuote && slugOrPathPattern.test(value)) continue;
-      if (!isSuspiciousSecretValue(value)) continue;
-      report(index + 1, `sensitive assignment (${key})`, value);
+    const reportAssignment = (key, value) => {
+      if (isSuspiciousSecretValue(value)) report(index + 1, `sensitive assignment (${key})`, value);
+    };
+    sensitiveAssignmentPattern.lastIndex = 0;
+    for (let match; (match = sensitiveAssignmentPattern.exec(sourceLine));) {
+      const [matched, key, keyQuote, separator, quote, value] = match;
+      // Resume before the value: in `the token: API_KEY=…` it is an assignment of its own.
+      sensitiveAssignmentPattern.lastIndex = match.index + matched.length - value.length - 2 * quote.length - (quote ? 0 : 1);
+      if (!quote && !isUnquotedAssignment(filePath, sourceLine, { key, keyQuote, separator, value })) continue;
+      if (keyQuote && isSlugEntry(key, value)) continue;
+      reportAssignment(key, value);
+    }
+    for (const pattern of quotedLiteralPatterns) {
+      for (const [, key, , value] of sourceLine.matchAll(pattern)) reportAssignment(key, value);
     }
   }
 
   return findings;
 }
 
-/** Bare values count only where the syntax makes them literals: `KEY=value` lines, YAML, and `KEY: value` in prose. */
-function isUnquotedAssignment(filePath, line, key, separator, value) {
+function isSlugEntry(key, value) {
+  if (!slugKeyPattern.test(key) || !slugOrPathPattern.test(value)) return false;
+  return !credentialSlugKeyPattern.test(key) || !/[0-9]/.test(value);
+}
+
+/**
+ * Bare values count only where the syntax makes them literals: `KEY=value` lines, a shell `KEY=value` word anywhere
+ * (after a prompt, `env`, `docker run -e`, `run:` or a Markdown delimiter), YAML, and `KEY: value` in prose.
+ */
+function isUnquotedAssignment(filePath, line, { key, keyQuote, separator, value }) {
   const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  if (separator === "=") return new RegExp(`^\\s*(?:export\\s+)?${escapedKey}\\s*=`).test(line);
-  const literalSyntax = /\.ya?ml$/i.test(filePath)
-    || (/\.(?:md|txt|toml|env)$|(?:^|\/)\.env/i.test(filePath) && /^[A-Z][A-Z0-9_]*$/.test(key));
-  return literalSyntax && /[0-9]/.test(value) && new RegExp(`^\\s*(?:-\\s+)?${escapedKey}\\s*:`).test(line);
+  const isEnvName = /^[A-Z][A-Z0-9_]*$/.test(key);
+  if (separator === "=") {
+    if (new RegExp(`^\\s*(?:export\\s+)?${escapedKey}\\s*=`).test(line)) return true;
+    // `$NAME` and `$(command)` are expansions, not literals.
+    return isEnvName && !keyQuote && !/^\$[A-Za-z_({]/.test(value) && line.includes(`${key}=${value}`);
+  }
+  const isYaml = /\.ya?ml$/i.test(filePath);
+  const isProse = isEnvName && /[0-9]/.test(value) && /\.(?:md|txt|toml|env)$|(?:^|\/)\.env/i.test(filePath);
+  return (isYaml || isProse) && new RegExp(`^\\s*(?:-\\s+)?["']?${escapedKey}["']?\\s*:`).test(line);
 }
 
 export function scanCommittedFiles(repoRoot = process.cwd()) {
@@ -161,8 +198,7 @@ export function scanCommittedFiles(repoRoot = process.cwd()) {
   const files = trackedFiles
     .toString("utf8")
     .split("\0")
-    .filter(Boolean)
-    .filter(shouldScanCommittedPath);
+    .filter((filePath) => filePath && !binaryExtensionPattern.test(filePath));
 
   const findings = [];
   let scannedCount = 0;

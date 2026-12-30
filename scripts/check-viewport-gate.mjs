@@ -52,14 +52,38 @@ function braceBlock(source, open) {
   return { body: source.slice(open + 1), end: source.length };
 }
 
+/** Blanks the contents of string literals, keeping every index, so braces and semicolons inside them do not count. */
+function blankStrings(source) {
+  return source.replace(
+    /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g,
+    (literal) => `${literal[0]}${" ".repeat(literal.length - 2)}${literal[0]}`,
+  );
+}
+
+/** Statements of a block body, split only outside nested brackets: `if (x) return;` stays one statement. */
+function topLevelStatements(body) {
+  const statements = [];
+  let depth = 0, start = 0;
+  for (let index = 0; index < body.length; index += 1) {
+    const char = body[index];
+    if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+    if (depth !== 0 || (char !== ";" && char !== "}")) continue;
+    statements.push(body.slice(start, index + 1).trim());
+    start = index + 1;
+  }
+  return [...statements, body.slice(start).trim()].filter(Boolean);
+}
+
 /** Index just past the `if (!next)` branch when that branch always returns, else -1. */
-function deniedBranchEnd(source) {
+function deniedBranchEnd(entry) {
+  const source = blankStrings(entry);
   const denied = /\bif\s*\(\s*!next\s*\)\s*(return\s*;|\{)/.exec(source);
   if (!denied) return -1;
   const end = denied.index + denied[0].length;
   if (denied[1] !== "{") return end;
   const block = braceBlock(source, end - 1);
-  return /(?:^|[;{}\s])return\s*;\s*$/.test(block.body) ? block.end : -1;
+  return /^return\s*;$/.test(topLevelStatements(block.body).at(-1) ?? "") ? block.end : -1;
 }
 
 /** The first-paint gate: the undecided page hides the arrival, and one size query (the profile either way up) shows it. */
@@ -112,6 +136,14 @@ export function checkViewportGate({
     if (/\borientation\s*:/.test(source)) {
       errors.push(`${path} must not gate on (orientation: portrait); both gate halves are size tests.`);
     }
+  }
+  // Neither the gate nor the welcome loads data, and these forms would also slip past the import checks below.
+  for (const [path, source] of [["src/main.tsx", entry], ["src/welcome-handoff.ts", welcome]]) {
+    for (const [name, pattern] of [
+      ["fetch()", /\bfetch\s*(?:\?\.\s*)?\(/],
+      ["new Worker()", /\bnew\s+(?:\w+\s*\.\s*)*(?:Shared)?Worker\s*\(/],
+      ["import.meta.glob", /\bimport\s*\.\s*meta\s*\.\s*glob/],
+    ]) if (pattern.test(source)) errors.push(`${path} runs before or below the gate and must not use ${name}.`);
   }
   const imports = importsOf(entry);
   if (!imports.includes("./harbour/app/react-entry")) {

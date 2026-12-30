@@ -3,10 +3,10 @@
  *
  * Why: launching a headed Chrome per capture pops a new window on the operator's desktop every few
  * seconds (Hyprland places each one under the mouse). Instead, the first capture starts a single
- * long-lived Chrome (through the operator's wrapper, so chrome-flags.conf still applies) with a CDP
- * port; every later capture connects to it, opens a TAB, and closes only that tab. Captures are
- * serialised by a lock so exactly one tab is in the foreground (hidden tabs pause rAF) and frame
- * timings are not polluted by concurrent captures.
+ * long-lived Chrome (the real binary from chrome-path.mjs, not the desktop wrapper, so
+ * chrome-flags.conf does not apply) with a CDP port; every later capture connects to it, opens a TAB,
+ * and closes only that tab. Captures are serialised by a lock so exactly one tab is in the foreground
+ * (hidden tabs pause rAF) and frame timings are not polluted by concurrent captures.
  *
  * Profiles (separate processes only because their launch flags differ):
  *   standard  :9333   normal vsync
@@ -25,6 +25,9 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
+import { CHROME_PATH } from "./chrome-path.mjs";
+
+export { CHROME_PATH };
 
 const ROOT = "/var/tmp/harbour-capture";
 export const PROFILES = {
@@ -34,9 +37,6 @@ export const PROFILES = {
   igpu: { port: 9336, flags: [], angle: "gl-egl" },
   "igpu-uncapped": { port: 9337, flags: ["--disable-gpu-vsync", "--disable-frame-rate-limit"], angle: "gl-egl" },
 };
-export const CHROME_PATH = process.platform === "darwin"
-  ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-  : "/opt/google/chrome/chrome";
 /**
  * HEADLESS on the real GPU: on this Linux/NVIDIA machine new-headless Chrome with ANGLE-on-Vulkan
  * reaches the RTX (verified 2026-10-14: "ANGLE (NVIDIA, Vulkan 1.4.341 (NVIDIA GeForce RTX 5070 Ti))"),

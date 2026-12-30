@@ -13,7 +13,7 @@ import { crc32, deflateSync } from "node:zlib";
 
 // Everything here must load without node_modules: this file runs in `npm run validate:docs`, before any install.
 import { hardwareGpuLaunchArgs } from "../tests/helpers/gpu-launch-args.mjs";
-import { checkHttpDelivery } from "./harbour/check-asset-delivery.mjs";
+import { checkHttpDelivery, isImmutableCachePolicy } from "./harbour/check-asset-delivery.mjs";
 import { CHROME_PATH } from "./harbour/chrome-path.mjs";
 import { SOURCE_PATHS } from "./harbour/sync-source.mjs";
 import {
@@ -26,6 +26,7 @@ import {
   findDocumentedNpmRunCommands,
   findOnboardingDocFindings,
   findPathReferencesInMarkdown,
+  markdownAnchors,
 } from "./check-doc-paths-and-scripts.mjs";
 import {
   audioJsChunkPattern,
@@ -65,6 +66,7 @@ import {
 import {
   parseArgs as parseAgentInitArgs,
 } from "./pharosville/agent-init.mjs";
+import { nodeVersionSatisfies } from "./pharosville/onboard-agent.mjs";
 import {
   buildRuntimeFactsMarkdown,
 } from "./pharosville/generate-runtime-facts.mjs";
@@ -106,6 +108,7 @@ import {
   parseRepositorySlug,
   validateBranchProtection,
   validateBranchRulesetProtection,
+  validateBranchRulesets,
 } from "./pharosville/check-branch-protection.mjs";
 import {
   RELEASE_ACTIONS_CREDENTIAL,
@@ -362,10 +365,72 @@ test("committed-secret scan", () => {
     ["workflow.yml", "PHAROS_API_KEY: ${{ secrets.PHAROS_API_KEY }}"],
     ["src/example.ts", "const headers = { \"X-API-Key\": env.PHAROS_API_KEY_2, apiKey: config.api_key_2 };"],
     ["src/example.ts", "const token = `${prefix}-${id}-0001`;"],
+    ["src/example.ts", 'const apiKey = env.PHAROS_API_KEY ?? ""; const token: string = config.token_2;'],
+    ["src/example.ts", 'if (headers["x-token-kind"] === "world-liberty-2") return "x-api-key" in headers;'],
+    ["src/example.ts", '{ "x-api-key": "upstream-value", "auth-token": "some-word-slug" }'],
+    ["docs/setup.md", "- `PHAROS_API_KEY=<your-key> npm run dev`, `API_TOKEN=$OTHER_TOKEN_2 x`, `API_TOKEN=$(get-token-2) x`"],
+    ["workflow.yml", "  - run: PHAROS_API_KEY=${{ secrets.PHAROS_API_KEY }} npm test"],
+    [".npmrc", "//registry.npmjs.org/:_authToken=${NPM_TOKEN}"],
     ["docs/setup.md", "The secret: `RELEASE_TAG_SSH_KEY`, sent as `?api_key=<your-key>`."],
   ]) {
     assert.deepEqual(labelsFor(path, text), [], text);
   }
+
+  // Ways a live key has slipped past this scan.
+  const envKey = ["PHAROS", "API", "KEY"].join("_"), headerName = ["X", "API", "Key"].join("-");
+  const digitFree = ["live", "abcd", "efgh", "ijkl", "mnop"].join("_"), hyphenated = ["ab12", "cd34", "ef56", "gh78"].join("-");
+  const npmToken = ["npm", credential].join("_");
+  const assignment = `sensitive assignment (${envKey})`;
+  for (const [path, text, label, secret = credential] of [
+    ["docs/setup.md", `- ${envKey}=${credential}`, assignment],
+    ["docs/setup.md", `Run \`${envKey}=${credential} npm run dev\`.`, assignment],
+    ["docs/setup.md", `$ ${envKey}=${credential} npm run dev`, assignment],
+    ["docs/setup.md", `Set the token: ${envKey}=${credential}`, assignment],
+    ["docs/setup.md", `env ${envKey}=${credential} npm run dev`, assignment],
+    ["docs/setup.md", `docker run -e ${envKey}=${credential} image`, assignment],
+    ["docs/setup.md", `docker run --env=${envKey}=${credential} image`, assignment],
+    ["docs/setup.md", `docker run -e "${envKey}=${credential}" image`, assignment],
+    ["config.yml", `      - run: ${envKey}=${credential} node foo.mjs`, assignment],
+    ["config.yml", `run: ${envKey}=${credential} node foo.mjs`, assignment],
+    ["config.yml", `  ${envKey}: ${digitFree}`, assignment, digitFree],
+    ["config.yaml", `  "${envKey}": ${digitFree}`, assignment, digitFree],
+    ["src/example.ts", `const key = process.env.${envKey} ?? "${credential}";`, `sensitive assignment (process.env.${envKey})`],
+    ["src/example.ts", `const key = process.env.${envKey} || '${credential}';`, `sensitive assignment (process.env.${envKey})`],
+    ["src/example.ts", `const key = process.env["${envKey}"] ?? "${credential}";`, assignment],
+    ["src/example.ts", `const apiKey: string = "${credential}";`, "sensitive assignment (apiKey)"],
+    ["src/example.ts", `let apiKey: string | undefined = "${credential}";`, "sensitive assignment (apiKey)"],
+    ["src/example.ts", `headers["${headerName}"] = "${credential}";`, "API key header"],
+    ["src/example.ts", `process.env["${envKey}"] = "${credential}";`, assignment],
+    [".npmrc", `//registry.npmjs.org/:_authToken=${npmToken}`, "npm auth token", npmToken],
+    [".npmrc", `registry=https://registry.npmjs.org/\n_authToken=${npmToken}`, "npm auth token", npmToken],
+    ["config.json", `{"${envKey}": "${hyphenated}"}`, assignment, hyphenated],
+    ["config.json", `{"apiKey": "${hyphenated}"}`, "sensitive assignment (apiKey)", hyphenated],
+    ["config.json", `{"secret": "${hyphenated}"}`, "sensitive assignment (secret)", hyphenated],
+    ["config.json", `{"api-key": "${hyphenated}"}`, "sensitive assignment (api-key)", hyphenated],
+  ]) {
+    assert.deepEqual(labelsFor(path, text), [label], `${path}: ${text}`);
+    assert.equal(findSecretFindingsInText(path, text)[0].snippet.includes(secret), false, `${text} is redacted`);
+  }
+  // Generated and report paths skip the heuristics, never a vendor's own token prefix.
+  const githubToken = ["ghp", `${credential}${credential}`].join("_");
+  for (const path of ["reports/run.json", "tmp/x.txt", "src/generated/x.ts", "tests/snapshots/x.txt", "public/vendor.min.js"]) {
+    assert.deepEqual(labelsFor(path, `{"${envKey}": "${credential}", "x": "${githubToken}"}`), ["GitHub token"], path);
+  }
+});
+
+test("committed-secret scan reads every tracked text file", async () => {
+  await withTempDir(async (root) => {
+    const githubToken = ["ghp", "aB9kL2mN4pQ7rS1t".repeat(3)].join("_");
+    writeFiles(root, { "reports/run.txt": `${githubToken}\n`, "docs/ok.md": "ok\n", "logo.png": githubToken });
+    fixtureGit(root, "init", "-q");
+    fixtureGit(root, "add", ".");
+    const scan = () => runScript("check-committed-secrets.mjs", [], { cwd: root });
+    const found = await scan();
+    assert.equal(found.status, 1);
+    assert.match(found.stderr, /^Committed-file secret scan failed:\n- reports\/run\.txt:1 GitHub token: ghp\.\.\.\[REDACTED\]\.\.\.1t\n$/);
+    writeFiles(root, { "reports/run.txt": "ok\n" });
+    assert.match((await scan()).stdout, /passed for 2 tracked text files/);
+  });
 });
 
 test("documentation paths and scripts", () => {
@@ -426,6 +491,34 @@ test("documentation paths and scripts", () => {
   }
   assert.deepEqual(missingFrom(guide, "Use `src/a.{ts,css}` and `src/{b,c/{d,e}}.ts`.", ["src/a.ts", "src/b.ts", "src/c/d.ts"]), ["src/a.css", "src/c/e.ts"]);
   assert.deepEqual(missingFrom(guide, "`functions/api/[[path]].ts`", ["functions/api/[[path]].ts"]), []);
+  assert.deepEqual(missingFrom(guide, "[Gone](./gone.md 'A title') [Gone too](./gone2.md \"A title\")", []), [
+    "docs/pharosville/gone.md", "docs/pharosville/gone2.md",
+  ], "a titled link is still a link");
+
+  // Anchors follow GitHub's heading slugs.
+  const targetDoc = [
+    "# Sync `pharos-watch` data (weekly)", "## API & keys", "## Repeated", "## Repeated", "### The [linked](https://example.com/x) one ##", '<a id="pinned"></a>',
+    "```bash", "# not a heading", "```", "## `run <name>`", "## A_b, c.d: É",
+  ].join("\n");
+  assert.deepEqual([...markdownAnchors(targetDoc)], [
+    "sync-pharos-watch-data-weekly", "api--keys", "repeated", "repeated-1", "the-linked-one", "pinned", "run-name", "a_b-cd-é",
+  ]);
+  const anchorsMissing = (text) => {
+    const files = [{ path: guide, text: `# Guide\n${text}` }, { path: "docs/pharosville/TARGET.md", text: targetDoc }];
+    const { missingAnchors, missingPaths } = checkMarkdownFiles({
+      repoRoot, markdownFiles: files, packageScripts: new Set(),
+      exists: (filePath) => [...files.map((file) => file.path), "src/main.tsx"].some((path) => resolve(repoRoot, path) === resolve(filePath)),
+    });
+    assert.deepEqual(missingPaths, []);
+    return missingAnchors.map((finding) => `${finding.line} ${finding.target} ${finding.checkedPath}`);
+  };
+  assert.deepEqual(anchorsMissing([
+    "[a](TARGET.md#api--keys) [b](./TARGET.md#repeated-1 'Title') [c](/docs/pharosville/TARGET.md#pinned) [d](#guide)",
+    "[e](TARGET.md#a_b-cd-%C3%A9) [f](/src/main.tsx#L10) [g](https://example.com/x.md#gone)",
+  ].join("\n")), []);
+  assert.deepEqual(anchorsMissing("[a](TARGET.md#api-keys)\n[b](#gone 'Title') [c](TARGET.md#not-a-heading)"), [
+    "2 TARGET.md#api-keys docs/pharosville/TARGET.md", "3 #gone docs/pharosville/GUIDE.md", "3 TARGET.md#not-a-heading docs/pharosville/TARGET.md",
+  ]);
 });
 
 test("onboarding doc lint", () => {
@@ -696,10 +789,26 @@ test("viewport gate", () => {
       "src/main.tsx must not statically import the Harbour runtime (only ./harbour/app/poster).",
     ], statement);
   }
-  for (const branch of ["", " if (page) { return; }", " // return;"]) {
+  for (const branch of [
+    "", " if (page) { return; }", " // return;", " if (page) return;", " if (page)\n return;", " if (page) stop(); else return;",
+    " if (page) { stop(); } else return;", " while (page) return;", " for (const x of y) return;", ' note("; return;");',
+  ]) {
     assert.deepEqual(viewportErrors({ entrySource: viewportGateEntry.replace(" return; }", `${branch}\n}`) }), [
       "src/main.tsx must end its denied branch, if (!next), with return;.",
     ], `denied branch ending in "${branch}"`);
+  }
+  for (const branch of [" if (page) stop(); return;", " if (page) { stop(); } return;", ' note("}"); return;', " load().then(() => { stop(); });\n return ;"]) {
+    assert.deepEqual(viewportErrors({ entrySource: viewportGateEntry.replace(" return; }", `${branch}\n}`) }), [], `denied branch ending in "${branch}"`);
+  }
+  for (const [statement, name] of [
+    ['fetch("/api/stablecoins");', "fetch()"], ['window.fetch?.("/api/stablecoins");', "fetch()"],
+    ['new Worker(new URL("./harbour/x.ts", location.href));', "new Worker()"], ["new window.SharedWorker(url);", "new Worker()"],
+    ['import.meta.glob("./harbour/*.ts");', "import.meta.glob"],
+  ]) {
+    for (const [key, path, source] of [["entrySource", "src/main.tsx", viewportGateEntry], ["welcomeSource", "src/welcome-handoff.ts", viewportGateWelcome]]) {
+      assert.deepEqual(viewportErrors({ [key]: `${source}\n${statement}` }), [`${path} runs before or below the gate and must not use ${name}.`], statement);
+      assert.deepEqual(viewportErrors({ [key]: `${source}\n// ${statement}\nprefetch();` }), [], "comments and other names are allowed");
+    }
   }
   assert.deepEqual(viewportErrors({ entrySource: `void import("./harbour/app/react-entry");\n${viewportGateEntry}` }), [
     "src/main.tsx must import the world only after the denied branch returns.",
@@ -833,6 +942,8 @@ test("deploy gate command line and audio arm", async () => {
   assert.deepEqual(AUDIO_GATE_STEPS.map((step) => step.script), audioScripts);
   for (const script of audioScripts) assert.equal(existsSync(script), true, script);
   assert.match(AUDIO_GATE_STEPS[1].args({ reportPath: "report.json" }).join(" "), /^--stage p4-garden --hybrid --scenes \S+ --out report\.json$/);
+  assert.deepEqual(AUDIO_GATE_STEPS[0].args({ dist: resolve("scripts") }), ["--dist", resolve("scripts")], "the worklet check reads the given build");
+  for (const dist of [undefined, resolve("absent-build")]) assert.deepEqual(AUDIO_GATE_STEPS[0].args({ dist }), []);
 
   await withTempDir(async (root) => {
     const env = { ...inheritedEnv, CI: "", GITHUB_ACTIONS: "" };
@@ -848,15 +959,18 @@ test("deploy gate command line and audio arm", async () => {
     delete process.env.CI;
     delete process.env.GITHUB_ACTIONS;
     try {
-      const ran = [];
+      const ran = [], lastArgs = {};
       const audio = (codes, options) => runAudioGate({ cwd: root, out: join(root, "out"), force: true, ...options }, {
         chromePath: process.execPath,
-        run: async (_cwd, script) => { ran.push(script); return codes[script] ?? 0; },
+        run: async (_cwd, script, args) => { ran.push(script); lastArgs[script] = args; return codes[script] ?? 0; },
       });
       assert.equal(await audio({}, { force: false }), 0, "nothing audio-scoped changed");
       assert.deepEqual(ran, []);
       assert.equal(await audio({}), 0);
       assert.deepEqual(ran.splice(0), audioScripts);
+      assert.deepEqual(lastArgs[audioScripts[0]], []);
+      assert.equal(await audio({}, { dist: root }), 0);
+      assert.deepEqual(lastArgs[audioScripts[0]], ["--dist", root]);
       await assert.rejects(audio({ [audioScripts[0]]: 1 }), /check-worklet-csp\.mjs\) exited 1/);
       await assert.rejects(audio({ [audioScripts[1]]: 78 }), /mix-report\.mjs\) exited 78/);
       assert.equal(await runAudioGate({ cwd: root, out: root, force: true }, { chromePath: join(root, "absent") }), 78);
@@ -864,9 +978,18 @@ test("deploy gate command line and audio arm", async () => {
       for (const [key, value] of Object.entries(previous)) if (value !== undefined) process.env[key] = value;
     }
   });
-  // shared-browser.mjs launches Chrome and needs Playwright, so its path cannot be imported here to compare.
+  // shared-browser.mjs needs Playwright, so it cannot be imported here; its source must take the path from chrome-path.mjs.
   const sharedBrowserSource = readFileSync("scripts/harbour/shared-browser.mjs", "utf8");
-  assert.equal(sharedBrowserSource.includes("chrome-path.mjs") || sharedBrowserSource.includes(JSON.stringify(CHROME_PATH)), true, "one Chrome path");
+  assert.match(sharedBrowserSource, /^import \{ CHROME_PATH \} from "\.\/chrome-path\.mjs";$/m);
+  assert.match(sharedBrowserSource, /^export \{ CHROME_PATH \};$/m);
+  assert.match(sharedBrowserSource, /\bspawn\(CHROME_PATH,/);
+  for (const literal of [CHROME_PATH, "/opt/google/", "Google Chrome.app"]) assert.equal(sharedBrowserSource.includes(literal), false, `second Chrome path: ${literal}`);
+  // A failed close must not skip the next one or leave the capture lock held.
+  for (const file of ["scripts/harbour/check-asset-delivery.mjs", "scripts/pharosville/validate-deploy-gate.mjs"]) {
+    const closes = readFileSync(file, "utf8").match(/await (?:page|context|browser)\?\.close\(\).*$/gm);
+    assert.equal(closes.length, 2, file);
+    for (const close of closes) assert.match(close, /\.close\(\)\.catch\(\(\) => \{\}\);$/, file);
+  }
 });
 
 test("audio change scope", () => {
@@ -935,6 +1058,8 @@ test("audio change scope", () => {
         cwd: mainRepo, stdio: "ignore",
       });
       execFileSync("git", ["commit", "-q", "-m", "base"], { cwd: mainRepo, stdio: "ignore" });
+      assert.equal(hasAudioChanges(mainRepo), true, "a local main cannot vouch for itself");
+      fixtureGit(mainRepo, "update-ref", "refs/remotes/origin/main", "HEAD");
       assert.equal(hasAudioChanges(mainRepo), false, "clean committed tree skips");
       // (a) tracked unstaged modification: porcelain ` M src/harbour/audio/tracked.ts`
       write("src/harbour/audio/tracked.ts", "changed\n");
@@ -1010,14 +1135,15 @@ test("workflows: triggers, permissions, limits and pins", () => {
     "sync-pharos-data.yml": { sync: "actions: write, contents: write, pull-requests: write" },
   };
   assert.deepEqual(readdirSync(".github/workflows").sort(), Object.keys(expectedPermissions));
+  let limits = 0;
   for (const [file, jobs] of Object.entries(expectedPermissions)) {
     const workflow = readWorkflow(file);
     assert.deepEqual(Object.keys(workflow.jobs), Object.keys(jobs), `${file} jobs`);
     for (const [name, permissions] of Object.entries(jobs)) {
       const job = workflow.jobs[name];
       assert.equal((yamlAt(job.source, "permissions") ?? yamlAt(workflow.source, "permissions"))?.replaceAll("\n", ", "), permissions, `${file} ${name} permissions`);
-      // The weekly sync has no limit yet.
-      if (file !== "sync-pharos-data.yml") assert.match(yamlAt(job.source, "timeout-minutes") ?? "", /^\d+$/, `${file} ${name} timeout-minutes`);
+      assert.match(yamlAt(job.source, "timeout-minutes") ?? "", /^\d+$/, `${file} ${name} timeout-minutes`);
+      limits += 1;
       assert.equal(yamlAt(job.source, "continue-on-error"), null, `${file} ${name}`);
       for (const step of job.steps.filter((candidate) => candidate.uses?.startsWith("actions/checkout@"))) {
         // Only publication pushes with the checkout's credential, the release deploy key.
@@ -1026,6 +1152,8 @@ test("workflows: triggers, permissions, limits and pins", () => {
       }
     }
   }
+  assert.equal(limits, 10, "every job has a limit");
+  assert.equal(yamlAt(readWorkflow("sync-pharos-data.yml").jobs.sync.source, "timeout-minutes"), "25");
   const pinned = [...Object.keys(expectedPermissions).map((file) => `.github/workflows/${file}`), ".github/actions/setup-workspace/action.yml"];
   for (const file of pinned) {
     for (const [, action] of readFileSync(file, "utf8").matchAll(/^\s*(?:- )?uses:\s*(\S+)/gm)) {
@@ -1037,7 +1165,7 @@ test("workflows: triggers, permissions, limits and pins", () => {
   }
 });
 
-test("deploy workflow gates production on every check", () => {
+test("deploy workflow gates production on every check", async () => {
   const { source, jobs } = readWorkflow("deploy-cloudflare.yml");
   assert.deepEqual(yamlAt(source, "on").split("\n").filter((line) => /^\S/.test(line)), ["pull_request:", "push:", "workflow_dispatch:"]);
   assert.equal(yamlAt(source, "on", "push", "branches"), "- main");
@@ -1067,6 +1195,25 @@ test("deploy workflow gates production on every check", () => {
   assert.equal(stepRunning("visual", /^npm run test:visual:dist:ci$/m).if, null);
   assert.equal(stepRunning("world", /affected\.mjs/).if, null);
   assert.equal(stepRunning("world", /^npm run test:world$/m).if, "steps.affected.outputs.run == 'true'");
+  // The step itself, run as Actions runs it, with `node` stubbed: only a pull request may skip the compile.
+  const affected = stepRunning("world", /affected\.mjs/);
+  assert.equal(yamlAt(affected.source, "id"), "affected");
+  assert.equal(yamlAt(affected.source, "env", "EVENT_NAME"), "${{ github.event_name }}");
+  assert.equal(yamlAt(affected.source, "env", "BASE"), "${{ github.event.pull_request.base.sha }}");
+  await withTempDir(async (root) => {
+    writeExecutable(join(root, "bin/node"), ["#!/usr/bin/env bash", 'echo "stub=$*"']);
+    for (const [event, base, expected] of [
+      ["push", "", "run=true"], ["workflow_dispatch", "", "run=true"], ["pull_request", "", "run=true"],
+      ["pull_request", "abc123", "stub=scripts/harbour/archipelago/affected.mjs abc123"],
+    ]) {
+      const output = join(root, `output-${event}-${base}`);
+      const result = await runCommand("bash", ["-e", "-c", affected.run.replace(/^\|\n/, "")], {
+        env: { ...inheritedEnv, PATH: [join(root, "bin"), process.env.PATH].join(delimiter), GITHUB_OUTPUT: output, EVENT_NAME: event, BASE: base },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(readFileSync(output, "utf8").trim(), expected, `${event} ${base}`);
+    }
+  });
   const worldCheckout = stepRunning("world", /^actions\/checkout@/).source;
   assert.equal(yamlAt(worldCheckout, "with", "fetch-depth"), "${{ github.event_name == 'pull_request' && '0' || '1' }}");
   assert.equal(yamlAt(worldCheckout, "with", "filter"), "${{ github.event_name == 'pull_request' && 'blob:none' || '' }}");
@@ -1092,6 +1239,15 @@ test("canary, CodeQL, Dependabot and workspace setup", () => {
   const probe = canary.steps.findIndex((step) => /\/_log/.test(step.run ?? ""));
   assert.ok(probe > 0);
   for (const step of canary.steps.slice(probe)) assert.match(step.if ?? "", /^\$\{\{ !cancelled\(\)/, "a failed smoke does not hide the /_log probe");
+  const smokes = canary.steps.flatMap((step) => (step.run ?? "").split("\n").filter((line) => line.includes("smoke:live")));
+  assert.equal(smokes.length, 2);
+  for (const smoke of smokes) assert.match(smoke, /^\s*npm run smoke:live -- --url "\$SMOKE_UI_URL" --strict-freshness$/);
+  // The canary has no environment, so moving the deploy secrets into `production` must not switch its readback off.
+  const readbackAccounts = canary.steps.map((step) => yamlAt(step.source, "env", "CLOUDFLARE_ACCOUNT_ID")).filter(Boolean);
+  assert.deepEqual(readbackAccounts, Array(2).fill("${{ secrets.CLOUDFLARE_READBACK_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}"));
+  const codeqlTriggers = yamlAt(readWorkflow("codeql.yml").source, "on");
+  assert.deepEqual(codeqlTriggers.split("\n").filter((line) => /^\S/.test(line)), ["push:", "pull_request:", "schedule:"]);
+  for (const trigger of ["push", "pull_request"]) assert.equal(yamlAt(codeqlTriggers, trigger, "branches"), "- main", trigger);
   assert.equal(yamlAt(readFileSync(".github/codeql/codeql-config.yml", "utf8"), "paths-ignore").includes('- "**/*.test.mjs"'), true);
   const [npmUpdates] = yamlItems(yamlAt(readFileSync(".github/dependabot.yml", "utf8"), "updates"));
   assert.deepEqual(yamlAt(npmUpdates, "groups").match(/^\S+(?=:$)/gm), ["playwright", "world-render-stack", "minor-and-patch"]);
@@ -1139,10 +1295,13 @@ test("release workflow publishes only from a green main deploy", async () => {
   const step = (name) => jobs.publish.steps.find((candidate) => yamlAt(candidate.source, "name") === name);
   const lookup = step("Resolve existing GitHub Release state"), publish = step("Publish or verify GitHub Release");
   assert.equal(yamlAt(lookup.source, "env", "RELEASE_TITLE"), "${{ steps.release.outputs.title }}");
+  assert.equal(yamlAt(lookup.source, "env", "TAG_EXISTS"), "${{ steps.release.outputs.tag_exists }}");
   assert.equal(yamlAt(publish.source, "env", "IS_LATEST"), "${{ steps.release.outputs.is_latest }}");
-  for (const candidate of [publish, step("Require a successful production deploy")]) assert.match(candidate.if, /steps\.published\.outputs\.exists != 'true'/);
+  const requireDeploy = step("Require a successful production deploy");
+  assert.equal(yamlAt(requireDeploy.source, "env", "TARGET_SHA"), "${{ steps.release.outputs.target_sha }}");
+  for (const candidate of [publish, requireDeploy]) assert.match(candidate.if, /steps\.published\.outputs\.exists != 'true'/);
 
-  // The two shell steps, run as Actions runs them, against a stub `gh` and `git`.
+  // The three shell steps, run as Actions runs them, against a stub `gh` and `git`.
   await withTempDir(async (root) => {
     const [output, log] = ["output", "calls.log"].map((name) => join(root, name));
     for (const tool of ["gh", "git"]) {
@@ -1150,19 +1309,23 @@ test("release workflow publishes only from a green main deploy", async () => {
         "#!/usr/bin/env bash",
         `echo "${tool} $*" >> ${JSON.stringify(log)}`,
         `if [ "${tool} $1" = "gh api" ]; then printf '%s' "$STUB_RELEASES"; exit "$STUB_STATUS"; fi`,
+        `if [ "${tool} $1" = "gh run" ]; then printf '%s' "$STUB_DEPLOY"; exit "$STUB_STATUS"; fi`,
       ]);
     }
     const run = async (candidate, extra) => {
       for (const file of [output, log]) rmSync(file, { force: true });
       const result = await runCommand("bash", ["-e", "-c", candidate.run.replace(/^\|\n/, "")], { env: {
         ...inheritedEnv, PATH: [join(root, "bin"), process.env.PATH].join(delimiter), GITHUB_OUTPUT: output, GITHUB_REPOSITORY: "o/r",
-        RUNNER_TEMP: root, RELEASE_TAG: "v1.0.0", RELEASE_TITLE: "v1.0.0 - One", STUB_RELEASES: "", STUB_STATUS: "0", ...extra,
+        RUNNER_TEMP: root, RELEASE_TAG: "v1.0.0", RELEASE_TITLE: "v1.0.0 - One", STUB_DEPLOY: "", STUB_RELEASES: "", STUB_STATUS: "0", ...extra,
       } });
       const read = (file) => (existsSync(file) ? readFileSync(file, "utf8") : "");
-      return { status: result.status, output: read(output).trim(), calls: read(log) };
+      return { status: result.status, stderr: result.stderr, output: read(output).trim(), calls: read(log) };
     };
     for (const [label, extra, status, exists] of [
-      ["published", { STUB_RELEASES: "draft=false name=v1.0.0 - One" }, 0, "exists=true"],
+      ["published", { STUB_RELEASES: "draft=false name=v1.0.0 - One", TAG_EXISTS: "true", TAG_MATCHES_TARGET: "true" }, 0, "exists=true"],
+      ["published, unchanged on a later commit", { STUB_RELEASES: "draft=false name=v1.0.0 - One", TAG_EXISTS: "true", TAG_MATCHES_TARGET: "false" }, 0, "exists=true"],
+      ["published without its tag", { STUB_RELEASES: "draft=false name=v1.0.0 - One", TAG_EXISTS: "false", TAG_MATCHES_TARGET: "true" }, 1, ""],
+      ["published, tag state unknown", { STUB_RELEASES: "draft=false name=v1.0.0 - One" }, 1, ""],
       ["absent", { TAG_MATCHES_TARGET: "true" }, 0, "exists=false"],
       ["absent with a moved tag", { TAG_MATCHES_TARGET: "false" }, 1, "exists=false"],
       ["draft", { STUB_RELEASES: "draft=true name=v1.0.0 - One" }, 1, ""],
@@ -1172,6 +1335,16 @@ test("release workflow publishes only from a green main deploy", async () => {
       const result = await run(lookup, extra);
       assert.deepEqual([result.status, result.output], [status, exists], label);
       assert.match(result.calls, /^gh api --paginate repos\/o\/r\/releases\?per_page=100 /, label);
+    }
+    const untagged = await run(lookup, { STUB_RELEASES: "draft=false name=v1.0.0 - One", TAG_EXISTS: "false" });
+    assert.match(untagged.stderr, /Git tag v1\.0\.0 is missing\.\nRestore the tag/);
+    for (const [label, extra, status] of [
+      ["deployed", { STUB_DEPLOY: "https://example.com/run/1" }, 0], ["never deployed", {}, 1], ["API failure", { STUB_STATUS: "1" }, 1],
+    ]) {
+      const result = await run(requireDeploy, { TARGET_SHA: "abc123", ...extra });
+      assert.equal(result.status === 0, status === 0, label);
+      assert.match(result.calls, /^gh run list .*--workflow deploy-cloudflare\.yml --commit abc123 --event push --status completed /, label);
+      if (label === "never deployed") assert.match(result.stderr, /No successful production deploy workflow run found for abc123/);
     }
     for (const [isLatest, flag] of [["true", "--latest"], ["false", "--latest=false"], ["", "--latest=false"]]) {
       const { status, calls } = await run(publish, { IS_LATEST: isLatest, TAG_EXISTS: "false", TARGET_SHA: "abc123" });
@@ -1249,6 +1422,7 @@ test("release contract", async () => {
   for (const date of ["2026-99-99", "2026-02-30", "2026-04-31"]) assert.match(releaseErrors("2026-02-02", date), /v0\.2\.0 has an impossible date/, date);
   assert.equal(releaseErrors("2026-02-02", "2028-02-29"), "", "leap days are real");
   assert.match(releaseErrors("Second release notes.", ""), /v0\.2\.0 has no release notes/);
+  assert.match(releaseErrors("- Second", "-    "), /v0\.2\.0 has an empty title/);
   for (const heading of ["## v0.3.0 — 2026-03-03 — Third", "### v0.3.0 - 2026-03-03 - Third", "## Release v0.3.0", "## v0.3.0 - Third"]) {
     assert.match(releaseErrors("# Changelog\n", `# Changelog\n\n${heading}\n\nNotes.\n`), /release heading must read/, heading);
   }
@@ -1343,6 +1517,7 @@ const rulesetFixture = {
         required_status_checks: [
           { context: "validate" },
           { context: "visual" },
+          { context: "world" },
         ],
         strict_required_status_checks_policy: true,
       },
@@ -1370,13 +1545,20 @@ test("branch protection", () => {
     enforce_admins: { enabled: true },
     required_pull_request_reviews: { required_approving_review_count: 0 },
     required_status_checks: {
-      contexts: ["validate", "visual"],
+      contexts: ["validate", "visual", "world"],
       strict: true,
     },
   };
   assert.deepEqual(
     validateBranchProtection(branchProtectionFixture, "main", soloApprovalPolicy).failures,
     [],
+  );
+  assert.match(
+    validateBranchProtection({
+      ...branchProtectionFixture,
+      required_status_checks: { contexts: ["validate", "visual"], strict: true },
+    }, "main", soloApprovalPolicy).failures.join("\n"),
+    /missing.*\bworld\b/,
   );
   assert.match(
     validateBranchProtection({
@@ -1429,6 +1611,20 @@ test("branch protection", () => {
       `${JSON.stringify(refName)} on ${branch}`,
     );
   }
+
+  const withChecks = (name, ...contexts) => ({
+    ...rulesetFixture,
+    name,
+    rules: rulesetFixture.rules.map((rule) => (rule.type === "required_status_checks"
+      ? { ...rule, parameters: { ...rule.parameters, required_status_checks: contexts.map((context) => ({ context })) } } : rule)),
+  });
+  assert.deepEqual(validateBranchRulesets([
+    withChecks("Partial", "validate"),
+    { ...withChecks("Retired", "validate", "visual", "world"), enforcement: "disabled" },
+    { ...withChecks("Other branch", "nightly"), conditions: { ref_name: { include: ["refs/heads/release"] } } },
+  ], "main", soloApprovalPolicy), {
+    activeName: "Partial", checks: ["validate"], failures: ["Partial: required status checks missing: visual, world"],
+  }, "only rulesets in force count");
 
   assert.deepEqual(parseRepositorySlug("TokenBrice/pharosville.git"), { owner: "TokenBrice", repo: "pharosville" });
   for (const slug of ["a/b;id", "a/$(id)", "a/b c", "a/b\n", "../..", "a", "a/b/c", ""]) {
@@ -1537,6 +1733,9 @@ test("pre-push update lines", () => {
     ["refs/heads/feature", "refs/heads/new"],
   );
 
+  const sha256 = [`refs/heads/x ${"a".repeat(64)} refs/heads/x ${"0".repeat(64)}`, `(delete) ${"0".repeat(64)} refs/heads/y ${"b".repeat(64)}`].join("\n");
+  assert.deepEqual(changedValidationUpdatesFromPrePushInput(sha256).map((update) => update.remoteRef), ["refs/heads/x"], "a SHA-256 zero id is a deletion");
+
   assert.equal(parsePrePushUpdates("\n  \n").length, 0);
   assert.equal(
     parsePrePushUpdates(`:/fix the bug ${"a".repeat(40)} refs/heads/fix ${zeroSha}\n`)[0].localRef,
@@ -1589,7 +1788,11 @@ test("changed paths against real git", async () => {
     assert.deepEqual(collectChangedPaths({ cwd: repo }), ["docs/a.md", "src/a.ts"], "unborn HEAD lists the working tree");
     fixtureGit(repo, "add", ".");
     fixtureGit(repo, "commit", "-qm", "base");
+    assert.equal(collectChangedPaths({ cwd: repo }), null, "a local main that is the tip has no known base");
+    const base = fixtureGit(repo, "rev-parse", "HEAD");
+    fixtureGit(repo, "update-ref", "refs/remotes/origin/main", base);
     assert.deepEqual(collectChangedPaths({ cwd: repo }), [], "clean main");
+    fixtureGit(repo, "update-ref", "-d", "refs/remotes/origin/main");
 
     fixtureGit(repo, "checkout", "-qb", "topic");
     writeFiles(repo, { "docs/café notes.md": "x\n" });
@@ -1621,6 +1824,25 @@ test("changed paths against real git", async () => {
     assert.match(malformed.stderr, /^\[validate:changed\] Malformed pre-push update line: "garbage"\n$/, "no stack trace");
     assert.equal(unknownFlag.status, 1);
     assert.equal(nothing.status, 0);
+
+    // A local full run points at the archipelago compile it leaves out; other runs stay quiet.
+    writeExecutable(join(root, "bin/npm"), ["#!/usr/bin/env bash", 'echo "npm $*"']);
+    const env = { ...fixtureGitEnv, PATH: [join(root, "bin"), process.env.PATH].join(delimiter) };
+    const local = (args = [], input = "") => runScript("pharosville/validate-changed.mjs", args, { cwd: repo, env, input });
+    const note = /^Note: .*`npm run test:world`\.$/m;
+    fixtureGit(repo, "update-ref", "refs/remotes/origin/main", tip);
+    const docsOnly = await local();
+    assert.match(docsOnly.stdout, /npm run validate:docs/);
+    assert.doesNotMatch(docsOnly.stdout, note);
+    writeFiles(repo, { "package.json": "{}\n" });
+    const worldInput = await local();
+    assert.match(worldInput.stdout, note);
+    assert.match(worldInput.stdout, /^npm run validate$/m);
+    fixtureGit(repo, "update-ref", "-d", "refs/remotes/origin/main");
+    assert.match((await local()).stdout, note, "an unknown change set may affect it");
+    const pushed = await local(["--pre-push"], push(unfetched));
+    assert.match(pushed.stdout, /^npm run validate$/m);
+    assert.doesNotMatch(pushed.stdout, note);
   });
 });
 
@@ -1685,6 +1907,55 @@ test("pre-push hook", async () => {
     });
     assert.equal(malformed.status, 1);
     assert.match(malformed.stderr, /cannot parse update/);
+
+    // Git hands over the source expression as typed, spaces included.
+    fixtureGit(linked, "checkout", "-q", "--", "tracked.txt");
+    const spaced = await push(["HEAD^{/ahead}:refs/heads/feat"]);
+    assert.equal(spaced.status, 0, spaced.stderr);
+    assert.equal(spaced.npm, changedGate);
+    const stdinLog = join(root, "stdin.log"), linkedTip = fixtureGit(linked, "rev-parse", "HEAD"), zero = "0".repeat(40);
+    writeExecutable(join(root, "stdin-bin/npm"), ["#!/usr/bin/env bash", `{ echo "$*"; [[ "$*" == *--pre-push* ]] && cat; } > ${JSON.stringify(stdinLog)}`, "exit 0"]);
+    const hook = async (input) => {
+      rmSync(stdinLog, { force: true });
+      const result = await runCommand(join(linked, ".githooks/pre-push"), ["origin"], {
+        cwd: linked, input, env: { ...fixtureGitEnv, PATH: [join(root, "stdin-bin"), process.env.PATH].join(delimiter) },
+      });
+      return { ...result, npm: existsSync(stdinLog) ? readFileSync(stdinLog, "utf8") : null };
+    };
+    const update = `:/fix bug ${linkedTip} refs/heads/feat ${zero}\n`;
+    const feat = await hook(update);
+    assert.equal(feat.status, 0, feat.stderr);
+    assert.equal(feat.npm, `run validate:changed -- --pre-push --remote origin\n${update}`, "the Node parser receives the same line");
+    assert.equal(parsePrePushUpdates(update)[0].localRef, ":/fix bug");
+    assert.equal((await hook(`:/fix bug ${linkedTip} refs/heads/main ${zero}`)).npm, "run validate:deploy-gate\n", "without a final newline");
+    const releaseTag = await hook(`:/fix bug ${linkedTip} refs/tags/v9.9.9 ${zero}\n`);
+    assert.equal(releaseTag.status, 1);
+    assert.match(releaseTag.stderr, /refs\/tags\/v9\.9\.9 is a release tag/);
+    assert.equal((await hook("\n")).status, 0, "blank input is no update");
+  });
+});
+
+test("onboarding accepts exactly the supported Node versions", async () => {
+  const { engines } = packageJson;
+  for (const [version, supported] of [
+    ["22.22.0", false], ["24.14.0", false], ["24.15.0", true], ["24.16.0", true], ["25.0.0", false], ["26.0.0", true], ["27.3.1", true],
+  ]) assert.equal(nodeVersionSatisfies(version, engines.node), supported, version);
+  for (const [version, range, supported] of [
+    ["24.15.1", "^24.15.2", false], ["24.16.0", "^24.15.2", true], ["26.0.0", ">=26.0.1", false], ["24.0.0", "24.x", false],
+  ]) assert.equal(nodeVersionSatisfies(version, range), supported, `${version} in ${range}`);
+  // `.node-version` names a release line; its newest release must be supported.
+  const pinned = readFileSync(".node-version", "utf8").trim().split(".");
+  assert.equal(nodeVersionSatisfies([pinned[0], pinned[1] ?? 999, pinned[2] ?? 999].join("."), engines.node), true, ".node-version");
+
+  await withTempDir(async (root) => {
+    const onboard = async (node) => {
+      writeFiles(root, { "package.json": JSON.stringify({ engines: { node } }) });
+      return (await runScript("pharosville/onboard-agent.mjs", [], { cwd: root, env: fixtureGitEnv })).stdout;
+    };
+    const current = await onboard(`^${process.versions.node} || >=999.0.0`);
+    assert.equal(current.includes(`- Node: v${process.versions.node} (supported: ^${process.versions.node} || >=999.0.0)\n`), true, current);
+    assert.doesNotMatch(current, /Warning: Node/);
+    assert.match(await onboard(">=999.0.0"), /- Warning: Node v\S+ is outside the supported range >=999\.0\.0\.\n/);
   });
 });
 
@@ -1990,6 +2261,18 @@ test("smoke scripts", async () => {
     await new Promise((ready) => stubborn.stdout.once("data", ready));
     await shutdownProcess(stubborn, 50);
     assert.equal(stubborn.signalCode, "SIGKILL");
+
+    // The leader exits on SIGTERM without passing it on. Its child holds the pipe, so the pipe closes only once both are gone.
+    const parent = spawn("bash", ["-c", "sleep 30 & echo ready; wait"], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      const closed = new Promise((done) => parent.stdout.once("close", () => done(true)));
+      await new Promise((ready) => parent.stdout.once("data", ready));
+      parent.stdout.resume();
+      await shutdownProcess(parent, 5_000);
+      assert.equal(await Promise.race([closed, new Promise((done) => setTimeout(done, 2_000, false).unref())]), true, "no orphaned grandchild");
+    } finally {
+      try { process.kill(-parent.pid, "SIGKILL"); } catch { /* the whole group is gone */ }
+    }
 
     // `npm run dev` stand-in: logs an unrelated URL first, then serves the port it was given.
     writeExecutable(join(root, "serve/npm"), [
@@ -2490,12 +2773,15 @@ test("vendored data checks reject broken catalogs", async () => {
   delete badCivic.kinds["office-works"].anchors.flank.polygon;
   badCivic.kinds.customs.anchors.podium_y = "1.6";
   badCivic.kinds.registry.anchors.frieze.size = [17];
-  const [sync, duplicate, same, malformed] = await Promise.all([
+  const [traversal, sync, duplicate, same, malformed] = await Promise.all([
+    runIn("scripts/harbour/sync-check.mjs", { [gravesPath]: { ...read(gravesPath), "lost-coin": "/../package.json" } }),
     runIn("scripts/harbour/sync-check.mjs", { [bookPath]: book, [gravesPath]: { ...read(gravesPath), "lost-coin": "/logos/cemetery/absent.png" } }),
     runIn("scripts/harbour/sync-check.mjs", { [bookPath]: twice }),
     runIn("scripts/harbour/check-civic-contract.mjs", { [civicPath]: civic }),
     runIn("scripts/harbour/check-civic-contract.mjs", { [civicPath]: badCivic }),
   ]);
+  assert.equal(traversal.status, 1);
+  assert.match(traversal.stderr, /lost-coin → \/\.\.\/package\.json does not exist in public\//);
   assert.equal(sync.status, 1);
   assert.match(sync.stderr, /failed:\n- src\/harbour\/model\/cemetery-logos\.json lost-coin → \/logos\/cemetery\/absent\.png does not exist in public\/\n$/);
   assert.equal(duplicate.status, 1);
@@ -2540,4 +2826,27 @@ test("production asset delivery over plain HTTP", async () => {
   ]);
   assert.deepEqual(waits, [5_000, 15_000], "three attempts, waiting between them");
   assert.deepEqual([attempts.ok, attempts.late], [1, 3], "only failed objects are fetched again");
+
+  for (const [policy, accepted] of [
+    ["public, max-age=31536000, immutable", true],
+    ["public, Max-Age=31536000, Immutable", true],
+    ["IMMUTABLE,PUBLIC,MAX-AGE=31536000", true],
+    ["private, max-age=31536000, immutable", false],
+    ["public, private, max-age=31536000, immutable", false],
+    ["public, max-age=31536000, immutable, no-cache", false],
+    ["public, max-age=31536000, immutable, No-Store", false],
+    ['public, max-age=31536000, immutable, no-cache="set-cookie"', false],
+    ["max-age=31536000, immutable", false],
+    ["public, max-age=31536000", false],
+    ["public, max-age=315360000, immutable", false],
+    ["public, s-maxage=31536000, immutable", false],
+    ["public, max-age=31536000, max-age=60, immutable", false],
+    [null, false],
+  ]) {
+    assert.equal(isImmutableCachePolicy(policy), accepted, String(policy));
+    const headers = { ...good };
+    if (policy === null) delete headers["cache-control"]; else headers["cache-control"] = policy;
+    const problems = await checkHttpDelivery([file("ok")], "https://example.com", { delays: [0], fetchImpl: async () => new Response("ok", { headers }) });
+    assert.deepEqual(problems.map(({ problem }) => problem.split(" ")[0]), accepted ? [] : ["cache-control"], String(policy));
+  }
 });

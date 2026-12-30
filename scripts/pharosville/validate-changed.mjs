@@ -2,7 +2,8 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const ZERO_SHA = "0000000000000000000000000000000000000000";
+/** Git's "no object" id, in SHA-1 or SHA-256 length. */
+const isZeroSha = (sha) => /^0+$/.test(sha);
 const SHA_PATTERN = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
 // The local ref is whatever the pusher typed (`:/fix bug` is legal), so only the last three fields are space-free.
 const PRE_PUSH_LINE = new RegExp(`^(\\S.*) (${SHA_PATTERN}) (\\S+) (${SHA_PATTERN})$`);
@@ -70,7 +71,7 @@ export function parsePrePushUpdates(input) {
 
 export function changedValidationUpdatesFromPrePushInput(input) {
   return parsePrePushUpdates(input).filter((update) => (
-    update.localSha !== ZERO_SHA
+    !isZeroSha(update.localSha)
     && update.remoteRef.startsWith("refs/heads/")
     && update.remoteRef !== "refs/heads/main"
   ));
@@ -120,7 +121,7 @@ export function changedPathsForCommitRange(update, {
   remoteName = "origin",
 } = {}) {
   // A remote tip that was never fetched cannot be diffed; compare with main instead, as for a new branch.
-  const base = update.remoteSha !== ZERO_SHA && commitExists(update.remoteSha, { cwd, exec })
+  const base = !isZeroSha(update.remoteSha) && commitExists(update.remoteSha, { cwd, exec })
     ? update.remoteSha
     : resolveMainlineBase(update.localSha, { cwd, exec, remoteName });
   return base === null ? null : diffPaths(base, update.localSha, { cwd, exec });
@@ -143,8 +144,8 @@ export function collectPrePushChangedPaths(input, {
 
 /**
  * Working-tree changes (untracked files included) plus everything committed since the merge base with main, so the
- * list is empty on a clean main at origin/main. Returns null when HEAD has commits but no main ref shares history with
- * it: callers must treat that as "everything changed". Throws outside a git checkout.
+ * list is empty on a clean main at origin/main. Returns null when HEAD has commits but no main ref can say which are
+ * new: callers must treat that as "everything changed". Throws outside a git checkout.
  */
 export function collectChangedPaths({
   cwd = process.cwd(),
@@ -159,6 +160,7 @@ export function collectChangedPaths({
   return [...new Set([...diffPaths(base, "HEAD", git), ...working])];
 }
 
+/** The merge base with main, or null when none is known. A local `main` that is the tip itself proves nothing about it. */
 function resolveMainlineBase(tip, { cwd, exec, remoteName }) {
   for (const candidate of new Set([`${remoteName}/main`, "origin/main", "main"])) {
     try {
@@ -167,7 +169,9 @@ function resolveMainlineBase(tip, { cwd, exec, remoteName }) {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
-      if (base) return base;
+      if (!base) continue;
+      if (candidate === "main" && base === readGit(["rev-parse", "--verify", `${tip}^{commit}`], { cwd, exec }).trim()) continue;
+      return base;
     } catch {
       // Try the next likely main ref.
     }
@@ -189,6 +193,19 @@ function runLane(lane, repoRoot) {
 
   console.log("Detected code/assets/config changes. Running full validation lane.");
   run("npm", ["run", "validate"], repoRoot);
+}
+
+/** The full lane leaves out the slow archipelago compile, which CI runs when these paths can affect it. */
+async function noteWorldLane(paths) {
+  let affected = true; // an unknown change set, or a closure that cannot be traced, may affect it
+  if (paths !== null) {
+    try {
+      // Imported here so the docs lane needs no installed dependencies.
+      const { isWorldAffected } = await import("../harbour/archipelago/closure.mjs");
+      affected = await isWorldAffected(paths);
+    } catch { /* keep the note */ }
+  }
+  if (affected) console.log("Note: these changes can affect the archipelago compile, which this lane does not run. Also run `npm run test:world`.");
 }
 
 async function readPrePushStdin() {
@@ -233,7 +250,9 @@ async function main() {
   const paths = prePush
     ? collectPrePushChangedPaths(await readPrePushStdin(), { cwd, remoteName })
     : collectChangedPaths({ cwd, remoteName });
-  runLane(chooseValidationLane(paths), cwd);
+  const lane = chooseValidationLane(paths);
+  if (lane === "full" && !prePush) await noteWorldLane(paths);
+  runLane(lane, cwd);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

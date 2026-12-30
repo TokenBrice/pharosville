@@ -95,12 +95,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
+          TAG_EXISTS: ${{ steps.release.outputs.tag_exists }}
           TAG_MATCHES_TARGET: ${{ steps.release.outputs.tag_matches_target }}
         run: |
           # The releases list includes drafts, which the by-tag endpoint reports as 404. An API error stops the step here.
           found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | select(.tag_name == env.RELEASE_TAG) | "draft=\(.draft) name=\(.name)"')"
           if [ "$found" = "draft=false name=$RELEASE_TITLE" ]; then
+            # An unchanged version is a no-op even when its tag points at an earlier commit, but the tag must exist.
+            if [ "$TAG_EXISTS" != "true" ]; then
+              echo "GitHub Release $RELEASE_TAG is published, but Git tag $RELEASE_TAG is missing." >&2
+              echo "Restore the tag on the commit that was released, then rerun this workflow." >&2
+              exit 1
+            fi
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "GitHub Release $RELEASE_TAG already exists; publication is a no-op."
             exit 0

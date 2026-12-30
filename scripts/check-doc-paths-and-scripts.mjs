@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const markdownLinkPattern = /!?\[[^\]]*]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+const markdownLinkPattern = /!?\[[^\]]*]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
 const codeSpanPattern = /`([^`\n]+)`/g;
 // npm flags before the script name (`npm run -s typecheck`) are not the script.
 const npmRunPattern = /\bnpm\s+run\s+(?:-{1,2}[A-Za-z-]+\s+)*([A-Za-z0-9:_][A-Za-z0-9:_-]*)/g;
@@ -82,6 +82,46 @@ export function findPathReferencesInMarkdown(filePath, text) {
   collectCodeSpanReferences(filePath, text, references);
   collectBarePathReferences(filePath, text, references);
   return dedupeReferences(references);
+}
+
+/** `[text](path#anchor)` links; `target` is null for a link within the same document. */
+function findAnchorLinks(text) {
+  return [...text.matchAll(markdownLinkPattern)].flatMap((match) => {
+    const [path, anchor] = match[1].split("#");
+    const target = path ? cleanReference(path) : null;
+    if (!anchor || (path && !target)) return [];
+    return [{ kind: "link", target, anchor, line: lineNumberForIndex(text, match.index) }];
+  });
+}
+
+/** The anchors GitHub gives a Markdown document: one slug per heading, numbered when repeated, plus explicit HTML ids. */
+export function markdownAnchors(text) {
+  const anchors = new Set();
+  let fence = null;
+  for (const line of text.split(/\r?\n/)) {
+    const [, marker] = /^ {0,3}(`{3,}|~{3,})/.exec(line) ?? [];
+    if (fence) {
+      if (marker?.startsWith(fence) && !line.trim().slice(marker.length)) fence = null;
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    for (const [, id] of line.matchAll(/<[a-z][^>]*\s(?:id|name)=["']([^"']+)["']/gi)) anchors.add(id);
+    const heading = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (!heading) continue;
+    const slug = heading[1]
+      .replace(/!?\[([^\]]*)]\([^)]*\)/g, "$1")
+      .replace(/(`[^`]*`)|<[^>]+>/g, "$1")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
+      .replaceAll(" ", "-");
+    let unique = slug;
+    for (let count = 1; anchors.has(unique); count += 1) unique = `${slug}-${count}`;
+    anchors.add(unique);
+  }
+  return anchors;
 }
 
 export function isOnboardingMarkdownPath(filePath) {
@@ -174,9 +214,18 @@ export function checkOnboardingDocs({ repoRoot = process.cwd(), markdownFiles } 
 export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, packageScripts, exists = existsSync }) {
   const missingScripts = [];
   const missingPaths = [];
+  const missingAnchors = [];
+  const inlineTexts = new Map(markdownFiles.filter((file) => typeof file.text === "string").map((file) => [resolve(repoRoot, file.path), file.text]));
+  const readText = (path) => inlineTexts.get(path) ?? readFileSync(path, "utf8");
+  const anchorsByPath = new Map();
+  const anchorsOf = (path) => {
+    if (!anchorsByPath.has(path)) anchorsByPath.set(path, markdownAnchors(readText(path)));
+    return anchorsByPath.get(path);
+  };
 
   for (const file of markdownFiles) {
-    const text = typeof file.text === "string" ? file.text : readFileSync(resolve(repoRoot, file.path), "utf8");
+    const documentPath = resolve(repoRoot, file.path);
+    const text = readText(documentPath);
     for (const command of findDocumentedNpmRunCommands(text)) {
       if (!packageScripts.has(command.scriptName)) {
         missingScripts.push({ filePath: file.path, ...command });
@@ -195,9 +244,31 @@ export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, pa
         });
       }
     }
+
+    for (const link of findAnchorLinks(text)) {
+      const path = link.target === null
+        ? documentPath
+        : resolveReferencePaths(repoRoot, file.path, link).map((candidate) => candidate.path).find((candidate) => exists(candidate));
+      // A missing file is reported above; only Markdown has heading anchors (`file.ts#L10` is a line).
+      if (!path?.endsWith(".md") || anchorsOf(path).has(decodeAnchor(link.anchor))) continue;
+      missingAnchors.push({
+        filePath: file.path,
+        line: link.line,
+        target: `${link.target ?? ""}#${link.anchor}`,
+        checkedPath: normalizeDisplayPath(relative(repoRoot, path)),
+      });
+    }
   }
 
-  return { missingScripts, missingPaths };
+  return { missingScripts, missingPaths, missingAnchors };
+}
+
+function decodeAnchor(anchor) {
+  try {
+    return decodeURIComponent(anchor);
+  } catch {
+    return anchor;
+  }
 }
 
 function collectMarkdownLinkReferences(filePath, text, references) {
@@ -344,14 +415,14 @@ function main() {
   const repoRoot = process.cwd();
   const packageScripts = loadPackageScripts(resolve(repoRoot, "package.json"));
   const markdownFiles = listTrackedMarkdownFiles(repoRoot).map((path) => ({ path }));
-  const { missingScripts, missingPaths } = checkMarkdownFiles({ repoRoot, markdownFiles, packageScripts });
+  const { missingScripts, missingPaths, missingAnchors } = checkMarkdownFiles({ repoRoot, markdownFiles, packageScripts });
 
   const onboardingFiles = markdownFiles.filter((file) => isOnboardingMarkdownPath(file.path));
   const { findings: onboardingFindings } = checkOnboardingDocs({ repoRoot, markdownFiles: onboardingFiles });
 
   let failed = false;
 
-  if (missingScripts.length > 0 || missingPaths.length > 0) {
+  if (missingScripts.length > 0 || missingPaths.length > 0 || missingAnchors.length > 0) {
     failed = true;
     console.error("Documentation path/script check failed:");
     if (missingScripts.length > 0) {
@@ -364,6 +435,12 @@ function main() {
       console.error("\nMissing local paths referenced by markdown:");
       for (const finding of missingPaths) {
         console.error(`- ${finding.filePath}:${finding.line} ${finding.target} -> ${finding.checkedPath}`);
+      }
+    }
+    if (missingAnchors.length > 0) {
+      console.error("\nLinks to headings that do not exist:");
+      for (const finding of missingAnchors) {
+        console.error(`- ${finding.filePath}:${finding.line} ${finding.target} -> no such heading in ${finding.checkedPath}`);
       }
     }
   }
