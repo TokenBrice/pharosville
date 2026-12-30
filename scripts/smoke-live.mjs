@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// Usage: node scripts/smoke-live.mjs [--url <origin>] [--timeout-ms <ms>] [--strict-freshness] [--help]
+// Usage: node scripts/smoke-live.mjs [--url <origin>] [--timeout-ms <ms>] [--strict-freshness [--warn-enrichment-freshness]] [--help]
 //
 // --receipt FILE --sha FULL_SHA  optional canonical smoke/build identity receipt
 // --url / SMOKE_UI_URL           origin to smoke (default https://pharosville.pharos.watch)
@@ -13,6 +13,11 @@
 //     blip, or schema-legal payload cannot break deployment before an operator
 //     has watched the signal; on once they have, which is the only thing that
 //     keeps a warning from being decoration.
+// --warn-enrichment-freshness
+//     With --strict-freshness, keep one finding at the warning tier: a
+//     warning-tier endpoint (PHAROSVILLE_SMOKE_WARNING_ENDPOINTS) published late
+//     but within ENRICHMENT_LAG_MULTIPLIER. Its HTTP errors, Warning 110 and
+//     longer delays still fail, as does every finding on the other endpoints.
 
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -40,6 +45,8 @@ const USAGE = `Usage: node scripts/smoke-live.mjs [options]
   --url <origin>        origin to smoke (SMOKE_UI_URL, default https://pharosville.pharos.watch)
   --timeout-ms <ms>     per-request timeout (SMOKE_TIMEOUT_MS, default 10000)
   --strict-freshness    fail on warning-tier findings too (SMOKE_STRICT_FRESHNESS=1)
+  --warn-enrichment-freshness
+                        with --strict-freshness, only warn when an enrichment feed is published late
   --receipt <file>      write a smoke/build identity receipt
   --sha <full sha>      source revision recorded in the receipt
   -h, --help            print this and exit`;
@@ -53,6 +60,7 @@ export function parseSmokeArgs(argv, env = {}) {
       url: { type: "string" },
       "timeout-ms": { type: "string" },
       "strict-freshness": { type: "boolean" },
+      "warn-enrichment-freshness": { type: "boolean" },
       receipt: { type: "string" },
       sha: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -71,6 +79,7 @@ export function parseSmokeArgs(argv, env = {}) {
     receiptPath: values.receipt && resolve(values.receipt),
     sourceSha: values.sha,
     strictFreshness: values["strict-freshness"] ?? env.SMOKE_STRICT_FRESHNESS === "1",
+    warnEnrichmentFreshness: values["warn-enrichment-freshness"] ?? false,
   };
 }
 
@@ -236,6 +245,10 @@ const endpointValidatorsByPath = {
 // stuck rather than merely late.
 export const FRESHNESS_INTERVAL_MULTIPLIER = 3;
 
+// How late an enrichment feed may run before --warn-enrichment-freshness stops excusing it: 4 h for the 900 s
+// safety-grades producer, whose routine jitter reached 6,417 s in December 2026 while real outages ran past 30 h.
+export const ENRICHMENT_LAG_MULTIPLIER = 16;
+
 // The endpoint registry is TypeScript with extensionless imports Node cannot
 // require, so read its cadence wiring out of the source instead of restating
 // the intervals here.
@@ -341,6 +354,17 @@ export function findFreshnessProblems(path, json, freshness, nowSec, headers) {
   return problems;
 }
 
+/** Splits an endpoint's freshness findings into those strict mode fails on and an enrichment feed's tolerable lag. */
+export function classifyFreshness({ path, freshness, warningOnly }, json, nowSec, headers, warnEnrichmentFreshness = false) {
+  const problems = findFreshnessProblems(path, json, freshness, nowSec, headers);
+  if (!warnEnrichmentFreshness || !warningOnly) return { freshness: problems, enrichmentLag: [] };
+  // Whatever a wider age budget does not clear is more than lateness.
+  const lagBudget = { ...freshness, maxAgeSec: freshness.producerIntervalSec * ENRICHMENT_LAG_MULTIPLIER };
+  return findFreshnessProblems(path, json, lagBudget, nowSec, headers).length > 0
+    ? { freshness: problems, enrichmentLag: [] }
+    : { freshness: [], enrichmentLag: problems };
+}
+
 // A finding the canary tolerates still has to reach somebody. On GitHub Actions
 // that means a workflow command, which the runner lifts onto the run page and
 // the checks API: a green scheduled run's log tail is a place nobody looks, so a
@@ -388,8 +412,15 @@ export function reportAvailabilityWarnings(warnings, strict, log = console.error
   return `${warnings.length} availability warning(s)`;
 }
 
+/** Never strict: `classifyFreshness` puts only tolerated lateness here. */
+function reportEnrichmentLag(problems, log) {
+  log(`[smoke-live] enrichment freshness WARNING (${problems.length}):`);
+  for (const problem of problems) log(annotated(problem, false));
+  return `${problems.length} enrichment freshness warning(s)`;
+}
+
 /** Prints every tier before a strict failure, so the first one cannot hide what the others found. */
-export function reportWarnings({ availability, payloads, freshness }, strict, log = console.error) {
+export function reportWarnings({ availability, payloads, freshness, enrichmentLag = [] }, strict, log = console.error) {
   const failures = [];
   const tier = (report, findings) => {
     try {
@@ -400,6 +431,7 @@ export function reportWarnings({ availability, payloads, freshness }, strict, lo
     }
   };
   const summary = [tier(reportAvailabilityWarnings, availability), tier(reportFreshness, freshness), tier(reportPayloadWarnings, payloads)];
+  if (enrichmentLag.length > 0) summary.push(reportEnrichmentLag(enrichmentLag, log));
   if (failures.length > 0) throw new Error(`[smoke-live] ${failures.join("; ")}`);
   return summary.join(", ");
 }
@@ -448,7 +480,7 @@ async function writeReceipt({ receiptPath, base, sourceSha }, status, details) {
 }
 
 async function smoke(options) {
-  const { base, strictFreshness } = options;
+  const { base, strictFreshness, warnEnrichmentFreshness } = options;
   const root = await expectOk(options, "/");
   const rootContentType = root.headers.get("content-type") ?? "";
   assert(rootContentType.includes("text/html"), `/ returned non-HTML content-type: ${rootContentType || "missing"}`);
@@ -459,7 +491,7 @@ async function smoke(options) {
       return {
         availability: [],
         payload: endpoint.validate(json) ?? [],
-        freshness: findFreshnessProblems(endpoint.path, json, endpoint.freshness, Date.now() / 1000, response.headers),
+        ...classifyFreshness(endpoint, json, Date.now() / 1000, response.headers, warnEnrichmentFreshness),
       };
     } catch (error) {
       if (!endpoint.warningOnly) throw error;
@@ -468,18 +500,20 @@ async function smoke(options) {
         availability: [`${endpoint.path} enrichment is unavailable: ${message}`],
         payload: [],
         freshness: [],
+        enrichmentLag: [],
       };
     }
   });
   const availabilityWarnings = endpointResults.flatMap((result) => result.availability);
   const freshnessProblems = endpointResults.flatMap((result) => result.freshness);
+  const enrichmentLag = endpointResults.flatMap((result) => result.enrichmentLag);
   const payloadWarnings = endpointResults.flatMap((result) => result.payload);
 
   await mapPool(PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS, PROBE_CONCURRENCY, async (blocked) => {
     await expectBlocked(options, blocked.path, blocked.statuses, blocked.init);
   });
 
-  const summary = reportWarnings({ availability: availabilityWarnings, payloads: payloadWarnings, freshness: freshnessProblems }, strictFreshness);
+  const summary = reportWarnings({ availability: availabilityWarnings, payloads: payloadWarnings, freshness: freshnessProblems, enrichmentLag }, strictFreshness);
   if (options.receiptPath) {
     const registry = await expectOk(options, "/asset-registry.json");
     assert((registry.headers.get("content-type") ?? "").includes("json"), "Missing asset registry identity");
@@ -490,7 +524,7 @@ async function smoke(options) {
       headers: Object.fromEntries(Object.keys(SECURITY_HEADER_DEFINITIONS).map((name) => [name, root.headers.get(name)])), headerStatus: enforcesSecurityHeaders(options) ? "PASS" : "SKIP", registryRelease: JSON.parse(registryText).release ?? null,
       identity, buildHash: digest(JSON.stringify(identity)),
       endpointCount: endpointChecks.length, blockedVariants: PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS.length,
-      strictFreshness, availabilityWarnings, freshnessProblems, payloadWarnings });
+      strictFreshness, availabilityWarnings, freshnessProblems, enrichmentLag, payloadWarnings });
   }
   console.log(`[smoke-live] ${base.toString()} OK (${endpointChecks.length} endpoints, ${PHAROSVILLE_SMOKE_LIVE_BLOCKED_VARIANTS.length} blocked variants, ${summary})`);
 }

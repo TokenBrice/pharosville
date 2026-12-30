@@ -6,8 +6,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import {
+  ENRICHMENT_LAG_MULTIPLIER,
   FRESHNESS_INTERVAL_MULTIPLIER,
   assertSecurityHeaders,
+  classifyFreshness,
   endpointChecks,
   findFreshnessProblems,
   parseProducerIntervalsByKey,
@@ -144,6 +146,17 @@ test("CDN residence, reported ages and clock skew", () => {
   ]) assert.deepEqual(problems(json, headers), expected, label);
 });
 
+async function runSmoke(server, ...argv) {
+  const child = spawn(process.execPath, [fileURLToPath(new URL("./smoke-live.mjs", import.meta.url)), ...argv], {
+    env: { ...process.env, SMOKE_UI_URL: `http://127.0.0.1:${server.address().port}`, SMOKE_STRICT_FRESHNESS: "", GITHUB_ACTIONS: "true" },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const output = { stdout: "", stderr: "" };
+  for (const stream of ["stdout", "stderr"]) child[stream].on("data", (chunk) => { output[stream] += chunk; });
+  const [code] = await once(child, "close");
+  return { code, ...output };
+}
+
 test("command line", async () => {
   const parsed = parseSmokeArgs(["--url", "https://example.com/x?y#z", "--timeout-ms", "5", "--strict-freshness", "--sha", "abc"], {});
   assert.deepEqual([parsed.base.href, parsed.timeoutMs, parsed.strictFreshness, parsed.sourceSha, parsed.receiptPath, parsed.help],
@@ -152,6 +165,8 @@ test("command line", async () => {
   assert.deepEqual([fromEnv.base.href, fromEnv.timeoutMs, fromEnv.strictFreshness], ["http://127.0.0.1:1/", 7, true]);
   const defaults = parseSmokeArgs([]);
   assert.deepEqual([defaults.base.href, defaults.timeoutMs, defaults.strictFreshness], ["https://pharosville.pharos.watch/", 10_000, false]);
+  assert.equal(defaults.warnEnrichmentFreshness, false);
+  assert.equal(parseSmokeArgs(["--strict-freshness", "--warn-enrichment-freshness"]).warnEnrichmentFreshness, true);
   for (const argv of [["--strict-freshnes"], ["--url"], ["--url", "--strict-freshness"], ["extra"], ["--timeout-ms", "0"], ["--timeout-ms", "soon"], ["--url", "nope"]]) {
     assert.throws(() => parseSmokeArgs(argv, {}), undefined, argv.join(" "));
   }
@@ -161,18 +176,10 @@ test("command line", async () => {
   const server = createServer((_request, response) => { requests += 1; response.end(); });
   await once(server.listen(0, "127.0.0.1"), "listening");
   try {
-    const run = async (...argv) => {
-      const child = spawn(process.execPath, [fileURLToPath(new URL("./smoke-live.mjs", import.meta.url)), ...argv], {
-        env: { ...process.env, SMOKE_UI_URL: `http://127.0.0.1:${server.address().port}` }, stdio: ["ignore", "pipe", "pipe"],
-      });
-      const output = { stdout: "", stderr: "" };
-      for (const stream of ["stdout", "stderr"]) child[stream].on("data", (chunk) => { output[stream] += chunk; });
-      const [code] = await once(child, "close");
-      return { code, ...output };
-    };
-    const [help, typo] = await Promise.all([run("--help"), run("--strict-freshnes")]);
+    const [help, typo] = await Promise.all([runSmoke(server, "--help"), runSmoke(server, "--strict-freshnes")]);
     assert.equal(help.code, 0);
     assert.match(help.stdout, /--strict-freshness/);
+    assert.match(help.stdout, /--warn-enrichment-freshness/);
     assert.equal(help.stderr, "");
     assert.equal(typo.code, 1);
     assert.match(typo.stderr, /--strict-freshnes'/);
@@ -338,4 +345,85 @@ test("enrichment feeds warn, essential feeds fail", () => {
     () => reportAvailabilityWarnings(["/api/safety-grades is unavailable"], true, (line) => availabilityWarningLog.push(line)),
     /1 unavailable enrichment feed\(s\) under --strict-freshness/,
   );
+});
+
+test("only bounded enrichment lateness is classified as lag", () => {
+  const grades = endpointChecks.find(({ path }) => path === "/api/safety-grades");
+  const chains = endpointChecks.find(({ path }) => path === "/api/chains");
+  const ceiling = grades.freshness.producerIntervalSec * ENRICHMENT_LAG_MULTIPLIER;
+  const classify = (endpoint, json, { headers, warn = true } = {}) => {
+    const { freshness, enrichmentLag } = classifyFreshness(endpoint, json, now, new Headers(headers), warn);
+    return [freshness.length, enrichmentLag.length];
+  };
+  for (const [label, actual, expected] of [
+    ["fresh", classify(grades, { updatedAt: now - 60 }), [0, 0]],
+    ["late", classify(grades, { updatedAt: now - 6417 }), [0, 1]],
+    ["late, at the ceiling", classify(grades, { updatedAt: now - ceiling }), [0, 1]],
+    ["past the ceiling", classify(grades, { updatedAt: now - ceiling - 1 }), [1, 0]],
+    ["late without the flag", classify(grades, { updatedAt: now - 6417 }, { warn: false }), [1, 0]],
+    ["late and Warning 110", classify(grades, { updatedAt: now - 6417 }, { headers: { warning: '110 - "Response is stale"' } }), [2, 0]],
+    ["undated", classify(grades, {}), [1, 0]],
+    ["late core feed", classify(chains, { updatedAt: now - 6417 }), [1, 0]],
+  ]) assert.deepEqual(actual, expected, label);
+});
+
+test("the canary flags warn on late safety grades and fail on everything else", async () => {
+  const smokeAgainst = async (overrides, ...argv) => {
+    const at = Math.floor(Date.now() / 1000) - 60;
+    const bodies = {
+      "/api/depeg-events?stablecoin=usdc-circle&limit=30": { events: [], total: 0, _meta: { status: "fresh", updatedAt: at } },
+      "/api/stablecoin-reserves/usdc-circle": { stablecoinId: "usdc-circle", mode: "live", estimated: false, liveAt: at, reserves: [], provenance: { freshnessMode: "verified" } },
+      "/api/dex-liquidity": { "usdc-circle": { totalTvlUsd: 0, effectiveTvlUsd: 0, liquidityScore: null, coverageClass: null, coverageConfidence: 0,
+        liquidityEvidenceClass: "unobserved", hasMeasuredLiquidityEvidence: false, updatedAt: at, methodologyVersion: "v3" } },
+      "/api/stablecoins": { peggedAssets: [{}], _meta: { status: "fresh", updatedAt: at } },
+      "/api/chains": { chains: [{}], globalChange7dPct: 0, updatedAt: at },
+      "/api/stability-index?detail=true": { current: { computedAt: at }, history: [] },
+      "/api/peg-summary": { coins: [{}], methodology: { asOf: at } },
+      "/api/stress-signals": { signals: {}, updatedAt: at },
+      "/api/safety-grades": { grades: [{}], updatedAt: at },
+      "/api/mint-burn-flows": { hourly: [], coins: [{}], scope: { chainIds: ["1"] }, updatedAt: at },
+    };
+    const server = createServer((request, response) => {
+      if (request.method !== "GET") return response.writeHead(405).end();
+      if (request.url === "/") return response.writeHead(200, { "content-type": "text/html" }).end();
+      const body = bodies[request.url];
+      const { ageSec, status = 200, headers } = overrides[request.url] ?? {};
+      if (!body) return response.writeHead(404).end();
+      return response.writeHead(status, { "content-type": "application/json", "x-pharosville-proxy": "1", ...headers })
+        .end(JSON.stringify(ageSec ? { ...body, updatedAt: at + 60 - ageSec } : body));
+    });
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    try {
+      return await runSmoke(server, "--strict-freshness", ...argv);
+    } finally {
+      server.close();
+    }
+  };
+  const warn = "--warn-enrichment-freshness";
+  const late = { ageSec: 4000 };
+  const [clean, lag, lagStrict, outage, proxyError, lastGood, core] = await Promise.all([
+    smokeAgainst({}, warn),
+    smokeAgainst({ "/api/safety-grades": late }, warn),
+    smokeAgainst({ "/api/safety-grades": late }),
+    smokeAgainst({ "/api/safety-grades": { ageSec: 110_000 } }, warn),
+    smokeAgainst({ "/api/safety-grades": { status: 502 } }, warn),
+    smokeAgainst({ "/api/safety-grades": { headers: { warning: '110 - "Response is stale"' } } }, warn),
+    smokeAgainst({ "/api/chains": late, "/api/safety-grades": late }, warn),
+  ]);
+  assert.equal(clean.code, 0, clean.stderr);
+  assert.equal(clean.stderr, "");
+  assert.equal(lag.code, 0, lag.stderr);
+  assert.match(lag.stderr, /^::warning::\/api\/safety-grades was published 400\ds ago/m);
+  assert.match(lag.stdout, /OK .*1 enrichment freshness warning\(s\)/);
+  assert.equal(lagStrict.code, 1);
+  for (const [run, finding] of [
+    [outage, /^::error::\/api\/safety-grades was published 11000\ds ago/m],
+    [proxyError, /^::error::\/api\/safety-grades enrichment is unavailable: .* returned 502/m],
+    [lastGood, /^::error::\/api\/safety-grades is a stale last-good response/m],
+    [core, /^::error::\/api\/chains was published 400\ds ago/m],
+  ]) {
+    assert.equal(run.code, 1);
+    assert.match(run.stderr, finding);
+  }
+  assert.match(core.stderr, /^::warning::\/api\/safety-grades/m, "a core failure does not hide the lag");
 });

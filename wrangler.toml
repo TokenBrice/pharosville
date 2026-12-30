@@ -4,3 +4,10 @@ compatibility_date = "2026-04-30"
 
 [vars]
 PHAROS_API_BASE = "https://api.pharos.watch"
+
+# Client-error persistence (30 days), not provisioned yet. This file makes dashboard bindings read-only, so bind KV here:
+# create the namespace, put its real id below and uncomment. A placeholder id would break the deploy.
+# Steps: docs/pharosville/OBSERVABILITY.md, "Operator action — bind KV for durability".
+# [[kv_namespaces]]
+# binding = "CLIENT_ERROR_KV"
+# id = "<namespace id>"

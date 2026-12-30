@@ -12,6 +12,7 @@ import { test } from "node:test";
 import { crc32, deflateSync } from "node:zlib";
 
 // Everything here must load without node_modules: this file runs in `npm run validate:docs`, before any install.
+import { CRON_INTERVALS_CLIENT } from "../shared/lib/cron-intervals-client.ts";
 import { hardwareGpuLaunchArgs } from "../tests/helpers/gpu-launch-args.mjs";
 import { checkHttpDelivery, isImmutableCachePolicy } from "./harbour/check-asset-delivery.mjs";
 import { CHROME_PATH } from "./harbour/chrome-path.mjs";
@@ -1334,6 +1335,13 @@ test("deploy workflow gates production on every check", async () => {
   }
 });
 
+test("the KV binding stays documented without a placeholder id", () => {
+  const wrangler = readFileSync("wrangler.toml", "utf8");
+  assert.match(wrangler, /^(?:# )?\[\[kv_namespaces\]\]\n(?:# )?binding = "CLIENT_ERROR_KV"$/m);
+  // `wrangler pages deploy` rejects an active binding whose id is not a real namespace.
+  for (const [, id] of wrangler.matchAll(/^id = "(.*)"$/gm)) assert.match(id, /^[0-9a-f]{32}$/);
+});
+
 test("canary, CodeQL, Dependabot and workspace setup", () => {
   const canary = readWorkflow("canary-smoke.yml").jobs.smoke;
   const probe = canary.steps.findIndex((step) => /\/_log/.test(step.run ?? ""));
@@ -1341,7 +1349,18 @@ test("canary, CodeQL, Dependabot and workspace setup", () => {
   for (const step of canary.steps.slice(probe)) assert.match(step.if ?? "", /^\$\{\{ !cancelled\(\)/, "a failed smoke does not hide the /_log probe");
   const smokes = canary.steps.flatMap((step) => (step.run ?? "").split("\n").filter((line) => line.includes("smoke:live")));
   assert.equal(smokes.length, 2);
-  for (const smoke of smokes) assert.match(smoke, /^\s*npm run smoke:live -- --url "\$SMOKE_UI_URL" --strict-freshness$/);
+  for (const smoke of smokes) assert.match(smoke, /^\s*npm run smoke:live -- --url "\$SMOKE_UI_URL" --strict-freshness --warn-enrichment-freshness$/);
+  const [first, confirm] = canary.steps.filter((step) => /smoke:live/.test(step.run ?? ""));
+  assert.equal(yamlAt(first.source, "id"), "first-smoke");
+  assert.equal(yamlAt(first.source, "continue-on-error"), "true");
+  assert.equal(confirm.if, "steps.first-smoke.outcome == 'failure'");
+  assert.equal(yamlAt(confirm.source, "continue-on-error"), null, "a sustained failure fails the run");
+  // Past the edge cache life the confirmation would meet expired copies again and fail on Warning 110.
+  const waitSec = Number(confirm.run.match(/^\s*sleep (\d+)$/m)?.[1]);
+  assert.ok(waitSec > 0 && waitSec < CRON_INTERVALS_CLIENT["sync-stablecoins"], `confirmation wait ${waitSec}s`);
+  assert.ok(Number(yamlAt(canary.source, "timeout-minutes")) * 60 >= waitSec + 600, "the job outlives the wait, the probe and the readback");
+  const readback = canary.steps.find((step) => /kv-readback\.mjs/.test(step.run ?? ""));
+  assert.equal(readback?.if, "${{ !cancelled() && steps.kv-config.outputs.configured == 'true' && steps.log-probe.outputs.storage == 'accepted' }}");
   // The canary has no environment, so moving the deploy secrets into `production` must not switch its readback off.
   const readbackAccounts = canary.steps.map((step) => yamlAt(step.source, "env", "CLOUDFLARE_ACCOUNT_ID")).filter(Boolean);
   assert.deepEqual(readbackAccounts, Array(2).fill("${{ secrets.CLOUDFLARE_READBACK_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}"));

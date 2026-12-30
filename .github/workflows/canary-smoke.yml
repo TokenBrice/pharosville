@@ -31,21 +31,23 @@ jobs:
         env:
           SMOKE_UI_URL: ${{ vars.SMOKE_UI_URL || 'https://pharosville.pharos.watch' }}
         run: node scripts/pharosville/check-security-headers.mjs --url "$SMOKE_UI_URL"
+      # Strict on every feed, except that a late safety-grades publication only annotates the run.
       - name: Smoke live with strict freshness
         id: first-smoke
         continue-on-error: true
         env:
           SMOKE_UI_URL: ${{ vars.SMOKE_UI_URL || 'https://pharosville.pharos.watch' }}
-        run: npm run smoke:live -- --url "$SMOKE_UI_URL" --strict-freshness
-      # A single cadence hiccup should not page; two failed observations five
-      # minutes apart should. Deploy workflows retain their warning-only smoke.
+        run: npm run smoke:live -- --url "$SMOKE_UI_URL" --strict-freshness --warn-enrichment-freshness
+      # One failed observation should not page; two should. The first smoke makes a cold edge refresh
+      # its copies, and five minutes keeps the second inside their 900 s cache life. Waiting a whole
+      # producer interval would find them expired again and report healthy core feeds as stale.
       - name: Confirm sustained canary failure
         if: steps.first-smoke.outcome == 'failure'
         env:
           SMOKE_UI_URL: ${{ vars.SMOKE_UI_URL || 'https://pharosville.pharos.watch' }}
         run: |
           sleep 300
-          npm run smoke:live -- --url "$SMOKE_UI_URL" --strict-freshness
+          npm run smoke:live -- --url "$SMOKE_UI_URL" --strict-freshness --warn-enrichment-freshness
       # Proves the client-error pipe end to end: without this, /_log could 404
       # or 500 for months and nothing would notice, because the only callers
       # are browsers that have already failed and never report the failure to

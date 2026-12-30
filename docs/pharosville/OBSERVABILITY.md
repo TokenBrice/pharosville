@@ -61,8 +61,14 @@ Watch for these sustained signals when a retained/weighted log view is available
 
 `smoke:live` fails on essential endpoint/contract violations; unavailable safety grades, stale data
 and schema-legal findings are warning annotations. `--strict-freshness` (or
-`SMOKE_STRICT_FRESHNESS=1`) promotes the warnings to failures. The daily canary uses strict freshness
-and confirms a failure five minutes later before failing. Inspect annotations even on green runs.
+`SMOKE_STRICT_FRESHNESS=1`) promotes the warnings to failures. Adding `--warn-enrichment-freshness`
+keeps one of them a warning: safety grades published late, but under 4 hours old (16 producer
+intervals). Their HTTP errors, Warning 110 and longer delays still fail, as does any finding on another
+endpoint.
+
+The daily canary uses both flags and fails only when a second smoke, five minutes later, fails too. The
+first smoke makes a cold edge refresh its copies; the second must run inside their 900 s cache life, or
+it meets expired copies and reports Warning 110 again. Inspect annotations even on green runs.
 
 The deploy workflow probes the immutable deployment; `.github/workflows/canary-smoke.yml` probes the
 canonical host daily at 07:23 UTC. Both depend on GitHub Actions. **External monitoring** is the
@@ -239,7 +245,8 @@ public route to save an operator a CLI call they are already authenticated for.
 
 ### Operator action — bind KV for durability
 
-Without this binding the Function still works and still logs; the reports just
+This is a one-time step and **has not been done yet**: `wrangler.toml` carries the stanza commented
+out. Without the binding the Function still works and still logs; the reports just
 vanish when the tail closes. One namespace makes them survive 30 days.
 
 1. Create the namespace and note the id it prints:
@@ -248,8 +255,8 @@ vanish when the tail closes. One namespace makes them survive 30 days.
    npx wrangler kv namespace create pharosville-client-errors
    ```
 
-2. Declare the binding in `wrangler.toml` through a reviewed pull request. The binding name **must**
-   be `CLIENT_ERROR_KV`:
+2. Uncomment the stanza in `wrangler.toml` with that id, through a reviewed pull request. The binding
+   name **must** be `CLIENT_ERROR_KV`, and a placeholder id breaks `wrangler pages deploy`:
 
    ```toml
    [[kv_namespaces]]
@@ -258,8 +265,8 @@ vanish when the tail closes. One namespace makes them survive 30 days.
    ```
 
    `wrangler.toml` sets `pages_build_output_dir`, so it is the source of truth for this Pages
-   project's bindings and the dashboard shows them read-only. The namespace id is not a credential.
-   Secrets such as `PHAROS_API_KEY` stay in `wrangler pages secret put`, never in this file.
+   project's bindings and the dashboard shows them read-only: KV cannot be bound there. The
+   namespace id is not a credential. Secrets such as `PHAROS_API_KEY` stay in `wrangler pages secret put`, never in this file.
 3. Deploy — a binding only reaches a deployment built after it was added.
 4. Verify the production deployment's Functions binding is named exactly `CLIENT_ERROR_KV`
    and targets that namespace (not just the preview environment). Configure readback credentials
