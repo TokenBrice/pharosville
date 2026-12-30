@@ -10,8 +10,8 @@ Regenerate with `npm run docs:runtime-facts`; verify with `npm run check:runtime
 - World: The Harbour, one three.js WebGL2 Engine (`src/harbour/engine/`) mounted by `src/harbour/app/harbour-app.tsx`
 - Renderer failure fallback: the first-paint poster stays up with the arrival guide and Pharos links; no alternate renderer
 - Runtime media namespace: `/harbour/`
-- Latest app version: `v2.3.0` (`prismAndTide`)
-- Latest changelog entry: `v2.3.0` / 2026-12-20 / Prism and Tide
+- Latest app version: `v2.3.1` (`trimAndTrue`)
+- Latest changelog entry: `v2.3.1` / 2026-12-30 / Trim and True
 
 ## Viewport Gate
 
