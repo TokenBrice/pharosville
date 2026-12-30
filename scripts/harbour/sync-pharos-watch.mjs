@@ -29,7 +29,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import { findMediaFileProblems } from "../pharosville/validate-runtime-media.mjs";
+import { findMediaFileProblems } from "../pharosville/media-formats.mjs";
 import { BRAND_ENTRY, planBrandColors } from "./sync-brand-colors.mjs";
 import { validateSyncedCatalogs } from "./sync-check.mjs";
 import { logoTarget, planLogos, safeSubpath } from "./sync-logos.mjs";

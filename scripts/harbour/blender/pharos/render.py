@@ -1,7 +1,7 @@
 """The Pharos of Alexandria - Blender beauty stills (golden hour + night), Cycles GPU.
 
     blender -b --factory-startup -P scripts/harbour/blender/pharos/render.py -- [--v1] [--only golden|night] [--samples 96]
-            [--out agents/2026-10-13-pharosville-reboot/p6/pharos] [--res 1200x1500]
+            [--out outputs/harbour/pharos/lookdev] [--res 1200x1500]
 
 Look-dev only (no data): the style C kit material (nl_common.build_kit_material, the same maths as the runtime
 port), a simple islet + sea, the fire as emissive flame cards with a warm point light, the mirror's beam as a
@@ -24,7 +24,7 @@ ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 arg = lambda k, d: ARGV[ARGV.index(k) + 1] if k in ARGV else d
 ONLY = arg('--only', None)
 SAMPLES = int(arg('--samples', '96'))
-OUT = os.path.join(ROOT, arg('--out', 'agents/2026-10-13-pharosville-reboot/p6/pharos'))
+OUT = os.path.join(ROOT, arg('--out', 'outputs/harbour/pharos/lookdev'))
 RES = [int(x) for x in arg('--res', '1200x1500').split('x')]
 os.makedirs(OUT, exist_ok=True)
 

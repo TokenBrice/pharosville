@@ -25,6 +25,7 @@ export const SCRIPT_TEST_FILES = [
   "scripts/check-scenario-replay.test.mjs",
 ];
 
+/** `docsArgs` are added in the --docs lane alone, so a full run never relaxes a check. */
 export const DOCS_STATIC_CHECKS = [
   { name: "test:guard-scripts", args: ["--test", "scripts/check-guards.test.mjs"] },
   { name: "check:doc-paths-and-scripts", args: ["scripts/check-doc-paths-and-scripts.mjs"] },
@@ -32,7 +33,7 @@ export const DOCS_STATIC_CHECKS = [
   { name: "check:runtime-facts", args: ["scripts/pharosville/generate-runtime-facts.mjs", "--check"] },
   { name: "check:viewport-gate", args: ["scripts/check-viewport-gate.mjs"] },
   { name: "check:security-headers:static", args: ["scripts/pharosville/check-security-headers.mjs", "--static"] },
-  { name: "check:pharos-watch-sync", args: ["scripts/harbour/sync-check.mjs"] },
+  { name: "check:pharos-watch-sync", args: ["scripts/harbour/sync-check.mjs"], docsArgs: ["--docs"] },
   { name: "check:committed-secrets", args: ["scripts/check-committed-secrets.mjs"] },
 ];
 
@@ -75,7 +76,8 @@ function runOne(check, cwd) {
 }
 
 export async function runStaticChecks({ cwd = process.cwd(), docs = false, checks } = {}) {
-  const list = checks ?? (docs ? DOCS_STATIC_CHECKS : STATIC_CHECKS);
+  const list = (checks ?? (docs ? DOCS_STATIC_CHECKS : STATIC_CHECKS))
+    .map((check) => (docs && check.docsArgs ? { ...check, args: [...check.args, ...check.docsArgs] } : check));
   const results = await Promise.all(list.map((check) => runOne(check, cwd)));
   const failures = [];
   for (const result of results) {

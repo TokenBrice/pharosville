@@ -5,6 +5,7 @@
 
 sheet:  one framed render per building, tiled into civic-sheet-<state>.jpg with labels
 lineup: every building on one quay in a single golden/night frame (civic-lineup-<state>.jpg)
+Both are written to outputs/harbour/civic/lineup unless --out names another folder.
 Preview materials reproduce the runtime contract (style C kit shader from the island scripts).
 """
 import sys, os, math, subprocess
@@ -40,7 +41,7 @@ PCT = int(arg('--pct', '100'))
 YAW = float(arg('--yaw', '-24'))
 PITCH = float(arg('--pitch', '34'))
 FOCUS = [float(v) for v in arg('--focus', '').split(',')] if '--focus' in ARGV else None
-OUT = arg('--out', os.path.join(ROOT, 'agents', '2026-10-13-pharosville-reboot', 'p6', 'civic'))
+OUT = arg('--out', os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'lineup'))
 SCR = os.path.join(ROOT, 'outputs', 'harbour', 'civic')
 os.makedirs(OUT, exist_ok=True); os.makedirs(SCR, exist_ok=True)
 reset_scene()

@@ -21,6 +21,16 @@ describe("cemetery assets", () => {
     expect(parseDeadStablecoinAssets(rows, "normalized frozen rows")).toEqual(rows);
   });
 
+  it("keeps a frozen row's llamaId, and accepts only a string", () => {
+    const coin = frozen[0];
+    expect(parseFrozenStablecoinAssets([{ ...coin, llamaId: "89" }], "frozen")[0]?.llamaId).toBe("89");
+    expect(parseFrozenStablecoinAssets([{ ...coin, llamaId: undefined }], "frozen")[0]?.llamaId).toBeUndefined();
+    for (const llamaId of [["89"], { id: "89" }, 89, null]) {
+      expect(() => parseFrozenStablecoinAssets([{ ...coin, llamaId }], "frozen"), JSON.stringify(llamaId)).toThrow(/Invalid frozen: 0\.llamaId/);
+      expect(() => parseDeadStablecoinAssets([{ ...deadStablecoinAsset[0], llamaId }], "dead"), JSON.stringify(llamaId)).toThrow(/Invalid dead: 0\.llamaId/);
+    }
+  });
+
   it.each(["VND", "HKD", "INR", "PLN", "CZK", "AED"])("accepts the synced %s peg", (pegCurrency) => {
     expect(DeadStablecoinAssetSchema.safeParse({ ...deadStablecoinAsset[0], pegCurrency }).success).toBe(true);
   });

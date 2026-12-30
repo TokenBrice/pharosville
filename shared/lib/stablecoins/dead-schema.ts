@@ -69,11 +69,12 @@ const FrozenStablecoinAssetSchema = z.object({
   id: z.string(),
   name: z.string(),
   symbol: z.string(),
+  llamaId: DeadStablecoinAssetSchema.shape.llamaId,
   flags: z.object({ pegCurrency: DeadStablecoinAssetSchema.shape.pegCurrency }),
   obituary: ObituarySchema,
   contracts: z.array(contract).optional(),
-}).transform<z.input<typeof DeadStablecoinAssetSchema>>(({ id, name, symbol, flags, obituary, contracts }) => ({
-  id, name, symbol, pegCurrency: flags.pegCurrency, ...obituary, contracts,
+}).transform<z.input<typeof DeadStablecoinAssetSchema>>(({ id, name, symbol, llamaId, flags, obituary, contracts }) => ({
+  id, name, symbol, llamaId, pegCurrency: flags.pegCurrency, ...obituary, contracts,
 })).pipe(DeadStablecoinAssetSchema);
 
 function formatSchemaIssues(error: z.ZodError): string {

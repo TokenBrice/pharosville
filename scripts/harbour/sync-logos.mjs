@@ -19,11 +19,13 @@
  * Every path read, written or deleted here is contained: the source book, the cemetery register and lossless.json are data.
  * Runtime-only lossless WebP alternates and logos/lossless.json are regenerated alongside the originals;
  * originals stay the emblem/brand-colour build sources, and only smaller, exact RGBA alternates are selected.
+ * A mark a grave shares is only ever replaced by an image with something to see: a blank or undecodable one is refused,
+ * because the cemetery shows whatever loads (it falls back to initials only on a load error).
  */
 import { createHash } from "node:crypto";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import { basename, join, resolve, sep } from "node:path";
-import { findMediaFileProblems, MAX_SVG_BYTES } from "../pharosville/validate-runtime-media.mjs";
+import { findMediaFileProblems, MAX_SVG_BYTES } from "../pharosville/media-formats.mjs";
 
 const IMAGE = /\.(png|jpe?g|svg|webp)$/i;
 const exists = (p) => stat(p).then(() => true, () => false);
@@ -63,6 +65,18 @@ async function rasterise(buf) {
   return sharp(buf, { density: 300 }).resize({ width: 256 }).png({ compressionLevel: 9 }).toBuffer();
 }
 
+/** Why `bytes` would show nothing, or null once they decode to at least one pixel with positive alpha. */
+export async function blankImageProblem(bytes) {
+  const { default: sharp } = await import("sharp");
+  try {
+    const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    for (let i = info.channels - 1; i < data.length; i += info.channels) if (data[i] > 0) return null;
+    return "has no visible pixels";
+  } catch (err) {
+    return `cannot be decoded (${String(err?.message ?? err).split("\n")[0].slice(0, 120)})`;
+  }
+}
+
 /** Whether `candidate` is a smaller, valid WebP that decodes to exactly the RGBA of `bytes`. */
 async function isExactAlternate(path, bytes, candidate) {
   if (candidate.length >= bytes.length || findMediaFileProblems(path, candidate).length) return false;
@@ -99,6 +113,8 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   const deadRaw = await readJson(join(source, "shared/data/dead-stablecoins.json")).catch(() => []);
   const deadRows = (Array.isArray(deadRaw) ? deadRaw : []).filter((r) => r && typeof r.logo === "string");
 
+  const graveMarks = new Set(Object.values(await readJson(join(root, "src/harbour/model/cemetery-logos.json"))).filter(topLevel));
+
   const merged = { ...own };
   const writes = new Map();
   const raster = { ...rasterHashes };
@@ -108,9 +124,17 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   const srcPublic = (p) => safeSubpath(srcRoot, p);
   const ownPublic = (p) => join(root, "public", p);
 
+  /** Whether new `bytes` for `target`, taken from the source's `logoPath`, would blank a grave; records the refusal. */
+  async function blanksGrave(target, bytes, logoPath) {
+    const problem = graveMarks.has(target) ? await blankImageProblem(bytes) : null;
+    if (problem) rejected.push(`${logoPath}: ${problem}, and a grave shares ${target}`);
+    return problem !== null;
+  }
+
   /**
    * Materialise a source file as the local logo `logoPath`; returns the local path (`.png` when rasterised), or null.
-   * A source file the media validator rejects (truncated, mislabelled) is refused, so the entry keeps what it had.
+   * A source file the media validator rejects (truncated, mislabelled) is refused, so the entry keeps what it had; so is
+   * a blank or undecodable replacement for a mark a grave shares.
    */
   async function take(fromAbs, logoPath) {
     if (!fromAbs) return null;
@@ -135,14 +159,20 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
           rejected.push(`${logoPath}: cannot be rasterised (${String(err?.message ?? err).split("\n")[0].slice(0, 120)})`);
           return null;
         }
-        if (!cur?.equals(rendered)) writes.set(png, rendered);
+        if (!cur?.equals(rendered)) {
+          if (await blanksGrave(png, rendered, logoPath)) return null;
+          writes.set(png, rendered);
+        }
       }
       raster[png] = h;
       return png;
     }
-    delete raster[logoPath]; // a source image of its own, no longer (or never) rasterised from an .svg
     const cur = writes.get(logoPath) ?? await readOrNull(ownPublic(logoPath));
-    if (!cur || !cur.equals(buf)) writes.set(logoPath, buf);
+    if (!cur?.equals(buf)) {
+      if (await blanksGrave(logoPath, buf, logoPath)) return null;
+      writes.set(logoPath, buf);
+    }
+    delete raster[logoPath]; // a source image of its own, no longer (or never) rasterised from an .svg
     return logoPath;
   }
 
@@ -245,8 +275,7 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   }
 
   // files this run orphaned (an old .svg whose entries all moved to the source's .png)
-  const graves = await readJson(join(root, "src/harbour/model/cemetery-logos.json"));
-  const kept = new Set([...Object.values(merged), ...Object.values(graves).filter(topLevel)]);
+  const kept = new Set([...Object.values(merged), ...graveMarks]);
   const orphans = Object.values(own).filter((p) => topLevel(p) && !kept.has(p));
 
   // The URL map is a runtime projection, not a mutation of the synced source

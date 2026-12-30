@@ -7,11 +7,14 @@
  * Also FAILS when the synced Listing Policy 2.0 catalogs (`listing-policy.json`, `runtime-active-ids.json`,
  * `runtime-slim.json`, `social-cards.json`, `prelaunch.json`) violate structural or cross-file invariants.
  * The sync runs the same rules (validateSyncedCatalogs) over its planned files before it writes any of them.
+ * The cemetery's TypeScript schema (sync-schema.mjs) needs tsx. `--docs` (validate:docs, which must run before any
+ * install) skips it, with a notice, only when tsx is not installed and this is not CI; every other run fails without it.
  */
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { LISTING_POLICY_PATH, SOCIAL_CARDS_PATH } from "./sync-listing-policy.mjs";
 import { safeHttpsUrl } from "./sync-prelaunch.mjs";
 import { RUNTIME_ACTIVE_IDS, RUNTIME_SLIM } from "./sync-runtime.mjs";
@@ -219,7 +222,7 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
         seenSlim.add(row.id);
         if (row.status === "frozen") {
           if (!row.obituary) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} is missing obituary`);
-          if (frozenSet.size > 0 && !frozenSet.has(row.id)) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} is missing from ${LISTING_POLICY_PATH}.frozenIds`);
+          if (!frozenSet.has(row.id)) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} is missing from ${LISTING_POLICY_PATH}.frozenIds`);
           if (deadIds.has(row.id)) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} collides with shared/data/dead-stablecoins.json`);
         } else {
           errors.push(`${RUNTIME_SLIM} entry ${row.id} has unexpected status ${JSON.stringify(row.status)}`);
@@ -263,13 +266,22 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
   return { errors, logos, book, activeIds, policy };
 }
 
+function tsxMissing() {
+  try { import.meta.resolve("tsx"); return false; } catch (error) { return error.code === "ERR_MODULE_NOT_FOUND"; }
+}
+
 function main() {
+  const { values: { docs } } = parseArgs({ options: { docs: { type: "boolean", default: false } } });
   const { errors, logos, book, activeIds, policy } = validateSyncedCatalogs({ readJson: readRepoJson, hasFile: onDisk });
 
   // Run the same TypeScript contract as sync against the installed books.
-  const schema = spawnSync(process.execPath, ["--import", "tsx", "scripts/harbour/sync-schema.mjs", "shared/data/dead-stablecoins.json"],
-    { cwd: ROOT, encoding: "utf8" });
-  if (schema.status !== 0) errors.push(schema.error?.message || schema.stderr.trim() || "Cemetery schema check failed");
+  if (docs && !process.env.CI && tsxMissing()) {
+    console.log("NOTICE cemetery schema check skipped: tsx is not installed (npm ci); the full static checks and CI always run it");
+  } else {
+    const schema = spawnSync(process.execPath, ["--import", "tsx", "scripts/harbour/sync-schema.mjs", "shared/data/dead-stablecoins.json"],
+      { cwd: ROOT, encoding: "utf8" });
+    if (schema.status !== 0) errors.push(schema.error?.message || schema.stderr.trim() || "Cemetery schema check failed");
+  }
 
   let stamp = null;
   try { stamp = readRepoJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }

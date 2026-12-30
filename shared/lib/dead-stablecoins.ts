@@ -1,4 +1,4 @@
-import type { DeadStablecoin } from "../types";
+import type { DeadStablecoin } from "../types/market";
 import deadStablecoinAsset from "../data/dead-stablecoins.json";
 
 export { CAUSE_HEX, CAUSE_META } from "./cause-of-death";

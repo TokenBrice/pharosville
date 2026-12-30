@@ -19,5 +19,5 @@
 /src/harbour/data/layout.json
 /tests/fixtures/overlap-*.json
 
-# Generated SHA-256 shader-recipe hash lockfile (2,216 lines)
+# Generated SHA-256 shader-recipe hash lockfile
 /src/harbour/engine/shader-identity.json

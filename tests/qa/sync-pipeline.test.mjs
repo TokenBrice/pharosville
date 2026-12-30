@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import sharp from "sharp";
 import { expect, it } from "vitest";
-import { logoTarget, losslessLogo, planLogos, safeSubpath } from "../../scripts/harbour/sync-logos.mjs";
+import { blankImageProblem, logoTarget, losslessLogo, planLogos, safeSubpath } from "../../scripts/harbour/sync-logos.mjs";
 import { loadRegistry, loadReservesDomain } from "../../scripts/harbour/sync-source.mjs";
 import { buildRuntimeActiveIds } from "../../scripts/harbour/sync-runtime.mjs";
 import { planBrandColors } from "../../scripts/harbour/sync-brand-colors.mjs";
@@ -125,6 +125,51 @@ it("rejects each malformed frozen field before publication and in CI, then repai
   await check();
 }, 20_000);
 
+it("never turns an explicit null peg or a malformed flags or llamaId into a published frozen row", async (t) => {
+  const { root, source, sync, check } = await fixture(t);
+  const slimPath = `${registry}/runtime-slim.json`, path = `${registry}/coins/aeur-anchored-coins.json`;
+  const euro = (await read(repo, slimPath)).find((row) => row.id === "aeur-anchored-coins");
+  expect(euro.flags.pegCurrency).toBe("EUR");
+  await put(source, path, { ...euro, llamaId: "89" });
+  await sync();
+  expect(await read(root, slimPath)).toEqual([{ ...euro, llamaId: "89" }]);
+  const before = await tree(root);
+  await put(source, "public/logos/core.svg", svg("#abcdef"));
+  for (const [patch, field] of [
+    [{ flags: { ...euro.flags, pegCurrency: null } }, "flags.pegCurrency"], [{ flags: null }, "flags"], [{ flags: ["EUR"] }, "flags"],
+    [{ llamaId: ["89"] }, "llamaId"], [{ llamaId: { id: "89" } }, "llamaId"],
+  ]) {
+    await put(source, path, { ...euro, ...patch });
+    await expect(sync(), JSON.stringify(patch)).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(`runtime-slim.json (frozen): 0.${field}: `) });
+    expect(await tree(root)).toEqual(before);
+  }
+  await put(root, slimPath, [{ ...euro, llamaId: ["89"] }]);
+  await expect(check()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("0.llamaId: ") });
+
+  // upstream's default is for an absent currency alone
+  for (const flags of [undefined, {}]) {
+    await put(source, path, { ...euro, flags });
+    await sync();
+    expect((await read(root, slimPath))[0].flags).toEqual({ pegCurrency: "USD" });
+  }
+}, 30_000);
+
+it("requires every frozen row in the policy, even an empty one, and allows policy ids without an obituary", async (t) => {
+  const { root, source, sync, check } = await fixture(t);
+  const [row] = await read(repo, `${registry}/runtime-slim.json`);
+  await put(source, `${registry}/coins/${row.id}.json`, row);
+  await put(source, `${registry}/coins/silent.json`, { ...row, id: "silent", obituary: undefined });
+  await sync();
+  await check();
+  const policyPath = `${registry}/listing-policy.json`, policy = await read(root, policyPath);
+  expect(policy.frozenIds.toSorted()).toEqual([row.id, "silent"].toSorted());
+  expect((await read(root, `${registry}/runtime-slim.json`)).map(({ id }) => id)).toEqual([row.id]);
+  for (const frozenIds of [[], ["silent"]]) {
+    await put(root, policyPath, { ...policy, frozenIds });
+    await expect(check()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(`frozen entry ${row.id} is missing from ${policyPath}.frozenIds`) });
+  }
+});
+
 it("writes no books, media or stamp on duplicate yard IDs and succeeds after correction", async (t) => {
   const { source, root, sync, check } = await fixture(t);
   const duplicate = `${registry}/coins/second.json`;
@@ -149,6 +194,60 @@ it("keeps a retired top-level logo, and its alternate, while a grave shares it",
   expect(result.logos).toEqual({ yard: "/logos/yard.svg", core: "/logos/core.svg" });
   expect(result.deletes).toEqual(["/logos/spare.svg"]);
 });
+
+/** Council 4's probe: a well-formed 64 px image that draws nothing. */
+const blank = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="none"/></svg>';
+
+it("refuses a blank or undecodable refresh of a mark a grave shares, and keeps the good one", async (t) => {
+  const { root, source, sync, check, plan } = await fixture(t);
+  const saga = "/logos/308-saga-dollar.svg", raster = "/logos/9-gone.png";
+  const good = await readFile(join(repo, "public", saga), "utf8"), redrawn = svg("#baf6ae");
+  await put(root, `public${saga}`, good);
+  await put(root, "data/logos.json", { 308: saga, 9: "/logos/9-gone.svg", 10: "/logos/10-free.svg" });
+  await put(root, "src/harbour/model/cemetery-logos.json", { "d-saga-dollar-2026-01": saga, "gone-2024-01": raster });
+  await put(root, "public/logos/9-gone.svg", svg("red"));
+  await put(root, "public/logos/10-free.svg", svg("red"));
+  await writeFile(join(root, `public${raster}`), await png("red"));
+
+  // the numeric fallback reads the source's cemetery; an oversized vector lands on the .png beside it
+  await put(source, "public/logos/cemetery/saga-dollar.svg", blank);
+  await put(source, "public/logos/cemetery/gone.svg", blank + " ".repeat(270_000));
+  await put(source, "public/logos/cemetery/free.svg", blank);
+  const { stdout } = await sync();
+  expect(stdout).toMatch(/refused broken source logos.*308-saga-dollar\.svg: has no visible pixels/);
+  expect(stdout).toMatch(/9-gone\.svg: has no visible pixels, and a grave shares \/logos\/9-gone\.png/);
+  expect(await readFile(join(root, `public${saga}`), "utf8")).toBe(good);
+  expect(await readFile(join(root, `public${raster}`))).toEqual(await png("red"));
+  expect((await read(root, "data/logos.json"))[308]).toBe(saga);
+  expect((await read(root, "data/pharos-watch-sync.json")).rasterized).toEqual({}); // so the refusal repeats until the source is fixed
+  expect(await readFile(join(root, "public/logos/10-free.svg"), "utf8")).toBe(blank); // no grave: the emblem build judges it
+  await check();
+  expect((await sync()).stdout).toContain("already in sync");
+
+  await put(source, "public/logos/cemetery/saga-dollar.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><g></svg>');
+  const undecodable = await plan();
+  expect(undecodable.rejected.join()).toMatch(/308-saga-dollar\.svg: cannot be decoded/);
+  expect(undecodable.writes.has(saga)).toBe(false);
+
+  await put(source, "public/logos/cemetery/saga-dollar.svg", redrawn);
+  await sync();
+  expect(await readFile(join(root, `public${saga}`), "utf8")).toBe(redrawn);
+}, 20_000);
+
+it("fails the runtime-media check on an installed grave mark that shows nothing", async ({ onTestFinished }) => {
+  const root = await mkdtemp(join(tmpdir(), "pv-media-"));
+  onTestFinished(() => rm(root, { recursive: true, force: true }));
+  for (const [dir, own] of [[".", "public"], ["public", "logos"]]) {
+    await mkdir(join(root, dir, own), { recursive: true });
+    for (const name of await readdir(join(repo, dir))) if (name !== own) await symlink(join(repo, dir, name), join(root, dir, name));
+  }
+  await cp(join(repo, "public/logos"), join(root, "public/logos"), { recursive: true });
+  const validate = () => run(process.execPath, [join(repo, "scripts/pharosville/validate-runtime-media.mjs")], { cwd: root, timeout: 20_000 });
+  await validate();
+  await put(root, "public/logos/308-saga-dollar.svg", blank);
+  await expect(validate()).rejects.toMatchObject({ code: 1, stderr: expect.stringMatching(/shows nothing: \/logos\/308-saga-dollar\.svg has no visible pixels/) });
+  expect(await blankImageProblem(Buffer.from("invalid image"))).toMatch(/^cannot be decoded/);
+}, 30_000);
 
 it("ignores nested source paths, moves aliases together and retires only obsolete media", async (t) => {
   const { root, source, plan } = await fixture(t);

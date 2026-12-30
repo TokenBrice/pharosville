@@ -7,9 +7,8 @@ import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { HYBRID_KINDS, HYBRID_TIERS } from "../../src/harbour/audio/engine/hybrid-loader.ts";
 import { isCompleteGlb } from "../harbour/glb-json.mjs";
+import { blankImageProblem } from "../harbour/sync-logos.mjs";
 import { DECLARED_FORMATS, findMediaFileProblems } from "./media-formats.mjs";
-
-export { MAX_SVG_BYTES, MIN_MEDIA_BYTES, findMediaFileProblems, findMp3Problems } from "./media-formats.mjs";
 
 const repoRoot = process.cwd();
 const publicRoot = resolve(repoRoot, "public");
@@ -42,10 +41,11 @@ const retiredPatterns = [
   /garden-reading-atlas/,
 ];
 
-function main() {
+async function main() {
   const production = productionSources();
   validateStablecoinLogos();
   const markCount = validateCemeteryLogos() + validateChainMarks(production);
+  await validateVisibleGraveMarks();
   validateHarbourMedia(production);
   validateNoRetiredRuntimeReferences(production);
 
@@ -140,6 +140,23 @@ function validateCemeteryLogos() {
     if (!paths.has(`/logos/cemetery/${file}`)) errors.push(`Cemetery logo is not referenced by ${CEMETERY_REGISTER}: ${file}`);
   }
   return files.length;
+}
+
+/** A blank mark loads without an error, so its grave would show nothing at all. Only a checkout without sharp skips this, never CI. */
+async function validateVisibleGraveMarks() {
+  try {
+    import.meta.resolve("sharp");
+  } catch (error) {
+    if (error.code !== "ERR_MODULE_NOT_FOUND" || process.env.CI) throw error;
+    console.log("NOTICE grave marks were not decoded: sharp is not installed (npm ci)");
+    return;
+  }
+  for (const path of cemeteryLogoPaths()) {
+    const file = join(publicRoot, path.slice(1));
+    if (path.includes("..") || !existsSync(file)) continue; // reported by validateCemeteryLogos
+    const problem = await blankImageProblem(readFileSync(file));
+    if (problem) errors.push(`${CEMETERY_REGISTER} file shows nothing: ${path} ${problem}`);
+  }
 }
 
 /** Chain marks are addressed as `/chains/<slug>.svg`; every shipped one must render, and every literal path must exist. */
@@ -395,5 +412,5 @@ function productionSources() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  await main();
 }

@@ -1,5 +1,6 @@
 /** Builders for the slim stablecoin registry cuts derived during pharos-watch sync. */
 import { isActiveRegistryCoin } from "./sync-listing-policy.mjs";
+import { withDefaultPeg } from "./sync-source.mjs";
 
 const sortAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -35,6 +36,12 @@ export function buildRuntimeActiveIds(coins, order, listingDecisions = null) {
 /** The fields the cemetery build reads from a frozen coin (src/harbour/model/static-data.ts). */
 const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "obituary"];
 
+/** Flags cut to pegCurrency; a malformed container passes through whole, for sync-schema.mjs to refuse. */
+function slimFlags(value) {
+  const flags = withDefaultPeg(value);
+  return flags && typeof flags === "object" && !Array.isArray(flags) ? { pegCurrency: flags.pegCurrency } : flags;
+}
+
 /**
  * The cemetery's registry cut: only the frozen coins that carry an obituary, in canonical order, trimmed to SLIM_KEYS
  * (flags to pegCurrency), so the full registry never ships. Pre-launch coins live only in the yard's order book
@@ -52,7 +59,7 @@ export function buildRuntimeSlim(coins, order, listingDecisions = null) {
     const row = {};
     for (const k of SLIM_KEYS) {
       if (c[k] === undefined) continue;
-      row[k] = k === "flags" ? { pegCurrency: c.flags?.pegCurrency ?? "USD" } : c[k];
+      row[k] = k === "flags" ? slimFlags(c.flags) : c[k];
     }
     return [row];
   });

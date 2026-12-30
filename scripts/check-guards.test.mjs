@@ -967,6 +967,15 @@ test("static check runner reports failures", async () => {
     assert.match(failed.stderr, /\[FAIL \(exit 1\)\] probe[\s\S]*Hint: a dependency is missing; run npm ci/);
     assert.equal(failed.stdout.includes("FAIL"), false);
   }
+  // Only the docs lane adds a check's relaxed arguments.
+  assert.deepEqual(STATIC_CHECKS.filter((check) => check.docsArgs).map((check) => [check.name, check.docsArgs]), [["check:pharos-watch-sync", ["--docs"]]]);
+  const lane = (docs) => runCommand(process.execPath, ["--input-type=module", "-e", [
+    'import { runStaticChecks } from "./scripts/run-static-checks.mjs";',
+    `await runStaticChecks({ docs: ${docs}, checks: [{ name: "probe", args: ["-p", "process.argv.length"], docsArgs: ["relaxed"] }] });`,
+  ].join("\n")]);
+  const [docsLane, fullLane] = await Promise.all([lane(true), lane(false)]);
+  assert.match(docsLane.stdout, /\(node -p process\.argv\.length relaxed\)\n2\n/);
+  assert.match(fullLane.stdout, /\(node -p process\.argv\.length\)\n1\n/);
 });
 
 // `validate:docs` runs without node_modules; only that case may skip, never CI.
@@ -1335,11 +1344,75 @@ test("deploy workflow gates production on every check", async () => {
   }
 });
 
+/**
+ * Why wrangler.toml's CLIENT_ERROR_KV binding is unsafe to deploy, or null. `wrangler pages deploy` rejects an active binding
+ * whose id is not a real namespace, so the binding is either one whole active table or a wholly commented template.
+ * Reads one key per line, whatever its indentation, spacing or quotes; any other spelling of an active binding is refused.
+ */
+function kvBindingProblem(toml) {
+  const tables = [{ header: "", entries: [] }];
+  for (const raw of toml.split(/\r?\n/)) {
+    const line = raw.replace(/^((?:[^#"']|"(?:\\.|[^"\\])*"|'[^']*')*)#.*$/, "$1").trim();
+    if (!line) continue;
+    const header = /^\[.*\]$/.test(line) ? line.replace(/[\s"']/g, "") : null;
+    if (header) { tables.push({ header, entries: [] }); continue; }
+    const [, key, value] = /^["']?([\w.-]+)["']?\s*=\s*(.*)$/.exec(line) ?? [null, null, line];
+    tables.at(-1).entries.push({ key, value });
+  }
+  const string = (value) => /^(["'])(.*)\1$/.exec(value)?.[2] ?? null;
+  let active = 0;
+  for (const { header, entries } of tables) {
+    if (header !== "[[kv_namespaces]]") {
+      if (/kv_namespaces/.test(header)) return `unsupported table ${header}`;
+      const stray = entries.find(({ key, value }) => /kv_namespaces/.test(key ?? value) || /CLIENT_ERROR_KV/.test(value) || key === "binding" || key === "id");
+      if (stray) return `${stray.key ?? stray.value} is active outside [[kv_namespaces]]`;
+      continue;
+    }
+    const values = (name) => entries.filter(({ key }) => key === name).map(({ value }) => string(value));
+    const bindings = values("binding"), ids = values("id");
+    if (bindings.length !== 1 || !bindings[0]) return "an active [[kv_namespaces]] table needs one binding";
+    if (ids.length !== 1 || !/^[0-9a-f]{32}$/.test(ids[0] ?? "")) return `${bindings[0]} needs exactly one 32-hex id`;
+    if (bindings[0] === "CLIENT_ERROR_KV") active += 1;
+  }
+  if (active > 1) return "CLIENT_ERROR_KV is bound twice";
+  const template = /^[ \t]*#[ \t]*\[\[kv_namespaces\]\][ \t]*\r?\n[ \t]*#[ \t]*binding[ \t]*=[ \t]*["']CLIENT_ERROR_KV["'][ \t]*\r?\n[ \t]*#[ \t]*id[ \t]*=/m;
+  return active || template.test(toml) ? null : "CLIENT_ERROR_KV is neither bound nor documented";
+}
+
 test("the KV binding stays documented without a placeholder id", () => {
   const wrangler = readFileSync("wrangler.toml", "utf8");
-  assert.match(wrangler, /^(?:# )?\[\[kv_namespaces\]\]\n(?:# )?binding = "CLIENT_ERROR_KV"$/m);
-  // `wrangler pages deploy` rejects an active binding whose id is not a real namespace.
-  for (const [, id] of wrangler.matchAll(/^id = "(.*)"$/gm)) assert.match(id, /^[0-9a-f]{32}$/);
+  assert.equal(kvBindingProblem(wrangler), null);
+
+  const id = "0123456789abcdef".repeat(2), base = 'name = "x"\n[vars]\nA = "https://a.example/#b" # note\n';
+  const problem = (...lines) => kvBindingProblem(base + lines.join("\n"));
+  const table = "[[kv_namespaces]]", binding = 'binding = "CLIENT_ERROR_KV"';
+  for (const lines of [
+    [`# ${table}`, `# ${binding}`, '# id = "<namespace id>"'],
+    [table, binding, `id = "${id}"`],
+    [`  ${table} # live`, "\tbinding='CLIENT_ERROR_KV'", `  id='${id}' # real`],
+    [table, `id="${id}"`, binding, "[other]", 'x = "y"'],
+    [table, 'binding = "OTHER"', `id = "${id}"`, table, binding, `id = "${id}"`],
+  ]) assert.equal(problem(...lines), null, lines.join(" | "));
+  for (const [error, ...lines] of [
+    [/one 32-hex id/, table, binding],
+    [/one 32-hex id/, table, binding, 'id = "<namespace id>"'],
+    [/one 32-hex id/, table, binding, 'id="<namespace id>"'],
+    [/one 32-hex id/, table, binding, '  id = "<namespace id>"'],
+    [/one 32-hex id/, table, binding, "id = '<namespace id>'"],
+    [/one 32-hex id/, `  ${table}`, `  ${binding}`, `  # id = "${id}"`],
+    [/one 32-hex id/, table, binding, `id = "${id}"`, `id = "${id}"`],
+    [/one 32-hex id/, table, binding, `id = "${id}0"`],
+    [/one 32-hex id/, table, binding, `id = ${id}`],
+    [/one 32-hex id/, table, binding, "[other]", `x = "${id}"`],
+    [/needs one binding/, table, `# ${binding}`, `id = "${id}"`],
+    [/bound twice/, table, binding, `id = "${id}"`, table, binding, `id = "${id}"`],
+    [/outside/, `# ${table}`, binding, `id = "${id}"`],
+    [/outside/, `# ${table}`, `# ${binding}`, 'id = "<namespace id>"'],
+    [/outside/, 'kv_namespaces = [{ binding = "CLIENT_ERROR_KV", id = "x" }]'],
+    [/unsupported table/, "[[env.production.kv_namespaces]]", binding, `id = "${id}"`],
+    [/neither/, `# ${table}`, `# ${binding}`],
+    [/neither/],
+  ]) assert.match(problem(...lines) ?? "accepted", error, lines.join(" | "));
 });
 
 test("canary, CodeQL, Dependabot and workspace setup", () => {
@@ -2921,9 +2994,9 @@ test("GPU launch flags", () => {
 test("vendored data checks reject broken catalogs", async () => {
   const read = (path) => JSON.parse(readFileSync(path, "utf8"));
   // `--preserve-symlinks-main` makes a script in the overlay treat the overlay as its repository.
-  const runIn = (script, files) => withTempDir((root) => {
+  const runIn = (script, files, ...args) => withTempDir((root) => {
     overlayCheckout(root, Object.fromEntries(Object.entries(files).map(([path, value]) => [path, JSON.stringify(value)])));
-    return runCommand(process.execPath, ["--preserve-symlinks-main", join(root, script)], { cwd: root });
+    return runCommand(process.execPath, ["--preserve-symlinks-main", join(root, script), ...args], { cwd: root });
   });
   const bookPath = "src/harbour/data/prelaunch.json", gravesPath = "src/harbour/model/cemetery-logos.json";
   const civicPath = "public/harbour/civic/manifest.json";
@@ -2934,9 +3007,9 @@ test("vendored data checks reject broken catalogs", async () => {
   badCivic.kinds.customs.anchors.podium_y = "1.6";
   badCivic.kinds.registry.anchors.frieze.size = [17];
   const [traversal, sync, duplicate, same, malformed] = await Promise.all([
-    runIn("scripts/harbour/sync-check.mjs", { [gravesPath]: { ...read(gravesPath), "lost-coin": "/../package.json" } }),
-    runIn("scripts/harbour/sync-check.mjs", { [bookPath]: book, [gravesPath]: { ...read(gravesPath), "lost-coin": "/logos/cemetery/absent.png" } }),
-    runIn("scripts/harbour/sync-check.mjs", { [bookPath]: twice }),
+    runIn("scripts/harbour/sync-check.mjs", { [gravesPath]: { ...read(gravesPath), "lost-coin": "/../package.json" } }, "--docs"),
+    runIn("scripts/harbour/sync-check.mjs", { [bookPath]: book, [gravesPath]: { ...read(gravesPath), "lost-coin": "/logos/cemetery/absent.png" } }, "--docs"),
+    runIn("scripts/harbour/sync-check.mjs", { [bookPath]: twice }, "--docs"),
     runIn("scripts/harbour/check-civic-contract.mjs", { [civicPath]: civic }),
     runIn("scripts/harbour/check-civic-contract.mjs", { [civicPath]: badCivic }),
   ]);
@@ -2952,6 +3025,35 @@ test("vendored data checks reject broken catalogs", async () => {
   for (const [kind, anchor] of [["office-works", "flank"], ["customs", "podium_y"], ["registry", "frieze"]]) {
     assert.match(malformed.stderr, new RegExp(`${kind}: manifest\\.json anchors missing or malformed: ${anchor}\\n`));
   }
+});
+
+test("only an uninstalled docs lane may skip the cemetery schema", async () => {
+  await withTempDir(async (root) => {
+    const script = "scripts/harbour/sync-check.mjs";
+    overlayCheckout(root, { [script]: readFileSync(script, "utf8") });
+    // the sibling modules resolve next to this copy; only node_modules is missing
+    rmSync(join(root, "node_modules"), { force: true });
+    const check = (args = [], env = {}) => runCommand(process.execPath, [join(root, script), ...args], {
+      cwd: root, env: { ...inheritedEnv, CI: "", ...env },
+    });
+    const [docs, full, ci] = await Promise.all([check(["--docs"]), check(), check(["--docs"], { CI: "true" })]);
+    assert.equal(docs.status, 0, docs.stderr);
+    assert.match(docs.stdout, /^NOTICE cemetery schema check skipped: tsx is not installed/m);
+    assert.match(docs.stdout, /^pharos-watch vendored data ok/m);
+    for (const strict of [full, ci]) {
+      assert.equal(strict.status, 1);
+      assert.match(strict.stderr, /ERR_MODULE_NOT_FOUND[^]*tsx/);
+    }
+    // an installed tsx is always used, here one that refuses everything
+    writeFiles(root, {
+      "node_modules/tsx/package.json": JSON.stringify({ name: "tsx", type: "module", exports: "./index.js" }),
+      "node_modules/tsx/index.js": 'console.error("the schema ran"); process.exit(1);\n',
+    });
+    const installed = await check(["--docs"]);
+    assert.equal(installed.status, 1);
+    assert.match(installed.stderr, /- the schema ran$/m);
+    assert.doesNotMatch(installed.stdout, /NOTICE/);
+  });
 });
 
 test("production asset delivery over plain HTTP", async () => {
