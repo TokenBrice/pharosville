@@ -4,19 +4,17 @@ import type { CrestAtlas } from "./types";
 import { woodblockSolid } from "../world/materials";
 
 /**
- * Pier furniture in the chain's colours (D17): a row of short bollards along each pier head's seaward edge
- * and staggered down its arm (the cove piers' heads already stand between chain-banded dolphins and lamps);
- * a quay-only harbour also gets a banded beacon post at each seaward end of its quay. The posts are in the
- * chain's field colour with an ivory band and an iron cap. Small and few: the harbour reads as "this is Base's pier" at a glance, not as a fence.
- * Every post is the same turned profile, so beacons and bollards are ONE instanced draw.
+ * Pier furniture in the chain's colours (D17): short bollards staggered down each finger wharf and along its quay root,
+ * and a banded post at each pierhead. The posts are in the chain's field colour with an ivory band and an iron cap.
+ * Small and few: the harbour reads as "this is Base's pier" at a glance, not as a fence.
+ * Every post is the same turned profile, so posts and bollards are ONE instanced draw.
  *
- * P2-12 (v3 archipelago): the compiler emits `finger` timber wharves (and their `quay` roots), never `thead`/`arm`, so
- * the hook used to skip every outer-port wharf. A finger now carries staggered bollards every FINGER_BOLLARD_STEP m on its
- * cedar deck and a crisp pierhead post at its tip, seated right under the layout's floating pierhead light (world.ts
- * puts it at the tip, PIERHEAD_LAMP_Y). Under the deck stand weathered cedar pilings (wharfPilings: wet-dark below the
- * tide band, a twin dolphin pair off the tip): a second instanced draw on the SAME program (no new WebGLProgram).
- * The grand Ethereum pier's five ordinary v3 fingers are processed too (before its legacy grand-quay exclusion): every
- * one of the layout's pierhead lights stands on a post and pilings.
+ * P2-12: the compiler emits `finger` timber wharves and their `quay` roots. A finger carries staggered bollards every
+ * FINGER_BOLLARD_STEP m on its cedar deck and a crisp pierhead post at its tip, seated right under the layout's floating
+ * pierhead light (world.ts puts it at the tip, PIERHEAD_LAMP_Y). Under the deck stand weathered cedar pilings
+ * (wharfPilings: wet-dark below the tide band, a twin dolphin pair off the tip): a second instanced draw on the SAME
+ * program (no new WebGLProgram). The grand Ethereum pier's five fingers are processed too (its town quay stays bare):
+ * every one of the layout's pierhead lights stands on a post and pilings.
  */
 export interface MarkPier {
   chain: string;
@@ -40,7 +38,7 @@ export const FINGER_BOLLARD_STEP = 9;
 export const PILING_STEP = 4.5;
 
 /** Where the posts stand (pure; heights are read later from the ground). */
-export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: number) => boolean): Array<MarkSite & { chain: string }> {
+export function markSites(piers: readonly MarkPier[]): Array<MarkSite & { chain: string }> {
   const out: Array<MarkSite & { chain: string }> = [];
   for (const p of piers) {
     const chain = chainSlug(p.chain);
@@ -57,41 +55,16 @@ export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: n
         out.push(site);
       }
     };
-    const beacon = (a: [number, number], b: [number, number]) => {
-      // at the very end, pulled back a stride so it stands on the stones
-      const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1, k = Math.min(1.1, L / 3);
-      const x = a[0] + (dx / L) * k, z = a[1] + (dz / L) * k;
-      if (!atWater || atWater(x, z)) out.push({ chain, x, z, beacon: true });
-    };
     // v3 finger wharves (a = the landward root, b = the seaward tip): staggered deck bollards, a pierhead post at the tip.
     // Every finger, the grand Ethereum pier's ordinary fingers included: each carries a floating pierhead light.
-    const fingers = p.segments.filter((s) => s.kind === "finger");
-    for (const f of fingers) {
+    for (const f of p.segments) {
+      if (f.kind !== "finger") continue;
       row(f.a, f.b, f.width / 2 - 0.3, 0, FINGER_BOLLARD_STEP, 3, true);
       const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1], L = Math.hypot(dx, dz) || 1, k = Math.min(0.3, L / 4);
       out.push({ chain, x: f.b[0] - (dx / L) * k, z: f.b[1] - (dz / L) * k, beacon: true, deck: true, pierhead: true });
     }
-    // the grand Ethereum moles carry their own harbour lights and a town quay; leave the rest of them be
-    if (p.kind === "grand") continue;
-    const heads = p.segments.filter((s) => s.kind === "thead");
-    const arms = p.segments.filter((s) => s.kind === "arm");
-    for (const h of heads) {
-      // the pier head already stands between chain-banded dolphins and lamps: bollards on its seaward edge only
-      const mx = (h.a[0] + h.b[0]) / 2, mz = (h.a[1] + h.b[1]) / 2;
-      const land = arms.flatMap((s) => [s.a, s.b]).sort((p1, p2) => Math.hypot(p2[0] - mx, p2[1] - mz) - Math.hypot(p1[0] - mx, p1[1] - mz))[0];
-      const dx = h.b[0] - h.a[0], dz = h.b[1] - h.a[1];
-      // the normal (-dz, dx) points to side +1: seaward is the side away from the arm's landward end
-      const side = land ? (((land[0] - mx) * -dz + (land[1] - mz) * dx) > 0 ? -1 : 1) : 1;
-      row(h.a, h.b, h.width / 2 - 0.45, side, 6.8, 2.6);
-    }
-    for (const s of arms) row(s.a, s.b, s.width / 2 - 0.3, 0, 6.5, 3);
-    if (!heads.length) {
-      // a quay-only harbour: bollards along the quay edge and beacons at its seaward ends
-      const quays = p.segments.filter((s) => s.kind === "quay");
-      for (const s of quays) row(s.a, s.b, 0, 1, 8, 2);
-      // (a finger wharf carries its own pierhead post: quay-end beacons only for a harbour without fingers)
-      if (quays.length && !fingers.length) { const first = quays[0], last = quays[quays.length - 1]; beacon(first.a, first.b); beacon(last.b, last.a); }
-    }
+    // bollards along the quay edge; the grand Ethereum pier's town quay is dressed by its own harbour: leave it be
+    if (p.kind !== "grand") for (const s of p.segments) if (s.kind === "quay") row(s.a, s.b, 0, 1, 8, 2);
   }
   return out;
 }
@@ -106,7 +79,7 @@ export interface PilingSite { x: number; z: number; r: number; top: number }
 export function wharfPilings(piers: readonly MarkPier[], deckY: number): PilingSite[] {
   const out: PilingSite[] = [];
   for (const p of piers) {
-    // every v3 finger, the grand Ethereum pier's ordinary fingers included (its legacy moles and quay stay unpiled)
+    // every v3 finger, the grand Ethereum pier's ordinary fingers included (its quay stays unpiled)
     for (const f of p.segments) {
       if (f.kind !== "finger") continue;
       const dx = f.b[0] - f.a[0], dz = f.b[1] - f.a[1], L = Math.hypot(dx, dz);
@@ -214,9 +187,9 @@ export class PierMarks {
     this.mesh.castShadow = true;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), c = new THREE.Color();
     list.forEach((site, i) => {
-      // pierhead: a stout post up under the pierhead light; beacon: a slim 2.6 m post; bollard: a squat 0.65 m post
+      // pierhead: a stout post up under the pierhead light; bollard: a squat 0.65 m post
       if (site.pierhead) s.set(0.3, Math.max(1.6, PIERHEAD_LAMP_Y - 0.22 - site.y), 0.3);
-      else if (site.beacon) s.set(0.28, 2.6, 0.28); else s.set(0.2, 0.65, 0.2);
+      else s.set(0.2, 0.65, 0.2);
       m.compose(p.set(site.x, site.y, site.z), q.identity(), s);
       this.mesh.setMatrixAt(i, m);
       this.mesh.setColorAt(i, c.set(chains[site.chain].color));

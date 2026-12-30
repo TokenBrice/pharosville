@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { dequantizeForPatterns, type HarbourMaterials } from "../world/materials";
 import type { AssetStore } from "../engine/assets";
-import { replaceStaticDepth } from "../world/depth-prepass";
 import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
 import type { CivicPlot } from "../identity/types";
 
@@ -187,7 +186,6 @@ export function mergeStatic(roots: readonly THREE.Object3D[], filter: (m: THREE.
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     out.push(mesh);
-    replaceStaticDepth(gr, mesh);
     for (const m of gr) m.removeFromParent();
   }
   return out;

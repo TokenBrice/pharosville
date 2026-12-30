@@ -11,7 +11,7 @@ import { moodWeights } from "../world/woodblock-materials";
 import { DAWN_HORIZON_ROSE, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { SDF_COAST_RANGE, sdfMainlandFade } from "./sea-sdf";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
-import { OCEAN_FRAG } from "./ocean-material";
+import { OCEAN_FRAG_WOODBLOCK } from "./ocean-material";
 import { hullSwellCache, pointSwellCache, SEA_STATES, waveHeight } from "./waves";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { runupUniforms } from "../world/runup";
@@ -96,7 +96,7 @@ describe("ocean feature preparation", () => {
       expect(material.customProgramCacheKey()).toBe(liveKey); expect(material.defines).toEqual(defines); expect(material.version).toBe(version);
       owned.dispose();
     }
-    expect(keys).toEqual(new Set(["hb_ocean_0", "hb_ocean_1"]));
+    expect(keys).toEqual(new Set(["hb_ocean_wb_0", "hb_ocean_wb_1"]));
 
     // High <-> Medium triggers ZERO material recompiles
     setTier("high");
@@ -175,20 +175,16 @@ describe("the sea SDF fallback and the shared sea singletons", () => {
 });
 
 describe("E02 the retired mainland in the CPU sea", () => {
-  it("fades the SDF's coast to open water beyond the island's coasts, like the shaders, for hulls and dolphins", async () => {
+  it("reads the archipelago SDF's own coast out to its bounds and open water past them, for hulls and dolphins", async () => {
     const ctx = makeCtx({ sea: [-1000, -1000, 1000, 1000] });
     const system = new OceanSystem(); await system.init(ctx);
     const ocean = ctx.services.get("ocean")!;
-    expect(ocean.coastAt(0, 100)).toBe(-64);
-    expect(ocean.coastAt(0, 470)).toBe(-64);
-    expect(ocean.coastAt(0, 600)).toBeCloseTo(64, 9);
-    expect(ocean.coastAt(-600, 0)).toBeCloseTo(64, 9);
-    const mid = ocean.coastAt(515, 0);
-    expect(mid).toBeGreaterThan(-64); expect(mid).toBeLessThan(64);
-    const s = THREE.MathUtils.smoothstep, damp = s(mid, 0, 34) * 0.9 + 0.1 * s(mid, -2, 2);
-    expect(ocean.dampAt(515, 0)).toBeCloseTo(damp, 12);
+    // no mainland fade: the outer ports' coasts (past 470 m) damp the swell like any other
+    for (const [x, z] of [[0, 100], [0, 470], [515, 0], [0, 600], [-600, 0]]) expect(ocean.coastAt(x, z)).toBe(-64);
+    expect(ocean.shared.uMainlandFade.value).toBe(0);
+    expect(ocean.coastAt(0, 1001)).toBe(200);
     expect(ocean.heightAt(0, 100)).toBe(0);
-    expect(ocean.heightAt(0, 600)).toBeCloseTo(waveHeight(0, 600, 0, SEA_STATES[1].amp), 12);
+    expect(ocean.heightAt(0, 1001)).toBeCloseTo(waveHeight(0, 1001, 0, SEA_STATES[1].amp), 12);
     system.dispose(ctx);
   });
 });
@@ -219,8 +215,8 @@ describe("a fixed point's kept swell (P-PERF)", () => {
 
 describe("Painted sea, wake and light fields", () => {
   it("stays strictly within the WebGL2 15/16 fragment sampler budget in both Full (High/Med) and Lite (Low) variants", () => {
-    expect(countActiveSamplers(OCEAN_FRAG, false)).toBe(9);
-    expect(countActiveSamplers(OCEAN_FRAG, true)).toBe(7);
+    expect(countActiveSamplers(OCEAN_FRAG_WOODBLOCK, false)).toBe(11);
+    expect(countActiveSamplers(OCEAN_FRAG_WOODBLOCK, true)).toBe(9);
   });
 
   it("toggles wakeCollars.enabled on High, exposes dampAt, decouples uDynPoolBounds from uWakeBounds, and binds hero night glints", async () => {
@@ -236,7 +232,7 @@ describe("Painted sea, wake and light fields", () => {
     expect(mat.uniforms.uHaze).toBe(ctx.uniforms.uHaze);
     // Reflected decorative pools must follow the same live arrival and dusk controls as their lamps.
     for (const [key, binding] of Object.entries(lampWaveUniforms)) expect(mat.uniforms[key]).toBe(binding);
-    expect(OCEAN_FRAG).toContain("hbLampGlow(uWindowGlow, rank)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("hbLampGlow(uWindowGlow, rank)");
     expect(collars.enabled).toBe(false);
     expect(ribbons.active).toBe(true);
     expect(mat.uniforms.uProjGridOn.value).toBe(1);

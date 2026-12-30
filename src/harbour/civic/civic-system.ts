@@ -2,7 +2,6 @@ import * as THREE from "three";
 import prelaunchBook from "virtual:pharosville-prelaunch";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { isAbort } from "../engine/failure";
-import { removeStaticDepth } from "../world/depth-prepass";
 import type { HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { HarbourModel } from "../model/types";
@@ -11,7 +10,7 @@ import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import type { WoodblockMaterials } from "../world/woodblock-materials";
 import { archipelagoHandoff, shoalsDisc } from "../world/archipelago-system";
-import { CIVIC_BASE, isStatic, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type LoadedPlot } from "./assemble";
+import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, flowLedger, flowValued, workLevels, type CivicFlows, type FlowSide } from "./flows";
@@ -229,8 +228,6 @@ export class CivicSystem implements WorldSystem {
     if (signal.aborted) return;
     this.plots = loaded.filter((p): p is LoadedPlot => p != null);
     for (const p of this.plots) {
-      // Register only after the whole batch joins, so cancellation leaves no detached depth proxies.
-      p.root.traverse((o) => { if (isStatic(o)) mats.staticDepth.add(o as THREE.Mesh); });
       this.group.add(p.root);
       this.plotMap.set(p.plot.id, { kind: p.plot.kind, root: p.root, nodes: p.nodes, anchors: p.spec.anchors ?? {} });
     }
@@ -645,7 +642,6 @@ export class CivicSystem implements WorldSystem {
     this.unregisterWorkers?.(); this.unregisterWorkers = null;
     this.group.traverse((o) => {
       if (!(o instanceof THREE.Mesh)) return;
-      removeStaticDepth(o);
       if (o.name.startsWith("civic-merged")) o.geometry.dispose();
     });
     this.fx?.release();

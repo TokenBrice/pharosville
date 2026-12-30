@@ -4,7 +4,7 @@ import { MathUtils } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { MotionClock } from "../engine/motion";
 import { RUNUP_GLSL, SHORE_RUNUP_GLSL, SWASH_GLSL } from "../world/runup";
-import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
+import { OCEAN_FRAG_WOODBLOCK, OCEAN_VERT } from "./ocean-material";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { hullSwell, hullSwellCache, pointSwell, pointSwellCache, SEA_STATES, SWELL_PHASE_GLSL, swellPhase, waveHeight, WAVES, wavesGLSL } from "./waves";
 
@@ -192,10 +192,10 @@ describe("E14 one swell phase", () => {
   });
 
   it("wires every consumer to hbSwellPhase on the sea clock, and leaves the declared sea-state amplitudes alone", () => {
-    expect(OCEAN_FRAG).toContain("float swPhase = hbSwellPhase(xz, t);");
-    expect(OCEAN_FRAG).toContain("cos(swPhase + 0.37 * coast)");
-    expect(OCEAN_FRAG).toContain("0.43 * (sw - 0.5)");
-    expect(OCEAN_FRAG).toContain(SWASH_GLSL);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float swPhase = hbSwellPhase(xz, t);");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("cos(swPhase + 0.37 * coast)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("0.43 * (sw - 0.5)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain(SWASH_GLSL);
     expect(SHORE_RUNUP_GLSL).toContain("float swPhase = hbSwellPhase(xz, uRunup.y);");
     for (const shader of [RUNUP_GLSL]) {
@@ -204,7 +204,7 @@ describe("E14 one swell phase", () => {
       expect(shader).toContain("hbSwash(W.xz)");
       expect(shader).not.toMatch(/floor\(W\.xz\s*\/\s*7\.0\)/);
     }
-    for (const old of ["+ t * 0.78", "- t * 0.748", "- t * 0.85"]) expect(OCEAN_FRAG).not.toContain(old);
+    for (const old of ["+ t * 0.78", "- t * 0.748", "- t * 0.85"]) expect(OCEAN_FRAG_WOODBLOCK).not.toContain(old);
     expect(RUNUP_GLSL).not.toContain("uRunup.y * 0.105");
     // the run-up's cycles-per-radian literal is 1 / 2π to float32 precision
     expect(Math.abs(0.15915494 * 2 * Math.PI - 1)).toBeLessThan(1e-7);
@@ -221,9 +221,9 @@ describe("E14 one swell phase", () => {
     const glsl = wavesGLSL();
     expect(glsl).toContain("void gerstnerSums(vec2 p, float t, out vec3 g, out float crest)");
     expect(glsl).toContain("vec3 gerstnerNormalOf(vec3 g, float amp) { return normalize(vec3(-g.x * amp, 1.0 - g.y * amp, -g.z * amp)); }");
-    expect(OCEAN_FRAG.match(/gerstnerSums\(xz, t, g, crest\);/g)).toHaveLength(1);
-    expect(OCEAN_FRAG).toContain("gerstnerNormalOf(g, uSea.x * vDamp)");
-    expect(OCEAN_FRAG).not.toMatch(/gerstnerNormal\(|gerstnerCrest\(/);
+    expect(OCEAN_FRAG_WOODBLOCK.match(/gerstnerSums\(xz, t, g, crest\);/g)).toHaveLength(1);
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("gerstnerNormalOf(g, uSea.x * vDamp)");
+    expect(OCEAN_FRAG_WOODBLOCK).not.toMatch(/gerstnerNormal\(|gerstnerCrest\(/);
     // CPU twin: the sums scaled by amp are the former per-wave normal accumulation, for any amplitude
     const n = WAVES.length, r = rng(13);
     for (let i = 0; i < 300; i++) {
@@ -267,11 +267,11 @@ describe("Painted water quality", () => {
   });
 
   it("retains the reef, contacts, sea steps and beacon when secondary reflections are omitted", () => {
-    const lite = OCEAN_FRAG.replace(/#ifndef HB_LITE[\s\S]*?#endif/g, "");
+    const lite = OCEAN_FRAG_WOODBLOCK.replace(/#ifndef HB_LITE[\s\S]*?#endif/g, "");
     expect(lite).not.toMatch(/uPoolTex|uDynPoolTex|uNightGlintPos/);
     expect(lite).toContain("float reef = zones.r");
     expect(lite).toContain("max(live.b, history.a * uWakeRgba)");
-    expect(lite).toContain("float caps = uSea.z");
+    expect(lite).toContain("float crDen = min(");
     expect(lite).toContain("0.36 * uSea.w");
     expect(lite).toContain("vec3 beam = uBeamCol *");
     expect(lite).toContain("uBeamShape.x * 0.55");

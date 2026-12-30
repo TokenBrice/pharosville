@@ -18,12 +18,12 @@ it("enumerates actual calendar identities once, keeping correlated bare/stooks/c
   const ids: string[] = [];
   visitShaderRecipes(({ id, material, geometry }) => {
     ids.push(id);
-    if (id.startsWith("fleet/") && id.endsWith("colour")) expect(geometry).toBe("batched");
-    if (id.includes("/predepth")) expect(material).toBeInstanceOf(THREE.MeshDepthMaterial);
+    if (id.startsWith("woodblock/fleet/")) expect(geometry).toBe("batched");
+    if (id.startsWith("kit/")) expect(material).toBeInstanceOf(THREE.MeshDepthMaterial);
   });
   expect(ids.length).toBe(new Set(ids).size);
   expect(ids.filter((id) => id.startsWith("ocean/"))).toEqual([
-    "ocean/full", "ocean/low", "ocean/wake-decay-rgba", "ocean/wake-stationary", "ocean/wake-collar", "ocean/wake-ribbon", "ocean/spray",
+    "ocean/wake-decay-rgba", "ocean/wake-stationary", "ocean/wake-collar", "ocean/wake-ribbon", "ocean/spray",
   ]);
   expect(ids).toEqual(expect.arrayContaining(["post/scrub", "post/fxaa"]));
   expect(ids).not.toContain("post/grade-dither");
@@ -31,8 +31,14 @@ it("enumerates actual calendar identities once, keeping correlated bare/stooks/c
   expect(ids.some((id) => id.startsWith("terrain/"))).toBe(false);
   for (const recipe of recipes) for (const lite of [false, true]) {
     const signature = recipe.key + (lite ? "_lite" : "");
-    for (const mode of ["static", "instanced"]) for (const pass of ["colour", "depth", "predepth"]) expect(ids).toContain(`kit/${signature}/${mode}/${pass}`);
+    expect(ids).toContain(`woodblock/fleet/${signature}`);
+    for (const mode of ["static", "instanced"]) {
+      expect(ids).toContain(`kit/${signature}/${mode}/depth`);
+      expect(ids).toContain(`woodblock/kit/${signature}/${mode}`);
+    }
   }
+  // the retired v1/v2 colour, prepass, vegetation, groundcover, ember and legacy-sea programs stay gone
+  expect(ids.filter((id) => /^(kit|fleet|life)\/.*colour$|predepth|^veg\/|^groundcover\/|^ocean\/(full|low)$|^beam\/ember$/.test(id))).toEqual([]);
   expect(recipes.some((r) => r.key.includes("bare_st"))).toBe(false);
   materials.dispose();
 });

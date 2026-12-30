@@ -39,13 +39,13 @@ it("tracks the programs v3 ships, writing the ink attachment on the Full tiers o
   const ink = new Map<string, boolean>();
   visitShaderRecipes(({ id, material }) => { ink.set(id, writesInk(assembleShader(material))); });
   const ids = [...ink.keys()];
-  const kit = ids.filter((id) => /^kit\/.+\/static\/colour$/.test(id)).map((id) => id.split("/")[1]!);
+  const kit = ids.filter((id) => /^kit\/.+\/static\/depth$/.test(id)).map((id) => id.split("/")[1]!);
   expect(kit.length).toBeGreaterThan(2);
   for (const signature of kit) {
     const full = !signature.endsWith("_lite");
     for (const id of [`woodblock/kit/${signature}/static`, `woodblock/kit/${signature}/instanced`, `woodblock/fleet/${signature}`]) expect(ink.get(id), id).toBe(full);
-    // the v2 programs of the same season stay single-output: the press's state never leaks back into them
-    for (const id of [`kit/${signature}/static/colour`, `fleet/${signature}/batched/colour`]) expect(ink.get(id), id).toBe(false);
+    // the shadow twins of the same season stay single-output
+    for (const id of [`kit/${signature}/static/depth`, `kit/${signature}/instanced/depth`]) expect(ink.get(id), id).toBe(false);
   }
   for (const name of ["life", "house-flags", "crest-flags", "pharos-lens", "arch", "groundcover", "sea", "sky"]) {
     expect(ink.get(`woodblock/${name}/full`), name).toBe(true);

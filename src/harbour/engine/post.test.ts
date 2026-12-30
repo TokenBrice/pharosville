@@ -1,12 +1,10 @@
 import * as THREE from "three";
-import { readFileSync } from "node:fs";
 import {
   BlendFunction, BloomEffect, EffectComposer, EffectPass, FXAAEffect, MipmapBlurPass, type Pass, RenderPass, TiltShiftEffect,
   ToneMappingEffect, VignetteEffect,
 } from "postprocessing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { HarbourBloomEffect, PostChain, WB_BLOOM } from "./post";
-import { LegacyGrade, TILT_MARGIN, TILT_OPACITY, tiltBand } from "./post-legacy";
 import type { EngineContext } from "./types";
 import type { WorldUniforms } from "./uniforms";
 import { TimeOfDay } from "./time-of-day";
@@ -14,8 +12,6 @@ import { TIERS } from "./quality";
 import { CameraRig } from "./camera-rig";
 import layoutJson from "../data/layout.json";
 import { dockedRows } from "../layout/docked-rows";
-import { heroPoints } from "../layout/framing";
-import { toCameraPreset } from "../layout/layout-system";
 import type { HarbourLayout } from "../layout/types";
 import type { SkyService } from "../sky/sky-system";
 import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
@@ -23,8 +19,20 @@ import { WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+/** A chain over a real EffectComposer and an inert renderer. */
+function realChain() {
+  const size = (v: THREE.Vector2) => v.set(1600, 1000);
+  const renderer = {
+    getSize: size, getDrawingBufferSize: size, setDrawingBufferSize: vi.fn(), getPixelRatio: () => 1,
+    getContext: () => ({ getContextAttributes: () => ({ alpha: false }) }), properties: { get: () => ({}) }, shadowMap: {},
+  } as unknown as THREE.WebGLRenderer;
+  const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
+  const camera = new THREE.PerspectiveCamera();
+  return { composer, camera, chain: new PostChain(renderer, composer, new THREE.Scene(), camera) };
+}
+
 describe("bloom mip ownership", () => {
-  it("resizes only targets through 8→6→8→7→8 without disposing blur materials", () => {
+  it("resizes only targets through 8→5→6→5→6 without disposing blur materials", () => {
     const bloom = new HarbourBloomEffect({ mipmapBlur: true, levels: 8, radius: 0.72 });
     const pass = bloom.mipmapBlurPass;
     const luminance = bloom.luminancePass as typeof bloom.luminancePass & { renderTarget: THREE.WebGLRenderTarget };
@@ -39,9 +47,12 @@ describe("bloom mip ownership", () => {
     down.addEventListener("dispose", disposed);
     up.addEventListener("dispose", disposed);
     bloom.setSize(1600, 1000);
-    const chain = Object.assign(Object.create(PostChain.prototype) as PostChain, {
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    Object.assign(chain as unknown as Record<string, unknown>, {
       bloom,
+      wb: { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, paperFx: { setTier: vi.fn() } },
     });
+    const detail = woodblockGlobals.uWbDetail.value;
     const output = pass.texture;
     for (const tier of ["low", "high", "medium", "high"] as const) {
       const oldTargets = [...mip.downsamplingMipmaps, ...mip.upsamplingMipmaps];
@@ -51,7 +62,7 @@ describe("bloom mip ownership", () => {
       expect(targetDisposed.mock.calls.length).toBeGreaterThanOrEqual(oldTargets.length);
       // The output object is also sampled by BloomEffect's uniform: its identity must not change.
       expect(pass.texture).toBe(output);
-      expect(pass.levels).toBe(TIERS[tier].bloomLevels);
+      expect(pass.levels).toBe(WB_BLOOM.levels[tier]);
       expect(pass.radius).toBe(0.72);
       expect(mip.downsamplingMaterial).toBe(down);
       expect(mip.upsamplingMaterial).toBe(up);
@@ -67,6 +78,7 @@ describe("bloom mip ownership", () => {
       chain.setQuality(TIERS[tier]);
       expect(unchanged).not.toHaveBeenCalled();
     }
+    woodblockGlobals.uWbDetail.value = detail;
     bloom.dispose();
     expect(disposed).toHaveBeenCalled();
   });
@@ -92,75 +104,22 @@ describe("bloom mip ownership", () => {
   });
 });
 
-describe("E08 overview focus", () => {
-  const L = layoutJson as unknown as HarbourLayout;
-  const lantern = new THREE.Vector3(...heroPoints(L)[1]);
-  const dock = dockedRows(L).map((p) => new THREE.Vector3(...p));
-  const ndc = (p: THREE.Vector3, camera: THREE.Camera) => p.clone().project(camera).y;
-  const rigAt = (view: "overview" | "heart", aspect: number, pan: [number, number] = [0, 0], scale = 1) => {
-    const camera = new THREE.PerspectiveCamera(25, aspect, 1, 20000), rig = new CameraRig(camera);
-    const p = toCameraPreset(L.camera.presets[view]);
-    p.target = [p.target[0] + pan[0], p.target[1], p.target[2] + pan[1]];
-    p.distance *= scale;
-    rig.applyPreset(p, true);
-    camera.updateMatrixWorld(true);
-    return { camera, rig };
-  };
-
+describe("E08 overview distances", () => {
   it("bounds the docked rows of the inner harbour (inside the bay), not the outer coves", () => {
+    const L = layoutJson as unknown as HarbourLayout;
+    const dock = dockedRows(L);
     const berths = L.piers.reduce((n, pier) => n + pier.berths.length, 0);
     expect(dock.length).toBeGreaterThan(100);
     expect(dock.length).toBeLessThan(berths);
   });
 
-  it("the sharp band's projections contain both anchors, the lantern and every docked row, at any aspect and pan", () => {
-    const band = { lo: 0, hi: 0 };
-    for (const aspect of [1, 1.6, 2.4]) for (const pan of [[0, 0], [160, 0], [0, 160], [-160, -120]] as Array<[number, number]>) for (const scale of [0.8, 1, 1.15]) {
-      const { camera } = rigAt("overview", aspect, pan, scale);
-      expect(tiltBand(camera, lantern, dock, band)).toBe(true);
-      const ys = [lantern, ...dock].map((p) => ndc(p, camera));
-      expect(Math.min(...ys)).toBeCloseTo(band.lo + TILT_MARGIN, 9);
-      expect(Math.max(...ys)).toBeCloseTo(band.hi - TILT_MARGIN, 9);
-    }
-  });
-
-  it("PostChain: overview tilt-shift defaults OFF (opacity 0) and preserves E08 sharp band & heart fade-out when opted in", () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const { camera, rig } = rigAt("overview", 1.6);
-    const bloom = new BloomEffect();
-    // the v2 grade (post-legacy.ts), as PostChain.ensureLegacy installs it
-    const legacy = new LegacyGrade(camera, bloom);
-    const { tiltShift, vignette } = legacy;
-    // (private fields set directly: the chain is built without a WebGL renderer)
-    const chain = Object.create(PostChain.prototype) as PostChain;
-    Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer: { toneMappingExposure: 1 }, composer: { passes: [] }, bloom, legacy,
-      cam: camera, focusV: new THREE.Vector3(),
-      tiltNear: 715, tiltFar: 1000, tiltShiftEnabled: false,
-      tiltFocus: [new THREE.Vector3(...heroPoints(L)[0]), lantern], tiltDock: dock,
-    });
-    expect(chain.tiltShift).toBe(tiltShift);
-    expect(chain.vignette).toBe(vignette);
-    // Decision A3: OFF by default at overview (0.00 ms GPU skip), while vignette still tracks z
-    chain.update(0.016, new TimeOfDay(), rig);
-    expect(tiltShift.blendMode.opacity.value).toBe(0);
-    expect(vignette.darkness).toBeCloseTo(0.44, 6);
-
-    // Opt-in (?tilt=1 or runtime toggle): sharp row spans lantern to docked rows and soft zone is capped
-    chain.tiltShiftEnabled = true;
-    chain.update(0.016, new TimeOfDay(), rig);
-    expect(tiltShift.blendMode.opacity.value).toBeCloseTo(TILT_OPACITY, 9);
-    expect(TILT_OPACITY).toBeLessThanOrEqual(0.35);
-    const sharp = tiltShift.focusArea - tiltShift.feather;
-    for (const p of [lantern, ...dock]) expect(Math.abs(ndc(p, camera) - tiltShift.offset)).toBeLessThanOrEqual(sharp - TILT_MARGIN + 1e-9);
-    // the miniature softness keeps the frame edges: the band is shorter than the frame
-    expect(sharp).toBeLessThan(0.75);
-    // at the landing (heart) the effect is faded out entirely
-    const heart = rigAt("heart", 1.6);
-    Object.assign(chain as unknown as Record<string, unknown>, { cam: heart.camera });
-    chain.update(0.016, new TimeOfDay(), heart.rig);
-    expect(tiltShift.blendMode.opacity.value).toBe(0);
-    legacy.pass.dispose();
+  it("keeps the writable tiltNear / tiltFar pair: the layout system sets it, the lights' far share reads it", () => {
+    const { chain, composer } = realChain();
+    expect([chain.tiltNear, chain.tiltFar]).toEqual([260, 700]);
+    chain.tiltNear = 715; chain.tiltFar = 1000;
+    expect([chain.tiltNear, chain.tiltFar]).toEqual([715, 1000]);
+    chain.dispose();
+    composer.dispose();
   });
 });
 
@@ -201,20 +160,19 @@ describe("PostChain pass order", () => {
     chain.bloom.dispose();
   });
 
-  it("seals depth prepass at index 0, RenderPass at index 1, StaleFog at index 2, beam, scrub, main, and FXAA", () => {
+  it("seals RenderPass, the press, the scene-linear beam, the scrub anchor, the composite, main and FXAA in that order", () => {
     const camera = new THREE.PerspectiveCamera();
     const render = new RenderPass(new THREE.Scene(), camera);
     const named = (name: string) => ({ name }) as unknown as Pass;
-    const fog = named("fog"), beam = named("beam"), scrub = named("scrub"), main = named("main"), fxaa = named("fxaa"), depth = named("depth");
-    const passes: Pass[] = [render, fog, scrub, beam, main, fxaa];
+    const mrt = named("mrt"), beam = named("beam"), scrub = named("scrub"), composite = named("composite"), main = named("main"), fxaa = named("fxaa");
+    const passes: Pass[] = [render, mrt, scrub, beam, composite, main, fxaa];
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
       composer: { passes, addPass: (pass: Pass, index: number) => { passes.splice(index, 0, pass); } },
-      scrub, main, fxaaPass: fxaa, depthPrepass: depth,
+      scrub, fxaaPass: fxaa, wb: { composite, paperFx: { setOn: vi.fn() } },
     });
     chain.seal();
-    expect(passes.map((pass) => pass.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "fxaa"]);
-    expect(passes.findIndex((pass) => pass.name === "fog")).toBe(2);
+    expect(passes.map((pass) => pass.name)).toEqual(["RenderPass", "mrt", "beam", "scrub", "composite", "main", "fxaa"]);
   });
 
   async function scaledComposer() {
@@ -231,21 +189,22 @@ describe("PostChain pass order", () => {
     const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
     const chain = new PostChain(renderer, composer, new THREE.Scene(), new THREE.PerspectiveCamera());
     expect(await chain.ensureFsr()).toBe(true);
-    await chain.ensureLegacy();   // a v2 chain: the Engine installs the legacy grade right before seal()
+    const beam = new EffectPass(new THREE.PerspectiveCamera(), new VignetteEffect());
+    chain.insertBeforeMain(beam);
     chain.seal();
-    const [, , main, fxaa, fsr] = composer.passes;
+    const [, , , fxaa, fsr] = composer.passes;
     const fxaaScene = (fxaa as unknown as { scene: THREE.Scene }).scene;
-    return { renderer, composer, chain, main, fxaa, fxaaScene, fsr: fsr as import("./shaders/fsr1").Fsr1Pass, gl, screen };
+    return { renderer, composer, chain, beam, fxaa, fxaaScene, fsr: fsr as import("./shaders/fsr1").Fsr1Pass, gl, screen };
   }
 
   it("draws once to screen at render resolution across FXAA and FSR1 handoffs", async () => {
-    const { renderer, composer, chain, main, fxaa, fxaaScene, fsr, screen } = await scaledComposer();
+    const { renderer, composer, chain, beam, fxaa, fxaaScene, fsr, screen } = await scaledComposer();
     const frame = (w: number, h: number, owner: THREE.Scene) => {
       screen.length = 0;
       composer.render(1 / 60);
       expect(screen).toHaveLength(1);
       expect(screen[0]).toBe(owner);
-      for (const pass of [main, fxaa]) {
+      for (const pass of [beam, fxaa]) {
         const { uniforms } = pass.fullscreenMaterial as THREE.ShaderMaterial;
         expect(uniforms.texelSize.value.toArray()).toEqual([1 / w, 1 / h]);
       }
@@ -270,13 +229,13 @@ describe("PostChain pass order", () => {
     composer.dispose();
   });
 
-  it("keeps BeamPass before NanScrub/Main regardless of FSR1 load order, sizes all internal passes to render res, and owns renderToScreen", async () => {
+  it("keeps BeamPass before NanScrub/composite regardless of FSR1 load order, sizes all internal passes to render res, and owns renderToScreen", async () => {
     const camera = new THREE.PerspectiveCamera();
     const render = new RenderPass(new THREE.Scene(), camera);
     const makePass = (name: string) => ({ name, renderToScreen: false, enabled: true, setSize: vi.fn() }) as unknown as Pass & { setSize: ReturnType<typeof vi.fn> };
-    const fog = makePass("fog"), beam = makePass("beam"), scrub = makePass("scrub"), main = makePass("main"), fxaa = makePass("fxaa"), depth = makePass("depth");
+    const beam = makePass("beam"), scrub = makePass("scrub"), composite = makePass("composite"), fxaa = makePass("fxaa");
     fxaa.renderToScreen = true;
-    const passes: Pass[] = [render, scrub, main, fxaa];
+    const passes: Pass[] = [render, scrub, composite, fxaa];
     const inputBuffer = { setSize: vi.fn() };
     const outputBuffer = { setSize: vi.fn() };
     const renderer = { setDrawingBufferSize: vi.fn() } as unknown as THREE.WebGLRenderer;
@@ -292,35 +251,34 @@ describe("PostChain pass order", () => {
     };
     const chain = Object.create(PostChain.prototype) as PostChain;
     Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer, composer, scrub, main, fxaaPass: fxaa, depthPrepass: depth,
+      renderer, composer, scrub, fxaaPass: fxaa,
+      wb: { composite, paper: new THREE.Texture(), paperFx: { setOn: vi.fn(), tooth: 1, night: 0 } },
       fsrPass: null, fsrLoad: null, fsrReady: false, fsrActive: false, fsrBatch: null,
       sealed: false, worldPrepared: false, disposed: false, unregFsrPrep: [],
     });
 
-    // Order A: FSR loads during boot BEFORE StaleFog and BeamSystem.init()
+    // Order A: FSR loads during boot BEFORE BeamSystem.init()
     expect(await chain.ensureFsr(undefined, false)).toBe(true);
     // Not sealed yet -> FSR is held back from composer.passes and isFsrReady() is false until seal()
     expect(chain.isFsrReady()).toBe(false);
-    expect(passes.map((p) => p.name)).toEqual(["RenderPass", "scrub", "main", "fxaa"]);
+    expect(passes.map((p) => p.name)).toEqual(["RenderPass", "scrub", "composite", "fxaa"]);
 
-    // Systems insert StaleFog at index 1 and BeamPass via insertBeforeMain
-    composer.addPass(fog, 1);
+    // Systems insert BeamPass via insertBeforeMain
     chain.insertBeforeMain(beam);
     chain.seal();
 
-    expect(passes.map((p) => p.name)).toEqual(["depth", "RenderPass", "fog", "beam", "scrub", "main", "fxaa", "Fsr1Pass"]);
+    expect(passes.map((p) => p.name)).toEqual(["RenderPass", "beam", "scrub", "composite", "fxaa", "Fsr1Pass"]);
     expect(passes.indexOf(beam)).toBeLessThan(passes.indexOf(scrub));
-    expect(passes.indexOf(scrub)).toBeLessThan(passes.indexOf(main));
+    expect(passes.indexOf(scrub)).toBeLessThan(passes.indexOf(composite));
     expect(passes[passes.length - 1]!.name).toBe("Fsr1Pass");
     expect(fxaa.renderToScreen).toBe(true);
     expect(passes[passes.length - 1]!.renderToScreen).toBe(false);
 
-    // applyDisplayScaling after seal sizes ALL internal passes (including fog & beam) to render resolution
+    // applyDisplayScaling after seal sizes ALL internal passes (including beam) to render resolution
     expect(chain.isFsrReady()).toBe(true);
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.0)).toBe(true);
-    expect(fog.setSize).toHaveBeenCalledWith(1280, 800);
     expect(beam.setSize).toHaveBeenCalledWith(1280, 800);
-    expect(main.setSize).toHaveBeenCalledWith(1280, 800);
+    expect(composite.setSize).toHaveBeenCalledWith(1280, 800);
     expect(fxaa.setSize).toHaveBeenCalledWith(1280, 800);
     expect(fxaa.renderToScreen).toBe(false);
     expect(passes[passes.length - 1]!.renderToScreen).toBe(true);
@@ -329,7 +287,7 @@ describe("PostChain pass order", () => {
     const lateBeam = makePass("late-beam");
     chain.insertBeforeMain(lateBeam);
     expect(passes.indexOf(lateBeam)).toBeLessThan(passes.indexOf(scrub));
-    expect(passes.indexOf(scrub)).toBeLessThan(passes.indexOf(main));
+    expect(passes.indexOf(scrub)).toBeLessThan(passes.indexOf(composite));
 
     (passes[passes.length - 1] as unknown as { dispose(): void }).dispose();
   });
@@ -419,10 +377,9 @@ describe("PostChain pass order", () => {
   });
 
   it("shares one FXAA pass across tiers and prepares both FXAA outputs at boot", async () => {
-    const { composer, chain, main, fxaa, fxaaScene, fsr } = await scaledComposer();
+    const { composer, chain, fxaa, fxaaScene, fsr } = await scaledComposer();
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1)).toBe(true);
     const effects = (pass: Pass) => (pass as unknown as { effects: unknown[] }).effects;
-    expect(effects(main).at(-1)).toBe(chain.vignette);
     expect(effects(fxaa)).toEqual([expect.any(FXAAEffect)]);
     const prep = chain.preparationEntries();
     expect(prep.entries.filter((e) => e.root === fxaaScene).map((e) => e.target())).toEqual([null, composer.outputBuffer]);
@@ -442,56 +399,34 @@ describe("PostChain pass order", () => {
   });
 });
 
-describe("lazy legacy grade (v1/v2 only)", () => {
-  function realChain() {
-    const size = (v: THREE.Vector2) => v.set(1600, 1000);
-    const renderer = {
-      getSize: size, getDrawingBufferSize: size, setDrawingBufferSize: vi.fn(), getPixelRatio: () => 1,
-      getContext: () => ({ getContextAttributes: () => ({ alpha: false }) }), properties: { get: () => ({}) }, shadowMap: {},
-    } as unknown as THREE.WebGLRenderer;
-    const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
-    const camera = new THREE.PerspectiveCamera();
-    return { composer, camera, chain: new PostChain(renderer, composer, new THREE.Scene(), camera) };
-  }
+describe("the woodblock chain on a real composer", () => {
   const effectsOf = (passes: readonly Pass[]) => passes.flatMap((pass) => (pass as unknown as { effects?: unknown[] }).effects ?? []);
 
-  it.each([false, true])("disposes depth and FSR once across chain and composer teardown (sealed=%s)", async (sealed) => {
-    const { composer, camera, chain } = realChain();
+  it.each([false, true])("disposes FSR once across chain and composer teardown (sealed=%s)", async (sealed) => {
+    const { composer, chain } = realChain();
     const { Fsr1Pass } = await import("./shaders/fsr1");
     const disposeFsr = vi.spyOn(Fsr1Pass.prototype, "dispose");
-    const staticDepth = { scene: new THREE.Scene(), dispose: vi.fn() };
-    const unregister = vi.fn();
-    const services = new Map<string, unknown>([
-      ["materials", { staticDepth }],
-      ["preparation", { register: () => unregister }],
-    ]);
-    chain.installDepthPrepass({ services, composer, camera } as unknown as EngineContext);
     expect(await chain.ensureFsr()).toBe(true);
-    await chain.ensureLegacy();
     if (sealed) chain.seal();
     chain.dispose();
     chain.dispose();
-    for (const dispose of [disposeFsr, staticDepth.dispose, unregister]) expect(dispose).toHaveBeenCalledTimes(sealed ? 0 : 1);
+    expect(disposeFsr).toHaveBeenCalledTimes(sealed ? 0 : 1);
     composer.dispose();
-    for (const dispose of [disposeFsr, staticDepth.dispose, unregister]) expect(dispose).toHaveBeenCalledTimes(1);
+    expect(disposeFsr).toHaveBeenCalledTimes(1);
   });
 
-  it("v3 never builds tilt-shift, AgX or vignette, and ensureLegacy is a no-op once the press is in", async () => {
+  it("never builds tilt-shift, AgX or vignette, and runs press, beam, composite, bloom + finish, FXAA", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const mod = await import("./woodblock-post");
     const { composer, camera, chain } = realChain();
     const wb = chain.enableWoodblock(mod, { services: new Map() } as unknown as EngineContext);
     const beam = new EffectPass(camera, new VignetteEffect());
     chain.insertBeforeMain(beam);
-    await chain.ensureLegacy();
     chain.seal();
     const passes = composer.passes as Pass[];
-    expect(chain.toneMapping).toBeNull();
-    expect(chain.tiltShift).toBeNull();
-    expect(chain.vignette).toBeNull();
     const effects = effectsOf(passes.filter((pass) => pass !== beam));
     expect(effects.some((e) => e instanceof TiltShiftEffect || e instanceof ToneMappingEffect || e instanceof VignetteEffect)).toBe(false);
-    // the enabled order is unchanged: press → beam → composite → bloom + finish → FXAA (the scrub folded into the composite)
+    // the enabled order: press → beam → composite → bloom + finish → FXAA (the scrub folded into the composite)
     expect(passes.filter((pass) => pass.enabled).map((pass) => pass === beam ? "beam" : pass.name))
       .toEqual(["WoodblockMRTPass", "beam", "WoodblockCompositePass", "EffectPass", "EffectPass"]);
     expect(passes.indexOf(wb.main)).toBe(passes.indexOf(wb.composite) + 1);
@@ -499,44 +434,9 @@ describe("lazy legacy grade (v1/v2 only)", () => {
     composer.dispose();
   });
 
-  it("v2 installs the grade once, ahead of FXAA and behind the scene-linear passes and the scrub", async () => {
-    vi.stubGlobal("location", { search: "", hash: "" });
-    const { composer, camera, chain } = realChain();
-    const fog = new EffectPass(camera, new VignetteEffect());
-    composer.addPass(fog, 1);   // StaleFog's slot, right after the RenderPass
-    const beam = new EffectPass(camera, new VignetteEffect());
-    chain.insertBeforeMain(beam);
-    expect(chain.toneMapping).toBeNull();   // nothing is built before the Engine asks for it
-    const first = chain.ensureLegacy(), second = chain.ensureLegacy();
-    expect(second).toBe(first);
-    await first;
-    await chain.ensureLegacy();
-    chain.seal();
-    const passes = composer.passes as Pass[];
-    const main = passes.at(-2) as EffectPass;
-    expect((main as unknown as { effects: unknown[] }).effects).toEqual([chain.tiltShift, chain.bloom, chain.toneMapping, chain.vignette]);
-    expect(chain.toneMapping).toBeInstanceOf(ToneMappingEffect);
-    expect(passes.map((pass) => pass === fog ? "fog" : pass === beam ? "beam" : pass === main ? "main" : pass.name))
-      .toEqual(["RenderPass", "fog", "beam", "NanScrubPass", "main", "EffectPass"]);
-    // the tilt blur compiles with the other post programs at boot (v2 only)
-    const prep = chain.preparationEntries();
-    const blur = (chain.tiltShift!.blurPass as unknown as { scene: THREE.Scene }).scene;
-    expect(prep.entries.some((entry) => entry.root === blur)).toBe(true);
-    prep.dispose();
-    chain.dispose();
-    composer.dispose();
-  });
-
-  it("keeps the legacy grade and the stale fog out of the harbour-app chunk: no static importers", () => {
-    const source = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
-    const staticImport = (module: string) => new RegExp(`^(?:import|export)\\s+(?!type\\b)[^;]*from\\s+"${module.replace(/[./]/g, "\\$&")}"`, "m");
-    for (const file of ["./post.ts", "./engine.ts"]) expect(source(file)).not.toMatch(staticImport("./post-legacy"));
-    expect(source("../readings/readings-system.ts")).not.toMatch(staticImport("./fog"));
-    expect(source("./post.ts")).toMatch(/import\("\.\/post-legacy"\)/);
-  });
 });
 
-describe("woodblock post: grade LUT skip and washi render DPR", () => {
+describe("woodblock post: tier scopes and washi render DPR", () => {
   it("registers the woodblock composite pass for tier preparation scopes and unregisters it on dispose", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const mod = await import("./woodblock-post");
@@ -557,9 +457,9 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     const tierScopes = new Set<{ preparationScope(lite: boolean): () => void }>();
     const scrub = { enabled: true, dispose: vi.fn() };
     Object.assign(chain as unknown as Record<string, unknown>, {
-      renderer: {}, composer, cam, worldScene: scene, bloom, main: mainMarker, sealed: false, wb: null, wbCtx: null,
+      renderer: {}, composer, cam, worldScene: scene, bloom, sealed: false, wb: null, wbCtx: null,
       fsrPass: null, fxaaPass: { renderToScreen: false, effects: [], setEffects: vi.fn(), recompile: vi.fn() }, unregFsrPrep: [], fsrBatch: null,
-      depthPrepass: undefined, scrub,
+      scrub,
     });
     const ctx = { services: new Map(), tierScopes } as unknown as EngineContext;
     const pipeline = chain.enableWoodblock(mod, ctx);
@@ -629,7 +529,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
       wb: {
         composite, finish: { setNight: vi.fn(), setDpr: vi.fn() }, paperFx: { setNight: vi.fn(), setDpr: vi.fn(), setOn: vi.fn() },
         signals: { track: vi.fn() },
-      }, wbCtx: null, wbSuperseded: [],
+      }, wbCtx: null,
       keylineTargets: { selected: null, hovered: null }, renderDpr: 0, focusV: new THREE.Vector3(),
     });
     const rig = { hasAltitudeCurve: false, distance: 1280, seaLevel: 1.5 } as unknown as CameraRig;
@@ -667,7 +567,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
       expect(levels).toEqual([5, 5, 6]);
       expect(wb.mrt.setLite.mock.calls.map((c) => c[0])).toEqual([true, false, false]);
       expect(tooth).toEqual([0.35, 0.7, 1]);   // P1-03: the tooth per tier
-      // v2 (no press): the shared weight is left alone
+      // no press: the shared weight is left alone
       Object.assign(chain as unknown as Record<string, unknown>, { wb: null });
       apply("low");
       expect(woodblockGlobals.uWbDetail.value).toBe(1);
@@ -702,7 +602,7 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     Object.assign(chain as unknown as Record<string, unknown>, {
       renderer, composer, fxaaPass: { renderToScreen: true }, fsrPass, fsrReady: true, sealed: true, fsrActive: false,
       bloom: { luminanceMaterial: { threshold: 0 } },
-      wb: { composite: { sync: vi.fn() }, finish, paperFx, paper: "washi", signals: { track: vi.fn() } }, wbCtx: null, wbSuperseded: [],
+      wb: { composite: { sync: vi.fn() }, finish, paperFx, paper: "washi", signals: { track: vi.fn() } }, wbCtx: null,
       keylineTargets: { selected: null, hovered: null }, renderDpr: 0, displayDpr: 1,
     });
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1.5)).toBe(true);

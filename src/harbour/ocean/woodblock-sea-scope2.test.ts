@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  crestDensity, OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, stormChopWeight, WB_BEAM_REACH, WB_BOW_BANDS, WB_BOW_FEET_DEG, WB_FLASH_PATH,
+  crestDensity, OCEAN_SURFACE_WOODBLOCK, stormChopWeight, WB_BEAM_REACH, WB_BOW_BANDS, WB_BOW_FEET_DEG, WB_FLASH_PATH,
   WB_NIGHT_REFLECTION_CAP, WB_STORM_CHOP,
 } from "./shaders/surface";
 import { psiAvgReachM, PSI_REACH_M, seaReadingKnown } from "./ocean-system";
@@ -32,13 +32,11 @@ const model = (o: {
   },
 } as unknown as ModelLike);
 
-describe("Scope 2 sea: the legacy sea is untouched", () => {
-  it("adds every v3 token to the woodblock sea only", () => {
+describe("Scope 2 sea: the storm, flash and bow tokens", () => {
+  it("are all in the woodblock sea", () => {
     for (const token of ["uLightning", "uWbFlashAz", "uWbSeaKnown", "uPsiAvgR", "uWbBow", "uSpokes", "wbChop", "wbDeck", "wbBreak", "bmMark"]) {
       expect(OCEAN_SURFACE_WOODBLOCK, token).toContain(token);
-      expect(OCEAN_SURFACE, token).not.toContain(token);
     }
-    expect(OCEAN_SURFACE).toContain("float cloud = hbCloudShadow(xz);");
   });
 });
 

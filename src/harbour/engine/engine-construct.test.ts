@@ -26,7 +26,7 @@ vi.mock("./post", () => ({
   PostChain: class {
     bloom = {};
     constructor() { step("post"); }
-    setQuality() {} installDepthPrepass() { step("depth"); } dispose() { step("post.dispose"); }
+    setQuality() {} dispose() { step("post.dispose"); }
   },
 }));
 vi.mock("./prefetch", () => ({ prefetchHarbour: () => step("prefetch") }));
@@ -36,7 +36,7 @@ import { Engine } from "./engine";
 describe("engine construction", () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); h.calls.length = 0; h.fail = ""; });
 
-  it.each(["post", "depth", "resize", "prefetch"])("releases everything it took when %s fails, and rethrows", (fail) => {
+  it.each(["post", "resize", "prefetch"])("releases everything it took when %s fails, and rethrows", (fail) => {
     const listening = new Map<string, number>();
     const count = (d: number) => (type: string) => { listening.set(type, (listening.get(type) ?? 0) + d); };
     const global = { addEventListener: count(1), removeEventListener: count(-1) };

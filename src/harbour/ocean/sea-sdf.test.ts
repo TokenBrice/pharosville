@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
+import { OCEAN_FRAG_WOODBLOCK, OCEAN_VERT } from "./ocean-material";
 import {
   buildSeaSdf, DEPTH_DROP_M, DEPTH_SHELF_M, distanceTransform, landMaskFromHeights, SDF_COAST_RANGE, SDF_DEPTH_RANGE, SDF_ISLAND_RADII, sdfMainlandFade,
   shoreEnclosure, stylisedDepth, taperDepth, DEPTH_TAPER_M, untaperedDepth, type SeaSdfInput,
@@ -227,22 +227,20 @@ describe("E02 the retired mainland leaves the sea", () => {
     }
   });
 
-  it("pins the fade on R and G only, in both ocean shaders; structures, buoys and zones keep their channels", () => {
-    expect(OCEAN_FRAG).toContain("float coast = mix(100.0, (sdf.r - 0.5) * 128.0, local);");
-    expect(OCEAN_FRAG).toContain("float depth = mix(40.0, sdf.g * 40.0, local);");
-    expect(OCEAN_FRAG).toContain("sdf.b * 16.0 + smoothstep(10.0, 22.0, coast)");
-    expect(OCEAN_FRAG).toContain("vec4 zones = texture2D(uZones, clamp(uv, 0.0, 1.0)) * inside(uv);");
+  it("pins the fade on R and G only, in the ocean's vertex stage; structures, buoys and zones keep their channels", () => {
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float coast = mix(100.0, (sdf.r - 0.5) * 128.0, local);");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float depth = mix(40.0, sdf.g * 40.0, local);");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("sdf.b * 16.0 + smoothstep(10.0, 22.0, coast)");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("vec4 zones = texture2D(uZones, clamp(uv, 0.0, 1.0)) * inside(uv);");
     expect(OCEAN_VERT).toContain("uniform vec2 uSceneCenter;");
     expect(OCEAN_VERT).toContain("mix(sd.r, 1.0, mf)");
     expect(OCEAN_VERT).toContain("mix(sd.g, 1.0, mf)");
-    // the shaders' literal radii are the CPU's (one fade everywhere)
-    for (const src of [OCEAN_FRAG, OCEAN_VERT]) {
-      const m = /smoothstep\(([\d.]+), ([\d.]+), length\((?:xz|p\.xz) - uSceneCenter\)\)/.exec(src)!;
-      expect([Number(m[1]), Number(m[2])]).toEqual([...SDF_ISLAND_RADII]);
-    }
+    // the vertex stage's literal radii are the CPU's
+    const m = /smoothstep\(([\d.]+), ([\d.]+), length\((?:xz|p\.xz) - uSceneCenter\)\)/.exec(OCEAN_VERT)!;
+    expect([Number(m[1]), Number(m[2])]).toEqual([...SDF_ISLAND_RADII]);
   });
 
-  it("gates the vertex swell's mainland fade (ocean and moored hulls alike) on the v2 sea only", () => {
+  it("gates the vertex swell's mainland fade (ocean and moored hulls alike) on uMainlandFade, 0 on the archipelago", () => {
     // v3's archipelago SDF spans the chart: the outer ports' coves damp the swell (and their moored hulls) like any other
     expect(OCEAN_VERT).toContain("uniform float uMainlandFade;");
     expect(OCEAN_VERT).toContain("float mf = uMainlandFade * smoothstep(470.0, 560.0, length(xz - uSceneCenter));");

@@ -22,7 +22,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 it("holds fog/cone decoration while source ages and installed readings keep updating", async () => {
   const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
   camera.position.set(0, 100, 200); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
-  const services = new Map<string, unknown>([["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }]]);
+  const services = new Map<string, unknown>();
   const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
   const motion = ensureMotionService(ctx); motion.setStill(true);
   const readings = new ReadingsSystem(); await readings.init(ctx);
@@ -51,7 +51,6 @@ it("flies the storm signal's first installed reading at once, on a fresh load an
   const rig = { slots: [[0, 12, 0], [0, 9, 0], [0, 6, 0], [0, 3, 0]], foot: [0, 1, 0], masthead: [0, 14, 0] };
   const station = { kind: "stormstation", root: new THREE.Group(), anchors: { signal: rig } };
   const services = new Map<string, unknown>([
-    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
     ["civic", { plots: new Map([["stormstation", station]]) }],
   ]);
   const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
@@ -121,7 +120,6 @@ it("binds v3 landmarks immediately and drives the v3 Pharos lens through the lig
     },
   };
   const services = new Map<string, unknown>([
-    ["fx:textures", { refs: 1, noise: new THREE.Texture(), release() {} }],
     ["layout", { version: 3 }],
     ["lighthouse", lh],
     ["feed", { payloads }],
@@ -180,7 +178,7 @@ it("reads the payloads its model was built from, not a newer poll the feed alrea
     services.set("model", buildHarbourModel(old, now));
     readings.update({ delta: 1, elapsed: 1, nowMs: now + 1000 } as never, ctx);
     expect(targets()).toEqual(paired);
-    // v3 has no fog pass, so it takes no reference on the FX textures
+    // the composite prints the stale fog: the readings take no reference on the FX textures
     expect(services.has("fx:textures")).toBe(false);
   } finally { readings.dispose(ctx); motion.dispose(); }
 });

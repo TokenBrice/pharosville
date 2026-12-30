@@ -433,7 +433,7 @@ describe("owned program preparation", () => {
     owned.dispose(); depth.dispose(); source.dispose(); mesh.geometry.dispose();
   });
 
-  it("prepares kit/fleet/life/workers/predepth/shadow variants in both directions without changing live versions", async () => {
+  it("prepares kit/fleet/life/workers/shadow variants in both directions without changing live versions", async () => {
     const h = harness(false), mats = getHarbourMaterials(h.ctx);
     const kit = mats.kit(), life = chainedKitMaterial(mats, "test", { vertexHead: "", vertexPose: "", uniforms: {} });
     const fleetUniforms = (new FleetSystem() as unknown as { uniforms: FleetUniforms }).uniforms;
@@ -442,8 +442,6 @@ describe("owned program preparation", () => {
     const geometry = new THREE.BoxGeometry();
     const land = new THREE.Mesh(geometry, kit); land.castShadow = true;
     h.scene.add(land, new THREE.Mesh(geometry, life), new THREE.Mesh(geometry, fleet.material), workers.mesh);
-    mats.staticDepth.add(land);
-    h.preparation.register({ root: mats.staticDepth.scene, camera: h.camera, target: () => h.input });
     const versions = [kit, life, fleet.material, workers.mesh.material as THREE.Material].map((m) => m.version);
     const records: { key: string; defines: Record<string, string | number | boolean>; target: THREE.WebGLRenderTarget | null }[] = [];
     h.renderer.compile.mockImplementation((object) => {
@@ -458,7 +456,7 @@ describe("owned program preparation", () => {
       await vi.advanceTimersByTimeAsync(500);
       const batch = await pending;
       expect(batch.status).toBe("complete");
-      for (const prefix of ["hb_kit_0", "hb_fleet_", "hb_life_test", "hb_life_civic_worker", "hb_kit_predepth", "hb_kit_depth"]) {
+      for (const prefix of ["hb_kit_0", "hb_fleet_", "hb_life_test", "hb_life_civic_worker", "hb_kit_depth"]) {
         const record = records.find((r) => r.key.startsWith(prefix));
         expect(record, prefix).toBeDefined();
         if (prefix !== "hb_kit_depth") expect("HB_LITE" in record!.defines).toBe(lite);

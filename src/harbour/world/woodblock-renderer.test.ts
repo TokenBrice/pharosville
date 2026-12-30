@@ -497,7 +497,7 @@ describe("woodblock MRT press and tier fallback", () => {
     pass.dispose(); input.dispose();
   });
 
-  it("apply unregisters legacy StaticDepth contributors and preserves explicit castShadow opt-outs", () => {
+  it("apply preserves explicit castShadow opt-outs", () => {
     const uniforms = createWorldUniforms();
     const harbour = new HarbourMaterials(uniforms), mats = new WoodblockMaterials(uniforms);
     const kit = harbour.kit(), root = new THREE.Group();
@@ -508,10 +508,7 @@ describe("woodblock MRT press and tier fallback", () => {
     const tower = mesh("tower"), frame = mesh("mirror_frame"), lamp = mesh("lantern_lamp");
     tower.castShadow = true; frame.castShadow = false; lamp.castShadow = true;
     root.add(tower, frame, lamp);
-    for (const m of [tower, frame, lamp]) harbour.staticDepth.add(m);
-    expect(harbour.staticDepth.scene.children).toHaveLength(3);
     expect(mats.apply(root, { preserveCastShadow: true })).toBe(3);
-    expect(harbour.staticDepth.scene.children).toHaveLength(0);
     expect(tower.material).toBeInstanceOf(THREE.ShaderMaterial);
     expect(tower.castShadow).toBe(true);
     expect(frame.castShadow).toBe(false);

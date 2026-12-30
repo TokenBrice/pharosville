@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
-import { OCEAN_FRAG } from "./ocean-material";
+import { OCEAN_FRAG_WOODBLOCK } from "./ocean-material";
 import {
   WAKE_DECAY_RGBA_FRAG,
   WAKE_IDLE_SECONDS,
@@ -170,8 +170,8 @@ describe("E12 feathered wakes", () => {
     expect(live.fragmentShader).toContain("kel = exp(-(arm * arm) / (w * w)) * fall * (0.4 + 0.6 * ech);");
     expect(live.fragmentShader).toContain("kel += inside * pow(0.5 + 0.5 * cos(u * 6.2831 / max(2.0, hl * 0.9)), 6.0) * fall * 0.18;");
     expect(live.fragmentShader).toContain("kel = (kel + bow * 0.45) * sp;");
-    expect(OCEAN_FRAG).toContain("float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * fleck.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));");
-    expect(OCEAN_FRAG).toContain("float fp = length(fwidth(xz));");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * fleck.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));");
+    expect(OCEAN_FRAG_WOODBLOCK).toContain("float fp = length(fwidth(xz));");
     // every hull and tug stamp in the fleet passes its own stable seed (optional ringScale allowed for collar-backed moored hulls)
     const fleet = readFileSync(resolve(__dirname, "../fleet/fleet-system.ts"), "utf8");
     const calls = fleet.match(/wake\.stamp\([^;]*\)/g) ?? [];

@@ -6,7 +6,7 @@ import { isAlarmScarlet, nightRungY, WB_FINISHED_BEACON, WOODBLOCK_MOODS } from 
 import { WB_NIGHT_VALUE } from "../../world/woodblock-materials";
 import { aizuri } from "../../world/shaders/woodblock";
 import {
-  OCEAN_SURFACE, OCEAN_SURFACE_WOODBLOCK, SHOALS_BULGE, SHOALS_CRESCENT, SHOALS_CURL_RANK, SHOALS_CURLS, SHOALS_DAY_COVER, SHOALS_DROP_OFF,
+  OCEAN_SURFACE_WOODBLOCK, SHOALS_BULGE, SHOALS_CRESCENT, SHOALS_CURL_RANK, SHOALS_CURLS, SHOALS_DAY_COVER, SHOALS_DROP_OFF,
   SHOALS_KEY_NIGHT_Y, SHOALS_LIP_LINEAR, SHOALS_MOON_BOKASHI, SHOALS_MOON_SILVER, SHOALS_MOON_SILVER_MIX, SHOALS_NIGHT_COVER, SHOALS_NIGHT_FLOOR,
   SHOALS_NIGHT_KNEE, SHOALS_NIGHT_PLATE, SHOALS_NIGHT_VALUE, SHOALS_PIGMENTS, shoalsNightShoulder, SHOALS_SCALLOP, SHOALS_SPIT, SHOALS_STORM_AQUA, SHOALS_STORM_VALUE, SHOALS_TIERS,
   WB_SEA_NIGHT, WB_SEA_STORM,
@@ -64,8 +64,7 @@ const nightPlate = (tierY: number, b: number) => {
 };
 
 describe("woodblock Shoals reef", () => {
-  it("leaves the v2 sea untouched and paints the reef only in woodblock mode", () => {
-    for (const token of ["wbReefEdge", "wbSandbar", "dLip", "keyline", "uWbShoals"]) expect(OCEAN_SURFACE).not.toContain(token);
+  it("paints the reef", () => {
     // definition + sandbar rim + reef + lip
     expect(OCEAN_SURFACE_WOODBLOCK.match(/wbReefEdge\(/g)).toHaveLength(4);
     for (const tier of ["reef", "lip"] as const) expect(OCEAN_SURFACE_WOODBLOCK).toContain(`wbReefEdge(${SHOALS_TIERS[tier].toFixed(3)}, vec3(`);
@@ -204,7 +203,6 @@ describe("woodblock Shoals reef", () => {
     expect(w).toContain(`shKnee = ${SHOALS_NIGHT_KNEE.toFixed(3)} * shCap`);
     expect(w).toContain("float shY = wbLuma(col) * uWbExposure;");
     expect(w).toContain("col *= mix(1.0, min(shY, shTo) / max(shY, 1e-5), inLip * uNight);");
-    expect(OCEAN_SURFACE).not.toContain("shCap");
   });
 
   it("keeps dark distressed hulls >= 3.2:1 on the composed reef, by night and in a full night storm (Law 5)", () => {

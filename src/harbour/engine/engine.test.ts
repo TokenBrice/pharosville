@@ -986,40 +986,17 @@ describe("engine preparation and rendered readiness", () => {
     }
   });
 
-  it("binds post preparation instead of baking the legacy grade LUT on woodblock boot", async () => {
+  it("binds post preparation on woodblock boot", async () => {
     const { engine, ctx } = frameEngine();
-    const bindPreparation = vi.fn(), ensureLegacy = vi.fn(async () => {});
+    const bindPreparation = vi.fn();
     const batch = completeBatch();
     primeBoot(engine, {
       woodblock: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
-      bindPreparation, ensureLegacy,
+      bindPreparation,
     }, { prepareWorld: vi.fn(async () => batch) });
     await engine.init();
     expect(bindPreparation).toHaveBeenCalledWith(ctx);
-    expect(ensureLegacy).not.toHaveBeenCalled(); // the v3 press never loads the legacy grade chunk
     expect(engine.booted).toBe(true);
-  });
-
-  it("installs the lazy legacy grade before sealing a v1/v2 chain, and stops quietly when aborted meanwhile", async () => {
-    const { engine, ctx } = frameEngine();
-    const order: string[] = [];
-    const ensureLegacy = vi.fn(async () => { order.push("legacy"); });
-    primeBoot(engine, { ensureLegacy, seal: vi.fn(() => order.push("seal")) });
-    await engine.init();
-    expect(ensureLegacy).toHaveBeenCalledExactlyOnceWith(ctx.signal);
-    expect(order).toEqual(["legacy", "seal"]);
-    expect(engine.booted).toBe(true);
-
-    const aborted = frameEngine().engine;
-    const gate = deferred<void>();
-    primeBoot(aborted, { ensureLegacy: vi.fn(() => gate.promise) });
-    const boot = aborted.init();
-    await flush();
-    aborted.abort();
-    gate.reject(new DOMException("aborted", "AbortError"));
-    await expect(boot).resolves.toBeUndefined();
-    expect((aborted.post as unknown as { seal: Mock }).seal).not.toHaveBeenCalled();
-    expect(aborted.booted).toBe(false);
   });
 
   it("opens the vigil frontier after decoration, settled deferred work and a calibrated ladder", () => {

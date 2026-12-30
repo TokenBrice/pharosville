@@ -293,7 +293,7 @@ describe("prototype dequantization to true metres", () => {
   });
 });
 
-describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallback", () => {
+describe("VegetationSystem runtime & graceful fallback", () => {
   it("mounts nothing on the v3 archipelago without its woodblock press: no meshes, no fetches, no glTF", async () => {
     const fetchSpy = vi.fn(async () => new Response(new ArrayBuffer(0)));
     vi.stubGlobal("fetch", fetchSpy);
@@ -312,7 +312,6 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     expect(scene.children).toHaveLength(0);
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(gltf).not.toHaveBeenCalled();
-    expect(mats.staticDepth.scene.children).toHaveLength(0);
     sys.dispose(ctx);
     mats.dispose();
     assets.dispose();
@@ -320,10 +319,9 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
 
   it("buildVegetationMeshes creates nothing when buckets are empty", () => {
     const empty = parseVegetationInstances(encodeHbvg([]));
-    const uniforms = createWorldUniforms(), mats = new HarbourMaterials(uniforms);
-    const meshes = buildVegetationMeshes(new THREE.Group(), empty, mats.vegSolid(), mats.vegDepth());
-    expect(meshes).toEqual([]);
-    mats.dispose();
+    const solid = new THREE.MeshStandardMaterial(), depth = new THREE.MeshDepthMaterial();
+    expect(buildVegetationMeshes(new THREE.Group(), empty, solid, depth)).toEqual([]);
+    solid.dispose(); depth.dispose();
   });
 
   it("partitions wide buckets into spatial quadrants with tight frustum-culled bounds and swaps LOD1 on Low tier & distance", async () => {
@@ -342,9 +340,8 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
     gltfScene.add(lod0, lod1);
 
     const parsed = parseVegetationInstances(bin);
-    const uniforms = createWorldUniforms();
-    const mats = new HarbourMaterials(uniforms);
-    const built = buildVegetationPools(gltfScene, parsed, mats.vegSolid(), mats.vegDepth());
+    const solid = new THREE.MeshStandardMaterial(), depth = new THREE.MeshDepthMaterial();
+    const built = buildVegetationPools(gltfScene, parsed, solid, depth);
     expect(VEG_CELL_SIZE).toBe(220);
     expect(built.pools).toHaveLength(2);
     for (const pool of built.pools) {
@@ -358,79 +355,21 @@ describe("VegetationSystem runtime, StaticDepthRegistry opt-in & graceful fallba
       pool.mesh.dispose();
     }
     for (const g of built.baseGeometries) g.dispose();
+    solid.dispose(); depth.dispose();
   });
 });
 
-describe("HB_VEG_INSTANCED shader contracts", () => {
-  it.each([false, true])("reserves tree blossom for almonds and gives vines a separate calendar (lite=%s)", lite => {
+describe("vine calendar", () => {
+  it.each([false, true])("gives vines a separate calendar from tree blossom (lite=%s)", lite => {
     const mats = new HarbourMaterials(createWorldUniforms());
     mats.setLite(lite);
-    const { defines, fragmentShader } = assembleShader(mats.vegSolid());
+    const { defines, fragmentShader } = assembleShader(mats.kit());
     expect("HB_LITE" in (defines ?? {})).toBe(lite);
-    const instanced = fragmentShader.split("float proto = floor(vVegMeta.x);")[1].split("#else")[0];
-    expect(instanced).toContain("if (proto >= 16.0) return mix(hbVine(col, tree, patShade, dW), twig, fall);");
-    expect(instanced).toContain("float bloomTree = hbIs(proto, 12.0) + hbIs(proto, 13.0);");
-    expect(instanced).not.toContain("step(0.45, tree)");
     const vine = fragmentShader.split("vec3 hbVine(")[1].split("vec3 hbFoliage(")[0];
     expect(vine).toContain("smoothstep(0.20, 0.32, p)");
     expect(vine).toContain("smoothstep(0.72, 0.83, p)");
     expect(vine).toMatch(/#ifndef HB_LITE\s+float ripe = smoothstep\(0.55, 0.63, p\) \* \(1.0 - smoothstep\(0.68, 0.75, p\)\)/);
     expect(vine).not.toMatch(/bloom|uTime/);
-    mats.dispose();
-  });
-
-  it("compiles evergreen PID-14 classification, 0.97 winter bare discard, aVegMeta, and instanced sway across colour/depth/predepth", () => {
-    const u = createWorldUniforms();
-    u.uFoliage.value.set(0, 0, 0, 1); // winter (HB_BARE active)
-    const mats = new HarbourMaterials(u);
-
-    const solid = mats.vegSolid();
-    const depth = mats.vegDepth(false);
-    const predepth = mats.vegDepth(true);
-
-    expect(solid.name).toBe("hb_veg_solid");
-    expect(solid.customProgramCacheKey()).toContain("veg-instanced");
-    expect(depth.customProgramCacheKey()).toContain("veg-instanced");
-    expect(predepth.customProgramCacheKey()).toContain("veg-instanced");
-
-    const solidShader = assembleShader(solid);
-    expect("HB_VEG_INSTANCED" in (solidShader.defines ?? {})).toBe(true);
-    expect("HB_BARE" in (solidShader.defines ?? {})).toBe(true);
-    expect(solidShader.vertexShader).toContain("attribute vec4 aVegMeta;");
-    expect(solidShader.vertexShader).toContain("vVegMeta = aVegMeta;");
-    expect(solidShader.vertexShader).toContain("mat4 hbM = modelMatrix * instanceMatrix;");
-    expect(solidShader.vertexShader).toContain("float hbSwGain = aVegMeta.z;");
-    expect(solidShader.fragmentShader).toContain("varying vec4 vVegMeta;");
-    expect(solidShader.fragmentShader).toContain("return hbIs(pid, 14.0);");
-    expect(solidShader.fragmentShader).toContain("float proto = floor(vVegMeta.x);");
-    expect(solidShader.fragmentShader).toContain("float tree = floor(fract(vVegMeta.x) * 256.0) / 255.0;");
-    expect(solidShader.fragmentShader).toContain("diffuseColor.rgb *= vVegMeta.y;");
-    expect(solidShader.fragmentShader).toContain("vec3 Pl = P + vVegMeta.w * 17.0;");
-    expect(solidShader.fragmentShader).toContain("if (hbBareNoise < hbBare * 0.97) discard;");
-
-    // Shadow depth twin: HB_VEG_INSTANCED + 0.97 winter discard, NO sway (still shadows)
-    const depthShader = assembleShader(depth);
-    expect("HB_VEG_INSTANCED" in (depthShader.defines ?? {})).toBe(true);
-    expect("HB_BARE" in (depthShader.defines ?? {})).toBe(true);
-    expect(depthShader.vertexShader).not.toContain("hbSway(");
-    expect(depthShader.fragmentShader).toContain("hbEvergreen(pid, vHbCol.rgb)");
-    expect(depthShader.fragmentShader).toContain("if (hbNoise(vHbWorld * 1.7) < bare * 0.97) discard;");
-
-    // Predepth twin: HB_VEG_INSTANCED + instanced sway with aVegMeta.z + 0.97 winter discard
-    const predepthShader = assembleShader(predepth);
-    expect("HB_VEG_INSTANCED" in (predepthShader.defines ?? {})).toBe(true);
-    expect("HB_BARE" in (predepthShader.defines ?? {})).toBe(true);
-    expect(predepthShader.vertexShader).toContain("attribute vec4 aVegMeta;");
-    expect(predepthShader.vertexShader).toContain("mat4 hbM = modelMatrix * instanceMatrix;");
-    expect(predepthShader.vertexShader).toContain("float hbSwGain = aVegMeta.z;");
-    expect(predepthShader.fragmentShader).toContain("if (hbNoise(vHbWorld * 1.7) < bare * 0.97) discard;");
-
-    // Summer: HB_BARE must be compiled out (zero discard in depth/predepth!)
-    u.uFoliage.value.set(0, 1, 0, 0);
-    const summerPre = assembleShader(predepth);
-    expect("HB_BARE" in (summerPre.defines ?? {})).toBe(false);
-    expect("HB_VEG_INSTANCED" in (summerPre.defines ?? {})).toBe(true);
-
     mats.dispose();
   });
 });

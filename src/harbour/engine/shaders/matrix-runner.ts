@@ -112,7 +112,7 @@ export function runShaderMatrix(): { rows: ShaderVerdict[]; renderer: string } {
         batch.perObjectFrustumCulled = false;
       } else if (mode === "instanced") {
         const instanced = new THREE.InstancedMesh(geometry, material, 1); instanced.setMatrixAt(0, new THREE.Matrix4()); mesh = instanced;
-      } else mesh = id === "beam/ember" ? new THREE.Points(geometry, material) : new THREE.Mesh(geometry, material);
+      } else mesh = new THREE.Mesh(geometry, material);
       mesh.frustumCulled = false; mesh.receiveShadow = true;
       sun = new THREE.DirectionalLight(0xffffff, 1); sun.castShadow = true; sun.shadow.mapSize.set(1, 1);
       const scene = new THREE.Scene(); scene.add(mesh, new THREE.AmbientLight(0xffffff, 0.5), sun);

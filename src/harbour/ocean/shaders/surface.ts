@@ -255,10 +255,8 @@ vec2 wbArchMirror(vec2 xz, float crest, float ripple) {
 const reefEdge = (tier: keyof typeof SHOALS_TIERS) =>
   `${SHOALS_TIERS[tier].toFixed(3)}, vec3(${SHOALS_SCALLOP[tier].map(f3).join(", ")}), vec2(${f3(SHOALS_BULGE[tier])}, ${f3(SHOALS_SPIT[tier])})`;
 
-/** The painted sea. `woodblock` (v3 only) adds the woodblock sea; the legacy source is unchanged byte for byte. */
-export function oceanSurface(woodblock = false): string {
-  const wb = woodblock;
-  return /* glsl */ `
+/** The painted woodblock sea. */
+export const OCEAN_SURFACE_WOODBLOCK = /* glsl */ `
 uniform float uTime, uNight, uFwdAz, uHorizonDist, uWakeRgba, uRibbonsOn, uWindowGlow, uDebug;
 uniform vec3 uCameraPos, uHaze, uGlintDir, uGlintCol, uSunDir, uSunColor, uBeamPos, uBeamCol;
 uniform float uBeamAngle;
@@ -279,7 +277,8 @@ ${wavesGLSL()}
 ${GUST_GLSL}
 ${SUN_SHADOW_GLSL}
 ${CLOUD_SHADOW_GLSL}
-${SEA_HELIO_GLSL}${wb ? "\n" + WOODBLOCK_SEA_PARS : ""}
+${SEA_HELIO_GLSL}
+${WOODBLOCK_SEA_PARS}
 
 float inside(vec2 uv) {
   vec2 m = min(uv, 1.0 - uv);
@@ -305,17 +304,17 @@ void main() {
   float d = max(length(view), 1.0);
   vec2 front = vec2(sin(uFwdAz), -cos(uFwdAz)), right = vec2(-front.y, front.x);
   vec2 p = vec2(dot(right, xz), dot(front, xz));
-  float farK = ${wb ? "d" : "dot(front, view)"} / uHorizonDist;${wb ? `
+  float farK = d / uHorizonDist;
   // the share of the way to the painted horizon (R = camY / tan(depression)): the edge the eye actually sees. Both
   // shares are RADIAL on the woodblock sea (the sea-plane horizon is a circle round the camera), so the horizon band
   // and the storm mist reach the 16:9 frame's edges instead of thinning out past ~±26° of the view axis
-  float farV = clamp(d * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);` : ""}
+  float farV = clamp(d * tan(uHorizonDepr) / max(uCameraPos.y, 1.0), 0.0, 1.2);
   float t = uTime;
   float fp = length(fwidth(xz));
   vec2 uv = (xz - uSdfBounds.xy) / (uSdfBounds.zw - uSdfBounds.xy);
   vec3 sdf = texture2D(uSdf, clamp(uv, 0.0, 1.0)).rgb;
   vec4 zones = texture2D(uZones, clamp(uv, 0.0, 1.0)) * inside(uv);
-  float local = ${wb ? "inside(uv)" : "inside(uv) * (1.0 - smoothstep(470.0, 560.0, length(xz - uSceneCenter)))"};
+  float local = inside(uv);
   float coast = mix(100.0, (sdf.r - 0.5) * 128.0, local);
   float depth = mix(40.0, sdf.g * 40.0, local);
   float stone = min(coast, sdf.b * 16.0 + smoothstep(10.0, 22.0, coast) * 24.0);
@@ -333,7 +332,7 @@ void main() {
   gerstnerSums(xz, t, g, crest);
   vec3 N = gerstnerNormalOf(g, uSea.x * vDamp);
   float swPhase = hbSwellPhase(xz, t);
-  float storm = max(smoothstep(0.25, 0.84, uWeatherSea.x), uPrecip.x);${wb ? `
+  float storm = max(smoothstep(0.25, 0.84, uWeatherSea.x), uPrecip.x);
   // W01 the front on the woodblock sea: the cloud deck's own side (deck.y = that side's stormOf(cover)) carries the
   // storm slate across the bay with the front line, fading in and out at the sweep's ends (no pop); the aizuri-e
   // contraction crosses with it below. W03 sunbreaks: a sunlit patch on a dark sea restores the Hiroshige chroma
@@ -342,7 +341,7 @@ void main() {
   float wbFrontP = clamp((uCloudShadowF.z + 1100.0) / 2200.0, 0.0, 1.0);
   float wbFrontW = step(0.5, uCloudShadowF.w) * smoothstep(0.0, 0.1, wbFrontP) * (1.0 - smoothstep(0.85, 1.0, wbFrontP));
   float wbDeckStorm = max(wbDeck.y, uPrecip.x);
-  storm = mix(storm, wbDeckStorm, wbFrontW);` : ""}
+  storm = mix(storm, wbDeckStorm, wbFrontW);
   float lowSun = (1.0 - smoothstep(0.13, 0.68, uSunDir.y)) * (1.0 - uNight);
   vec3 coarse = texture2D(uNoise, xz * 0.0034).rgb;
   vec3 fleck = texture2D(uNoise, xz * 0.041 + 0.018 * N.xz).rgb;
@@ -357,7 +356,7 @@ void main() {
   // Quiet the wash behind chart lettering without changing the reef colour.
   float distanceTint = smoothstep(0.6, 1.0, farK);
   float shallow = 1.0 - smoothstep(0.7, 22.0, stone + 1.4 * (coarse.b - 0.5));
-  float clarity = 1.0 - smoothstep(2.0, 21.0, depth);${wb ? `
+  float clarity = 1.0 - smoothstep(2.0, 21.0, depth);
   // timber finger piers stand on stilts over deep water: no shallow jade glove wrapped round every finger. At every
   // pitch the probe steps from this sea texel across its nearest land: a finger pier or jetty is crossed (sea again
   // within a few metres), an island is not — so the shelf and the suhama rings only whisper round the piers
@@ -383,7 +382,7 @@ void main() {
   }
   float coastPig = mix(coast, 100.0, archPierX), depthPig = mix(depth, 40.0, archPierX);
   shallow *= 1.0 - 0.75 * pierK;
-  clarity *= 1.0 - 0.75 * pierK;` : ""}
+  clarity *= 1.0 - 0.75 * pierK;
   vec3 jade = mix(vec3(0.009, 0.063, 0.103), vec3(0.021, 0.201, 0.196), clarity * 0.63 + shallow * 0.37);
   jade = mix(jade, vec3(0.096, 0.276, 0.273), distanceTint);
   jade = mix(jade, vec3(0.033, 0.080, 0.138) + vec3(0.012, 0.072, 0.053) * shallow, lowSun * 0.71);
@@ -391,7 +390,7 @@ void main() {
   jade += vec3(0.0, 0.014, 0.009) * zones.b;
   jade = mix(jade, vec3(0.17, 0.77, 0.595), smoothstep(0.06, 0.84, zones.r));
   jade = mix(jade, vec3(0.012, 0.038, 0.053), storm * 0.76);
-  jade = mix(jade, vec3(0.002, 0.009, 0.026) + vec3(0.002, 0.021, 0.024) * shallow + zones.r * vec3(0.009, 0.054, 0.069), uNight);${wb ? `
+  jade = mix(jade, vec3(0.002, 0.009, 0.026) + vec3(0.002, 0.021, 0.024) * shallow + zones.r * vec3(0.009, 0.054, 0.069), uNight);
   // ---- woodblock: four mineral pigment bands from the bathymetry and the coast SDF (no murky noise wash): deep
   //      Prussian ultramarine offshore, rich Hiroshige teal, luminous coastal jade, warm sunlit turquoise shallows,
   //      each step a soft bokashi edge; night grades them into velvet indigo-teal, a storm into aizuri slate
@@ -417,14 +416,14 @@ void main() {
   // W03: inside a sunbreak the dark sea's own turquoise returns (a touch lifted toward the shallows' pigment)
   jade = mix(jade, mix(wbClearJade, ${glslVec3(WB_SEA_BANDS.shallows)}, 0.18) * 1.06, wbBreak * 0.7);
   jade = mix(jade, mix(${glslVec3(WB_SEA_NIGHT.deep)}, ${glslVec3(WB_SEA_NIGHT.coast)}, smoothstep(0.2, 0.85, wbShore)), uNight);
-  jade /= max(uWbExposure, 1e-3);` : ""}
+  jade /= max(uWbExposure, 1e-3);
   float ripple = dot(N.xz, front);
   float pigment = 0.93 + 0.15 * coarse.g + 0.048 * broad + 0.72 * ripple + crest * uSea.x * 0.34 - 0.14 * gust;
   float wash = smoothstep(0.56, 0.74, dapple.g) * smoothstep(0.44, 0.78, coarse.r) * (1.0 - zones.a);
   float shade = hbSeaSunShadow(vec3(xz.x, 0.0, xz.y));
   float daylight = 1.0 - 0.84 * uNight;
-  vec3 col = jade * ${wb ? "(0.95 + 0.05 * coarse.g + 0.55 * ripple + crest * uSea.x * 0.3 - 0.1 * gust)" : "(pigment + 0.12 * wash)"} * mix(0.38, 1.0, shade) * mix(0.47, 1.0, smoothstep(0.05, 2.7, stone));
-  ${wb ? `// ---- woodblock: broad calligraphic swell strokes, carved wave planes laid across the main swell — a dark
+  vec3 col = jade * (0.95 + 0.05 * coarse.g + 0.55 * ripple + crest * uSea.x * 0.3 - 0.1 * gust) * mix(0.38, 1.0, shade) * mix(0.47, 1.0, smoothstep(0.05, 2.7, stone));
+  // ---- woodblock: broad calligraphic swell strokes, carved wave planes laid across the main swell — a dark
   //      leading trough cut under a paper-lit lip, tapered at both ends, quiet breathing intervals between, two
   //      world-anchored octaves compressing toward the horizon by perspective alone; an octave retires before its
   //      period nears ${WB_STROKE_RETIRE_PX} px. They breathe on the shared crest phase, never travel.
@@ -481,10 +480,9 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   if (wbChopK > 0.002) {
     float chop = wbChop(wbCq, wbCqAa) + 0.6 * wbChop(wbCq * vec2(1.7, 1.9) + vec2(0.37, 0.61), wbCqAa * 1.9);
     col = mix(col, uWbInk * mix(1.0, 0.6, uNight) / max(uWbExposure, 1e-3), clamp(chop, 0.0, 1.0) * wbChopK * ${f3(WB_STORM_CHOP.max)});
-  }` : "col += vec3(0.053, 0.144, 0.136) * stroke * (0.39 + 0.23 * shallow + 0.42 * distanceTint) * daylight;"}
-  float cloud = ${wb ? "wbCloud" : "hbCloudShadow(xz)"};
-  col *= mix(1.0, cloud, 0.45 * daylight);${wb ? "" : `
-  col = mix(col, mix(vec3(0.36, 0.54, 0.49), vec3(0.82, 0.45, 0.26), lowSun) * daylight, smoothstep(0.942, 1.0, farK) * 0.46 * (1.0 - storm));`}
+  }
+  float cloud = wbCloud;
+  col *= mix(1.0, cloud, 0.45 * daylight);
 
   // The stone film and first broken contour rise on the same crest.
   ${SWASH_GLSL}
@@ -492,13 +490,13 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   float ring = min(abs(lip - 1.34), abs(lip - 3.5) + 0.09);
   float surf = (1.0 - smoothstep(0.01, 0.19 + min(fwidth(lip), 1.0) * 0.36, ring))
     * smoothstep(0.28, 0.6, coarse.r) * 0.36 * uSea.w * (1.0 - smoothstep(0.85, 3.0, fp));
-  float caps = ${wb ? "0.0" : "uSea.z * smoothstep(0.39, 0.82, crest + 0.56 * (fleck.r - 0.54)) * smoothstep(9.0, 50.0, coast)"};
+  float caps = 0.0;
   float reef = zones.r * smoothstep(0.68, 0.86, cos(swPhase + 0.37 * coast)) * smoothstep(0.42, 0.65, fleck.r) * 0.69;
   float fKel = smoothstep(0.16, 0.52, live.r * (0.55 + 0.9 * fleck.r)) * 0.75 * (1.0 - 0.45 * smoothstep(1.0, 2.5, fp));
   float wake = max(fKel, smoothstep(0.05, 0.56, trail * 0.86 + 0.46 * live.g + 0.62 * history.g) * (0.52 + 0.48 * fleck.g));
-  float foam = max(max(surf, caps), ${wb ? "reef" : "max(reef, wake)"}) * (1.0 - smoothstep(0.83, 0.99, farK));
+  float foam = max(max(surf, caps), reef) * (1.0 - smoothstep(0.83, 0.99, farK));
   col += vec3(0.035, 0.085, 0.072) * min(1.0, live.r + trail) * daylight;
-  col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));${wb ? `
+  col = mix(col, vec3(0.72, 0.91, 0.75) * (0.87 - 0.71 * uNight), clamp(foam, 0.0, 1.0));
   // P2-08 the V-wake prints apart from the surf and reef foam, in the shared wake ink (WB_WAKE_INK: washi cream by day,
   // moon grey-blue by night) ÷ exposure, held under ${WB_WAKE_INK.nightCap} × uWbLadderRef display luminance by night (Law 4)
   float wbWakeK = wake * (1.0 - smoothstep(0.83, 0.99, farK));
@@ -564,21 +562,21 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
     col = mix(col, uWbContourCream / uWbExposure, streams.x * 0.7);
     float rake = wbFairway(uv) * smoothstep(0.15, 0.7, uAtlasMix) * (1.0 - zones.r);
     col = mix(col, col * 1.22 + uWbContourCream * 0.035 / uWbExposure, rake * 0.55);
-  }` : ""}
+  }
 
   // Broken glint follows the painted disc. The beacon has its own reach and extinction.
   vec2 ray = uGlintDir.xz / max(length(uGlintDir.xz), 0.001);
   float lat = abs(dot(view / d, vec2(-ray.y, ray.x)) + 0.24 * ripple + 0.014 * (fleck.r - 0.5));
   float column = (1.0 - smoothstep(0.008, 0.085, lat)) * smoothstep(0.57, 0.83, farK) * (1.0 - zones.a);
   float sparkle = smoothstep(0.585, 0.735, 0.59 * dapple.b + 0.41 * dapple.g);
-  float flash = ${wb ? "wbRibbons(vec2(p.x * 0.045, (p.y + drift) * 0.6), crestPh, fwidth((p.y + drift) * 0.6)).x * (0.8 + 0.4 * dapple.r)" : "0.64 * stroke * stroke + sparkle * (0.17 + 0.36 * dapple.r)"};
+  float flash = wbRibbons(vec2(p.x * 0.045, (p.y + drift) * 0.6), crestPh, fwidth((p.y + drift) * 0.6)).x * (0.8 + 0.4 * dapple.r);
   vec2 rel = xz - uBeamPos.xz, bd = vec2(cos(uBeamAngle), sin(uBeamAngle));
   vec3 glint = uGlintCol * mix(vec3(0.81, 0.63, 0.41), vec3(0.46, 0.59, 0.76), uNight)
-    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm)${wb ? ` * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))
+    * (column * (0.21 + 0.72 * lowSun) + 0.19 * hbHelioCoin(rel)) * flash * shade * cloud * (1.0 - storm) * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))
     // sheltered shallows (Wreck Cove): the midday glint hushes so the wrecks and ribs read through clear water
     * (1.0 - ${f3(WB_COVE_GLINT.damp)} * smoothstep(${f3(WB_COVE_GLINT.shoreLo)}, ${f3(WB_COVE_GLINT.shoreHi)}, wbShore) * smoothstep(${f3(WB_COVE_GLINT.sunLo)}, ${f3(WB_COVE_GLINT.sunHi)}, uSunDir.y) * (1.0 - uNight))
     // P1-14: by moonlight the crisp moon path below takes this soft column over, under the one reflection cap
-    * (1.0 - smoothstep(0.35, 0.8, uNight)) * (1.0 - ${f3(WB_DUSK_MA.glint)} * wbDuskMa)` : ""};${wb ? `
+    * (1.0 - smoothstep(0.35, 0.8, uNight)) * (1.0 - ${f3(WB_DUSK_MA.glint)} * wbDuskMa);
   // W03 sunbreaks: inside a sunlit patch on a dark sea the brush-ribbon glint returns in warm gold
   glint += mix(uWbGoldPale, uWbContourCream, 0.4) * (wbBreak * flash * (0.3 + 0.7 * column) * 0.16 * shade
     * (1.0 - smoothstep(0.25, 0.65, uAtlasMix))) / max(uWbExposure, 1e-3);
@@ -652,28 +650,28 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
     float bowK = clamp(uWbBowK.x, 0.0, 1.0) * bowEdge * feet * (0.35 + 0.65 * bowRib.x) * (1.0 - zones.a) * atlasGlare * smoothstep(0.02, 0.1, farV);
     vec3 bowLit = bowC * mix(0.42, ${f3(WB_NIGHT_REFLECTION_CAP)} * uWbLadderRef / max(wbLuma(bowC), 1e-3), smoothstep(0.35, 0.8, uNight));
     col = mix(col, bowLit / max(uWbExposure, 1e-3), clamp(bowK, 0.0, 1.0) * 0.5);
-  }` : ""}
+  }
 #ifndef HB_LITE
   if (uWindowGlow > 0.015) {
     vec2 stepV = view / max(20.0, uCameraPos.y);
     vec2 bend = right * ((fleck.b - 0.5) * 0.91 + 1.8 * ripple);
     vec3 light = vec3(0.0);
     for (int j = 0; j < 3; j++) {
-      vec2 hit = xz + stepV * ${wb ? "(0.4 + float(j) * 0.5) + bend * 0.5" : "(0.76 + float(j) * 2.3) + bend"};
+      vec2 hit = xz + stepV * (0.4 + float(j) * 0.5) + bend * 0.5;
       vec2 q = (hit - uPoolBounds.xy) * uPoolBounds.zw;
       // The pool texture holds daytime anchors too. Use the same ignition as the receiving stone.
       vec4 pool = texture2D(uPoolTex, clamp(q, 0.0, 1.0));
       float rank = hbLampRank(vec3(hit.x, pool.a, hit.y), 0.5);
       float lit = smoothstep(0.02, 0.55, hbLampGlow(uWindowGlow, rank));
-      light += pool.rgb * inside(q) * lit * uLampFar${wb ? " * (1.0 - 0.3 * float(j))" : ""};
+      light += pool.rgb * inside(q) * lit * uLampFar * (1.0 - 0.3 * float(j));
       if (uDynPool.x > 0.001) {
-        vec2 v = (xz + stepV * ${wb ? "(0.35 + float(j) * 0.45) + bend * 0.5" : "(0.66 + float(j) * 1.22) + bend"} - uDynPoolBounds.xy) / (uDynPoolBounds.zw - uDynPoolBounds.xy);
+        vec2 v = (xz + stepV * (0.35 + float(j) * 0.45) + bend * 0.5 - uDynPoolBounds.xy) / (uDynPoolBounds.zw - uDynPoolBounds.xy);
         light += texture2D(uDynPoolTex, clamp(v, 0.0, 1.0)).rgb * inside(v) * uDynPool.x;
       }
     }
     for (int i = 0; i < ${MAX_NIGHT_GLINTS}; i++) {
       if (float(i) >= uNightGlintCount) break;
-      vec4 pos = uNightGlintPos[i];${wb ? `
+      vec4 pos = uNightGlintPos[i];
       // woodblock: a short column of bars hugging the water right below the lamp, running toward the viewer (a
       // screen-vertical line through the lamp's foot), fading fast with distance from it: never a detached oval
       vec2 toCam = uCameraPos.xz - pos.xz;
@@ -684,20 +682,17 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
       float halfW = pos.w / 18.0 * (0.75 + 0.35 * clamp(along / max(reach, 1.0), 0.0, 1.0));
       float colK = (1.0 - smoothstep(0.5, 1.0, abs(across) / max(halfW, 0.5)))
         * smoothstep(-2.5, 0.5, along) * (1.0 - smoothstep(0.3 * reach, reach, along));
-      light += uNightGlintCol[i].rgb * colK;` : `
-      vec2 offset = (xz + bend + stepV * pos.y - pos.xz) / max(pos.w, 1.0);
-      vec2 brush = vec2(dot(offset, right) * 18.0, dot(offset, front) * 4.0);
-      light += uNightGlintCol[i].rgb * (1.0 - smoothstep(0.0, 1.0, dot(brush, brush)));`}
+      light += uNightGlintCol[i].rgb * colK;
     }
-    ${wb ? "vec3 wbGl = " : "col += "}${wb ? "min(light / (1.0 + light), vec3(0.55))" : "light / (1.0 + light)"} * ${wb ? "(0.006 + 0.2 * wbRibbons(vec2(p.x * 0.075, (p.y + drift) * 0.9), crestPh, fwidth((p.y + drift) * 0.9)).x)" : "(0.014 + 0.17 * stroke + 0.093 * smoothstep(0.48, 0.74, dapple.g))"} * uWindowGlow;${wb ? `
+    vec3 wbGl = min(light / (1.0 + light), vec3(0.55)) * (0.006 + 0.2 * wbRibbons(vec2(p.x * 0.075, (p.y + drift) * 0.9), crestPh, fwidth((p.y + drift) * 0.9)).x) * uWindowGlow;
     // P1-14: the lantern glints lift the water they land on to at most the one night-reflection cap (display Y)
     wbGl *= min(1.0, max(wbReflCap / max(uWbExposure, 1e-3) - wbLuma(col), 0.0) / max(wbLuma(wbGl), 1e-5));
-    col += wbGl;` : ""}
+    col += wbGl;
   }
 #endif
   float along = dot(rel, bd);
   float spread = dot(rel, vec2(-bd.y, bd.x)) / (3.5 + max(0.0, along) * tan(uBeamShape.y) * 2.0);
-  vec3 beam = uBeamCol * smoothstep(12.0, 74.0, along) * exp(-spread * spread - max(0.0, along) / max(2.0, uBeamShape.x * 0.55)) * (0.014 + 0.072 * stroke + 0.025 * sparkle);${wb ? `
+  vec3 beam = uBeamCol * smoothstep(12.0, 74.0, along) * exp(-spread * spread - max(0.0, along) / max(2.0, uBeamShape.x * 0.55)) * (0.014 + 0.072 * stroke + 0.025 * sparkle);
   // ---- the beam's calligraphic reach on the water (analytical: never occluded): brush-ribbons across the beam on the
   //      one crest clock, ending in a crisp tapered brushmark at exactly L = uBeamShape.x, nothing past it. By night
   //      the reflection lifts the water to at most the one night-reflection cap. Derivatives first (uniform control flow)
@@ -727,10 +722,10 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
       beam += uBeamCol * 0.022 * bmFan * (0.6 + 0.4 * bmRib.x);
     }
   } else beam = vec3(0.0);
-  beam *= mix(1.0, min(1.0, max(wbReflCap / max(uWbExposure, 1e-3) - wbLuma(col), 0.0) / max(wbLuma(beam), 1e-5)), smoothstep(0.35, 0.8, uNight));` : ""}
+  beam *= mix(1.0, min(1.0, max(wbReflCap / max(uWbExposure, 1e-3) - wbLuma(col), 0.0) / max(wbLuma(beam), 1e-5)), smoothstep(0.35, 0.8, uNight));
   col = max(col + beam + glint, vec3(0.0)) * (1.0 - 0.68 * contact);
   // Rain erases the distant waterline into the same air as the bottom of the sky card.
-  col = mix(col, uHaze, storm * 0.93 * smoothstep(0.88, 1.0, farK));${wb ? `
+  col = mix(col, uHaze, storm * 0.93 * smoothstep(0.88, 1.0, farK));
   // ---- mirrored Heptastadion: the arch and its piers darken the open water beneath the span in Prussian indigo,
   //      clipped to the water and broken by the shared crest phase; once the arch lamps are actually lit (night and
   //      window glow: never by day or at an unlit dusk) each hangs short crisp amber bars at the one night-reflection
@@ -828,23 +823,19 @@ ${WB_SWELL_STROKES_M.map((m, o) => {
   float shCap = ${f3(NIGHT_LUMINANCE_LADDER.decorativeLanternMax)} * uWbLadderRef, shKnee = ${f3(SHOALS_NIGHT_KNEE)} * shCap, shRoom = shCap - shKnee;
   float shY = wbLuma(col) * uWbExposure;
   float shTo = shKnee + shRoom * (1.0 - exp(-max(shY - shKnee, 0.0) / max(shRoom, 1e-4)));
-  col *= mix(1.0, min(shY, shTo) / max(shY, 1e-5), inLip * uNight);` : ""}
+  col *= mix(1.0, min(shY, shTo) / max(shY, 1e-5), inLip * uNight);
   if (uDebug == 1.0) col = vec3(trail, live.r, live.g);
   if (uDebug == 2.0) col = sdf;
   if (uDebug == 3.0) col = jade;
   if (uDebug == 5.0) col = vec3(surf, reef, foam);
   if (uDebug == 6.0) col = glint + beam;
   if (uDebug == 7.0) col = vec3(slick, contact, zones.a);
-  if (uDebug == 8.0) col = vec3(shade);${wb ? `
+  if (uDebug == 8.0) col = vec3(shade);
   // the Koi Lagoon's printed disc owns its water: every derivative and implicit tap above has run (uniform control
   // flow), so the hole discards last, just before the outputs
-  if (uWbKoiHole.z > 0.0 && length((vWorld.xz - uWbKoiHole.xy) * uWbKoiHole.zw) < ${WB_KOI_HOLE_INSET.toFixed(3)}) discard;` : ""}
-  gl_FragColor = vec4(col, 1.0);${wb ? `
+  if (uWbKoiHole.z > 0.0 && length((vWorld.xz - uWbKoiHole.xy) * uWbKoiHole.zw) < ${WB_KOI_HOLE_INSET.toFixed(3)}) discard;
+  gl_FragColor = vec4(col, 1.0);
 #ifndef HB_LITE
   gInk = wbInkTexel(mat3(viewMatrix) * N, 1.0, 0.0, 0.0, 0.0, 0.0);
-#endif` : ""}
+#endif
 }`;
-}
-
-export const OCEAN_SURFACE = oceanSurface();
-export const OCEAN_SURFACE_WOODBLOCK = oceanSurface(true);

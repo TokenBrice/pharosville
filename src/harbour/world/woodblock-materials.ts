@@ -14,7 +14,6 @@ import { PREPARATION_DEFINES, type EngineContext, type TierPreparationScope } fr
 import type { WorldUniforms } from "../engine/uniforms";
 import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
-import { removeStaticDepth } from "./depth-prepass";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
@@ -407,9 +406,8 @@ export class WoodblockMaterials implements TierPreparationScope {
   }
 
   /**
-   * Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. Converted meshes leave
-   * the legacy StaticDepthRegistry; `preserveCastShadow` keeps an explicit castShadow = false opt-out (emissive
-   * meshes never cast).
+   * Assigns woodblock programs across a loaded cell. Returns the number of meshes converted.
+   * `preserveCastShadow` keeps an explicit castShadow = false opt-out (emissive meshes never cast).
    */
   apply(root: THREE.Object3D, opts?: { legacyColors?: boolean; preserveCastShadow?: boolean }): number {
     let n = 0;
@@ -446,7 +444,6 @@ export class WoodblockMaterials implements TierPreparationScope {
       });
       // (the GLB's own materials stay with the AssetStore that owns the imported buffers)
       mesh.material = material;
-      removeStaticDepth(mesh);
       mesh.castShadow = opts?.preserveCastShadow ? kind !== "emissive" && mesh.castShadow : kind !== "emissive";
       mesh.receiveShadow = false;   // the woodblock programs sample the key shadow themselves
       n++;

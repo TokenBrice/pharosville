@@ -227,7 +227,6 @@ export class Engine {
         if (this.ctx) this.resize();
       }, !GPU_PROF); // Pass profiling owns elapsed queries: WebGL forbids nesting them.
       undo.push(() => governor.dispose());
-      // the layout system tunes the tilt-shift range from its presets
 
       const assets = new AssetStore(this.lifetime.signal), services: EngineContext["services"] = new Map();
       undo.push(() => {
@@ -241,7 +240,6 @@ export class Engine {
       const preparation = this.preparation = new ProgramPreparation(this.ctx);
       undo.push(() => preparation.dispose());
       this.ctx.services.set("preparation", this.preparation);
-      this.post.installDepthPrepass(this.ctx);
       scene.addEventListener("childadded", this.onSceneChild);
       this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.hasPreparedQuality(settings));
       undo.push(() => this.resolution?.removeEventListener("change", this.onResize)); // (publishing resizes)
@@ -379,16 +377,10 @@ export class Engine {
       if (!resourcesLaunched && s.name === "layout") launchResources();
     }
     if (this.aborted) return;
-    // v1/v2 layouts only: the legacy grade (tilt-shift, AgX, vignette) is its own chunk, never loaded by the v3 press
-    const legacy = this.post.woodblock ? undefined : this.post.ensureLegacy?.(this.ctx.signal);
-    if (legacy) {
-      try { await legacy; } catch (error) { if (this.aborted) return; throw error; }
-      if (this.aborted || this.disposed) return;
-    }
     this.post.seal();
     this.resize(true);
     this.ctx.timeOfDay.update(Date.now(), 0, this.ctx.uniforms);
-    // The v3 woodblock press replaces AgX + the 3D grade LUT: only bind the preparation service (FSR still needs it).
+    // FSR compiles through the preparation service after boot
     this.post.bindPreparation?.(this.ctx);
     const t = performance.now();
     this.postPreparation = this.post.preparationEntries();
@@ -760,7 +752,7 @@ export class Engine {
     return false;
   }
 
-  /** Synchronous scopes for every v3 program owner plus the legacy materials and ocean. */
+  /** Synchronous scopes for every v3 program owner plus the kit materials and ocean. */
   private qualityScope(settings: QualitySettings): () => void {
     const materials = getHarbourMaterials(this.ctx);
     const lite = settings.tier === "low";

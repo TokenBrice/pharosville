@@ -45,8 +45,8 @@ describe("harbour heraldry", () => {
     for (const p of piers.filter((x) => x.kind !== "grand")) {
       const mine = sites.filter((s) => s.chain === chainSlug(p.chain));
       expect(atlas.chains[chainSlug(p.chain)], p.chain).toBeTruthy();
-      // quay-only harbours have no dolphins at their ends: they get beacon posts
-      if (!p.segments.some((s) => s.kind === "thead")) expect(mine.some((s) => s.beacon), p.chain).toBe(true);
+      // every finger wharf ends in a pierhead post
+      expect(mine.some((s) => s.beacon), p.chain).toBe(true);
       expect(mine.filter((s) => !s.beacon).length, p.chain).toBeGreaterThan(3);
     }
   });
@@ -255,16 +255,6 @@ describe("v3 chart lettering prints shiro-nuki (VIS-CART-02)", () => {
     const Y = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
     expect(Y(ink.uniforms.uInkDay.value)).toBeGreaterThan(0.75);
     expect(Y(ink.uniforms.uHaloCol.value)).toBeLessThan(0.02);
-    lit.dispose();
-  });
-
-  it("leaves the v2 lettering's dark print and faint knock-out untouched", () => {
-    const v2zone: SeaZone = { id: "the-roads", name: "The Roads", kind: "roads", polygon: [[-200, -200], [200, -200], [200, 200], [-200, 200]], labelAnchor: [0, 0], labelAngle: 0 };
-    const { lit, ink } = lettering(labelSpecs([v2zone]));
-    expect(ink.fragmentShader).not.toBe(FRAG_SHIRO);
-    expect(ink.fragmentShader).toContain("float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
-    expect(`#${(ink.uniforms.uInkDay.value as THREE.Color).getHexString()}`).toBe("#193b40");
-    expect(ink.uniforms.uHalo.value).toBe(0.04);
     lit.dispose();
   });
 });

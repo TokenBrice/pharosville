@@ -159,8 +159,7 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
   const view = (raw: Preset, want: PlaceView["want"]): PlaceView => {
     const base = { target: [...raw.target] as [number, number, number], distance: raw.distance, fovDeg: raw.fovDeg, pitchDeg: raw.pitchDeg, yawDeg: raw.yawDeg };
     const p = canFit ? fitPresetToAspect(base, viewAspect, hero, foot) : base;
-    const camAspect = full.version === 3 ? viewAspect : THREE.MathUtils.clamp(viewAspect, 1.25, 2);
-    const cam = new THREE.PerspectiveCamera(p.fovDeg, camAspect, 1, 10000);
+    const cam = new THREE.PerspectiveCamera(p.fovDeg, viewAspect, 1, 10000);
     const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg);
     const t = new THREE.Vector3(p.target[0], p.target[1], p.target[2]);
     cam.position.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(t);
@@ -188,7 +187,7 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
  * The v3 Atlas's fit at `aspect`: fitted overview distance / authored overview distance (≥ 1; 1 when nothing is
  * fitted). A narrow window backs the Atlas far out (600×720: ~2,240 m for the authored 1,280 m), past the lettering's
  * far fade; the lettering reads its fade on the fit-normalised distance (letteringDistance) so the fitted Atlas still
- * prints its names. v2 keeps its raw distance (1).
+ * prints its names. Any other layout keeps its raw distance (1).
  */
 export function atlasFitScale(layout: IdentityLayout, aspect: number): number {
   const full = layout as unknown as Partial<HarbourLayout> & { camera?: { presets?: Record<string, { target: [number, number, number]; distance: number; fovDeg: number; pitchDeg: number; yawDeg: number }> } };
@@ -324,11 +323,10 @@ export class IdentitySystem implements WorldSystem {
       const piers = (layout as { piers?: MarkPier[] }).piers ?? [];
       if (ground && piers.length) {
         yield;
-        const ocean = ctx.services.get("ocean");
         const sea = layout.seaLevel ?? 0;
         // (a finger wharf's timber deck is narrower than a ground texel: its posts stand on the layout's deck height)
         const deckY = (layout as { deckY?: number }).deckY ?? sea + 1.2;
-        const sites = markSites(piers, ocean ? (x, z) => ocean.coastAt(x, z) > -5 : undefined)
+        const sites = markSites(piers)
           .map((m) => ({ ...m, y: m.deck ? Math.max(ground.heightAt(m.x, m.z), deckY) : ground.heightAt(m.x, m.z) }))
           .filter((m) => m.y > sea + 0.4);
         if (sites.length) { this.marks = new PierMarks(sites, atlas.chains, { piers, deckY, seaY: sea }); ctx.scene.add(this.marks.mesh); }
