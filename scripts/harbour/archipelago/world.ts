@@ -952,7 +952,8 @@ export function buildWorld(): World {
       at(point(mid + s, side * (b.width / 2 + 1.6)), +(heptaDeck(mid + s, length) - 3.4).toFixed(3))));
   };
   const front = ({ position: [x, y, z], footprint: [, d], rotationY }: CivicPlot) => at(local([x, z], rotationY, [0, d / 2 + 1.5]), y + 3);
-  return {
+  // a copy: the shared tables (hull, kit footprints, site tuples) never alias a world a caller may edit
+  return structuredClone<World>({
     version: 3, units: "m", axes: "Y up, +X east, +Z south", seaLevel: 0, deckY: 1.2, quayY: 2.4,
     bounds: { min: [-768, -40, -768], max: [768, 110, 768] }, wind: { bowHeadingRad: Math.PI },
     camera: {
@@ -991,7 +992,7 @@ export function buildWorld(): World {
     ],
     sea: { bounds: [-768, -768, 768, 768], sdf: "/harbour/sea-sdf.webp", fairways: "/harbour/fairways.png" },
     archipelago: { cells: cells.map(id => "/harbour/" + id + ".glb"), occlusionBvh: "/harbour/occlusion.bvh", digest: "", portMonuments: monuments },
-  };
+  });
 }
 
 /** Stroll Garden tiers (m): the lagoon lawn, the first and second mossy terraces and the summit crag. */

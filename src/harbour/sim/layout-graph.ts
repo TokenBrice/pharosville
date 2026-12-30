@@ -12,7 +12,7 @@ import { pierIdFor, u01 } from "../model/classify";
 import type { HarbourLayout, HullClass, LaneEdgeV3, Vec2 } from "../layout/types";
 import { buildKeepOffField, buildObstacleField, clearance, coastDistance, hullClearance, openWaterFactor, restoreKeepOffField, restoreObstacleField, type CoastGrid, type ObstacleField, type PrecomputedObstacleFields } from "./obstacles";
 import { domainDistance, hardEdgeDistance, isArchipelagoV3 } from "./archipelago";
-import { axisCrossing, bridgeClearanceAt, bridgeGeoms, corridorHalf, deckPolygon, hullProfile, makeZone, MAX_HEEL_RAD, LATERAL_DRIFT_M, polylineUnderBridges, PROFILE_ALL, type BridgeGeom, type ConflictZone, type HullProfile } from "./bridges";
+import { axisCrossing, bridgeClearanceAt, bridgeGeoms, corridorHalf, deckPolygon, hullProfile, inZone, makeZone, MAX_HEEL_RAD, LATERAL_DRIFT_M, polylineUnderBridges, PROFILE_ALL, type BridgeGeom, type ConflictZone, type HullProfile } from "./bridges";
 import { hypot } from "./math";
 import { slotFootprint } from "./footprint";
 
@@ -259,7 +259,17 @@ export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | nul
   const zoneGates = new Set(Object.values(layout.zones ?? {}).map((z) => (z as { gate?: unknown })?.gate).filter((g): g is string => typeof g === "string"));
   for (const gid of zoneGates) {
     const ins = edges.filter((e) => e.to === gid).map((e) => e.from), outs = edges.filter((e) => e.from === gid).map((e) => e.to);
-    for (const a of ins) for (const b of outs) if (a !== b && !edges.some((e) => e.from === a && e.to === b)) edges.push({ from: a, to: b });
+    for (const a of ins) for (const b of outs) {
+      if (a === b || edges.some((e) => e.from === a && e.to === b)) continue;
+      if (!v3) { edges.push({ from: a, to: b }); continue; }
+      // v3: the short cut stands for both lanes it joins, so it carries every restriction of either
+      const mi = metas[edges.find((e) => e.from === a && e.to === gid)!.meta!], mo = metas[edges.find((e) => e.from === gid && e.to === b)!.meta!];
+      const profileMask = mi.profileMask & mo.profileMask;
+      if (mi.spanId || mo.spanId || !profileMask) continue; // (a span is only ever passed on its own pinned lane)
+      const meta = metas.push({ id: `${a}>${b}`, widthM: Math.min(mi.widthM, mo.widthM), spanId: null, bridgeId: null, crossM: NaN, crossAlong: 0,
+        conflictIds: [...new Set([...mi.conflictIds, ...mo.conflictIds])], profileMask }) - 1;
+      edges.push({ from: a, to: b, meta });
+    }
   }
   if (field) {
     const split: typeof edges = [];
@@ -346,13 +356,16 @@ export function buildLaneGraph(layout: HarbourLayout, field: ObstacleField | nul
 
 const BLOCKED = new WeakMap<LaneGraph, Map<string, Set<number>>>();
 const ROUTES = new WeakMap<LaneGraph, Map<string, Int32Array>>();
+/** Route-cache tags of the sets blockedHops owns (never mutated); any other set may change, so it is read afresh. */
+const HOP_TAGS = new WeakMap<ReadonlySet<number>, string>();
+const hopTag = (hops: ReadonlySet<number>): string => [...hops].sort((p, q) => p - q).join(",");
 
 /**
  * v3: the hops a hull may not sail: lanes whose profile mask excludes her, spans whose underside does
  * not clear her measured air draft across her corridor where the lane crosses, and (avoidZones) every
  * lane in a conflict zone. Null when nothing is blocked (or before v3).
  */
-export function blockedHops(L: Pick<SimLayout, "graph" | "bridges" | "seaLevel">, hull: HullProfile | null, avoidZones = false): Set<number> | null {
+export function blockedHops(L: Pick<SimLayout, "graph" | "bridges" | "seaLevel">, hull: HullProfile | null, avoidZones = false): ReadonlySet<number> | null {
   const g = L.graph;
   if (!g.meta || !g.hopMeta || (!hull && !avoidZones)) return null;
   const key = hull ? `${hull.bit}|${hull.airDraft}|${hull.beam}|${hull.loa}|${avoidZones ? 1 : 0}` : `-|${avoidZones ? 1 : 0}`;
@@ -370,6 +383,7 @@ export function blockedHops(L: Pick<SimLayout, "graph" | "bridges" | "seaLevel">
   set = new Set<number>();
   for (const [hop, k] of g.hopMeta) if (bad[k]) set.add(hop);
   cache.set(key, set);
+  HOP_TAGS.set(set, hopTag(set));
   return set.size ? set : null;
 }
 
@@ -384,15 +398,13 @@ export function spanAdmits(L: Pick<SimLayout, "bridges" | "seaLevel">, m: LaneEd
 }
 
 /** Node sequence a → b avoiding `blocked` hops (Dijkstra, cached per blocked set and source). Empty when unreachable. */
-export function routeNodesAvoiding(g: LaneGraph, a: number, b: number, blocked: Set<number> | null): number[] {
+export function routeNodesAvoiding(g: LaneGraph, a: number, b: number, blocked: ReadonlySet<number> | null): number[] {
   if (!blocked || !g.adj) return routeNodes(g, a, b);
   if (a < 0 || b < 0) return [];
   if (a === b) return [a];
   let cache = ROUTES.get(g);
   if (!cache) ROUTES.set(g, (cache = new Map()));
-  const tagged = blocked as Set<number> & { tag?: string };
-  tagged.tag ??= [...blocked].sort((p, q) => p - q).join(",");
-  const key = tagged.tag + ">" + a;
+  const key = (HOP_TAGS.get(blocked) ?? hopTag(blocked)) + ">" + a;
   let prev = cache.get(key);
   if (!prev) {
     const n = g.n, adj = g.adj;
@@ -902,8 +914,14 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
     let cx = 0, cz = 0;
     for (const i of shoals) { cx += slots[i].x; cz += slots[i].z; }
     cx /= shoals.length; cz /= shoals.length;
+    // (v3: the lanes as they are routed, bends and detours included, and never in a conflict zone or under a deck)
+    const routed = v3 ? graphSegments(graph) : null, zoneList = v3 ? conflictZones(graph) : [], decksOver = v3 ? bridgeGeoms(layout) : [];
     const laneD = (x: number, z: number) => {
       let d = Infinity;
+      if (routed) {
+        for (let i = 0; i < routed.length; i += 4) d = Math.min(d, segDist(x, z, [routed[i], routed[i + 1]], [routed[i + 2], routed[i + 3]]));
+        return d;
+      }
       for (const e of layout.lanes?.edges ?? []) {
         const a = graph.index.get(e.from), b = graph.index.get(e.to);
         if (a == null || b == null) continue;
@@ -920,6 +938,7 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
       if (taken.some((q) => hypot(q[0] - x, q[1] - z) < 15)) continue;
       // and clear of every other hull lying here (moorings and Far Ports rows near the reef)
       const reach = 3 + loa.medium / 2 + 2;
+      if (zoneList.some((zn) => inZone(zn, x, z, reach)) || (decksOver.length && polylineUnderBridges(decksOver, [[x, z], [x, z]], reach))) continue;
       if (slots.some((o) => o.kind !== "shoals" && o.kind !== "wreck" && hypot(o.x - x, o.z - z) < reach + o.swing + loa[o.cls] / 2)) continue;
       taken.push([x, z]);
       shoals.push(swingSlot(`shoals/x${String(shoals.length + 1).padStart(2, "0")}`, "shoals", "medium", "shoals", x, z, 3, inN, outN).index);
@@ -1060,7 +1079,7 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
   return out;
 }
 
-const LANE_SEGS = new WeakMap<SimLayout, Float64Array>();
+const LANE_SEGS = new WeakMap<LaneGraph, Float64Array>();
 const SLOT_FEET = new WeakMap<SimLayout, Record<HullClass, HullFootprint>>();
 
 export interface HullFootprint {
@@ -1122,14 +1141,14 @@ export function slotConflictsFor(L: SimLayout, slotIndex: number, foot: HullFoot
   }
   return out;
 }
-/** The lane graph's edges as flat [ax, az, bx, bz] (derived once per layout). */
-function laneSegments(L: SimLayout): Float64Array {
-  let segs = LANE_SEGS.get(L);
+/** The lane graph's edges as flat [ax, az, bx, bz] (derived once per graph). */
+function graphSegments(g: LaneGraph): Float64Array {
+  let segs = LANE_SEGS.get(g);
   if (segs) return segs;
-  const g = L.graph, out: number[] = [];
+  const out: number[] = [];
   for (let a = 0; a < g.n; a++) for (let b = 0; b < g.n; b++) if (a !== b && g.next[a * g.n + b] === b && Number.isFinite(g.dist[a * g.n + b])) out.push(g.x[a], g.z[a], g.x[b], g.z[b]);
   segs = Float64Array.from(out);
-  LANE_SEGS.set(L, segs);
+  LANE_SEGS.set(g, segs);
   return segs;
 }
 
@@ -1148,7 +1167,7 @@ export function addRaftSlot(L: SimLayout, where: string, k: number, loa = L.loa.
   const cellL = Math.max(L.loa.large * 1.15, loa), cellB = Math.max(L.beam.large * 1.25, beam);
   const capacity = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, slotFootprint(cls, L)])) as Record<HullClass, { loa: number; beam: number }>;
   const h = L.windFrom, fx = Math.sin(h), fz = Math.cos(h), sx = -fz, sz = fx;
-  const segs = laneSegments(L);
+  const segs = graphSegments(L.graph);
   const others = L.slots.filter((s) => s.kind === "raft");
   const hulls = L.slots.filter((s) => s.kind !== "wreck" && s.kind !== "raft");
   /** Closest approach between this cell's hull and slot o's (sampled capsules), less both half-beams. */

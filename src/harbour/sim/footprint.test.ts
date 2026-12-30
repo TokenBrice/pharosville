@@ -6,7 +6,7 @@ import { buildHarbourModel } from "../model/build";
 import airDrafts from "./hull-air-drafts.json";
 import hulls from "./hull-footprints.json";
 import { footprint, slotFootprint } from "./footprint";
-import { addRaftSlot, buildSimLayout, slotConflictsFor, slotsOverlap } from "./layout-graph";
+import { addRaftSlot, buildSimLayout, profileFor, slotConflictsFor, slotsOverlap } from "./layout-graph";
 import { buildPlan } from "./plan";
 import { buildPlanLegPath, pathKey, reservePlanHolds } from "./plan-paths";
 import { makeCoins, makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
@@ -176,4 +176,19 @@ it("refuses an overflow slot when every search candidate is obstructed", () => {
   L.hard = () => -10;
   expect(() => addRaftSlot(L, "pier-ethereum", 0)).toThrow("No clear overflow anchorage");
   expect(L.slots).toHaveLength(count);
+});
+
+describe("planned air drafts", () => {
+  it("covers every rig the fleet can draw, fallbacks scaled up included", () => {
+    const L = buildSimLayout(makeLayout({ berthsPerClass: 1 })), index = indexVariants(hulls);
+    const masts = new Map(airDrafts.map((h) => [h.id, h]));
+    for (const rig of ["usd", "eur", "gold", "fiat", "other"] as const) for (const cls of Object.keys(L.loa) as HullClass[]) for (let i = 0; i < 40; i++) {
+      const id = `coin-${i}`, h = masts.get(pickVariant(index, rig, cls, id)!)!, f = footprint({ id, rig, hullClass: cls }, L);
+      expect(profileFor(L, f.loa, f.beam, cls).airDraft, `${rig} ${cls} ${h.id}`).toBeGreaterThanOrEqual(h.masthead_m * (f.loa / h.loa_m) - 1e-9);
+    }
+    // the 10 m sprit flown by an "other" flagship, over the 24.9 m of the flagship's own rig
+    const sprit = footprint({ id: "x", rig: "other", hullClass: "flagship" }, L), own = footprint({ id: "x", rig: "usd", hullClass: "flagship" }, L);
+    expect(profileFor(L, sprit.loa, sprit.beam, "flagship").airDraft).toBeCloseTo(28.639, 3);
+    expect(profileFor(L, own.loa, own.beam, "flagship").airDraft).toBeLessThan(28);
+  });
 });

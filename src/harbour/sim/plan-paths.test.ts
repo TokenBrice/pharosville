@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { buildSimLayout } from "./layout-graph";
 import { buildPlan, CYCLE_S } from "./plan";
-import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
+import { clearance } from "./obstacles";
+import { buildPath } from "./path";
+import { makeArchipelagoLayout } from "./archipelago-fixture";
+import { buildPlanLegPath, pathBuffers, pathClear, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
 import { HarbourSim } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 
@@ -76,4 +79,14 @@ it("prefetches before the dock quarter-window can require a borrowed departure p
     segKind: Uint8Array.of(0, 1, 0, 1), segFrom: Int32Array.of(0, 0, 1, 1), segSlot: Int32Array.of(0, 1, 1, 0), segLoop: new Uint8Array(4),
   };
   expect(planPathRequests([plan], 1_450_000, () => false)).toEqual({ now: [], soon: [[0, 1, "medium", 0, 13, 4]] });
+});
+
+it("refuses a path past the navigable domain, where the coarse raster only reads open water", () => {
+  const L = buildSimLayout(makeArchipelagoLayout(), null), [, , maxX] = L.field!.domain!;
+  const out = buildPath([[maxX + 400, 0], [maxX + 400, 80]], 13);
+  expect(clearance(L.field!, maxX + 400, 40)).toBe(1e3);
+  expect(pathClear(L, out, 13, 4)).toBe(false);
+  // half in, half out is out too; the same run well inside is open sea
+  expect(pathClear(L, buildPath([[maxX - 60, 600], [maxX + 60, 600]], 13), 13, 4)).toBe(false);
+  expect(pathClear(L, buildPath([[maxX - 160, 600], [maxX - 60, 600]], 13), 13, 4)).toBe(true);
 });

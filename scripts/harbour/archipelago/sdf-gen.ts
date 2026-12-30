@@ -27,8 +27,11 @@ export function raster(polygons: PolygonV3[], n: number, mask = new Uint8Array(n
     }
     for (const [y, xs] of rows) {
       xs.sort((a, b) => a - b);
-      for (let i = 0; i < xs.length; i += 2)
-        mask.fill(1, y * n + Math.max(0, xs[i]), y * n + Math.min(n, xs[i + 1]));
+      // both ends clamp to the row: a span wholly off the grid is empty, never a negative index that fill() wraps
+      for (let i = 0; i < xs.length; i += 2) {
+        const from = Math.max(0, Math.min(n, xs[i])), to = Math.max(0, Math.min(n, xs[i + 1]));
+        if (to > from) mask.fill(1, y * n + from, y * n + to);
+      }
     }
   }
   return mask;

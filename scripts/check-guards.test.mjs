@@ -1349,10 +1349,35 @@ test("canary, CodeQL, Dependabot and workspace setup", () => {
 test("sync workflow", () => {
   const syncWorkflow = readWorkflow("sync-pharos-data.yml");
   const syncRuns = syncWorkflow.jobs.sync.steps.map((step) => step.run ?? "").join("\n");
-  assert.match(syncRuns, /x-access-token:\$\{GH_TOKEN\}/);
+  // The token reaches git only through its environment: never a URL, never a `git -c` argument.
+  assert.doesNotMatch(syncRuns, /x-access-token:\$|@github\.com/);
+  assert.doesNotMatch(syncRuns, /\bgit -c\s/);
+  assert.equal(syncRuns.match(/GIT_CONFIG_KEY_0="http\.https:\/\/github\.com\/\.extraHeader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic \$auth"/g)?.length, 2, "ls-remote and push");
+  assert.equal(syncRuns.match(/^echo "::add-mask::\$auth"$/gm)?.length, 2, "the encoded token is masked in the log");
   assert.match(syncRuns, /gh workflow run deploy-cloudflare\.yml --ref "\$BRANCH"/);
   assert.match(syncRuns, /git push --force-with-lease="refs\/heads\/\$BRANCH:\$BRANCH_LEASE"/);
   assert.doesNotMatch(syncRuns, /git push (?:.*\s)?(?:--force|-f)(?:\s|$)/m);
+
+  // One list of synced paths; a failed world build still opens the pull request, then fails the job.
+  const steps = syncWorkflow.jobs.sync.steps, step = (name) => steps.find((candidate) => yamlAt(candidate.source, "name") === name);
+  const env = (name) => yamlAt(syncWorkflow.jobs.sync.source, "env", name).replace(/^>-/, "").trim().split(/\s+/);
+  const syncPaths = env("SYNC_PATHS");
+  assert.equal(new Set(syncPaths).size, 10);
+  for (const path of [...syncPaths, ...env("EMBLEM_INPUTS")]) assert.ok(existsSync(path), path);
+  for (const path of env("EMBLEM_INPUTS")) assert.ok(syncPaths.includes(path), `${path} is synced`);
+  assert.equal(syncRuns.match(/read -ra paths <<< "\$SYNC_PATHS"/g)?.length, 2);
+  assert.doesNotMatch(syncRuns, /paths=\(/);
+  assert.match(syncRuns, /import \{ targets \} from "\.\/scripts\/harbour\/archipelago\/stage\.ts"/);
+  assert.doesNotMatch(syncRuns, /[^"]\$world_changed/);
+  assert.equal(step("Rebuild the sail-emblem atlas").if, "steps.changes.outputs.emblems == 'true'");
+  assert.equal(yamlAt(step("Rebuild, check and publish the archipelago world").source, "continue-on-error"), "true");
+  const pullRequest = step("Open or refresh the sync pull request");
+  assert.equal(pullRequest.if, "steps.changes.outputs.changed == 'true'");
+  assert.equal(yamlAt(pullRequest.source, "env", "WORLD_FAILED"), "${{ steps.world_build.outcome == 'failure' }}");
+  assert.match(pullRequest.run, /if \[ "\$WORLD_FAILED" = "true" \]; then\n\s*echo "> \[!CAUTION\]"/);
+  assert.equal(steps.at(-1).if, "steps.world_build.outcome == 'failure'");
+  assert.match(steps.at(-1).run, /^exit 1$/m);
+
   const sparse = syncWorkflow.jobs.sync.steps.map((step) => yamlAt(step.source, "with", "sparse-checkout")).find(Boolean);
   assert.deepEqual(sparse.split("\n").slice(1).sort(), [...SOURCE_PATHS].sort(), "the sparse checkout lists what the sync reads");
 });

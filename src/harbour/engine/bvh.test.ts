@@ -303,4 +303,21 @@ describe("OcclusionBVH", () => {
       expect(sphereIntersectsOcclusionBVH(bvh, 0, 10, 0, 12)).toBe(firstSphere);
     }
   });
+
+  it.each([-5e-7, 5e-7, -1e-13, 1e-13, -0, 0])("hits a wall down a ray all but parallel to an axis (dx = %s)", (dx) => {
+    // over 400 m the ray strays 0.2 mm: well inside the wall's 1 mm margin, whichever way it leans
+    const wall = buildOcclusionBVH(new Float32Array(quad(-0.001, -5, 0, 5, -5, 0, 5, 5, 0, -0.001, 5, 0)));
+    const other = buildOcclusionBVH(new Float32Array(quad(-5, -5, 0, 0.001, -5, 0, 0.001, 5, 0, -5, 5, 0)));
+    for (const bvh of [wall, other]) {
+      expect(raycastOcclusionBVH(bvh, 0, 0.5, 400, dx, 0, -1, 500)?.distance).toBeCloseTo(400, 3);
+      expect(raycastOcclusionBVH(bvh, 0.5, 400, 0, 0, -1, dx, 500)).toBeNull(); // edge-on, past the plane
+    }
+  });
+
+  it("follows a barely leaning ray out to where it really lands", () => {
+    // 5e-7 over 20 km is 1 cm to the left: only the left wall is there
+    const left = buildOcclusionBVH(new Float32Array(quad(-1, -5, 0, -0.005, -5, 0, -0.005, 5, 0, -1, 5, 0)));
+    expect(raycastOcclusionBVH(left, 0, 0, 20_000, -5e-7, 0, -1, 30_000)?.distance).toBeCloseTo(20_000, 2);
+    expect(raycastOcclusionBVH(left, 0, 0, 20_000, 5e-7, 0, -1, 30_000)).toBeNull();
+  });
 });

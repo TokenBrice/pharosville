@@ -17,7 +17,7 @@ import { build } from 'esbuild';
 import sharp from 'sharp';
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = new URL('../../', import.meta.url);
 // Keep transitive algorithm hashes relative to the source checkout even when the layout is staged.
@@ -32,11 +32,11 @@ export {buildSimLayout} from './src/harbour/sim/layout-graph.ts';
 export {legTimes} from './src/harbour/sim/plan.ts';
 export {outingSeed} from './src/harbour/sim/outings.ts';
 export {simSeedVersion,simSeedKey} from './src/harbour/sim/seeds.ts';`;
-const result = await build({ stdin: { contents: source, resolveDir: root.pathname, sourcefile: 'sim-seed-generator.ts', loader: 'ts' }, absWorkingDir: root.pathname, bundle: true, write: false, platform: 'node', format: 'esm', define: { 'import.meta.env': '{"PROD":true,"DEV":false}' }, metafile: true });
+const result = await build({ stdin: { contents: source, resolveDir: fileURLToPath(root), sourcefile: 'sim-seed-generator.ts', loader: 'ts' }, absWorkingDir: fileURLToPath(root), bundle: true, write: false, platform: 'node', format: 'esm', define: { 'import.meta.env': '{"PROD":true,"DEV":false}' }, metafile: true });
 const api = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 const layout = JSON.parse(await readFile(layoutUrl, 'utf8'));
 const sdfUrl = await firstExisting(new URL('public' + layout.sea.sdf, dataRoot), new URL('.' + layout.sea.sdf, dataRoot), new URL('public' + layout.sea.sdf, root));
-const { data, info } = await sharp(sdfUrl.pathname).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+const { data, info } = await sharp(fileURLToPath(sdfUrl)).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
 if (info.width !== info.height) throw new Error('Sim coast must be square');
 const coast = { data: new Uint8Array(info.width * info.height), size: info.width, bounds: layout.sea.bounds };
 for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) coast.data[y * info.width + x] = data[((info.height - 1 - y) * info.width + x) * 4];

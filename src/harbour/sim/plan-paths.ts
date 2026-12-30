@@ -1,6 +1,7 @@
 import type { HullClass } from "../layout/types";
 import { addRaftSlot, AnchorageUnavailable, profileFor, type SimLayout, type Slot } from "./layout-graph";
 import { pathUnderBridges, pathZoneRanges, polylineUnderBridges } from "./bridges";
+import { domainDistance } from "./archipelago";
 import { clearance, hullClearance } from "./obstacles";
 import { buildOutingPath, buildScenicPath, scenicClearOf } from "./outings";
 import type { PathRec } from "./path";
@@ -71,8 +72,10 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
       if (p.rev && !pathUnderBridges(L.bridges, p.rev.pts, p.rev.n, hull, sea, undefined).ok) return false;
     }
   }
-  const field = L.field, hard = L.hard, safeR = loa / 2 + 4;
-  const clFn = clearance, hcFn = hullClearance;
+  const field = L.field, dom = field?.domain, hard = L.hard, safeR = loa / 2 + 4;
+  const hcFn = hullClearance;
+  // the coarse field reads open water past its raster, so past the navigable domain only `hard` can clear her
+  const openWater = (x: number, z: number) => !!field && !(dom && domainDistance(dom, x, z) < safeR) && clearance(field, x, z) > safeR;
   const checkPart = (part: { pts: Float32Array; hdg: Float32Array; n: number; ds: number }, reverse: number): boolean => {
     const pts = part.pts, hdg = part.hdg, steps = Math.max(1, Math.ceil(part.ds));
     for (let k = 0; k < part.n; k++) {
@@ -83,7 +86,7 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
       for (let j = 1; j <= steps; j++) {
         const u = j / steps;
         const x = x0 + dx * u, z = z0 + dz * u;
-        if (field && clFn(field, x, z) > safeR) continue;
+        if (openWater(x, z)) continue;
         if (!hReady) { h0 = hdg[prev]; dh = Math.atan2(Math.sin(hdg[k] - h0), Math.cos(hdg[k] - h0)); hReady = true; }
         if (hcFn(hard, x, z, h0 + dh * u + reverse, loa, beam, undefined, -0.15) < -0.15) return false;
       }
@@ -96,7 +99,7 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
     const steps = Math.max(1, Math.ceil(Math.hypot(wdx, wdz)));
     for (let k = 0; k <= steps; k++) {
       const x = wx + wdx * k / steps, z = wz + wdz * k / steps;
-      if (!(field && clFn(field, x, z) > safeR) && hcFn(hard, x, z, wh, loa, beam, undefined, -0.15) < -0.15) return false;
+      if (!openWater(x, z) && hcFn(hard, x, z, wh, loa, beam, undefined, -0.15) < -0.15) return false;
     }
     return true;
   };

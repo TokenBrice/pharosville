@@ -206,6 +206,12 @@ function planTiming(L: SimLayout): Pick<Plan, "legSeconds" | "laneMetres"> {
   return { legSeconds, laneMetres };
 }
 
+/** Whether [a0, b0) and [a1, b1) meet on the cycle circle. */
+function cyclicOverlap(a0: number, b0: number, a1: number, b1: number): boolean {
+  const d = (((a1 - a0) % CYCLE_S) + CYCLE_S) % CYCLE_S; // the second starts d after the first
+  return d < b0 - a0 || CYCLE_S - d < b1 - a1;
+}
+
 /** Interval set on the cycle circle, per slot. */
 class Timeline {
   private s: number[] = [];
@@ -387,10 +393,23 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     if (!tl(slot).isFree(ga, gb) || (titanBlocks[slot] && !titanBlocks[slot].isFree(ga, gb))) return false;
     const cf = isHero ? titanConf(slot, foot) : L.slots[slot].conflicts;
     for (let ci = 0; ci < cf.length; ci++) if (!tl(cf[ci]).isFree(ga, gb)) return false;
+    // (a Titan reaches past her slot's class: another Titan's own footprint decides, as in findSlot)
+    if (isHero) for (const tb of titanBookings.values()) if (!tb.tl.isFree(ga, gb) && slotsOverlap(L.slots[slot], foot, L.slots[tb.slot], tb.foot)) return false;
     return true;
   };
-  const reserveZones = (id: string, cls: HullClass, segs: Seg[], offset: number, foot: HullFootprint, isHero: boolean): void => {
+  type Windows = ReadonlyArray<{ zone: number; a: number; b: number }>;
+  type Pending = { path: PathRec; ranges: ReadonlyArray<{ zone: number; i0: number; i1: number }>; minD: number; w: Windows };
+  /** Reserves the zone windows of a circuit's legs, retiming them where they clash; true when any was retimed. */
+  const reserveZones = (id: string, cls: HullClass, segs: Seg[], offset: number, foot: HullFootprint, isHero: boolean): boolean => {
     const nS = segs.length;
+    // her windows stay pending until every leg is timed: retiming one leg moves the end of the leg before it
+    const pending = new Map<number, Pending>(), clashing = new Map<number, Windows>();
+    let retimed = false;
+    const free = (w: Windows, seg: number): boolean => {
+      if (!windowsFree(w, offset)) return false;
+      for (const [other, p] of pending) if (other !== seg) for (const x of w) for (const y of p.w) if (x.zone === y.zone && cyclicOverlap(x.a, x.b, y.a, y.b)) return false;
+      return true;
+    };
     for (let i = 0; i < nS; i++) {
       const sg = segs[i];
       if (sg.kind !== SEG_LEG || sg.from < 0 || sg.slot < 0) continue;
@@ -402,7 +421,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       if (!ranges.length) continue;
       const minD = legTiming(leg.path, 1e9, foot.loa, zoneTm, L.slots[sg.from].heading, L.slots[sg.slot].heading).minD;
       let w = legWindows(segs, i, leg.path, foot.loa, ranges, minD);
-      if (windowsFree(w, offset)) { commitZones(id, i, w, offset); continue; }
+      if (free(w, i)) { pending.set(i, { path: leg.path, ranges, minD, w }); continue; }
       const pd = segs[i - 1], nd = segs[(i + 1) % nS];
       let done = false;
       // retime: hold at the departure berth (+) or cast off early (-), so she waits outside every zone.
@@ -419,12 +438,18 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
           pd.e += dt; sg.a += dt;
           if (!wrap) { sg.e += dt; nd.a += dt; }
           const w2 = legWindows(segs, i, leg.path, foot.loa, ranges, minD);
-          if (windowsFree(w2, offset)) {
+          // the leg into the departure berth borrows from that dock window, so its own zone times may move with it
+          const prev = pending.get(i - 2), prevW = prev && legWindows(segs, i - 2, prev.path, foot.loa, prev.ranges, prev.minD);
+          const kept = prev?.w;
+          if (prev) prev.w = prevW!;
+          if (free(w2, i) && (!prev || free(prevW!, i - 2))) {
+            retimed = true;
             if (later) commitSlot(pd.slot, pd.e - dt + RESERVE_OUT_S - offset, pd.e + RESERVE_OUT_S - offset, foot, isHero);
             else if (!wrap) commitSlot(nd.slot, nd.a - RESERVE_IN_S - offset, nd.a - dt - RESERVE_IN_S - offset, foot, isHero);
             w = w2; done = true; zoneHolds++;
             break;
           }
+          if (prev) prev.w = kept!;
           pd.e -= dt; sg.a -= dt;
           if (!wrap) { sg.e -= dt; nd.a -= dt; }
         }
@@ -434,13 +459,21 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
         const alt = legPath(sg.from, sg.slot, cls, ROUTE_AVOID_ZONES, foot);
         if (!alt.bad && !pathZoneRanges(zones, alt.path.pts, alt.path.n, foot.loa / 2 + 1).length) { sg.scenic = ROUTE_AVOID_ZONES; zoneAvoided++; continue; }
       }
-      if (!done) zoneConflicts++;
-      commitZones(id, i, w, offset);
+      if (done) { pending.set(i, { path: leg.path, ranges, minD, w }); continue; }
+      // nothing fits: logged, never reserved. The sim finds the clash and holds her in open water (saturatedHolds)
+      zoneConflicts++;
+      clashing.set(i, w);
     }
+    for (let i = 0; i < nS; i++) {
+      const p = pending.get(i), c = clashing.get(i);
+      if (p) commitZones(id, i, p.w, offset, true);
+      else if (c) commitZones(id, i, c, offset, false);
+    }
+    return retimed;
   };
-  const commitZones = (id: string, seg: number, w: ReadonlyArray<{ zone: number; a: number; b: number }>, offset: number) => {
+  const commitZones = (id: string, seg: number, w: Windows, offset: number, reserve: boolean) => {
     for (const x of w) {
-      zoneTl[x.zone].add(x.a - offset, x.b - offset);
+      if (reserve) zoneTl[x.zone].add(x.a - offset, x.b - offset);
       const a = (((x.a - offset) % CYCLE_S) + CYCLE_S) % CYCLE_S;
       zoneLog.push({ zone: zones[x.zone].id, boat: id, seg, a, b: a + (x.b - x.a) });
     }
@@ -680,7 +713,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       segs[i].from = segs[i - 1].slot;
       segs[i].slot = segs[(i + 1) % segs.length].slot;
     }
-    if (zoned) reserveZones(b.id, b.hullClass, segs, offset, foot, isHero);
+    const retimed = zoned && reserveZones(b.id, b.hullClass, segs, offset, foot, isHero);
     const p = empty(b, "circuit");
     p.period = T; p.offset = offset; p.legSeconds = sail;
     p.segStart = Float64Array.from(segs, (s) => s.a);
@@ -689,7 +722,8 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     p.segSlot = Int32Array.from(segs, (s) => s.slot);
     p.segFrom = Int32Array.from(segs, (s) => s.from);
     p.segLoop = Uint8Array.from(segs, (s) => s.scenic);
-    merged.forEach((s, i) => p.dwell.set(s.where, (p.dwell.get(s.where) ?? 0) + dwell[i]));
+    // (dock seconds as retimed for the zones, if they were)
+    merged.forEach((s, i) => p.dwell.set(s.where, retimed ? segs.reduce((sum, g, k) => (g.kind === SEG_DOCK && k % (2 * n) === 2 * i ? sum + g.e - g.a : sum), 0) / reps : dwell[i]));
     plans.set(b.id, p);
     nCircuit++;
     expUnderWay += sail / T;
