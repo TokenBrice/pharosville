@@ -28,10 +28,10 @@ import {
 } from "../life/koi";
 import { WB_FINISHED_BEACON } from "./woodblock-palette";
 import { WATERFALL_DRY_FLOW } from "./waterfalls";
-import { WB_INK_GLSL, WB_TONE_GLSL, woodblockGlobals } from "./shaders/woodblock";
+import { WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "./shaders/woodblock";
 
 /** The lagoon's ink object id (RT1.b): the free reserved slot between ground cover (5) and OBJECT_ID_FIRST (8). */
-export const KOI_LAGOON_OBJECT_ID = 6;
+export const KOI_LAGOON_OBJECT_ID = WOODBLOCK_OBJECT_IDS.koiLagoon;
 /** RT1 ink weight (a WB_INK_LUT entry): a delicate keyline where the still water meets its kerb and the lotus pads. */
 export const KOI_LAGOON_INK = 0.35;
 /** The still surface above sea level (m): clear of the sea at rest, under the lotus pads (+0.07). */

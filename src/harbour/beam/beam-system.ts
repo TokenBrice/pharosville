@@ -97,9 +97,9 @@ export function shimmerAmount(dCam: number, lit: boolean, onScreen: boolean, bre
  * system also requires the readings to report `psi.lit === true`: the lantern's boot level eases down from lit, so an
  * untried or stale PSI must never flash on it.
  */
-export const HELIO_BRONZE = "#e9b763";
+export const BEAM_HELIO_BRONZE = "#e9b763";
 /** Heliograph pulse 0..1: `facing` is cos(sweep → viewer azimuth), `day` 1 − night share, `cloud` the DEWS cover. */
-export function heliographPulse(facing: number, day: number, lit: boolean, cloud: number): number {
+export function beamHeliographPulse(facing: number, day: number, lit: boolean, cloud: number): number {
   if (!lit || facing <= 0) return 0;
   const sun = THREE.MathUtils.smoothstep(day, 0.35, 0.9);
   // a lobe broad enough that a live sweep reads across the standard views, still a crisp once-per-revolution pulse
@@ -267,7 +267,7 @@ export class BeamSystem implements WorldSystem {
     if (woodblock) {
       this.helioMat = new THREE.ShaderMaterial({
         vertexShader: HELIO_VERT_WOODBLOCK, fragmentShader: HELIO_FRAG_WOODBLOCK,
-        uniforms: { uColor: { value: new THREE.Color(HELIO_BRONZE) }, uSize: { value: 10 }, uPulse: { value: 0 }, uWbExposure: woodblockGlobals.uWbExposure },
+        uniforms: { uColor: { value: new THREE.Color(BEAM_HELIO_BRONZE) }, uSize: { value: 10 }, uPulse: { value: 0 }, uWbExposure: woodblockGlobals.uWbExposure },
         transparent: true, depthWrite: false, fog: false,
         blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
         blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
@@ -453,7 +453,7 @@ export class BeamSystem implements WorldSystem {
     const v3PsiOk = !this.helio || psiLit;
     if (this.helio && this.helioMat) {
       // the bronze mirror's day heliograph: once per PSI sweep, as it swings to face the viewer
-      const pulse = heliographPulse(c0, day, lit && psiLit, cloud) * breath * litLevel;
+      const pulse = beamHeliographPulse(c0, day, lit && psiLit, cloud) * breath * litLevel;
       this.helio.position.copy(this.lantern);
       this.helioMat.uniforms.uSize.value = dist * (0.03 + 0.05 * pulse);
       this.helioMat.uniforms.uPulse.value = pulse;

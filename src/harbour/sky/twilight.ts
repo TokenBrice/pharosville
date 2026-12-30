@@ -24,13 +24,6 @@ export function sunElevationDeg(clockHour: number, sunrise: number, sunset: numb
   return Math.asin(Math.min(1, Math.max(-1, s))) / D2R;
 }
 
-/** True in the afternoon and evening (after solar noon), false in the night's second half and the morning. */
-export function isDusk(clockHour: number, sunrise: number, sunset: number): boolean {
-  let dh = clockHour - (sunrise + sunset) / 2;
-  dh = ((dh + 12) % 24 + 24) % 24 - 12;
-  return dh > 0;
-}
-
 export interface TwilightWindow {
   /** 0..1: zero above +3° and below −9°, full from the sunset through the early blue hour. */
   k: number;
@@ -41,16 +34,4 @@ export interface TwilightWindow {
 export function twilightWindow(sunElDeg: number): TwilightWindow {
   const k = (1 - smooth(1.5, 3, sunElDeg)) * smooth(-9, -4.5, sunElDeg);
   return { k, shadowTop: 0.6 + 2.0 * (1 - smooth(-7, 2, sunElDeg)) };
-}
-
-/** The TimeOfDay keys' sunrise / sunset azimuths (style C deg), swung by the day length as TimeOfDay swings them. */
-const KEY_NOON_AZ = 160, KEY_RISE_AZ = 60, KEY_SET_AZ = 298, KEY_DAY = 19.85 - 6.0;
-export function twilightSunAzimuth(dusk: boolean, sunrise: number, sunset: number): number {
-  const swing = Math.min(1.12, Math.max(0.7, (sunset - sunrise) / KEY_DAY));
-  return KEY_NOON_AZ + ((dusk ? KEY_SET_AZ : KEY_RISE_AZ) - KEY_NOON_AZ) * swing;
-}
-
-/** Band-space azimuth (deg, −180..180) opposite a view-relative sun azimuth. */
-export function antiSolarTh(sunThDeg: number): number {
-  return ((sunThDeg + 360) % 360 + 360) % 360 - 180;
 }

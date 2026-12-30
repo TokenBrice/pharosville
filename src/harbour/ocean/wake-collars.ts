@@ -3,6 +3,7 @@ import type { WakeCollarService } from "../engine/services";
 import { wavesGLSL } from "./waves";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";
 import { SEA_PALETTE } from "./ocean-material";
+import { uploadRange } from "./upload-range";
 import { WB_WAKE_INK_GLSL, wbWakeInkColor } from "./wake";
 import { woodblockLiveryActive } from "../fleet/livery";
 import { woodblockGlobals } from "../world/shaders/woodblock";
@@ -292,6 +293,9 @@ export class WakeCollars implements WakeCollarService {
   private readonly attrA: THREE.InstancedBufferAttribute;
   private readonly attrB: THREE.InstancedBufferAttribute;
   private readonly attrC: THREE.InstancedBufferAttribute;
+  private readonly rangeA = { start: 0, count: 0 };
+  private readonly rangeB = { start: 0, count: 0 };
+  private readonly rangeC = { start: 0, count: 0 };
   private readonly bufA: Float32Array;
   private readonly bufB: Float32Array;
   private readonly bufC: Float32Array;
@@ -404,9 +408,9 @@ export class WakeCollars implements WakeCollarService {
     if (!this.dirty) return;
     const n = this.count;
     this.geo.instanceCount = n;
-    this.attrA.clearUpdateRanges(); this.attrA.addUpdateRange(0, n * 4); this.attrA.needsUpdate = true;
-    this.attrB.clearUpdateRanges(); this.attrB.addUpdateRange(0, n * 4); this.attrB.needsUpdate = true;
-    this.attrC.clearUpdateRanges(); this.attrC.addUpdateRange(0, n); this.attrC.needsUpdate = true;
+    uploadRange(this.attrA, this.rangeA, n * 4);
+    uploadRange(this.attrB, this.rangeB, n * 4);
+    uploadRange(this.attrC, this.rangeC, n);
     this.dirty = false;
   }
 

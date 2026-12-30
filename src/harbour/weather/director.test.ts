@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { fallbackSeasonWeights, seasonForMonth, snowShareFor } from "../season/calendar";
 import { dewRime } from "./dew";
 import { buildBolt, jagged } from "./lightning";
 import {
-  FRONT_MIN, FRONT_SEC, moonbowLight, RAINBOW_SEC, recoveryLine, seasonForMonth, stormTrend, showerEnvelope, snowShare, targetsForLevel, WeatherDirector, weightsForSeason, type DirectorInput,
+  FRONT_MIN, FRONT_SEC, moonbowLight, RAINBOW_SEC, recoveryLine, stormOf, stormTrend, showerEnvelope, targetsForLevel, WeatherDirector, type DirectorInput,
 } from "./director";
 
 const input = (level: number | null, band: DirectorInput["band"], extra: Partial<DirectorInput> = {}): DirectorInput =>
@@ -98,8 +99,8 @@ describe("weather grammar: storminess is data", () => {
   });
 
   it("snow vs rain is the season's; the intensity is the band's", () => {
-    expect(snowShare(weightsForSeason("winter"))).toBe(1);
-    expect(snowShare(weightsForSeason("summer"))).toBe(0);
+    expect(snowShareFor([0, 0, 0, 1])).toBe(1);
+    expect(snowShareFor([0, 1, 0, 0])).toBe(0);
     const d = new WeatherDirector();
     d.step(0.1, input(4, "DANGER", { snowShare: 1 }));
     expect(d.state.snow).toBeCloseTo(1);
@@ -319,6 +320,14 @@ describe("W07 moonbow and the recovery line", () => {
   });
 });
 
+describe("storm grade", () => {
+  it("is zero at WATCH and full by WARNING, monotone in between", () => {
+    expect(stormOf(targetsForLevel(1).cloud)).toBe(0);
+    expect(stormOf(targetsForLevel(3).cloud)).toBe(1);
+    expect(stormOf(0.565)).toBeCloseTo(0.5, 12);
+  });
+});
+
 describe("calendar fallback", () => {
   it("months map to seasons, flipped south of the equator", () => {
     expect(seasonForMonth(1, false)).toBe("winter");
@@ -327,6 +336,16 @@ describe("calendar fallback", () => {
     expect(seasonForMonth(10, false)).toBe("autumn");
     expect(seasonForMonth(1, true)).toBe("summer");
     expect(seasonForMonth(7, true)).toBe("winter");
+  });
+
+  it("gives one whole season's weights: the ?season= / ?month= override, else the date's month", () => {
+    const get = (q: Record<string, string>) => (k: string) => q[k] ?? null, june = new Date(2026, 5, 15);
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(0);
+    expect(fallbackSeasonWeights(get({}), june)).toEqual([0, 1, 0, 0]);
+    expect(fallbackSeasonWeights(get({ month: "1" }), june)).toEqual([0, 0, 0, 1]);
+    expect(fallbackSeasonWeights(get({ month: "13" }), june)).toEqual([0, 1, 0, 0]);
+    expect(fallbackSeasonWeights(get({ month: "1", season: "autumn" }), june)).toEqual([0, 0, 1, 0]);
+    vi.restoreAllMocks();
   });
 });
 

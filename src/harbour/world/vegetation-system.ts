@@ -564,7 +564,6 @@ export class VegetationSystem implements WorldSystem {
   private baseGeometries: THREE.BufferGeometry[] = [];
   private tier: QualityTier = "high";
   private unsubQuality: (() => void) | null = null;
-  private woodblock = false;
   private disposed = false;
   /** P3-04: the flora program's bokashi ink-in and the seconds since the crowns attached (null once printed). */
   private inkIn: THREE.IUniform<number> | null = null;
@@ -630,7 +629,6 @@ export class VegetationSystem implements WorldSystem {
     if (this.disposed) return;
     ctx.scene.add(group);
     this.root = group;
-    this.woodblock = true;
     // P3-04: the crowns print in (bokashi ink-in over WB_INK_IN.seconds; an instant cut under reduced motion)
     this.inkIn = (material.uniforms as Record<string, THREE.IUniform<number>>).uWbInkIn ?? null;
     this.inkT = 0;
@@ -684,8 +682,6 @@ export class VegetationSystem implements WorldSystem {
     this.disposed = true;
     if (this.inkIn) this.inkIn.value = 1;
     this.inkIn = null;
-    const mats = this.woodblock ? undefined : ctx.services.get("materials");
-    for (const mesh of this.root?.children ?? []) mats?.staticDepth.remove(mesh as THREE.Mesh);
     for (const pool of this.pools) {
       pool.lod0Geometry.dispose();
       pool.lod1Geometry?.dispose();

@@ -70,25 +70,23 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
   const civic = assets.json<CivicManifest>(`${CIVIC_BASE}manifest.json`).catch(() => null);
   const kit = assets.json<KitManifest>(`${KIT_BASE}manifest.json`).catch(() => null);
   const layoutP = assets.json<HarbourLayout>(layoutUrl).catch(() => null);
-  const prefetchCivicAndKit = (gate: Promise<unknown>, layout: HarbourLayout | null, lodOnly = false) => {
-    void Promise.all([gate, civic]).then(([, manifest]) => {
+  // Only the eager LOD pack is prefetched here: full hulls are deferred until after reveal / a close view.
+  const prefetchCivicAndKit = (layout: HarbourLayout) => {
+    void civic.then((manifest) => {
       if (assets.signal.aborted) return;
-      const files = new Set(layout?.civic?.map((plot) => manifest?.kinds[plot.kind]?.file));
+      const files = new Set(layout.civic?.map((plot) => manifest?.kinds[plot.kind]?.file));
       for (const file of files) if (file) void assets.prefetch(CIVIC_BASE + file);
     });
-    void Promise.all([gate, kit]).then(([, manifest]) => {
+    void kit.then((manifest) => {
       if (assets.signal.aborted) return;
-      for (const h of manifest?.hulls ?? []) {
-        if (!lodOnly) void assets.prefetch(KIT_BASE + h.file);
-        if (h.lod) void assets.prefetch(KIT_BASE + h.lod);
-      }
+      for (const h of manifest?.hulls ?? []) if (h.lod) void assets.prefetch(KIT_BASE + h.lod);
       for (const p of manifest?.props ?? []) if (p.id !== "dinghy") void assets.prefetch(KIT_BASE + p.file);
     });
   };
   void layoutP.then((layout) => {
     if (assets.signal.aborted || layout?.version !== 3) return;
     const cells = layout.archipelago?.cells ?? [];
-    const worldReady = Promise.all(cells.map((url) => assets.prefetch(url)));
+    for (const url of cells) void assets.prefetch(url);
     if (layout.archipelago?.occlusionBvh) void prefetchBinary(assets, layout.archipelago.occlusionBvh).catch(() => {});
     void import("../engine/woodblock-post").catch(() => {});
     void import("../world/woodblock-materials").catch(() => {});
@@ -107,8 +105,6 @@ export function prefetchHarbour(assets: AssetStore, initialTier: QualityTier = "
     void import("../weather/precip").catch(() => {});
     void import("../weather/lightning").catch(() => {});
     void import("../weather/rainbow").catch(() => {});
-    // Only the eager LOD pack is prefetched here: full hulls are deferred until after reveal / a close view.
-    prefetchCivicAndKit(Promise.resolve(), layout, true);
-    void worldReady;
+    prefetchCivicAndKit(layout);
   });
 }

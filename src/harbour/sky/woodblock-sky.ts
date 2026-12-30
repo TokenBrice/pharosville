@@ -34,12 +34,8 @@
  *    ridges), each with a sunlit ridgeline at low sun and a valley-mist bokashi that dissolves its foot into the ONE
  *    horizon haze (woodblockGlobals.uWbHorizonHaze: the sea's far fade and the fog read the same pigment).
  * It paints NO seabirds: every bird in the sky is the life layer's one gull draw (<= 6 at once, W3-01 M10).
- *
- * WoodblockStormVeil / WoodblockStarBand (camera-card overlays) are retained only as GLSL contracts; the runtime no
- * longer creates them: everything they printed is painted natively and seamlessly by the dome.
  */
 import * as THREE from "three";
-import { BACKDROP_VERT } from "./backdrop-glsl";
 import { DAWN_HORIZON_ROSE, HORIZON_PAPER, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE, WOODBLOCK_MOODS, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import { linearOf, WB_INK_GLSL, WB_TONE_GLSL, WOODBLOCK_OBJECT_IDS, woodblockGlobals } from "../world/shaders/woodblock";
 import { PREPARATION_DEFINES, TIER_PREPARATION_OWNER, type TierPreparationScope } from "../engine/types";
@@ -614,13 +610,6 @@ export function starBandOffsetDeg(dir: THREE.Vector3): number {
   const { normal } = starBandFrame();
   return Math.asin(Math.min(1, Math.max(-1, dir.dot(normal)))) / D2R_SKY;
 }
-/** Elevation (deg) of the band's axis at world azimuth `azDeg` (NaN where it runs below the horizon). */
-export function starBandAxisElevationDeg(azDeg: number): number {
-  const d = ((STAR_BAND.nodeAzDeg - azDeg) % 360 + 360) % 360;
-  const t = Math.tan(STAR_BAND.inclinationDeg * D2R_SKY) * Math.sin(d * D2R_SKY);
-  return t > 0 ? Math.atan(t) / D2R_SKY : NaN;
-}
-
 const STAR_FRAME = starBandFrame();
 const vec3Of = (v: THREE.Vector3 | readonly number[]) => {
   const a = v instanceof THREE.Vector3 ? [v.x, v.y, v.z] : v;
@@ -1356,155 +1345,4 @@ export class WoodblockSkyDome implements TierPreparationScope {
     this.mesh.geometry.dispose();
     this.material.dispose();
   }
-}
-
-// ------------------------------------------------------------------------------------------------ storm veil
-
-/** The storm veil's fragment: the card's own (azimuth, elevation above the painted horizon) through the storm sky. */
-export const WOODBLOCK_STORM_VEIL_FRAG = /* glsl */ `
-uniform vec3 uCam, uHaze, uStormInk, uStormSlate;
-uniform float uR, uFwdAzV, uTime, uWbExposure, uVeil;
-uniform vec4 uWeather;  // storm, rain, lightning, flash azimuth (rad)
-varying float vTh;
-varying float vY;
-${WB_TONE_GLSL}
-${WB_STORM_SKY_GLSL}
-void main() {
-  float el = atan((vY - uCam.y) / uR) - atan(-uCam.y / uR);
-  float az = uFwdAzV + radians(vTh);
-  // the mist is the sea's own storm haze (scene-linear), lifted into pigment space with the decks
-  vec3 mist = uHaze * uWbExposure;
-  vec4 st = wbStormSky(az, el, uWeather.x, uWeather.y, uTime, uStormInk, uStormSlate, mist);
-  vec3 c = st.rgb;
-  if (uWeather.z > 0.001) {
-    float da = atan(sin(az - uWeather.w), cos(az - uWeather.w));
-    c += vec3(0.85, 0.9, 1.0) * 0.3 * uWeather.z * exp(-abs(da) * 5.0) * smoothstep(0.0, 0.06, el);
-  }
-  c = wbAizuri(c, uAizuriSat);
-  // Soften the horizon skirt of the storm veil so distant painted mountains and sea haze merge smoothly; under a heavy
-  // storm it holds more of the card's pale horizon under the deepened mist (no residual stripe)
-  float heavy = smoothstep(${STORM_HEAVY.toFixed(2)}, 0.95, uWeather.x);
-  float horizonFade = mix(mix(0.45, 0.82, heavy), 1.0, smoothstep(-0.004, 0.038, el));
-  float a = st.a * uVeil * horizonFade;
-  if (a < 0.003) discard;
-  gl_FragColor = vec4(c / max(uWbExposure, 1e-3), a);
-}`;
-
-/** The card uniforms the veil shares (same objects, so it rides exactly on the card the camera frame placed). */
-export type StormVeilCardUniforms = Record<"uCam" | "uFwdAzV" | "uR" | "uSpan" | "uYBot" | "uYTop", THREE.IUniform>;
-
-/**
- * @deprecated Retired from the runtime (SkySystem no longer creates it: the v3 dome paints the storm natively and the
- * legacy card never shows on v3). Kept as a GLSL contract for the shared storm sky.
- *
- * The aizuri-e storm sky over the painted horizon card (v3): the card's geometry and vertex placement pulled a hair
- * toward the camera, blended over the card's band with the storm grade, never over the sea or the islands in front.
- * A single-output overlay (no MRT ink), drawn after the card.
- */
-export class WoodblockStormVeil {
-  readonly mesh: THREE.Mesh;
-  readonly material: THREE.ShaderMaterial;
-
-  constructor(geometry: THREE.BufferGeometry, card: StormVeilCardUniforms, haze: THREE.IUniform<THREE.Color>, maxAlpha = 0.96) {
-    this.material = new THREE.ShaderMaterial({
-      name: "hb_wb_storm_veil", vertexShader: BACKDROP_VERT, fragmentShader: WOODBLOCK_STORM_VEIL_FRAG,
-      uniforms: {
-        uCam: card.uCam, uFwdAzV: card.uFwdAzV, uR: card.uR, uSpan: card.uSpan, uYBot: card.uYBot, uYTop: card.uYTop,
-        uHaze: haze,
-        uWeather: { value: new THREE.Vector4() }, uTime: { value: 0 }, uVeil: { value: maxAlpha },
-        uStormInk: { value: new THREE.Color(WOODBLOCK_MOODS.storm.skyZenith).lerp(new THREE.Color("#264863"), 0.35) },
-        uStormSlate: { value: new THREE.Color(WOODBLOCK_MOODS.storm.skyHorizon).lerp(new THREE.Color(WOODBLOCK_MOODS.storm.coolShadow), 0.3) },
-        uWbExposure: woodblockGlobals.uWbExposure, uAizuriSat: woodblockGlobals.uAizuriSat,
-      },
-      transparent: true, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
-      side: THREE.DoubleSide, fog: false, toneMapped: false,
-    });
-    this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 51;   // right after the card (renderOrder 50)
-    this.mesh.name = "sky-storm-veil";
-    this.mesh.castShadow = this.mesh.receiveShadow = false;
-    this.mesh.visible = false;
-  }
-
-  /** Storm grade, rain share, lightning flash and its azimuth; shown only over a visible card and under a storm. */
-  update(s: { storm: number; rain: number; lightning: number; flashAz: number; time: number }, cardVisible: boolean): void {
-    const u = this.material.uniforms;
-    (u.uWeather.value as THREE.Vector4).set(s.storm, s.rain, s.lightning, s.flashAz);
-    u.uTime.value = s.time;
-    this.mesh.visible = cardVisible && stormSkyCover(s.storm) * (u.uVeil.value as number) > 0.003;
-  }
-
-  dispose(): void { this.material.dispose(); }
-}
-
-// ------------------------------------------------------------------------------------------------ star band overlay
-
-/** The star band over the painted card: the card's own (azimuth, elevation above the painted horizon), additive. */
-export const WOODBLOCK_STAR_BAND_FRAG = /* glsl */ `
-uniform vec3 uCam;
-uniform float uR, uFwdAzV, uBand, uWbExposure;
-varying float vTh;
-varying float vY;
-${WB_STAR_BAND_GLSL}
-float wbBandHash(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
-void main() {
-  float el = atan((vY - uCam.y) / uR) - atan(-uCam.y / uR);
-  float az = uFwdAzV + radians(vTh);
-  vec3 dir = vec3(sin(az) * cos(el), sin(el), -cos(az) * cos(el));
-  vec2 b = wbStarBand(dir, el) * uBand;
-  vec3 c = WB_BAND_INDIGO * b.x * ${STAR_BAND_GAIN.toFixed(2)};
-  // fine star dust thickening in the band's core (world-locked cells, one crisp point each); the pixel footprint's
-  // fwidth is hoisted above the per-cell branch (uniform control flow: every derivative defined across the 2×2 quad)
-  vec3 q = dir * 300.0, cell = floor(q);
-  float px = length(fwidth(q)) + 1e-4;
-  float h = wbBandHash(cell);
-  if (b.y > 0.02 && h > 0.988 - 0.05 * b.y) {
-    vec3 sp = cell + 0.2 + 0.6 * vec3(wbBandHash(cell + 3.1), wbBandHash(cell + 8.4), wbBandHash(cell + 5.5));
-    float s = 1.0 - smoothstep(0.5 * px, 1.3 * px, length(q - sp));
-    c += vec3(0.85, 0.9, 1.0) * s * b.y * 0.5;
-  }
-  if (c.r + c.g + c.b < 1e-4) discard;
-  gl_FragColor = vec4(c / max(uWbExposure, 1e-3), 1.0);
-}`;
-
-/**
- * @deprecated Retired from the runtime (SkySystem no longer creates it: the v3 dome paints the band natively).
- *
- * The bokashi star band laid over the painted horizon card (v3): the card's geometry and vertex placement, additive
- * (it only ever adds indigo light: never veils the moon or the clouds), drawn right after the card. A single-output
- * overlay (no MRT ink). The card's own narrow E23 river is switched off on the woodblock press (SkySystem).
- */
-export class WoodblockStarBand {
-  readonly mesh: THREE.Mesh;
-  readonly material: THREE.ShaderMaterial;
-
-  constructor(geometry: THREE.BufferGeometry, card: StormVeilCardUniforms) {
-    this.material = new THREE.ShaderMaterial({
-      name: "hb_wb_star_band", vertexShader: BACKDROP_VERT, fragmentShader: WOODBLOCK_STAR_BAND_FRAG,
-      uniforms: {
-        uCam: card.uCam, uFwdAzV: card.uFwdAzV, uR: card.uR, uSpan: card.uSpan, uYBot: card.uYBot, uYTop: card.uYTop,
-        uBand: { value: 0 }, uWbExposure: woodblockGlobals.uWbExposure,
-      },
-      transparent: true, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth,
-      blending: THREE.AdditiveBlending,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
-      side: THREE.DoubleSide, fog: false, toneMapped: false,
-    });
-    this.mesh = new THREE.Mesh(geometry, this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 51;   // right after the card (renderOrder 50)
-    this.mesh.name = "sky-star-band";
-    this.mesh.castShadow = this.mesh.receiveShadow = false;
-    this.mesh.visible = false;
-  }
-
-  /** Band strength (0..1); shown only over a visible card on a night that has one. */
-  update(band: number, cardVisible: boolean): void {
-    this.material.uniforms.uBand.value = band;
-    this.mesh.visible = cardVisible && band > 0.003;
-  }
-
-  dispose(): void { this.material.dispose(); }
 }

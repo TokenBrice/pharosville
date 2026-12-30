@@ -3,6 +3,7 @@ import { dequantizeForPatterns, type HarbourMaterials } from "../world/materials
 import type { AssetStore } from "../engine/assets";
 import { replaceStaticDepth } from "../world/depth-prepass";
 import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
+import type { CivicPlot } from "../identity/types";
 
 /**
  * Civic GLB plumbing: the manifest contract, the per-plot load (harbour material port, animated nodes re-pivoted
@@ -11,7 +12,7 @@ import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
 
 export const CIVIC_BASE = "/harbour/civic/";
 
-export interface CivicPlot { id: string; kind: string; position: [number, number, number]; rotationY: number; footprint: [number, number] }
+export type { CivicPlot };
 
 export interface ManifestNode { name: string; origin: [number, number, number]; empty?: boolean; material?: string; anim?: string; points_gltf?: number[]; rotation_x_rad_gltf?: number; toe_gltf?: number[] }
 export interface ManifestKind {

@@ -55,7 +55,7 @@ export function dolphinGlint(night: number, exposure = woodblockGlobals.uWbExpos
 const P_BODY = 0, P_TAIL = 1, P_RING_IN = 2, P_RING_OUT = 3;
 const POD = 3;
 /**
- * O7-I11 the splash ring (the decorative score, life/score.ts): when the score calls it, the next pod's lead clears
+ * O7-I11 the splash ring (the decorative score): when it is called, the next pod's lead clears
  * the water and a white ring spreads where it falls back in, thinning away. Drawn by a fourth instance of this draw
  * (the ring parts; the dolphins' instances collapse them).
  */

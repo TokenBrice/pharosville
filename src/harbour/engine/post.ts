@@ -570,9 +570,10 @@ export class PostChain {
       uniforms.cameraNear.value = this.cam.near;
       uniforms.cameraFar.value = this.cam.far;
     }
-    this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.intensity = tod.bloomIntensity;
     if (this.wb) { this.updateWoodblock(tod, rig, uniforms, sky); return; }
+    // v1/v2 only: the legacy grade's AgX reads it (the woodblock composite applies uWbExposure itself)
+    this.renderer.toneMappingExposure = Math.pow(2, tod.exposure);
     this.bloom.luminanceMaterial.threshold = tod.bloomThreshold;
     this.legacy?.update(this, rig, this.cam);
   }

@@ -3,6 +3,7 @@ import { FullscreenPass } from "./gpu-bake";
 import type { Bounds4 } from "./sea-sdf";
 import { SWELL_DIR } from "./waves";
 import type { PreparationEntry } from "../engine/types";
+import { uploadRange } from "./upload-range";
 
 /**
  * WAKE service ('wake'): a world-space wake/foam field over the sea bounds that every hull stamps into.
@@ -314,6 +315,9 @@ export class WakeField implements WakeService {
   private readonly attrA: THREE.InstancedBufferAttribute;
   private readonly attrB: THREE.InstancedBufferAttribute;
   private readonly attrRing: THREE.InstancedBufferAttribute;
+  private readonly rangeA = { start: 0, count: 0 };
+  private readonly rangeB = { start: 0, count: 0 };
+  private readonly rangeRing = { start: 0, count: 0 };
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly trailMat: THREE.ShaderMaterial;
   private readonly liveMat: THREE.ShaderMaterial;
@@ -581,9 +585,9 @@ export class WakeField implements WakeService {
 
     this.geo.instanceCount = this.count;
     if (this.count > 0) {
-      this.attrA.clearUpdateRanges(); this.attrA.addUpdateRange(0, this.count * 4); this.attrA.needsUpdate = true;
-      this.attrB.clearUpdateRanges(); this.attrB.addUpdateRange(0, this.count * 4); this.attrB.needsUpdate = true;
-      this.attrRing.clearUpdateRanges(); this.attrRing.addUpdateRange(0, this.count); this.attrRing.needsUpdate = true;
+      uploadRange(this.attrA, this.rangeA, this.count * 4);
+      uploadRange(this.attrB, this.rangeB, this.count * 4);
+      uploadRange(this.attrRing, this.rangeRing, this.count);
     }
     const prevTarget = renderer.getRenderTarget(), prevAuto = renderer.autoClear;
     const prevClear = renderer.getClearColor(this.prevClear), prevAlpha = renderer.getClearAlpha();

@@ -19,6 +19,7 @@ import { worldToday } from "../model/anniversary";
 import { almanacDateKey, watchAlmanac, type WatchAlmanac } from "../model/almanac";
 import { toroPlan, WashiStrips, type ToroPlan } from "./toro-nagashi";
 import { lampKindledAt } from "../lights/lamp-wave";
+import { stormOf } from "../weather/director";
 import type { HarbourLayout } from "../layout/types";
 
 /**
@@ -157,6 +158,14 @@ export class LifeSystem implements WorldSystem {
   /** the ocean told to step aside inside the lagoon's footprint (cleared on dispose) */
   private lagoonSea: KoiLagoonSea | null = null;
   private toroWait = 0;
+  /** The height fields the drift and the lanterns ride, read through one bound function each. */
+  private ground: { heightAt(x: number, z: number): number } | null = null;
+  private ocean: { heightAt(x: number, z: number): number } | null = null;
+  private readonly groundAt = (x: number, z: number): number => this.ground!.heightAt(x, z);
+  private readonly seaAt = (x: number, z: number): number => this.ocean!.heightAt(x, z);
+  /** The cove's hulks the lanterns keep clear of, re-read when the cove lays a new list. */
+  private keepFrom: readonly unknown[] | null = null;
+  private keep: Array<readonly [number, number, number]> = [];
   /** P2-B the cove's unprinted washi strips (month-only wrecks) and today's plan */
   private washi: WashiStrips | null = null;
   private plan: ToroPlan | null = null;
@@ -260,7 +269,7 @@ export class LifeSystem implements WorldSystem {
    * motion), the season service's dominant winter and the world it reads.
    */
   private updateKigo(dt: number, ctx: EngineContext, moving: boolean, night: number): void {
-    const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = ctx.services.get("ground");
+    const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = this.ground = ctx.services.get("ground") ?? null;
     const model = ctx.services.get("model"), season = ctx.services.get("season");
     const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
     this.kigo!.update(dt, {
@@ -270,8 +279,8 @@ export class LifeSystem implements WorldSystem {
         stress: model?.truth?.stress?.state, fog: readings?.fog, reduced: !moving,
       }),
       season: season?.weights ?? null, winter: season ? season.season === "winter" : undefined, fog: readings?.fog ?? 0,
-      storm: THREE.MathUtils.smoothstep(cover, 0.38, 0.75), atlasMix: woodblockGlobals.uAtlasMix.value,
-      viewH: ctx.renderer?.domElement?.height, heightAt: ground ? (x, z) => ground.heightAt(x, z) : undefined,
+      storm: stormOf(cover), atlasMix: woodblockGlobals.uAtlasMix.value,
+      viewH: ctx.renderer?.domElement?.height, heightAt: ground ? this.groundAt : undefined,
       flow: hydrologyUniforms.uFlow.value,
     });
   }
@@ -357,6 +366,8 @@ export class LifeSystem implements WorldSystem {
     const rain = weather && reading && reading.level != null && !reading.stale ? weather.rain : 0;
     this.lagoon?.setHydrology(dry, rain, dt, moving);
     if (this.toro) {
+      this.ocean = ctx.services.get("ocean") ?? null;
+      const seaAt = this.ocean ? this.seaAt : undefined;
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
       this.toroWait -= dt;
       if (this.toroWait <= 0) {
@@ -378,14 +389,16 @@ export class LifeSystem implements WorldSystem {
         }
       }
       if (this.toro.count) {
-        const ocean = ctx.services.get("ocean");
-        const keep = (ctx.services.get("cove")?.marks ?? []).map((m) => [m.x, m.z, Math.max(1.5, m.len * 0.5)] as const);
-        this.toro.update(dt, moving, Math.min(1, night), ocean ? (x, z) => ocean.heightAt(x, z) : undefined, keep);
+        const marks = ctx.services.get("cove")?.marks ?? null;
+        if (marks !== this.keepFrom) {
+          this.keepFrom = marks;
+          this.keep = (marks ?? []).map((m) => [m.x, m.z, Math.max(1.5, m.len * 0.5)] as const);
+        }
+        this.toro.update(dt, moving, Math.min(1, night), seaAt, this.keep);
         if (this.toro.uniforms.uToroGlow.value > TORO_GLOW) this.toro.uniforms.uToroGlow.value = TORO_GLOW;
       }
       if (this.washi?.count) {
-        const ocean = ctx.services.get("ocean");
-        this.washi.update(dt, moving, ocean ? (x, z) => ocean.heightAt(x, z) : undefined);
+        this.washi.update(dt, moving, seaAt);
       }
     }
   }
@@ -401,6 +414,7 @@ export class LifeSystem implements WorldSystem {
     this.lagoon?.dispose(); this.toro?.dispose(); this.washi?.dispose();
     this.gulls = null; this.dolphins = null; this.kigo = null; this.lagoon = null; this.toro = null; this.washi = null;
     this.plan = null; this.almanac = null; this.almanacKey = ""; this.model = null;
+    this.ground = null; this.ocean = null; this.keepFrom = null; this.keep = [];
     this.initialized = false;
   }
 }

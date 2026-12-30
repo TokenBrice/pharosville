@@ -54,21 +54,19 @@ describe("local hour cache", () => {
     getHours.mockRestore();
   });
 
-  it("always resets uniforms and grade even when the local hour stays cached or pinned", () => {
+  it("always resets uniforms even when the local hour stays cached or pinned", () => {
     const tod = new TimeOfDay(), u = createWorldUniforms();
     const now = new Date(2026, 9, 19, 12, 0, 0, 100).getTime();
     tod.update(now, 0, u);
-    const sun = u.uSunColor.value.clone(), saturation = tod.grade.saturation;
+    const sun = u.uSunColor.value.clone();
     u.uSunColor.value.setRGB(0, 0, 0);
-    tod.grade.saturation = -10;
     tod.update(now + 10, 0.01, u);
     expect(u.uSunColor.value.equals(sun)).toBe(true);
-    expect(tod.grade.saturation).toBe(saturation);
     tod.setHour(12);
     tod.update(now, 0, u);
-    tod.grade.saturation = -10;
+    u.uSunColor.value.setRGB(0, 0, 0);
     tod.update(now, 0, u);
-    expect(tod.grade.saturation).toBe(saturation);
+    expect(u.uSunColor.value.equals(sun)).toBe(true);
     tod.setHour(null);
     tod.speed = 2;
     tod.update(now, 3600, u);
@@ -210,7 +208,7 @@ describe("decorative light preview", () => {
   it("keeps the pinned ?t= underneath a preview, and ignores the season remap while previewing", () => {
     vi.stubGlobal("location", { search: "?t=20.7", hash: "" });
     const tod = new TimeOfDay(), u = createWorldUniforms();
-    tod.season = { sunrise: 8.5, sunset: 16.9, noonElevation: 20, sunTint: new THREE.Color(1, 1, 1), saturation: 1, skyPale: 0 };
+    tod.season = { sunrise: 8.5, sunset: 16.9, noonElevation: 20, sunTint: new THREE.Color(1, 1, 1), skyPale: 0 };
     tod.setLightPreview("noon");
     tod.update(0, 0, u);
     expect(tod.hour).toBe(12);

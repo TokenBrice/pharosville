@@ -24,7 +24,6 @@ import {
   WB_GC_STIFFNESS, WB_INK_IN, wbInkIn, WOODBLOCK_OBJECT_IDS,
 } from "./shaders/woodblock";
 import { WOODBLOCK_FRAG, WOODBLOCK_VERT } from "./shaders/woodblock-programs";
-import { inGarden, POND_CENTER } from "./garden/site";
 import { swayUniforms } from "./sway";
 import {
   ARCHETYPE_COUNT,
@@ -393,7 +392,7 @@ describe("Phase 4A — 7 opaque procedural ground-cover archetypes", () => {
 
 describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expansion", () => {
   it("removes entire clusters over the pool without shifting later deltas or quality bands", () => {
-    const [x, y, z] = POND_CENTER;
+    const x = -140, y = 17.45, z = 96.2;
     const input = makeTestAnchors();
     input[0] = [
       makeAnchor({ x, y, z, clusterCount: 3, stratum: 0 }),
@@ -403,7 +402,7 @@ describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expans
     ];
     const buf = encodeGroundCover(input);
     const full = decodeGroundCover(buf).archetypes[0];
-    const kept = decodeGroundCover(buf, inGarden).archetypes[0];
+    const kept = decodeGroundCover(buf, (ax, az) => Math.hypot(ax - x, az - z) < 20).archetypes[0];
     expect(kept.anchorCount).toBe(2);
     expect(kept.stratumPrefix).toEqual([0, 2, 2, 5]);
     for (const attr of ["aInstPos", "aInstGround", "aInstMeta"] as const) {

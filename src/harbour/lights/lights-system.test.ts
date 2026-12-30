@@ -5,12 +5,12 @@ import {
   BEAD_CORE_AA, BEAD_RINGS, DECOR_BEAM_LIFT, DECOR_HOUSING_CAP, DECOR_LANTERN_CAP, DECOR_OUTER_CAP, DECOR_REFLECTION_CAP,
   DECOR_WICK_CAP, GLINT_ATLAS_RESERVE, GLINT_REACH_M, LEGACY_GLINT_REACH, LightsSystem, OCEAN_GLINT_FOLD, OUTER_CORE_PX,
   OVERVIEW_LAMPS, POINT_BUDGET, POOL_SETTLE_S, WICK_CORE_PX, beadAttr, decorativeBeadPeak, decorativeSpriteGain,
-  glintLumaCap, glintReachFor, isArchLamp, lampFar, PHAROS_WAVE, pointBudget,
+  glintLumaCap, glintReachFor, isArchLamp, lampFar, pointBudget,
 } from "./lights-system";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, WB_DECOR_RUNG, WB_FINISHED_BEACON, woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSoftclipRgb } from "../engine/woodblock-post";
-import { getLightsStore, KINDS, LANTERN_HONEY } from "./lights-service";
+import { getLightsStore, KINDS, LANTERN_HONEY, PHAROS_WAVE } from "./lights-service";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import { OUTER_LANTERNS, PortMonuments, outerLanternFogScale, type PortMonumentContext } from "../world/port-monuments";
 import { lampWaveUniforms } from "./lamp-wave";

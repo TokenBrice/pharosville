@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { EffectComposer, type BloomEffect, type ToneMappingEffect } from "postprocessing";
+import { EffectComposer, type BloomEffect } from "postprocessing";
 import { FrameProfile } from "./frame-profile";
 import { AssetStore } from "./assets";
 import { QualityGovernor } from "./governor";
@@ -279,9 +279,6 @@ export class Engine {
       throw error;
     }
   }
-
-  /** v1/v2 only: the legacy grade's AgX tone mapping (null on the v3 woodblock press, which never loads it). */
-  get toneMapping(): ToneMappingEffect | null { return this.post.toneMapping; }
 
   /** Register a system; order of registration is update order. One added after boot (the UI's frame hook) runs once its init settles. */
   add(system: WorldSystem): this {

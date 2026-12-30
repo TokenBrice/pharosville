@@ -46,7 +46,6 @@ const C04_MODULES = [
   "engine/shaders/fsr1.ts",
   "beam/shaders/shaft.ts",
   ...readdirSync(resolve(SRC, "fleet/shaders")).filter((file) => file.endsWith(".ts")).map((file) => `fleet/shaders/${file}`),
-  "sky/backdrop-glsl.ts",
   "world/materials.ts",
   "world/runup.ts",
   "world/aerial.ts",

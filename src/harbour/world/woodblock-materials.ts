@@ -21,6 +21,7 @@ import { swayUniforms } from "./sway";
 import { prepareWindowGeometry } from "./shaders/window-geometry";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { beamLightUniforms } from "../beam/beam-light-glsl";
+import { stormOf } from "../weather/director";
 import { DEWS_AIZURI_SAT, hexToOklab, oklabToLinear, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
   WOODBLOCK_OBJECT_IDS,
@@ -484,7 +485,7 @@ export class WoodblockMaterials implements TierPreparationScope {
     const W = ctx.uniforms;
     const sky = ctx.services.get("sky");
     const cover = sky?.shared.uWeatherSea.value.x ?? 0;
-    const storm = smooth(cover, 0.38, 0.75);
+    const storm = stormOf(cover);
     const stale = ctx.services.get("readings")?.fog ?? 0;
     const night = W.uNight.value;
     const weights = moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale });

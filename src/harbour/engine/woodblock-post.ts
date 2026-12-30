@@ -373,9 +373,6 @@ export class WoodblockMRTPass extends Pass {
     this.blit.uniforms.uDepth.value = this.targetRT.depthTexture;
   }
 
-  /** After a lost/restored context every GPU object is gone: rebuild the attachments at the current size. */
-  handleContextRestored(): void { this.recreate(this.targetRT.width, this.targetRT.height); }
-
   override setSize(width: number, height: number): void {
     const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height));
     if (this.targetRT.width !== w || this.targetRT.height !== h) this.targetRT.setSize(w, h);

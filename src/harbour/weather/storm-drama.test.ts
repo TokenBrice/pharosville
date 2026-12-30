@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { getBeamUniforms } from "../beam/uniforms";
 import { isAlarmScarlet } from "../world/woodblock-palette";
-import { MAX_STORM_STACKS, SpraySystem, STORM_FOAM_HEX, STORM_SPRAY_KEY, stormSprayOf, stormStackAnchors } from "../ocean/spray-system";
+import { MAX_STORM_STACKS, SpraySystem, STORM_FOAM_HEX, stormStackAnchors } from "../ocean/spray-system";
 import { stormHeel, STORM_HEEL_ADD, STORM_HEEL_MAX } from "../fleet/fleet-system";
 import { BACKLIGHT_REACH_DEG, backlitTh, Lightning, PHAROS_CLEAR_DEG, type LightningFrame } from "./lightning";
 import { FALL_FRAG_WOODBLOCK, PRECIP_BUDGET, Precipitation, RAIN_NEEDLE_HEX, WOODBLOCK_RAIN, woodblockNeedleSlantDeg } from "./precip";
@@ -157,17 +157,6 @@ describe("v3 storm stacks in the one spray draw", () => {
     for (let f = 0; f < 40; f++) spray.step(0.05, 10 + f * 0.05, 0.1, 0.9, -0.4, SUN, AMB, 0, true);
     expect(spray.activeCount).toBe(n);
     spray.setStorm(Number.NaN); expect(spray.stormLevel).toBe(0);
-    spray.dispose();
-  });
-
-  it("hangs the storm hook on the spray mesh under the symbol the weather looks for, never cloned", () => {
-    const spray = new SpraySystem(), scene = new THREE.Scene();
-    scene.add(spray.mesh);
-    expect(STORM_SPRAY_KEY).toBe(Symbol.for("hb.stormSpray"));
-    expect(stormSprayOf(scene)?.target).toBe(spray);
-    expect(Object.keys(spray.mesh)).not.toContain(String(STORM_SPRAY_KEY));
-    expect(stormSprayOf(spray.mesh.clone())).toBeNull();
-    expect(stormSprayOf(new THREE.Scene())).toBeNull();
     spray.dispose();
   });
 });

@@ -15,7 +15,7 @@
  *   freshness  → sea fog, ONLY when /api/stablecoins is dated stale
  */
 import { bySupply } from "../model/supply";
-import { seaStep } from "../model/readings";
+import { DEWS_LEVEL, seaStep, weatherForLevel } from "../model/readings";
 import type {
   ConditionBand, DewsBand, EndpointKey, EndpointTruth, FlowsReading, HarbourModel, SeaStateReading, StormFlag, StormSignalShape,
 } from "../model/types";
@@ -138,12 +138,6 @@ export function lampStepForBand(band: ConditionBand): LampStep {
 
 export function seaStepForShare(share: number): SeaStep {
   return seaStep(share);
-}
-
-const DEWS_LEVEL: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
-/** Same law as model/readings.ts weatherReading (kept in step; used for the dev override only). */
-export function weatherForLevel(level: number): { cloud: number; wind: number } {
-  return { cloud: Math.min(1, 0.15 + level * 0.22), wind: Math.min(1, 0.2 + level * 0.2) };
 }
 
 /** `globalChange7dPct` is a FRACTION despite its name (see src/systems/supply-tide.ts). */

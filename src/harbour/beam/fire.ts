@@ -12,7 +12,7 @@ import { woodblockGlobals } from "../world/shaders/woodblock";
 import { WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import {
   createInkRibbonGeometry, createInkRibbonMaterial, createInkRibbonUniforms, INK_RIBBON_DAY_CAP, INK_RIBBON_NIGHT_RUNG, INK_RIBBON_TONES,
-  INK_RIBBON_UNDER, InkRibbonClock, inkRibbonTones, ribbonCap, ribbonMoodWeights, ribbonNightK, type InkRibbonUniforms,
+  INK_RIBBON_UNDER, InkRibbonClock, inkRibbonTones, ribbonCap, ribbonNightK, type InkRibbonUniforms,
 } from "./shaders/ink-ribbon";
 
 /**
@@ -58,8 +58,6 @@ export function emberStrength(level: number, night: number, reduced: boolean): n
   if (reduced) return 0;
   return THREE.MathUtils.clamp(level, 0, 1) * smoothK(0.18, 0.62, night);
 }
-/** Day / dusk / night weights (sum 1) the woodblock smoke tones blend by. */
-export const smokeMoodWeights = ribbonMoodWeights;
 /** The woodblock smoke's luminance cap (finished linear Y) at a night share (CPU twin of the ribbon's ceiling). */
 export function smokeCap(night: number): number { return ribbonCap(night); }
 
@@ -123,7 +121,8 @@ export class PharosFire {
     uBeamPos: { value: new THREE.Vector3(0, -1000, 0) }, uBeamAngle: { value: 0 }, uBeamLight: { value: new THREE.Color(0, 0, 0) },
   } as Record<string, THREE.IUniform>;
   private readonly flames: THREE.Mesh;
-  private readonly embers: THREE.Points;
+  /** v2 embers (null on v3, which draws `wbEmbers` instead). */
+  private readonly embers: THREE.Points | null = null;
   private readonly glow: THREE.Mesh;
   private readonly plume: THREE.Mesh;
   private readonly tmp = new THREE.Color();
@@ -179,22 +178,24 @@ export class PharosFire {
     this.flames.renderOrder = 11;
     this.flames.name = "pharos-flames";
 
-    // ---- embers
-    const eg = new THREE.BufferGeometry();
-    const eSeed = new Float32Array(EMBERS * 4);
-    for (let i = 0; i < EMBERS * 4; i++) eSeed[i] = rnd();
-    eg.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(EMBERS * 3), 3));
-    eg.setAttribute("aSeed", new THREE.Float32BufferAttribute(eSeed, 4));
-    const emberMat = new THREE.ShaderMaterial({
-      vertexShader: EMBER_VERT, fragmentShader: EMBER_FRAG, uniforms: this.fu,
-      transparent: true, depthWrite: false, fog: false,
-      blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
-      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-    });
-    emberMat.name = "hb_pharos_embers";
-    this.embers = new THREE.Points(eg, emberMat);
-    this.embers.frustumCulled = false;
-    this.embers.renderOrder = 11;
+    // ---- embers (v3 allocates none, but still draws their seeds: `rnd` is one sequence, so the sparks below keep theirs)
+    const eSeed = this.woodblock ? null : new Float32Array(EMBERS * 4);
+    for (let i = 0; i < EMBERS * 4; i++) { const v = rnd(); if (eSeed) eSeed[i] = v; }
+    if (eSeed) {
+      const eg = new THREE.BufferGeometry();
+      eg.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(EMBERS * 3), 3));
+      eg.setAttribute("aSeed", new THREE.Float32BufferAttribute(eSeed, 4));
+      const emberMat = new THREE.ShaderMaterial({
+        vertexShader: EMBER_VERT, fragmentShader: EMBER_FRAG, uniforms: this.fu,
+        transparent: true, depthWrite: false, fog: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor,
+        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+      });
+      emberMat.name = "hb_pharos_embers";
+      this.embers = new THREE.Points(eg, emberMat);
+      this.embers.frustumCulled = false;
+      this.embers.renderOrder = 11;
+    }
 
     if (this.woodblock) {
       // ---- v3 night embers: a sparse amber-gold stream out of the cupola into the smoke (alpha-blended under its cap)
@@ -271,7 +272,9 @@ export class PharosFire {
     this.lightBase.copy(this.light.position);
 
     this.group.name = "pharos-fire";
-    this.group.add(this.flames, this.embers, this.glow, this.plume);
+    this.group.add(this.flames);
+    if (this.embers) this.group.add(this.embers);
+    this.group.add(this.glow, this.plume);
     if (this.wbEmbers) this.group.add(this.wbEmbers);
   }
 
@@ -299,7 +302,7 @@ export class PharosFire {
     this.fu.uWind.value.set(s.windTo[0], s.windTo[1], s.wind, 0);
     this.fu.uPx.value = viewportH / (2 * Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2));
     this.flames.visible = lvl > 0.01;
-    this.embers.visible = !this.woodblock && lvl > 0.01 && !s.reduced;
+    if (this.embers) this.embers.visible = lvl > 0.01 && !s.reduced;
 
     // glow halo: constant-ish screen size, mostly a night read
     const dist = camera.position.distanceTo(this.glow.position);
@@ -364,7 +367,8 @@ export class PharosFire {
   }
 
   dispose(): void {
-    for (const o of [this.flames, this.embers, this.glow, this.plume, ...(this.wbEmbers ? [this.wbEmbers] : [])]) {
+    for (const o of [this.flames, this.embers, this.glow, this.plume, this.wbEmbers]) {
+      if (!o) continue;
       o.geometry.dispose();
       (o.material as THREE.Material).dispose();
     }

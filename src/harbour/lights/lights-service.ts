@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
-import { lampJitter, lampRank, type LampWaveParams } from "./lamp-wave";
+import { defaultLampWave, lampJitter, lampRank, type LampWaveParams } from "./lamp-wave";
+export { PHAROS_WAVE } from "./lamp-wave";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 
 /**
@@ -136,7 +137,7 @@ export class LightsStore implements LightsService {
    */
   poolStale = false;
   /** The lamplighting wave's parameters (the lights system keeps them current). */
-  readonly wave: LampWaveParams = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 400, hTop: 92, spread: 0, fromEdge: 0 };
+  readonly wave: LampWaveParams = defaultLampWave();
 
   private isPooled(l: LightRecord): boolean {
     return l.spec.pool > 0 && l.radius > 0;

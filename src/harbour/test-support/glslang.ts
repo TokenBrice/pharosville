@@ -49,6 +49,16 @@ precision highp float;
 precision highp int;
 uniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
 `;
+/** The same with three's `#define` shims for `attribute` / `varying` / `texture2D` sources, plus the shadow sampler. */
+export const GLSL3_VERT_SHIM_PREFIX = `
+#define attribute in
+#define varying out
+#define texture2D texture${GLSL3_VERT_PREFIX}precision highp sampler2DShadow;
+`;
+export const GLSL3_FRAG_SHIM_PREFIX = `
+#define varying in
+#define texture2D texture${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;
+`;
 
 export interface GlslEntry { name: string; src: string }
 

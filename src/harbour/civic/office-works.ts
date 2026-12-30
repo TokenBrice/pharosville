@@ -49,6 +49,9 @@ export class OfficeWorksSystem implements WorldSystem {
   readonly name = "office-works";
   private state: "wait" | "loading" | "ready" | "off" = "wait";
   private readonly sites = new Map<string, Site>();
+  /** Office states by chain slug, re-read when the readings change. */
+  private readonly want = new Map<string, OfficeState>();
+  private wantVersion = -1;
   private motion: MotionService | null = null;
   private primed = false;
   private disposed = false;
@@ -105,15 +108,18 @@ export class OfficeWorksSystem implements WorldSystem {
     if (this.state !== "ready") return;
     const readings = ctx.services.get("readings");
     if (!readings || readings.version <= 0) return;
-    const want = new Map<string, OfficeState>();
-    for (const [name, st] of Object.entries(readings.offices)) want.set(slugOf(name), st);
+    if (readings.version !== this.wantVersion) {
+      this.wantVersion = readings.version;
+      this.want.clear();
+      for (const [name, st] of Object.entries(readings.offices)) this.want.set(slugOf(name), st);
+    }
     const reduced = this.motion?.reduced ?? false;
     const instant = reduced || !this.primed;
     this.primed = true;
     const step = frame.delta / EASE_SEC;
     const identity = ctx.services.get("identity");
     for (const s of this.sites.values()) {
-      const st = want.get(s.chain) ?? "neutral";
+      const st = this.want.get(s.chain) ?? "neutral";
       const wT = st === "works" ? 1 : 0, fT = st === "furled" ? 1 : 0;
       s.works = instant ? wT : wT > s.works ? Math.min(1, s.works + step) : Math.max(0, s.works - step);
       s.furl = instant ? fT : fT > s.furl ? Math.min(1, s.furl + step) : Math.max(0, s.furl - step);

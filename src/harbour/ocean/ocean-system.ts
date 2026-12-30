@@ -661,6 +661,7 @@ export class OceanSystem implements WorldSystem {
     const getSpray = () => this.spray;
     const sampleSprayWaterY = (x: number, z: number) => svc.heightAt(x, z);
     const spraySvc: SprayService = {
+      get storm() { return getSpray(); },
       get enabled() { return Boolean(getSpray()?.enabled); },
       get activeCount() { return getSpray()?.activeCount ?? 0; },
       get maxParticles() { return getSpray()?.maxParticles ?? 0; },
@@ -1056,7 +1057,7 @@ export class OceanSystem implements WorldSystem {
       (u.uWbBowK.value as THREE.Vector2).set(bow.k, bow.silver);
     } else (u.uWbBowK.value as THREE.Vector2).set(0, 0);
     // dawn's rose-pearl solar ribbon vs dusk's liquid gold, by the dawn plate's weight on the one light clock
-    const dawn = dawnRibbonShare({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+    const dawn = dawnRibbonShare(this.readLight(ctx));
     if (dawn !== this.ribbonDawn) {
       this.ribbonDawn = dawn;
       solarRibbonPigments(dawn, u.uWbRibbonDeep.value as THREE.Color, u.uWbGoldPale.value as THREE.Color);
@@ -1070,9 +1071,17 @@ export class OceanSystem implements WorldSystem {
     if (this.sailReflections && this.readSails && ctx.camera) {
       const night = ctx.uniforms.uNight.value;
       // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
-      const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+      const dusk = this.sailReflections.solarDusk(this.readLight(ctx));
       this.sailReflections.update(this.readSails(ctx.scene, this.sails), ctx.camera.position, night, dusk);
     }
+  }
+
+  private readonly light = { night: 0, sunY: 0, hour: 12 };
+  /** The one light clock (night share, sun height, light hour), rewritten in place. */
+  private readLight(ctx: EngineContext): Readonly<{ night: number; sunY: number; hour: number }> {
+    const l = this.light;
+    l.night = ctx.uniforms.uNight.value; l.sunY = ctx.uniforms.uSunDir.value.y; l.hour = ctx.timeOfDay?.hour ?? 12;
+    return l;
   }
 
   private readonly nightCream = new THREE.Color();

@@ -4,7 +4,7 @@ import { ensureMotionService, MotionClock } from "../ui/services";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { GroundService } from "../world/ground";
 import { getHarbourMaterials } from "../world/materials";
-import { getLightsStore, type LightRecord, type LightsStore } from "./lights-service";
+import { getLightsStore, PHAROS_WAVE, type LightRecord, type LightsStore } from "./lights-service";
 import type { QualitySettings } from "../engine/quality";
 import { BEAM_LIGHT_GLSL, beamLightUniforms } from "../beam/beam-light-glsl";
 import { getBeamUniforms } from "../beam/uniforms";
@@ -30,9 +30,6 @@ const POOL_RES = 2048;
 
 interface NightGlintKindSpec { prom: number; reach: number; gain: number }
 /** P1-14 (v3 only, glintReachFor): every decorative lamp's night glint reaches at least this far over the water (m). */
-/** P3-05 the lamp wave's tower bracket (around the Pharos foot): rMin clears the battered tier-1 corner (half 12 → r 17),
- * hTop the lantern gallery (+88.2), so the whole tower ranks top-down inside TOWER_BAND before the town. */
-export const PHAROS_WAVE = { rMin: 20, hTop: 92 } as const;
 export const GLINT_REACH_M = 85;
 const GLINT_SPECS: Record<string, NightGlintKindSpec> = {
   harbourlight: { prom: 2.6, reach: 110, gain: 1.65 },
@@ -337,7 +334,7 @@ export class LightsSystem implements WorldSystem {
     Object.assign(this.store.wave, { x: ph[0], z: ph[2], footY: ph[1], ...PHAROS_WAVE, rMax: rMax * 0.95 });
     setLampWave(this.store.wave);
     // the heliograph's finials find their chain by the nearest harbour office
-    heliographStore.plots = heliographPlots((layout as { civic?: Array<{ kind: string; position: number[] }> } | undefined)?.civic);
+    heliographStore.plots = heliographPlots(layout?.civic);
     heliographStore.flashes.clear();
     heliographStore.version++;
 

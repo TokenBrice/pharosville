@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { PreparationEntry } from "../engine/types";
+import { uploadRange } from "./upload-range";
 import { SWELL_DIR, swellPhase } from "./waves";
 import { WB_WAKE_INK_GLSL, wbWakeInkColor } from "./wake";
 import { woodblockLiveryActive } from "../fleet/livery";
@@ -51,7 +52,7 @@ export const STORM_FOAM_HEX = "#c8dce0";
 const FOAM_WHITE = [0.92, 0.96, 0.99] as const;
 
 type XZ = readonly [number, number] | readonly number[];
-/** The storm-stack hook the v3 weather drives: ocean-system's SprayService stays as it is. */
+/** The storm stacks the v3 weather drives (SprayService.storm). */
 export interface StormSprayTarget {
   setStormStacks(points: ReadonlyArray<readonly [number, number, number, number]>): void;
   /** The crag's coastline and the Shoals outline, sampled into stacks here (stormStackAnchors). */
@@ -60,18 +61,6 @@ export interface StormSprayTarget {
   setStorm(level: number): void;
   readonly stormStackCount: number;
 }
-/**
- * The hook rides the spray mesh ("ocean-spray") under a registered symbol — non-enumerable, so clones and JSON never
- * carry it — and the weather (main bundle) finds it without importing this lazily loaded module.
- */
-export const STORM_SPRAY_KEY: unique symbol = Symbol.for("hb.stormSpray");
-/** The live spray system's storm hook in this scene, or null. */
-export function stormSprayOf(root: THREE.Object3D): { mesh: THREE.Object3D; target: StormSprayTarget } | null {
-  const mesh = root.getObjectByName("ocean-spray") as (THREE.Object3D & { [STORM_SPRAY_KEY]?: StormSprayTarget }) | undefined;
-  const target = mesh?.[STORM_SPRAY_KEY];
-  return mesh && target ? { mesh, target } : null;
-}
-
 /**
  * Storm-stack anchors `[x, z, nx, nz]` (outward normals from each outline's centre): the crag's coastline every
  * `cragStep` m (its basalt ledges), then the Shoals reef outline thinned to its stacks — at most MAX_STORM_STACKS.
@@ -111,6 +100,8 @@ const MIN_BOW_SPEED = 0.25;
 const MIN_OAR_SPEED_SQ = 0.04;
 
 export interface SprayService {
+  /** The live pool's storm stacks (null until its lazy module lands, and on Low until a promotion). */
+  readonly storm: StormSprayTarget | null;
   readonly enabled: boolean;
   readonly activeCount: number;
   readonly maxParticles: number;
@@ -285,7 +276,7 @@ function smooth01(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-export class SpraySystem implements SprayService, StormSprayTarget {
+export class SpraySystem implements Omit<SprayService, "storm">, StormSprayTarget {
   readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   private readonly geo: THREE.InstancedBufferGeometry;
   private readonly mat: THREE.ShaderMaterial;
@@ -423,7 +414,6 @@ export class SpraySystem implements SprayService, StormSprayTarget {
     this.mesh.receiveShadow = false;
     this.mesh.visible = false;
     this.mesh.raycast = () => {};
-    Object.defineProperty(this.mesh, STORM_SPRAY_KEY, { value: this, enumerable: false, configurable: true });
     // slate-foam over the nominal foam white, in linear light (the spray's uniforms are linear)
     const foam = new THREE.Color(STORM_FOAM_HEX);
     this.foamTint.setRGB(foam.r / FOAM_WHITE[0], foam.g / FOAM_WHITE[1], foam.b / FOAM_WHITE[2]);
@@ -1050,23 +1040,9 @@ export class SpraySystem implements SprayService, StormSprayTarget {
 
     this.geo.instanceCount = n;
     // Reuse pre-allocated updateRange objects so the per-frame hot path performs zero heap allocations.
-    this.posRange.start = 0;
-    this.posRange.count = n * 4;
-    this.attrPosSize.updateRanges.length = 1;
-    this.attrPosSize.updateRanges[0] = this.posRange;
-    this.attrPosSize.needsUpdate = true;
-
-    this.metaRange.start = 0;
-    this.metaRange.count = n * 4;
-    this.attrMeta.updateRanges.length = 1;
-    this.attrMeta.updateRanges[0] = this.metaRange;
-    this.attrMeta.needsUpdate = true;
-
-    this.waterRange.start = 0;
-    this.waterRange.count = n;
-    this.attrWaterY.updateRanges.length = 1;
-    this.attrWaterY.updateRanges[0] = this.waterRange;
-    this.attrWaterY.needsUpdate = true;
+    uploadRange(this.attrPosSize, this.posRange, n * 4);
+    uploadRange(this.attrMeta, this.metaRange, n * 4);
+    uploadRange(this.attrWaterY, this.waterRange, n);
     this.mesh.visible = true;
   }
 }

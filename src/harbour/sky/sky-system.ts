@@ -10,7 +10,8 @@ import { updateSkyIblTint } from "../world/shaders/lighting";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { HORIZON_PAPER } from "../world/woodblock-palette";
 import { updateAerialSun } from "../world/aerial";
-import { applySkyPalette, createSkyPaletteUniforms } from "./palette";
+import { discWeights } from "./palette";
+import { stormOf } from "../weather/director";
 import { ensureMotionService, MotionClock } from "../ui/services";
 import {
   moonAge, moonIllumination, NOMINAL_LATITUDE, parseMoonOverride, SYNODIC_DAYS,
@@ -77,9 +78,6 @@ export interface SkyService {
 
 export interface SkyFront { coverFrom: number; coverTo: number; rainTo: number; progress: number }
 
-/** Storm grade of a cloud cover (the deck, slate tint and dimming: DEWS ALERT and above). */
-const stormOf = (cover: number) => THREE.MathUtils.smoothstep(cover, 0.38, 0.75);
-
 const D2R = Math.PI / 180;
 /** Season weights when no season service runs (spring, summer, autumn, winter). */
 const SUMMER = [0, 1, 0, 0] as const;
@@ -139,6 +137,13 @@ export function domeSunPaintedDir(hour: number, sunY: number, out = new THREE.Ve
 /** The painted sun's day: it rises and sets with the dawn / dusk split's own hours. */
 export const DOME_SUN_DAY = { rise: DAWN_DUSK_SUN_SPLIT.rise, set: DAWN_DUSK_SUN_SPLIT.set } as const;
 
+const GREY = new THREE.Color();
+/** Pull `c` toward its own cool grey by `k`, then scale it. */
+function greyOf(c: THREE.Color, k: number, mul: number): void {
+  const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+  c.lerp(GREY.setRGB(l * 0.96, l, l * 1.02), k).multiplyScalar(mul);
+}
+
 export class SkySystem implements WorldSystem {
   readonly name = "sky";
   private fx: FxTextures | undefined;
@@ -160,10 +165,11 @@ export class SkySystem implements WorldSystem {
     uWeatherSea: { value: new THREE.Vector4(0.38, 0.3, 0.8, -0.6) },
     uSunScreen: { value: new THREE.Vector4(0.5, 0.8, 0, 0.5) },
   };
-  private readonly u = {
-    ...createSkyPaletteUniforms(),
-    uMoonPhase: { value: new THREE.Vector4(Math.PI, 1, 1, 0) },
-  };
+  /** x sun, y moon: the painted discs' weights at this hour (discWeights). */
+  private readonly discK = new THREE.Vector2();
+  /** W04 the moon's phase angle (rad, π = full) and the hemisphere's sign of its lit limb. */
+  private moonPhase = Math.PI;
+  private moonLimb = 1;
   private front: SkyFront | null = null;
   /** +1: the front travels toward +th (it comes from the left of the view); fixed when it starts */
   private readonly moonDir = new THREE.Vector3();
@@ -171,7 +177,6 @@ export class SkySystem implements WorldSystem {
   private readonly paintedSun = new THREE.Vector3();
   private readonly strikeDir = new THREE.Vector3();
   private readonly sunProj = new THREE.Vector3();
-  private readonly tmpC = new THREE.Color();
   private shadowDrift = (Date.now() / 1000) % 5000;
   /** W04: tonight's moon (age days, illuminated fraction); recomputed once a minute */
   private moonOverride: number | null = null;
@@ -190,6 +195,14 @@ export class SkySystem implements WorldSystem {
   /** The dome's own front test (woodblock-sky.ts stays a lazy chunk). */
   private frontAhead: typeof skyFrontAhead | null = null;
   private readonly moonPainted = new THREE.Vector3();
+  /** The dome's optional state, rewritten in place each frame (updateWoodblockDome). */
+  private readonly domeFront = { dirX: 0, dirZ: 0, progress: 0, stormFrom: 0, stormTo: 0, k: 0 };
+  private readonly domeSquall = { x: 0, z: 0, k: 0 };
+  private readonly domeTwilight = { k: 0, shadowTopDeg: 0, antiAz: 0 };
+  /** seasonSkyUniform's last inputs and value. */
+  private seasonOf: readonly number[] | null = null;
+  private seasonCalm = NaN;
+  private seasonSky: ReturnType<typeof seasonSkyUniform> = [1, 1, 0, 0];
 
   async init(ctx: EngineContext): Promise<void> {
     this.camera.syncLayout(ctx.services.get("layout"));
@@ -274,8 +287,7 @@ export class SkySystem implements WorldSystem {
     st.moonVis = moonShown;
     st.moonIllum = this.moonIllum;
     // waxing below half a synodic month; the lit limb mirrors in the southern hemisphere
-    const ph = this.u.uMoonPhase.value;
-    st.waxing = (ph.x < Math.PI) === (ph.y > 0);
+    st.waxing = (this.moonPhase < Math.PI) === (this.moonLimb > 0);
     st.night = night;
     st.storm = storm;
     // P1-09: the weather's rain and snow; the dome lets snow take the rain's share (never rain over a snowfall)
@@ -291,7 +303,13 @@ export class SkySystem implements WorldSystem {
     // P1-08 the live season reshapes the banks (area kept), the autumn mackerel and the winter pearl / snow caps; how
     // much cloud there is stays DEWS (the calm share comes from the cover, never the season)
     const calm = 1 - THREE.MathUtils.smoothstep(this.coverS, 0.2, 0.55);
-    st.season = seasonSkyUniform(ctx.services.get("season")?.weights ?? SUMMER, calm);
+    const weights = ctx.services.get("season")?.weights ?? SUMMER;
+    // (the season system replaces its weights array only when it re-reads the calendar)
+    if (weights !== this.seasonOf || calm !== this.seasonCalm) {
+      this.seasonOf = weights; this.seasonCalm = calm;
+      this.seasonSky = seasonSkyUniform(weights, calm);
+    }
+    st.season = this.seasonSky;
     st.time = this.decorativeTime.value;
     st.zenith.copy(mood.skyZenith);
     st.horizon.copy(mood.skyHorizon);
@@ -308,15 +326,23 @@ export class SkySystem implements WorldSystem {
     // the sweep's ends; W09 the squall cell where its shadow walks; E22 the anti-solar twilight arch (M+ only)
     const wind = this.shared.uWeatherSea.value, fr = this.front;
     const frK = fr ? THREE.MathUtils.smoothstep(fr.progress, 0, 0.06) * (1 - THREE.MathUtils.smoothstep(fr.progress, 0.94, 1)) : 0;
-    st.front = fr && frK > 0
-      ? { dirX: wind.z, dirZ: wind.w, progress: fr.progress, stormFrom: stormOf(fr.coverFrom), stormTo: stormOf(fr.coverTo), k: frK }
-      : null;
+    st.front = null;
+    if (fr && frK > 0) {
+      const f = st.front = this.domeFront;
+      f.dirX = wind.z; f.dirZ = wind.w; f.progress = fr.progress; f.stormFrom = stormOf(fr.coverFrom); f.stormTo = stormOf(fr.coverTo); f.k = frK;
+    }
     const sq = ctx.services.get("weather")?.state.squall;
-    st.squall = sq && sq.k > 1e-3 ? { x: wind.z * (sq.pos - 1) * 1100, z: wind.w * (sq.pos - 1) * 1100, k: sq.k * (1 - 0.5 * night) } : null;
+    st.squall = null;
+    if (sq && sq.k > 1e-3) {
+      const q = st.squall = this.domeSquall;
+      q.x = wind.z * (sq.pos - 1) * 1100; q.z = wind.w * (sq.pos - 1) * 1100; q.k = sq.k * (1 - 0.5 * night);
+    }
     const tw = this.twilight;
-    st.twilight = tw && tw.k > 1e-3
-      ? { k: tw.k, shadowTopDeg: tw.shadowTop, antiAz: Math.atan2(this.paintedSun.x, -this.paintedSun.z) + Math.PI }
-      : null;
+    st.twilight = null;
+    if (tw && tw.k > 1e-3) {
+      const t = st.twilight = this.domeTwilight;
+      t.k = tw.k; t.shadowTopDeg = tw.shadowTop; t.antiAz = Math.atan2(this.paintedSun.x, -this.paintedSun.z) + Math.PI;
+    }
     dome.setLite(ctx.services.get("quality")?.tier === "low");
     dome.update(st);
   }
@@ -328,7 +354,8 @@ export class SkySystem implements WorldSystem {
     const age = this.moonOverride ?? moonAge(nowMs);
     this.moonIllum = moonIllumination(age);
     const southern = ctx.services.get("season")?.southern ?? false;
-    this.u.uMoonPhase.value.set((2 * Math.PI * age) / SYNODIC_DAYS, southern ? -1 : 1, this.moonIllum, 0);
+    this.moonPhase = (2 * Math.PI * age) / SYNODIC_DAYS;
+    this.moonLimb = southern ? -1 : 1;
   }
 
   /**
@@ -366,7 +393,7 @@ export class SkySystem implements WorldSystem {
     const dt = frame.delta;
     this.coverS += (this.cover - this.coverS) * (1 - Math.exp(-dt * 0.5));
     this.windS += (this.wind - this.windS) * (1 - Math.exp(-dt * 0.5));
-    applySkyPalette(ctx.timeOfDay.hour, this.u);
+    discWeights(ctx.timeOfDay.hour, this.discK);
     this.updateMoon(ctx, frame.nowMs);
     // W04: a thin moon lights the world less — with a floor, so the harbour stays legible and the lamps carry the night
     const illum = this.moonIllum, nightK = W.uNight.value;
@@ -411,8 +438,8 @@ export class SkySystem implements WorldSystem {
     const moonShown = moonVis * (1 - sunVis);
 
     // ---- glint: a virtual light whose mirror image sits under the painted disc
-    const sunW = sunVis * this.u.uDiscK.value.x;
-    const moonW = moonShown * this.u.uDiscK.value.y;
+    const sunW = sunVis * this.discK.x;
+    const moonW = moonShown * this.discK.y;
     const keyLum = Math.max(0.05, W.uSunColor.value.r * 0.3 + W.uSunColor.value.g * 0.59 + W.uSunColor.value.b * 0.11);
     // the storm deck hides the moon and the sun: their glitter on the sea goes with them
     const deck = 1 - THREE.MathUtils.smoothstep(coverAt(this.paintedSun), 0.38, 0.72);
@@ -440,15 +467,11 @@ export class SkySystem implements WorldSystem {
     // one wind field: the weather director's direction with a slow wobble
     this.shared.uWeatherSea.value.set(this.coverS, this.windS, windX, windZ);
 
-    // ---- storm grade (ALERT and above): slate sky, dimmer duller key light, greyer world, flatter grade.
+    // ---- storm grade (ALERT and above): slate sky, dimmer duller key light, greyer world.
     //      Runs after TimeOfDay and the readings binder wrote the uniforms, before the island copies them.
     const storm = stormOf(this.coverS);
     this.updateWoodblockDome(ctx, sunVis, moonShown, storm);
     if (storm > 1e-3) {
-      const greyOf = (c: THREE.Color, k: number, mul: number) => {
-        const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-        c.lerp(this.tmpC.setRGB(l * 0.96, l, l * 1.02), k).multiplyScalar(mul);
-      };
       greyOf(W.uZenith.value, 0.75 * storm, 1 - 0.38 * storm);
       greyOf(W.uHorizon.value, 0.6 * storm, 1 - 0.22 * storm);
       greyOf(W.uHaze.value, 0.55 * storm, 1 - 0.18 * storm);
@@ -456,10 +479,6 @@ export class SkySystem implements WorldSystem {
       greyOf(W.uHemiSky.value, 0.5 * storm, 1 - 0.12 * storm);
       greyOf(W.uAmbient.value, 0.5 * storm, 1 - 0.12 * storm);
       greyOf(W.uFillColor.value, 0.5 * storm, 1);
-      const g = ctx.timeOfDay.grade;
-      g.saturation *= 1 - 0.42 * storm;
-      g.gain[0] *= 1 - 0.04 * storm; g.gain[1] *= 1 - 0.01 * storm; g.gain[2] *= 1 - 0.03 * storm;
-      g.contrast = 1 + (g.contrast - 1) * (1 - 0.35 * storm);
     }
 
     // ---- weather (director): the lightning flash on the world light, Danger's gloom
@@ -473,8 +492,6 @@ export class SkySystem implements WorldSystem {
         W.uAmbient.value.multiplyScalar(1 - 0.16 * gloom);
         W.uZenith.value.multiplyScalar(1 - 0.22 * gloom);
         W.uHorizon.value.multiplyScalar(1 - 0.12 * gloom);
-        const g = ctx.timeOfDay.grade;
-        g.gain[0] *= 1 - 0.06 * gloom; g.gain[1] *= 1 - 0.05 * gloom; g.gain[2] *= 1 - 0.02 * gloom;
       }
       if (flash > 1e-3) {
         // a cold blue-white flash on everything the sky lights (the hemisphere and fill lights copy these next).

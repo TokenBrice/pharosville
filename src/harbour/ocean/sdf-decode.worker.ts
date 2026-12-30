@@ -4,24 +4,9 @@
  * start immediately; the RGBA bytes and every mip level follow in a second transferable reply.
  * Level 0 shares the decoded RGBA buffer (never transferred twice).
  */
-import { buildSdfMipChain, decodeSdfBytes, type SdfMipLevel } from "./sdf-codec";
+import { buildSdfMipChain, decodeSdfBytes, type SdfDecodeReply } from "./sdf-codec";
 
 export interface SdfDecodeRequest { id: number; buffer: ArrayBuffer }
-export interface SdfDecodeReply {
-  id: number;
-  phase?: "coast" | "mips";
-  error?: string;
-  data?: Uint8Array;
-  coast?: Uint8Array;
-  width?: number;
-  height?: number;
-  mips?: SdfMipLevel[];
-}
-
-export function decodeSdfJob(buffer: ArrayBuffer) {
-  const decoded = decodeSdfBytes(buffer);
-  return { ...decoded, mipmaps: buildSdfMipChain(decoded.data, decoded.width, decoded.height) };
-}
 
 const scope = self as unknown as {
   onmessage: ((event: MessageEvent<SdfDecodeRequest>) => void) | null;

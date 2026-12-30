@@ -110,6 +110,13 @@ export function seaStateReading(boats: Boat[], pegAvailable: boolean, truth: End
   return { offPegShare: min, step: uncertain ? null : minStep, stale, ...bounds, uncertain };
 }
 
+/** The one law of a continuous DEWS level 0..4: cloud cover and mean wind (0..1). Writes `out` when given one (no allocation). */
+export function weatherForLevel(level: number, out: { cloud: number; wind: number } = { cloud: 0, wind: 0 }): { cloud: number; wind: number } {
+  out.cloud = Math.min(1, 0.15 + level * 0.22);
+  out.wind = Math.min(1, 0.2 + level * 0.2);
+  return out;
+}
+
 /** Weather: supply-weighted DEWS band over the supply that has a reading; withholds CALM when missing supply could lift the band. */
 export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: EndpointTruth): WeatherReading {
   const stale = truth.state === "stale";
@@ -144,11 +151,12 @@ export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: E
     const maxLevel = (acc + (tot - seen) * 4) / tot;
     if (Math.round(maxLevel) > 0) return { ...unknown, coverage, observedKey };
   }
+  const { cloud, wind } = weatherForLevel(level);
   return {
     level,
     band,
-    cloudCover: Math.min(1, 0.15 + level * 0.22),
-    wind: Math.min(1, 0.2 + level * 0.2),
+    cloudCover: cloud,
+    wind,
     coverage,
     observedKey,
     stale,

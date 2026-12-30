@@ -20,7 +20,7 @@ import { TIER_PREPARATION_OWNER, type EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as textures from "../ocean/textures";
 import { NOMINAL_LATITUDE, solarDay } from "../season/calendar";
-import { antiSolarTh, isDusk, sunElevationDeg, twilightSunAzimuth, twilightWindow } from "./twilight";
+import { sunElevationDeg, twilightWindow } from "./twilight";
 
 describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", () => {
   const days = [20, 115, 196, 293, 313];
@@ -58,22 +58,6 @@ describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", (
     const k = (t: number) => twilightWindow(sunElevationDeg(t, d.sunrise, d.sunset, NOMINAL_LATITUDE)).k;
     for (const t of [9, 11, 16.4, 22, 3]) expect(k(t)).toBe(0);
     for (const t of [6.9, 17.1, 17.6]) expect(k(t)).toBeGreaterThan(0.5);
-    expect(isDusk(17.6, d.sunrise, d.sunset)).toBe(true);
-    expect(isDusk(6.9, d.sunrise, d.sunset)).toBe(false);
-  });
-
-  it("faces the wedge away from the scene's sun (its own sunrise/sunset keys, never a moved disc)", () => {
-    for (const th of [-170, -90, -30, 0, 30, 90, 170]) {
-      const anti = antiSolarTh(th);
-      expect(anti).toBeGreaterThanOrEqual(-180);
-      expect(anti).toBeLessThan(180);
-      expect(Math.abs(Math.cos(((anti - th) * Math.PI) / 180) + 1)).toBeLessThan(1e-9);
-    }
-    // the TimeOfDay keys: sunset west of the noon key, sunrise east of it; a short day swings both toward noon
-    expect(twilightSunAzimuth(true, 6, 19.85)).toBeCloseTo(298, 6);
-    expect(twilightSunAzimuth(false, 6, 19.85)).toBeCloseTo(60, 6);
-    expect(twilightSunAzimuth(true, 6.8, 17.2)).toBeLessThan(298);
-    expect(twilightSunAzimuth(false, 6.8, 17.2)).toBeGreaterThan(60);
   });
 });
 

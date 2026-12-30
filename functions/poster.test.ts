@@ -55,7 +55,7 @@ describe("the night key art follows the harbour's own clock", () => {
     const std = Math.max(jan, jul), dst = (std - new Date(now.getFullYear(), 0, doy, 12).getTimezoneOffset()) / 60;
     const sd = solarDay(doy, southern ? -NOMINAL_LATITUDE : NOMINAL_LATITUDE, dst);
     const tod = new TimeOfDay(), u = createWorldUniforms();
-    tod.season = { sunrise: sd.sunrise, sunset: sd.sunset, noonElevation: sd.noonElevation, sunTint: new THREE.Color(1, 1, 1), saturation: 1, skyPale: 0 };
+    tod.season = { sunrise: sd.sunrise, sunset: sd.sunset, noonElevation: sd.noonElevation, sunTint: new THREE.Color(1, 1, 1), skyPale: 0 };
     tod.update(now.getTime(), 0, u);
     expect(visitorNightShare({ timeZone: zone, nowMs: now.getTime(), search: none })).toBeCloseTo(u.uNight.value, 6);
   });

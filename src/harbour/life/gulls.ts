@@ -31,7 +31,7 @@ export const DOVES = 12;
 const DOVE_SCALE = 1.1;
 const DOVE_R = 19, DOVE_UP = 11, DOVE_W = 0.42, DOVE_FLIGHT = 28;
 /**
- * O7-I11 seasonal skies (the score's rare cues, life/score.ts): a crane V crossing high in its passage, and a starling
+ * O7-I11 seasonal skies (the score's rare cues): a crane V crossing high in its passage, and a starling
  * murmuration over the west lobe at winter dusk. Extra instances in this draw, drawn only while they fly.
  */
 export const CRANES = 15, STARLINGS = 160;

@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { compileGlslBatch, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSL3_FRAG_SHIM_PREFIX, GLSL3_VERT_SHIM_PREFIX, GLSLANG } from "../test-support/glslang";
 import { createWoodblockSurface } from "./shaders/woodblock-programs";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "./woodblock-palette";
 import { NILOMETER_GAUGE, NILOMETER_GLSL, NILOMETER_INKS, NILOMETER_PROGRAM } from "./port-monuments";
@@ -219,15 +219,7 @@ describe("carved woodblock programs (patchWoodblockArch)", () => {
 
 describe.skipIf(!GLSLANG)("hb_wb_tidestone / hb_wb_nilometer compile under glslangValidator (GLSL ES 3.00)", () => {
   const defs = (d: Record<string, string>) => Object.entries(d).map(([k, v]) => `#define ${k} ${v}`).join("\n");
-  const VERT_PREFIX = `
-#define attribute in
-#define varying out
-#define texture2D texture${GLSL3_VERT_PREFIX}precision highp sampler2DShadow;
-attribute vec4 color;
-`;
-  const FRAG_PREFIX = `
-#define varying in
-#define texture2D texture${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;
+  const VERT_PREFIX = `${GLSL3_VERT_SHIM_PREFIX}attribute vec4 color;
 `;
   const programs = [
     [TIDE_STONE_PROGRAM, TIDE_STONE_GLSL],
@@ -243,7 +235,7 @@ attribute vec4 color;
       m.dispose();
       return [
         { name: `${name}.vert`, src: `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}` },
-        { name: `${name}.frag`, src: `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}` },
+        { name: `${name}.frag`, src: `#version 300 es\n${d}${GLSL3_FRAG_SHIM_PREFIX}${m.fragmentShader}` },
       ];
     }));
   }, 30_000);

@@ -175,7 +175,7 @@ describe("WeatherSystem lifecycle", () => {
     const ctx = {
       scene: new THREE.Scene(), camera, services, rig: { distance: 650, target: new THREE.Vector3() },
       renderer: { domElement: { width: 1600, height: 1000 } }, uniforms: createWorldUniforms(),
-      timeOfDay: { hour: 12, exposure: 0, grade: { gain: [1, 1, 1], lift: [0, 0, 0], warmSat: 1 } },
+      timeOfDay: { hour: 12, exposure: 0 },
     } as unknown as EngineContext;
     const weather = new WeatherSystem();
     await weather.init(ctx);
@@ -241,5 +241,33 @@ describe("WeatherSystem lifecycle", () => {
     // the chord between the breakwater's tips (z = 300, x ≈ 0) stays open water
     expect(anchors.some((p) => Math.abs(p[0]) < 200 && p[1] > 290)).toBe(false);
     weather.dispose(ctx);
+  });
+});
+
+describe("the storm spray hook (SprayService.storm)", () => {
+  type Hook = { driveStormSpray(ctx: EngineContext, storm: number): void };
+  const pool = () => ({ stormStackCount: 0, setStormOutlines: vi.fn(function (this: { stormStackCount: number }) { this.stormStackCount = 3; }), setStorm: vi.fn() });
+
+  it("lays the outlines once per pool, drives every frame, follows a replaced pool and idles without one", () => {
+    const outer = [[0, 0], [1, 0], [1, 1]], polygon = [[5, 5], [6, 5], [6, 6]];
+    const services = new Map<string, unknown>([["layout", { islands: [{ id: "pharos-crag", land: [{ outer, holes: [] }] }], zones: { shoals: { polygon } } }]]);
+    const ctx = { services } as unknown as EngineContext;
+    vi.stubGlobal("location", { search: "" });
+    const sys = new WeatherSystem() as unknown as Hook;
+    vi.unstubAllGlobals();
+    expect(() => sys.driveStormSpray(ctx, 1)).not.toThrow();
+    const a = pool(), b = pool();
+    services.set("spray", { storm: null });
+    sys.driveStormSpray(ctx, 1);
+    services.set("spray", { storm: a });
+    sys.driveStormSpray(ctx, 0.4);
+    sys.driveStormSpray(ctx, 0.8);
+    expect(a.setStormOutlines.mock.calls).toEqual([[outer, polygon]]);
+    expect(a.setStorm.mock.calls).toEqual([[0.4], [0.8]]);
+    services.set("spray", { storm: b });
+    sys.driveStormSpray(ctx, 0.2);
+    expect(b.setStormOutlines).toHaveBeenCalledOnce();
+    expect(b.setStorm).toHaveBeenLastCalledWith(0.2);
+    expect(a.setStorm).toHaveBeenCalledTimes(2);
   });
 });

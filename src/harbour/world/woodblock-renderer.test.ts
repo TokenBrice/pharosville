@@ -5,7 +5,7 @@
  */
 import * as THREE from "three";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { compileGlslBatch, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSL3_FRAG_SHIM_PREFIX, GLSL3_VERT_SHIM_PREFIX, GLSLANG } from "../test-support/glslang";
 import { createWorldUniforms } from "../engine/uniforms";
 import {
   aizuri, atlasMixFor, detailForQuality, EMISSIVE_CAPS, EMISSIVE_ROLES, emissiveAfterHaze, fleetObjectId, giltHueFloor,
@@ -1308,11 +1308,7 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
 /** glslangValidator compile check of every woodblock program variant (GLSL ES 3.00, three's GLSL3 prefix emulated). */
 describe.skipIf(!GLSLANG)("woodblock programs compile under glslangValidator (GLSL ES 3.00)", () => {
   const defs = (d: Record<string, string>) => Object.entries(d).map(([k, v]) => `#define ${k} ${v}`).join("\n");
-  const VERT_PREFIX = `
-#define attribute in
-#define varying out
-#define texture2D texture${GLSL3_VERT_PREFIX}precision highp sampler2DShadow;
-#ifdef USE_INSTANCING
+  const VERT_PREFIX = `${GLSL3_VERT_SHIM_PREFIX}#ifdef USE_INSTANCING
 attribute mat4 instanceMatrix;
 #endif
 #if defined(USE_COLOR_ALPHA)
@@ -1320,10 +1316,6 @@ attribute vec4 color;
 #elif defined(USE_COLOR)
 attribute vec3 color;
 #endif
-`;
-  const FRAG_PREFIX = `
-#define varying in
-#define texture2D texture${GLSL3_FRAG_PREFIX}precision highp sampler2DShadow;
 `;
   const variants: Array<[string, Parameters<typeof createWoodblockSurface>[0], Record<string, string>]> = [
     ["arch", { kind: "arch", shared: {}, patternAttr: true }, { USE_COLOR_ALPHA: "" }],
@@ -1356,7 +1348,7 @@ attribute vec3 color;
       m.dispose();
       return [
         { name: "surface.vert", src: `#version 300 es\n${d}${VERT_PREFIX}${m.vertexShader}` },
-        { name: "surface.frag", src: `#version 300 es\n${d}${FRAG_PREFIX}${m.fragmentShader}` },
+        { name: "surface.frag", src: `#version 300 es\n${d}${GLSL3_FRAG_SHIM_PREFIX}${m.fragmentShader}` },
       ];
     }));
   }, 30_000);

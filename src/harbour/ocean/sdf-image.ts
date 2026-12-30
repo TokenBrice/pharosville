@@ -2,7 +2,7 @@ import type { EngineContext } from "../engine/types";
 import { assetUrl } from "../engine/assets";
 import { abortable, transport } from "../engine/transport";
 import { isAbort } from "../engine/failure";
-import { buildSdfMipChain, decodeSdfBytes, type SdfMipLevel } from "./sdf-codec";
+import { buildSdfMipChain, decodeSdfBytes, type SdfDecodeReply, type SdfMipLevel } from "./sdf-codec";
 
 /** The baked sea SDF image, rows from minZ: RGBA bytes, and its R (coast distance) channel alone. */
 export interface SdfImage {
@@ -19,17 +19,6 @@ export interface SdfCoast {
   readonly coast: Uint8Array;
   readonly width: number;
   readonly height: number;
-}
-
-interface SdfDecodeReply {
-  id: number;
-  phase?: "coast" | "mips";
-  error?: string;
-  data?: Uint8Array;
-  coast?: Uint8Array;
-  width?: number;
-  height?: number;
-  mips?: SdfMipLevel[];
 }
 
 interface DecodeJob {

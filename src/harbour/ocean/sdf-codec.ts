@@ -32,6 +32,18 @@ export interface SdfMipLevel {
   readonly height: number;
 }
 
+/** One reply of the decode worker: the coast plane first, then the RGBA bytes with every later mip; or an error. */
+export interface SdfDecodeReply {
+  id: number;
+  phase?: "coast" | "mips";
+  error?: string;
+  data?: Uint8Array;
+  coast?: Uint8Array;
+  width?: number;
+  height?: number;
+  mips?: SdfMipLevel[];
+}
+
 /**
  * The exact RGBA8 mipmap chain shared by the decoder worker, its synchronous fallback and the
  * ocean's ground-rebuild path: level 0 is the decoded data, every later level rounds each 2×2

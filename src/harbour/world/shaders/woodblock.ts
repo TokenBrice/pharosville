@@ -451,7 +451,8 @@ export function pastelCap(rgb: readonly [number, number, number], sMax = WB_DUSK
   return [0, 1, 2].map((i) => rgb[i] + (capped[i] - rgb[i]) * wk) as [number, number, number];
 }
 
-const LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
+/** Rec. 709 luminance weights. */
+export const LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
 
 /**
  * Module-level woodblock uniforms shared by every woodblock writer (surfaces, sea, sky, fleet, waterfalls, post):
@@ -548,8 +549,9 @@ export function linearOf(hex: string): [number, number, number] {
   return [c.r, c.g, c.b];
 }
 
-const f = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : v.toPrecision(6).replace(/0+$/, "").replace(/\.$/, ".0"));
-const v3 = (c: readonly number[]) => `vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
+/** A compact GLSL float literal, and a vec3 of them (woodblock-programs.ts prints with the same two). */
+export const f = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : v.toPrecision(6).replace(/0+$/, "").replace(/\.$/, ".0"));
+export const v3 = (c: readonly number[]) => `vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
 const glslVec4 = (c: readonly number[]) => `vec4(${c.map(f).join(", ")})`;
 
 /** Prussian indigo (#264863) as a luminance-normalised hue: the aizuri-e pull direction. */

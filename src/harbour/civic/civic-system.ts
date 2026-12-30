@@ -11,7 +11,7 @@ import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import type { WoodblockMaterials } from "../world/woodblock-materials";
 import { archipelagoHandoff, shoalsDisc } from "../world/archipelago-system";
-import { CIVIC_BASE, isStatic, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
+import { CIVIC_BASE, isStatic, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, flowLedger, flowValued, workLevels, type CivicFlows, type FlowSide } from "./flows";
@@ -20,7 +20,7 @@ import { woodblockCivicFireActive } from "./fx";
 import { MINT_GLOW_WB, MINT_WORKERS, MintWorks } from "./mint";
 import type { Shipyard } from "./shipyard";
 import type { QuayPort, Workers, WorkerSlot } from "./workers";
-import { gradeTally, launchedIds, officeGrades, supplyWeightedGrade, topMovers, type ChainMove, type HullStage, type PrelaunchCoin, type PrelaunchMilestone } from "./yard";
+import { gradeTally, launchedIds, officeGrades, supplyWeightedGrade, topMovers, type ChainMove, type PrelaunchCoin } from "./yard";
 import type { StelePrint } from "./paint";
 
 /**
@@ -45,8 +45,6 @@ import type { StelePrint } from "./paint";
  * `?civic=0` skips the quarter (A/B captures).
  */
 
-export interface CivicPickable { kind: "landmark"; id: string; position: [number, number, number]; radius: number; coinId?: string }
-
 export interface CivicService {
   /** Bumped when anything below changes shape (plots loaded, yard rebuilt, flows re-read). */
   readonly version: number;
@@ -64,17 +62,12 @@ export interface CivicService {
   readonly burnRate: number;
   /** The displayed work levels (workLevels(flows)): the audio layer reads the same numbers the scene draws. */
   readonly levels?: { readonly mint: number; readonly burn: number };
-  readonly shipyard: ReadonlyArray<{ id: string; symbol: string; name: string; phase: string | null; expectedLaunchDate: string | null; milestones: PrelaunchMilestone[]; slot: string | null; stage: HullStage; launched: boolean }>;
   /** The UI's yard book (ui/yard.ts reads coins + hullPosition); absent until the deferred shipyard finishes building. */
   readonly yard: { coins: unknown[]; hullPosition(id: string): readonly [number, number, number] | null } | undefined;
-  readonly pickables: readonly CivicPickable[];
   /** Loaded plot roots by plot id (e.g. the identity layer dresses crest_panel / flag_pole_top; readings hoists the storm signal on anchors.signal). */
   readonly plots: ReadonlyMap<string, { kind: string; root: THREE.Object3D; nodes: ReadonlyMap<string, THREE.Object3D>; anchors?: Record<string, unknown> }>;
 }
 
-/** Civic kind → the id the UI already uses for that place (ui/places.ts CIVIC_PANEL_ID). */
-const PANEL_ID: Record<string, string> = { customs: "customs-house", stormstation: "storm-mast", shipyard: "slipway" };
-const TOP: Record<string, number> = { mint: 33, burn: 22, shipyard: 22, customs: 30, registry: 22, chartroom: 12, stormstation: 10, harbourmaster: 30, keeperslog: 10 };
 const YARD_WORKERS = 30;
 /** P2-B the inhabited outer quays: up to QUAY_PER_PORT figures on each of the seven outer-port plazas (same draw). */
 const OUTER_PORTS = 7;
@@ -155,6 +148,8 @@ export class CivicSystem implements WorldSystem {
   private dial: BoardSlot | null = null;
   private ledger: { mint: BoardSlot; burn: BoardSlot } | null = null;
   private flowKey = "";
+  /** The flows the boards last read (`flows` is replaced whole, with the model, whenever either changes). */
+  private flowsRead: CivicFlows | null = null;
   /** P2-B the Registry's office steles: the harbour offices' slugs, in plot order */
   private officeSlugs: string[] = [];
   private motion: MotionService | null = null;
@@ -164,7 +159,6 @@ export class CivicSystem implements WorldSystem {
   private readingsVersion = -1;
   private version = 0;
   private book: PrelaunchCoin[] = [];
-  private pickables: CivicPickable[] = [];
   private signalKey = "";
   private boards: CivicBoards | null = null;
   private weather: BoardSlot | null = null;
@@ -199,14 +193,12 @@ export class CivicSystem implements WorldSystem {
       get mintRate() { return sys.flows.mint.activity; },
       get burnRate() { return sys.flows.burn.activity; },
       get levels() { return sys.flowLevels; },
-      get shipyard() { return sys.shipyardRows(); },
       get yard() { return sys.yardBook(); },
-      get pickables() { return sys.pickables; },
       get plots() { return sys.plotMap; },
     };
     ctx.services.set("civic", svc);
     const layout = ctx.services.get("layout");
-    const plots = ((layout as { civic?: CivicPlot[] } | undefined)?.civic ?? []).filter((p) => p && typeof p.kind === "string" && Array.isArray(p.position));
+    const plots = (layout?.civic ?? []).filter((p) => p && typeof p.kind === "string" && Array.isArray(p.position));
     // `?civic=0` leaves the quarter empty (A/B captures)
     if (!layout || !plots.length || this.q.get("civic") === "0") return;
     this.motion = ensureMotionService(ctx);
@@ -351,7 +343,6 @@ export class CivicSystem implements WorldSystem {
       // without that gate (undefined) build immediately, as before.
       if (ctx.assets?.decorationsReady !== false) this.startYard(ctx);
     }
-    this.buildPickables();
     this.version++;
   }
 
@@ -377,22 +368,10 @@ export class CivicSystem implements WorldSystem {
       this.yard = yard;
       this.group.add(yard.group);
       if (this.model) yard.setLaunched(launchedIds(this.book, this.model.boats));
-      this.buildPickables();
       this.version++;
     } catch (e) {
       if (!this.disposed && !assets.signal?.aborted && !isAbort(e)) console.warn("[harbour] shipyard failed", e);
     }
-  }
-
-  private shipRows: CivicService["shipyard"] = [];
-  private shipRowsFor = -1;
-  private shipyardRows(): CivicService["shipyard"] {
-    if (this.shipRowsFor === this.version) return this.shipRows;
-    this.shipRowsFor = this.version;
-    return this.shipRows = (this.yard?.hulls ?? []).map((h) => ({
-      id: h.coin.id, symbol: h.coin.symbol, name: h.coin.name, phase: h.coin.launchPhase, expectedLaunchDate: h.coin.expectedLaunchDate,
-      milestones: [], slot: h.slot ? `${h.slot.kind} ${h.slot.index + 1}` : null, stage: h.stage, launched: h.launched,
-    }));
   }
 
   private yardRows: unknown[] = [];
@@ -405,21 +384,6 @@ export class CivicSystem implements WorldSystem {
     }
     const hulls = this.yard.hulls;
     return { coins: this.yardRows, hullPosition: (id: string) => hulls.find((h) => h.coin.id === id && !h.launched)?.position ?? null };
-  }
-
-  private buildPickables(): void {
-    const out: CivicPickable[] = [];
-    for (const p of this.plots) {
-      const kind = p.plot.kind;
-      if (kind.startsWith("harbour-office:")) continue; // the harbour picks those (their piers / hamlets)
-      const top = TOP[kind] ?? 14;
-      const c = toWorld(p.root, [0, top * 0.45, 0]);
-      out.push({ kind: "landmark", id: PANEL_ID[kind] ?? kind, position: [c.x, c.y, c.z], radius: Math.max(p.plot.footprint[0], p.plot.footprint[1]) * 0.42 });
-    }
-    for (const h of this.yard?.hulls ?? []) {
-      if (h.position && !h.launched) out.push({ kind: "landmark", id: "slipway", coinId: h.coin.id, position: h.position, radius: h.radius });
-    }
-    this.pickables = out;
   }
 
   update(frame: FrameState, ctx: EngineContext): void {
@@ -440,10 +404,7 @@ export class CivicSystem implements WorldSystem {
       if (this.dev) c = applyFlowOverrides(c, this.q);
       this.flows = c;
       this.flowLevels = workLevels(c);
-      if (fresh && this.yard && this.model) {
-        this.yard.setLaunched(launchedIds(this.book, this.model.boats));
-        this.buildPickables();
-      }
+      if (fresh && this.yard && this.model) this.yard.setLaunched(launchedIds(this.book, this.model.boats));
       this.version++;
     }
     if (!this.plots.length) return;
@@ -633,7 +594,8 @@ export class CivicSystem implements WorldSystem {
 
   /** The Customs dial and frieze follow the flows (banked / not fully valued: neutral and unentered). */
   private paintFlows(): void {
-    if (!this.boards || (!this.dial && !this.ledger)) return;
+    if (!this.boards || (!this.dial && !this.ledger) || this.flowsRead === this.flows) return;
+    this.flowsRead = this.flows;
     const hourly = this.model?.readings.flows.hourly ?? [];
     const override = this.dev && (this.q.has("mint") || this.q.has("burn"));
     const led = flowLedger(this.flows, override || flowValued(hourly));

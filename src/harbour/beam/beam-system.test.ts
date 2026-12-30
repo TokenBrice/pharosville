@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import { TIERS, type QualityService, type QualitySettings } from "../engine/quality";
-import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
+import { BEAM_FRAG, BeamSystem, beamPassActive, BEAM_HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, beamHeliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
 import { BEAM_FRAG_WOODBLOCK, SHAFT_BOUND_FADE, SHAFT_RUNG, SHAFT_SKY_BLEND } from "./shaders/shaft";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSoftclipRgb } from "../engine/woodblock-post";
@@ -228,15 +228,15 @@ it("wires uPrecip rain/snow moisture scatter into the Pharos beam shaft while pr
 describe("v3 bronze-mirror heliograph", () => {
 
   it("pulses only by day, facing the viewer, and is dark whenever the PSI lamp is unlit", () => {
-    expect(heliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
-    expect(heliographPulse(0.9, 1, true, 0)).toBeLessThan(0.1);         // a crisp pulse, not a lingering glow
-    expect(heliographPulse(0.8, 1, true, 0)).toBeLessThan(0.01);
-    expect(heliographPulse(0.97, 1, true, 0)).toBeGreaterThan(0.45);     // a lobe wide enough to catch on a live sweep
-    expect(heliographPulse(-1, 1, true, 0)).toBe(0);
-    expect(heliographPulse(1, 0, true, 0)).toBe(0);                     // night: the shaft carries the rhythm
-    expect(heliographPulse(1, 1, false, 0)).toBe(0);                    // banked / unknown PSI: dark
-    expect(heliographPulse(1, 1, true, 1)).toBeGreaterThan(0.3);        // overcast dims, never erases the reading
-    expect(isAlarmScarlet(HELIO_BRONZE)).toBe(false);
+    expect(beamHeliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
+    expect(beamHeliographPulse(0.9, 1, true, 0)).toBeLessThan(0.1);         // a crisp pulse, not a lingering glow
+    expect(beamHeliographPulse(0.8, 1, true, 0)).toBeLessThan(0.01);
+    expect(beamHeliographPulse(0.97, 1, true, 0)).toBeGreaterThan(0.45);     // a lobe wide enough to catch on a live sweep
+    expect(beamHeliographPulse(-1, 1, true, 0)).toBe(0);
+    expect(beamHeliographPulse(1, 0, true, 0)).toBe(0);                     // night: the shaft carries the rhythm
+    expect(beamHeliographPulse(1, 1, false, 0)).toBe(0);                    // banked / unknown PSI: dark
+    expect(beamHeliographPulse(1, 1, true, 1)).toBeGreaterThan(0.3);        // overcast dims, never erases the reading
+    expect(isAlarmScarlet(BEAM_HELIO_BRONZE)).toBe(false);
     expect(HELIO_FRAG_WOODBLOCK).toContain("fwidth");
   });
 

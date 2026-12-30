@@ -1,4 +1,5 @@
 import { boatSupply, bySupply, reportedSupply, supplyTotal } from "./supply";
+import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import DEAD_STABLECOINS from "virtual:pharosville-cemetery";
 import LISTING_POLICY from "virtual:pharosville-listing-policy";
 import brandColors from "../../../data/brand-colors.json";
@@ -87,7 +88,7 @@ const str = (v: unknown): string | null => (typeof v === "string" && v.length > 
 const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
 const HEALTH_BANDS: readonly ChainHealthBand[] = ["robust", "healthy", "mixed", "fragile", "concentrated"];
-const PSI_BAND_LIST: readonly ConditionBand[] = ["BEDROCK", "STEADY", "TREMOR", "FRACTURE", "CRISIS", "MELTDOWN"];
+const PSI_BANDS = Object.keys(PSI_SWEEP_DURATION) as ConditionBand[];
 const PSI_PARTS = ["severity", "breadth", "stressBreadth", "trend"] as const;
 
 /** The PSI components, or null unless severity, breadth and trend are finite (stressBreadth may be unreported). */
@@ -111,7 +112,7 @@ export function psiArchiveOf(stability: StabilityPayload | null): PsiArchiveDay[
   return (stability?.history ?? []).flatMap((h) => {
     const date = num(h?.date), score = num(h?.score);
     return date != null && date > 0 && score != null
-      ? [{ date, score, band: oneOf(h.band, PSI_BAND_LIST), components: psiComponentsOf(h.components), methodologyVersion: str(h.methodologyVersion) }] : [];
+      ? [{ date, score, band: oneOf(h.band, PSI_BANDS), components: psiComponentsOf(h.components), methodologyVersion: str(h.methodologyVersion) }] : [];
   }).sort((a, b) => a.date - b.date).slice(-30);
 }
 

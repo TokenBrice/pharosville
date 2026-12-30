@@ -54,6 +54,14 @@ export interface LampWaveParams {
   fromEdge: number;
 }
 
+/**
+ * P3-05 the wave's tower bracket (around the Pharos foot): rMin clears the battered tier-1 corner (half 12 → r 17),
+ * hTop the lantern gallery (+88.2), so the whole tower ranks top-down inside TOWER_BAND before the town.
+ */
+export const PHAROS_WAVE = { rMin: 20, hTop: 92 } as const;
+/** The wave before the lights system has read the layout. */
+export const defaultLampWave = (): LampWaveParams => ({ x: 0, z: 0, footY: 0, ...PHAROS_WAVE, rMax: 400, spread: 0, fromEdge: 0 });
+
 /** The whole wave in glow units (the first lamp at LAMP_WAVE_START, the last one this much later). */
 export const LAMP_WAVE_SPREAD = 0.4;
 /** Global glow at which the first (rank 0) lights switch on (E26: about half an hour before sunset). */
@@ -79,7 +87,7 @@ export const lampWaveUniforms = {
   /** x, z Pharos; z spread; w fromEdge */
   uLampWave: { value: new THREE.Vector4(0, 0, 0, 0) },
   /** x rMin, y 1/(rMax - rMin), z foot y, w tower height */
-  uLampWaveR: { value: new THREE.Vector4(20, 1 / 400, 0, 92) },
+  uLampWaveR: { value: new THREE.Vector4(PHAROS_WAVE.rMin, 1 / 400, 0, PHAROS_WAVE.hTop) },
   /** E29 the arrival beat: 0 = every decorative lamp dark … 1 = the clock's true state (the default; wake.ts drives it). */
   uLampArrive: { value: 1 },
   /** The Kindling: per bearing bin, the rank delay until the beam's next pass (0 = none; lights/kindling.ts drives it). */
@@ -197,4 +205,4 @@ export function lampKindledAt(x: number, z: number, windowGlow: number): number 
   const t = Math.min(1, Math.max(0, (windowGlow - d) / LAMP_RAMP));
   return t * t * (3 - 2 * t);
 }
-const KINDLED_P: LampWaveParams = { x: 0, z: 0, footY: 0, rMin: 20, rMax: 400, hTop: 92, spread: 0, fromEdge: 0 };
+const KINDLED_P = defaultLampWave();

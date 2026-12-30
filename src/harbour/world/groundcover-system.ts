@@ -133,7 +133,6 @@ interface ArchetypeSlot {
   readonly archetype: GroundCoverArchetype;
   readonly mesh: THREE.Mesh;
   readonly geom: THREE.InstancedBufferGeometry;
-  readonly mat: THREE.Material;
   readonly stratumPrefix: readonly [number, number, number, number];
 }
 
@@ -255,7 +254,7 @@ export class GroundCoverSystem implements WorldSystem {
       mesh.castShadow = archData.archetype === "rocks";
       if (archData.archetype === "rocks") mesh.customDepthMaterial = rockDepth;
       this.root.add(mesh);
-      this.slots.push({ archetype: archData.archetype, mesh, geom, mat: material, stratumPrefix: archData.stratumPrefix });
+      this.slots.push({ archetype: archData.archetype, mesh, geom, stratumPrefix: archData.stratumPrefix });
     }
     this.rockDepthMat = rockDepth;
     this.woodblock = true;
@@ -354,9 +353,7 @@ export class GroundCoverSystem implements WorldSystem {
       ctx.scene.remove(this.root);
     }
     for (const slot of this.slots) {
-      slot.geom.dispose();
-      // the shared hb_wb_groundcover program belongs to WoodblockMaterials
-      if (!this.woodblock) slot.mat.dispose();
+      slot.geom.dispose(); // the shared hb_wb_groundcover program belongs to WoodblockMaterials
     }
     this.woodblock = false;
     this.slots.length = 0;

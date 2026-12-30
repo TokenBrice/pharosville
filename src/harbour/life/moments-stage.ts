@@ -236,7 +236,7 @@ export class MomentsStage implements WorldSystem {
       this.places.shoals = { x, z };
     }
     // the opposing fires either side of the Customs stair
-    const customs = (layout as { civic?: Array<{ kind: string; position: number[]; rotationY: number }> }).civic?.find((c) => c.kind === "customs");
+    const customs = layout.civic?.find((c) => c.kind === "customs");
     if (customs) {
       const c = Math.cos(customs.rotationY), s = Math.sin(customs.rotationY), [px, py, pz] = customs.position;
       const at = (lx: number): [number, number, number] => [px + lx * c + FIRE_LOCAL[2] * s, py + FIRE_LOCAL[1], pz - lx * s + FIRE_LOCAL[2] * c];
