@@ -6,6 +6,7 @@ import { WB_SOLID_MRT_INK } from "../world/materials";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { inScarletGuard } from "./livery";
 import { ITEM_LOA, KIT_PLAN } from "./wreck-forms";
+import { COVE_REGISTER, COVE_SLOTS_MIN } from "../../../scripts/harbour/archipelago/cove";
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
@@ -155,7 +156,7 @@ describe("Wreck Cove stories", () => {
     expect(of("spiral-3").scale).toBeCloseTo(hs * heroFit("wreck_capsized") * heroSpread(1.02e9), 9);
   });
 
-  it("stages the whole 135-coin register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
+  it("stages the whole register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
     const cove = (layout as unknown as { zones: { wreckCove: {
       slots: Array<{ id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank: number; kit: string; scale: number; sits: "sand" | "water" }>;
       memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
@@ -163,8 +164,8 @@ describe("Wreck Cove stories", () => {
     } } }).zones.wreckCove;
     const deadAll: CoveDead[] = register.map((d) => ({ id: d.id, name: d.name, symbol: d.symbol, deathDate: d.deathDate,
       peakMcap: d.peakMcap ?? null, family: causeFamily(d as Parameters<typeof causeFamily>[0]) }));
-    expect(deadAll).toHaveLength(135);
-    expect(cove.slots.length).toBe(135);
+    expect(deadAll).toHaveLength(COVE_REGISTER.length);
+    expect(cove.slots).toHaveLength(Math.max(COVE_SLOTS_MIN, COVE_REGISTER.length));
     expect(cove.slots.length).toBeGreaterThanOrEqual(deadAll.length);
     const slotsIn: CoveSlot[] = cove.slots.map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad, rank: s.rank, kit: s.kit, scale: s.scale, sits: s.sits }));
     const arc = cove.memorialArc.map((m) => ({ rank: m.rank, x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? MEMORIAL_SCALE }));

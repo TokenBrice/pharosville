@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { verifyEmblemTile } from "../../scripts/perf/golden-controls.mjs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { freezeCapture, verifyEmblemTile } from "../../scripts/perf/golden-controls.mjs";
 
 function makeTileFixture({ slot, last = 95, cols = 32, runtimeSize = 96, expected = [30, 80, 150, 255], actual = expected }) {
   const rows = Math.ceil((last + 1) / cols);
@@ -38,5 +38,49 @@ describe("golden decoded emblem verification", () => {
   ])("still rejects differing/fallback or empty tiles: %j", (pixels) => {
     const result = makeTileFixture({ slot: 35, ...pixels });
     expect(() => result.run()).toThrow("Golden atlas does not contain the decoded logo tile");
+  });
+});
+
+describe("golden emblem readiness", () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  function freeze(logos) {
+    const atlas = { logos, meta: { cols: 1, ids: { coin: 0 } }, texture: { image: { getContext: vi.fn() } } };
+    const systems = [{ name: "data" }, { name: "fleet", atlas },
+      { name: "identity", system: { dresser: { complete: true }, flags: { flags: { count: 1 } } } }];
+    const services = new Map([["readiness", { prepared: true }], ["feed", { payloads: Array(7).fill({}) }]]);
+    vi.stubGlobal("window", { __harbour: { systems, ready: new Set(systems), ctx: { services } } });
+    vi.stubGlobal("fetch", vi.fn(async url => url === "/asset-registry.json" ? Response.json({}) :
+      new Response("image", { headers: { "content-type": "image/avif" } })));
+    vi.stubGlobal("createImageBitmap", async () => ({ close: vi.fn() }));
+    // Stop at tile verification, before the renderer and private clocks are needed.
+    const verify = vi.fn(() => { throw new Error("reached tile verification"); });
+    const result = freezeCapture({}, verify);
+    return { atlas, verify, result };
+  }
+
+  it("waits for pending logos to load", async () => {
+    vi.useFakeTimers();
+    const { atlas, verify, result } = freeze("pending");
+    const checked = expect(result).rejects.toThrow("reached tile verification");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetch).not.toHaveBeenCalled();
+    atlas.logos = "loaded";
+    await vi.advanceTimersByTimeAsync(100);
+    await checked;
+    expect(verify).toHaveBeenCalledOnce();
+  });
+
+  it("fails immediately on failed logos", async () => {
+    vi.useFakeTimers();
+    await expect(freeze("failed").result).rejects.toThrow(/emblem atlas failed/);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("still verifies a legacy done atlas", async () => {
+    const { verify, result } = freeze("done");
+    await expect(result).rejects.toThrow("reached tile verification");
+    expect(verify).toHaveBeenCalledOnce();
   });
 });

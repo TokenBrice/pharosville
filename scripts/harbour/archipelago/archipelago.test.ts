@@ -38,11 +38,12 @@ import kitManifest from "../../../public/harbour/kit/manifest.json";
 import { getBounds, NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
+import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
   BOARD_CLEAR, COVE, COVE_BOULDERS, COVE_GAP, COVE_LEAN, COVE_PINE_POCKETS, COVE_POCKET_Y, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_SLOTS_MIN, COVE_STACKS, CoveGround, coveAt, coveBoulders,
   coveFrame, coveLean, coveMesh, coveOutline, coveStackRings, dirAt,
-  DECREE_RANKS, epitaphPose, familiesFor, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
+  DECREE_RANKS, epitaphPose, familiesFor, HERO_SLOTS, TAIL_RANK, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
 
@@ -1203,26 +1204,45 @@ function findTerraceEdge(bvh: OcclusionBVH, w: World, coast: CoastGrid): [number
   return null;
 }
 
+function expectDecreeEnvelopes(ranked: typeof COVE_RANKED, ranks: typeof DECREE_RANKS, families: typeof familiesFor) {
+  const expected = new Set<number>();
+  ranked.forEach((coin, i) => {
+    const rank = i + 1, decree = causeFamily(coin) === "decree";
+    if (decree) expected.add(rank);
+    expect(families(rank).includes("decree"), coin.id).toBe(rank <= TAIL_RANK || decree);
+  });
+  expect(expected.size).toBeGreaterThan(0);
+  expect(ranks).toEqual(expected);
+  expect(ranked.filter(d => isHero(d.peakMcap)).length).toBeLessThanOrEqual(HERO_SLOTS);
+}
+
 describe("Wreck Cove as the register grows", () => {
   afterEach(() => {
     vi.doUnmock("../../../shared/data/dead-stablecoins.json");
     vi.resetModules();
   });
 
-  it.each([150, 160])("packs and validates a register of %i", async (size) => {
+  it.each([9, 15, 25])("packs and validates the register with %i extra non-decree rows", async (growth) => {
+    const size = COVE_REGISTER.length + growth;
     const rows = (await import("../../../shared/data/dead-stablecoins.json")).default as unknown as Array<{ id: string; symbol: string; peakMcap: number }>;
     const template = rows.reduce((a, b) => (b.peakMcap > 0 && b.peakMcap < (a.peakMcap || Infinity) ? b : a));
     // the newly dead arrive at every size a $1B hero is not, so they rank among the old ones too
-    const extra = Array.from({ length: size - COVE_REGISTER.length }, (_, i) => ({ ...structuredClone(template), id: `synthetic-${i}`, symbol: `SYN${i}`, peakMcap: 10 ** (4 + (i % 5)) }));
+    const extra = Array.from({ length: growth }, (_, i) => ({ ...structuredClone(template), id: `synthetic-${i}`, symbol: `SYN${i}`, causeOfDeath: "abandoned", peakMcap: 10 ** (4 + (i % 5)) }));
     vi.resetModules();
     vi.doMock("../../../shared/data/dead-stablecoins.json", () => ({ default: [...rows, ...extra] }));
     const grown = await import("./cove"), { buildWorld: build } = await import("./world"), { checkWreckCove: check } = await import("./validate");
     expect(grown.COVE_REGISTER).toHaveLength(size);
     expect(grown.COVE_SLOTS).toBe(size);
+    expectDecreeEnvelopes(grown.COVE_RANKED, grown.DECREE_RANKS, grown.familiesFor);
+    expect(grown.DECREE_RANKS.size).toBe(DECREE_RANKS.size);
+    expect(grown.DECREE_RANKS).not.toEqual(DECREE_RANKS);
     const world = build(), report = check(world as World);
     expect(report.slots).toBe(size);
     expect(report.boards).toBe(size);
     expect(report.sand + report.water).toBe(size);
+    expect(report.sandLow).toBeGreaterThanOrEqual(-1);
+    expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
+    expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
     expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
   }, 60_000);
 });
@@ -1299,9 +1319,7 @@ describe("Wreck Cove (Wave 2)", () => {
   it("authors a ranked slot for every one of the merged dead + frozen register, the 20-post memorial and the cove's props, every one apart", () => {
     expect(COVE_SLOTS).toBe(Math.max(COVE_SLOTS_MIN, COVE_REGISTER.length));
     expect(COVE_RANKED.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol)).toEqual(["BUSD", "UST", "MIM", "FEI", "USDN"]);
-    expect([...DECREE_RANKS].sort((a, b) => a - b)).toEqual([1, 13, 45, 52, 56, 79]);
-    expect(familiesFor(45)).toContain("decree");
-    expect(familiesFor(44)).not.toContain("decree");
+    expectDecreeEnvelopes(COVE_RANKED, DECREE_RANKS, familiesFor);
     expect(slots.length).toBe(COVE_SLOTS);
     expect(slots.length).toBeGreaterThanOrEqual(COVE_REGISTER.length);
     expect(slots.filter((s) => s.kit === "wreck_great_hulk").map((s) => s.rank)).toEqual([1, 2, 3, 4]);

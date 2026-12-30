@@ -182,9 +182,11 @@ try {
   const tmp = await mkdtemp(join(tmpdir(), "pharos-watch-dead-"));
   try {
     await writeFile(join(tmp, "dead.json"), deadText);
+    const slimPath = join(tmp, "runtime-slim.json");
+    await writeFile(slimPath, slimText);
     const frozenPath = join(tmp, "frozen-ids.json");
     await writeFile(frozenPath, `${JSON.stringify(LP.policy?.frozenIds ?? [])}\n`);
-    await run(process.execPath, ["--import", "tsx", join(ROOT, "scripts/harbour/sync-schema.mjs"), join(tmp, "dead.json"), "--frozen", frozenPath], { cwd: ROOT });
+    await run(process.execPath, ["--import", "tsx", join(ROOT, "scripts/harbour/sync-schema.mjs"), join(tmp, "dead.json"), "--frozen", frozenPath, "--slim", slimPath], { cwd: ROOT });
   } catch (err) {
     problems.push(...String(err.stderr || err.message).trim().split("\n").filter(Boolean));
   } finally {

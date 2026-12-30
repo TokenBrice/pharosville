@@ -34,10 +34,10 @@ async function fixture({ onTestFinished }) {
   for (const dir of ["scripts/harbour", "src/harbour/data", registry, "public/logos"]) {
     await mkdir(join(root, dir), { recursive: true });
   }
-  for (const file of ["node_modules", "scripts/pharosville", "scripts/harbour/sync-schema.mjs"]) {
+  for (const file of ["node_modules", "scripts/pharosville", "shared/lib"]) {
     await symlink(join(repo, file), join(root, file));
   }
-  for (const name of ["pharos-watch", "source", "runtime", "logos", "brand-colors", "prelaunch", "listing-policy", "check"]) {
+  for (const name of ["pharos-watch", "source", "runtime", "logos", "brand-colors", "prelaunch", "listing-policy", "check", "schema"]) {
     const file = `scripts/harbour/sync-${name}.mjs`;
     await copyFile(join(repo, file), join(root, file));
   }
@@ -92,6 +92,38 @@ it("projects canonical active IDs, sanitizes yard data, and leaves the second sy
   expect(error.stderr).toMatch(/yard\.svg.*does not exist/);
   expect(error.stderr).toMatch(/duplicate id: extra/);
 });
+
+it("rejects each malformed frozen field before publication and in CI, then repairs a bad installed row", async (t) => {
+  const { root, source, sync, check } = await fixture(t);
+  const coin = { id: "ice", name: "Ice", symbol: "ICE", status: "frozen", flags: { pegCurrency: "USD" },
+    obituary: { causeOfDeath: "abandoned", deathDate: "2026-01-01", peakMcap: 1000, epitaph: "Ice", obituary: "Retired",
+      sourceUrl: "https://example.invalid/", sourceLabel: "Announcement" } };
+  const path = `${registry}/coins/ice.json`, slimPath = `${registry}/runtime-slim.json`;
+  await put(source, path, coin);
+  await sync();
+  const good = await read(root, slimPath);
+  expect(good).toContainEqual(coin);
+  const before = await tree(root);
+  await put(source, "public/logos/core.svg", svg("#abcdef")); // a pending media change must also stay unpublished
+  for (const [field, value] of [["sourceUrl", "javascript:alert(1)"], ["deathDate", "2026-13-32"], ["peakMcap", -1], ["pegCurrency", "BOGUS_CCY"]]) {
+    const bad = structuredClone(coin);
+    (field === "pegCurrency" ? bad.flags : bad.obituary)[field] = value;
+    await put(source, path, bad);
+    await expect(sync()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(`runtime-slim.json (frozen): 0.${field === "pegCurrency" ? "flags" : "obituary"}.${field}`) });
+    expect(await tree(root)).toEqual(before);
+  }
+  const broken = structuredClone(coin);
+  Object.assign(broken.obituary, { sourceUrl: "javascript:alert(1)", deathDate: "2026-13-32", peakMcap: -1 });
+  broken.flags.pegCurrency = "BOGUS_CCY";
+  await put(root, slimPath, good.map((row) => row.id === coin.id ? broken : row));
+  const failure = await check().catch((error) => error);
+  expect(failure.code).toBe(1);
+  for (const field of ["sourceUrl", "deathDate", "peakMcap", "pegCurrency"]) expect(failure.stderr).toContain(field);
+  await put(source, path, coin);
+  await sync();
+  expect(await read(root, slimPath)).toEqual(good);
+  await check();
+}, 20_000);
 
 it("writes no books, media or stamp on duplicate yard IDs and succeeds after correction", async (t) => {
   const { source, root, sync, check } = await fixture(t);
@@ -345,9 +377,32 @@ it("gives a white-only logo a slate livery and still skips an empty one", async 
   expect(result.skipped).toEqual(["empty (no usable pixels)"]);
 });
 
+const assetFile = (letter) => ({
+  url: `/harbour/_immutable/${letter.repeat(24)}/asset.bin`, sha256: letter.repeat(64), bytes: 1, encoding: null,
+});
+
+it("rejects empty, duplicate and incomplete live or retained inventories before copying assets", async (t) => {
+  const { root } = await fixture(t);
+  const a = assetFile("a"), b = assetFile("b");
+  const current = { version: 1, release: "a".repeat(24), files: [a], urls: { image: a.url }, models: { hull: { url: a.url } } };
+  await put(root, "asset-registry.json", current);
+  const before = await tree(root);
+  const live = { ...current, release: "b".repeat(24), files: [a, b], models: { hull: { url: b.url } } };
+  const retain = (value) => retainAssets(root, "https://example.invalid", async () => Response.json(value), { allowInitial: true });
+  for (const files of [[], [a, b, b], [a], [b]]) {
+    const bad = { ...live, files };
+    await expect(retain(bad)).rejects.toThrow(/Invalid live asset registry/);
+    await expect(retain({ ...current, previous: bad })).rejects.toThrow(/Invalid live previous generation/);
+    expect(await tree(root)).toEqual(before);
+  }
+  await expect(retain({ ...current, previous: { release: live.release, files: [a, a] } })).rejects.toThrow(/duplicate file/);
+  await retain({ ...current, previous: { release: live.release, files: [a] } });
+  expect((await read(root, "asset-registry.json")).previous).toEqual({ release: live.release, files: [a] });
+});
+
 it("fails retention closed without a live registry unless the deployment is declared initial", async (t) => {
   const { root } = await fixture(t);
-  const current = { version: 1, release: "a".repeat(24), files: [] };
+  const current = { version: 1, release: "a".repeat(24), files: [assetFile("a")] };
   await put(root, "asset-registry.json", current);
   const html = () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } });
   const missing = () => new Response(null, { status: 404 });
@@ -449,6 +504,32 @@ elif step == 'install':
         install([(p('new-a'), p('a')), (p('missing'), p('b'))])
     except FileNotFoundError:
         print('refused')
+elif step == 'rollback':
+    p = lambda n: os.path.join(ROOT, n)
+    pairs = [(p('new-a'), p(n)) for n in ('a', 'created', 'b')]
+    before = {n: open(p(n), 'rb').read() for n in os.listdir(ROOT) if os.path.isfile(p(n))}
+    replace = os.replace
+    for fail in ('created', 'b', 'manifest.json'):
+        swaps = []
+        def injected(src, dst):
+            swaps.append(os.path.basename(dst))
+            if dst == p(fail):
+                raise OSError('injected swap failure')
+            replace(src, dst)
+        os.replace = injected
+        try:
+            if 'write_manifest' in globals():
+                write_manifest(path, {'attempt': fail}, pairs)
+            else:
+                install([*pairs, (p('new-a'), path)])
+        except OSError as error:
+            assert str(error) == 'injected swap failure'
+        else:
+            raise AssertionError('publish did not reach ' + fail)
+        finally:
+            os.replace = replace
+        assert swaps[swaps.index(fail)+1:] == (['b', 'a'] if fail == 'manifest.json' else ['a'])
+        assert before == {n: open(p(n), 'rb').read() for n in os.listdir(ROOT) if os.path.isfile(p(n))}
 elif step == 'check':
     check_glb(sys.argv[4])
 `);
@@ -463,6 +544,7 @@ elif step == 'check':
   for (const name of ["pharos", "titans", "hulls", "civic", "wrecks", "ports"]) {
     for (const [file, body] of [["a", "shipped a"], ["b", "shipped b"], ["new-a", "new"]]) await put(root, file, body);
     expect((await probe(name, "install")).stdout, name).toBe("refused\n");
+    if (name !== "pharos") await probe(name, "rollback");
     expect([await readFile(join(root, "a"), "utf8"), await readFile(join(root, "b"), "utf8")], name).toEqual(["shipped a", "shipped b"]);
     expect((await readdir(root)).filter((file) => file.endsWith(".tmp")), name).toEqual([]);
   }

@@ -21,6 +21,33 @@ async function immutableUrls(dist) {
   return entries.filter((e) => e.isFile()).map((e) => `/${relative(dist, resolve(e.parentPath, e.name)).split("\\").join("/")}`);
 }
 
+/** Validate the full inventory before fetching or writing any retained object. Multiple models can share one pack. */
+function validateGeneration(generation, label) {
+  if (typeof generation?.release !== "string" || !/^[a-f0-9]{24}$/.test(generation.release)
+    || !Array.isArray(generation.files) || !generation.files.length || generation.files.length > 2048) {
+    throw new Error(`Invalid ${label}`);
+  }
+  const files = new Set();
+  for (const file of generation.files) {
+    if (typeof file?.url !== "string" || !/^\/harbour\/_immutable\/[a-f0-9]{24}\/[a-zA-Z0-9_./-]+$/.test(file.url) || file.url.split("/").includes("..")
+      || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 1 || file.bytes > 24 * 1024 * 1024
+      || !file.url.startsWith(`/harbour/_immutable/${file.sha256.slice(0, 24)}/`) || (file.encoding !== null && file.encoding !== "br")) {
+      throw new Error("Unsafe live asset registry entry");
+    }
+    if (files.has(file.url)) throw new Error(`Invalid ${label}: duplicate file ${file.url}`);
+    files.add(file.url);
+  }
+  // Retained snapshots carry only release and files. Check any supplied maps against their own generation.
+  for (const key of ["urls", "models"]) {
+    const map = generation[key];
+    if (map === undefined) continue;
+    if (!map || typeof map !== "object" || Array.isArray(map)) throw new Error(`Invalid ${label}: malformed ${key}`);
+    for (const [source, target] of Object.entries(map)) {
+      if (!files.has(key === "urls" ? target : target?.url)) throw new Error(`Invalid ${label}: missing file for ${key} entry ${source}`);
+    }
+  }
+}
+
 export async function retainAssets(dist, origin, fetcher = fetch, { allowInitial = false } = {}) {
   dist = resolve(dist);
   const localPath = resolve(dist, "asset-registry.json"), current = JSON.parse(await readFile(localPath, "utf8"));
@@ -37,9 +64,8 @@ export async function retainAssets(dist, origin, fetcher = fetch, { allowInitial
   }
   if (!res.ok) throw new Error(`Live asset registry: HTTP ${res.status}`);
   const live = await res.json().catch((cause) => { throw new Error("Invalid live asset registry: not JSON", { cause }); });
-  const validGeneration = (g) => g !== null && typeof g === "object" && /^[a-f0-9]{24}$/.test(g.release)
-    && Array.isArray(g.files) && g.files.length <= 2048;
-  if (live?.version !== 1 || !validGeneration(live)) throw new Error("Invalid live asset registry");
+  if (live?.version !== 1) throw new Error("Invalid live asset registry");
+  validateGeneration(live, "live asset registry");
   // A fresh artifact of the live release (A→B, then B again) must keep carrying B's retained A, or A-only
   // lazy assets vanish for A tabs still open. A different live release is itself the generation to retain.
   let previous;
@@ -52,16 +78,14 @@ export async function retainAssets(dist, origin, fetcher = fetch, { allowInitial
   };
   if (live.release !== current.release) previous = { release: live.release, files: live.files };
   else if (live.previous === undefined) { await refuseForeign([]); console.log("Live asset generation unchanged; no previous generation to carry"); return; }
-  else if (!validGeneration(live.previous) || live.previous.release === current.release) throw new Error("Invalid live previous generation");
-  else previous = { release: live.previous.release, files: live.previous.files };
+  else {
+    validateGeneration(live.previous, "live previous generation");
+    if (live.previous.release === current.release) throw new Error("Invalid live previous generation");
+    previous = { release: live.previous.release, files: live.previous.files };
+  }
   await refuseForeign(previous.files);
   let copied = 0;
   for (const file of previous.files) {
-    if (!/^\/harbour\/_immutable\/[a-f0-9]{24}\/[a-zA-Z0-9_./-]+$/.test(file.url) || file.url.split("/").includes("..")
-      || !/^[a-f0-9]{64}$/.test(file.sha256) || !Number.isSafeInteger(file.bytes) || file.bytes < 1 || file.bytes > 24 * 1024 * 1024
-      || !file.url.startsWith(`/harbour/_immutable/${file.sha256.slice(0, 24)}/`) || (file.encoding !== null && file.encoding !== "br")) {
-      throw new Error("Unsafe live asset registry entry");
-    }
     if (own.has(file.url)) continue;
     // Raw HTTP, not fetch: preserve the stored Brotli body byte-for-byte across encoder upgrades.
     const assetUrl = new URL(file.url, origin);

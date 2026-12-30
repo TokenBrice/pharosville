@@ -8,6 +8,7 @@
  * `runtime-slim.json`, `social-cards.json`, `prelaunch.json`) violate structural or cross-file invariants.
  * The sync runs the same rules (validateSyncedCatalogs) over its planned files before it writes any of them.
  */
+import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -270,6 +271,11 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
 
 function main() {
   const { errors, logos, book, activeIds, policy } = validateSyncedCatalogs({ readJson: readRepoJson, hasFile: onDisk });
+
+  // Run the same TypeScript contract as sync against the installed books.
+  const schema = spawnSync(process.execPath, ["--import", "tsx", "scripts/harbour/sync-schema.mjs", "shared/data/dead-stablecoins.json"],
+    { cwd: ROOT, encoding: "utf8" });
+  if (schema.status !== 0) errors.push(schema.error?.message || schema.stderr.trim() || "Cemetery schema check failed");
 
   let stamp = null;
   try { stamp = readRepoJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }

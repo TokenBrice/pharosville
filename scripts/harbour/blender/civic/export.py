@@ -3,12 +3,13 @@
     blender -b --factory-startup -P scripts/harbour/blender/civic/export.py [-- --only mint,burn] [--no-compress]
     npm run harbour:compress        # then: .glb -> .glb.gz next to each file
 
-Raw GLBs -> outputs/harbour/civic/raw/ (scratch)
+Raw GLBs (--no-compress) -> outputs/harbour/civic/raw/ (scratch)
 Runtime  -> public/harbour/civic/<file>.glb (EXT_meshopt_compression) + public/harbour/civic/manifest.json
-Every GLB is compressed and checked in outputs/harbour/civic/staged/ first; only a complete set is published.
+Every GLB is compressed and checked in a private staging directory first; only a complete set is published.
 --no-compress publishes nothing: its manifest goes to outputs/harbour/civic/raw/manifest.json.
 """
 import sys, os, json, math, subprocess, contextlib, fcntl, shutil, struct
+import tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -19,11 +20,10 @@ import hb_lib
 from cv_build import BUILDERS, FOOT
 
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'raw')
-STAGED = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'staged')
+OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'civic')
 OUT = os.path.join(ROOT, 'public', 'harbour', 'civic')
-for d in (RAW, STAGED, OUT):
-    os.makedirs(d, exist_ok=True)
+os.makedirs(OUTPUT, exist_ok=True)
+os.makedirs(OUT, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -158,18 +158,40 @@ def check_glb(path):
 
 
 def install(pairs):
-    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
-    full disk leaves every shipped file whole."""
-    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    """Stage the complete set beside its destinations, manifest last. Keep the old inodes until every swap succeeds."""
+    temps, backups, done = [], {}, []
     try:
-        for src, _, tmp in temps:
+        for src, dst in pairs:
+            tmp = f'{dst}.{os.getpid()}.tmp'
+            temps.append((tmp, dst))
             shutil.copyfile(src, tmp)
-        for _, dst, tmp in temps:
+            if os.path.exists(dst):
+                backup = tmp + '.bak'
+                os.link(dst, backup)
+                backups[dst] = backup
+        for tmp, dst in temps:
             os.replace(tmp, dst)
+            done.append(dst)
+    except BaseException:
+        failed = []
+        for dst in reversed(done):
+            backup = backups.pop(dst, None)  # retain this backup if restoration itself fails
+            try:
+                if backup is None:
+                    os.unlink(dst)
+                else:
+                    os.replace(backup, dst)
+            except OSError as error:
+                failed.append((dst, backup, str(error)))
+        if failed:
+            raise RuntimeError(f'Incomplete rollback (destination, backup, error): {failed}')
+        raise
     finally:
-        for _, _, tmp in temps:
+        for tmp, _ in temps:
             if os.path.exists(tmp):
-                os.remove(tmp)
+                os.unlink(tmp)
+        for backup in backups.values():
+            os.unlink(backup)
 
 
 @contextlib.contextmanager
@@ -181,12 +203,16 @@ def manifest_lock():
         yield
 
 
-def write_manifest(path, M):
+def write_manifest(path, M, pairs=()):
     """The civic manifest's own format: one-space indent, no final newline."""
-    tmp = f'{path}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        json.dump(M, f, indent=1)
-    os.replace(tmp, path)
+    tmp = f'{path}.{os.getpid()}.manifest.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+            json.dump(M, f, indent=1)
+        install([*pairs, (tmp, path)])
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 MAN_PATH = os.path.join(OUT, 'manifest.json')
@@ -208,40 +234,48 @@ MANIFEST = dict(
     kinds={},
 )
 
-report = []
-for kind, fn in BUILDERS.items():
-    if ONLY and kind not in ONLY:
-        continue
-    reset_scene(); ensure_materials()
-    root, info = fn()
-    if kind not in AO_SKIP_KINDS and '--no-ao' not in ARGV:
-        bake_ao(root)
-    name = fname(kind)
-    path, tris = export(root, name)
-    budget = BUDGET.get(kind, 6000)
-    e = dict(file=name, footprint=list(FOOT[kind]) if kind != 'hull-stages' else None, tris=tris, budget=budget,
-             nodes=node_info(root))
-    e.update(info)
-    MANIFEST['kinds'][kind] = e
-    report.append((name, tris, budget))
+# Explicit raw-only builds keep their scratch files for the lineup tools.
+with (tempfile.TemporaryDirectory(dir=OUTPUT) if COMPRESS else contextlib.nullcontext(OUTPUT)) as work:
+    RAW = os.path.join(work, 'raw')
+    STAGED = os.path.join(work, 'staged')
+    os.makedirs(RAW, exist_ok=True)
+    if COMPRESS:
+        os.makedirs(STAGED)
 
-for r in report:
-    print(f'EXPORT {r[0]:36s} tris={r[1]:6d} budget={r[2]:6d} {"OVER" if r[1] > r[2] else "ok"}')
-if COMPRESS:
+    report = []
+    for kind, fn in BUILDERS.items():
+        if ONLY and kind not in ONLY:
+            continue
+        reset_scene(); ensure_materials()
+        root, info = fn()
+        if kind not in AO_SKIP_KINDS and '--no-ao' not in ARGV:
+            bake_ao(root)
+        name = fname(kind)
+        path, tris = export(root, name)
+        budget = BUDGET.get(kind, 6000)
+        e = dict(file=name, footprint=list(FOOT[kind]) if kind != 'hull-stages' else None, tris=tris, budget=budget,
+                 nodes=node_info(root))
+        e.update(info)
+        MANIFEST['kinds'][kind] = e
+        report.append((name, tris, budget))
+
     for r in report:
-        compress(os.path.join(RAW, r[0]), os.path.join(STAGED, r[0]))
-    for e in MANIFEST['kinds'].values():
-        e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
-    with manifest_lock():
-        if ONLY and os.path.exists(MAN_PATH):    # merge the rebuilt kinds into the manifest as it stands now
-            with open(MAN_PATH, encoding='utf-8') as f:
-                M = json.load(f)
-            M['kinds'].update(MANIFEST['kinds'])
-        else:
-            M = MANIFEST
-        install([(os.path.join(STAGED, r[0]), os.path.join(OUT, r[0])) for r in report])
-        write_manifest(MAN_PATH, M)
-    print('manifest written', MAN_PATH)
-else:
-    write_manifest(os.path.join(RAW, 'manifest.json'), MANIFEST)
-    print('raw export only; scratch manifest', os.path.join(RAW, 'manifest.json'))
+        print(f'EXPORT {r[0]:36s} tris={r[1]:6d} budget={r[2]:6d} {"OVER" if r[1] > r[2] else "ok"}')
+    if COMPRESS:
+        for r in report:
+            compress(os.path.join(RAW, r[0]), os.path.join(STAGED, r[0]))
+        for e in MANIFEST['kinds'].values():
+            e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+        with manifest_lock():
+            if ONLY and os.path.exists(MAN_PATH):    # merge the rebuilt kinds into the manifest as it stands now
+                with open(MAN_PATH, encoding='utf-8') as f:
+                    M = json.load(f)
+                M['kinds'].update(MANIFEST['kinds'])
+            else:
+                M = MANIFEST
+            pairs = [(os.path.join(STAGED, r[0]), os.path.join(OUT, r[0])) for r in report]
+            write_manifest(MAN_PATH, M, pairs)
+        print('manifest written', MAN_PATH)
+    else:
+        write_manifest(os.path.join(RAW, 'manifest.json'), MANIFEST)
+        print('raw export only; scratch manifest', os.path.join(RAW, 'manifest.json'))

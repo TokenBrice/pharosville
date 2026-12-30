@@ -6,13 +6,14 @@
 --only rebuilds just those items and merges their entries into the shipped "wreck_kit" (same order, every other item
 and key byte-identical); --no-compress stops at the raw GLBs (nothing in public/ or the manifest changes).
 
-Raw GLBs -> outputs/harbour/wrecks/raw/ (scratch)
+Raw GLBs (--no-compress) -> outputs/harbour/wrecks/raw/ (scratch)
 Runtime  -> public/harbour/kit/wreck_<id>.glb (EXT_meshopt_compression)
 Manifest -> public/harbour/kit/manifest.json, key "wreck_kit" ONLY (hulls/lods/props are left untouched; note that
             scripts/harbour/blender/hulls/export.py rewrites the whole manifest - re-run this after it).
-Every GLB is compressed and checked in outputs/harbour/wrecks/staged/ first; only a complete set is published.
+Every GLB is compressed and checked in a private staging directory first; only a complete set is published.
 """
 import sys, os, json, subprocess, contextlib, fcntl, shutil, struct
+import tempfile
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -22,10 +23,10 @@ from wk_lib import descendants, tri_count, reset_scene, BOARD_W, BOARD_H
 import wk_wrecks, wk_props
 
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'wrecks', 'raw')
-STAGED = os.path.join(ROOT, 'outputs', 'harbour', 'wrecks', 'staged')
+OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'wrecks')
 KIT = os.path.join(ROOT, 'public', 'harbour', 'kit')
-os.makedirs(RAW, exist_ok=True); os.makedirs(STAGED, exist_ok=True)
+os.makedirs(OUTPUT, exist_ok=True)
+os.makedirs(KIT, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -113,18 +114,40 @@ def check_glb(path):
 
 
 def install(pairs):
-    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
-    full disk leaves every shipped file whole."""
-    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
+    """Stage the complete set beside its destinations, manifest last. Keep the old inodes until every swap succeeds."""
+    temps, backups, done = [], {}, []
     try:
-        for src, _, tmp in temps:
+        for src, dst in pairs:
+            tmp = f'{dst}.{os.getpid()}.tmp'
+            temps.append((tmp, dst))
             shutil.copyfile(src, tmp)
-        for _, dst, tmp in temps:
+            if os.path.exists(dst):
+                backup = tmp + '.bak'
+                os.link(dst, backup)
+                backups[dst] = backup
+        for tmp, dst in temps:
             os.replace(tmp, dst)
+            done.append(dst)
+    except BaseException:
+        failed = []
+        for dst in reversed(done):
+            backup = backups.pop(dst, None)  # retain this backup if restoration itself fails
+            try:
+                if backup is None:
+                    os.unlink(dst)
+                else:
+                    os.replace(backup, dst)
+            except OSError as error:
+                failed.append((dst, backup, str(error)))
+        if failed:
+            raise RuntimeError(f'Incomplete rollback (destination, backup, error): {failed}')
+        raise
     finally:
-        for _, _, tmp in temps:
+        for tmp, _ in temps:
             if os.path.exists(tmp):
-                os.remove(tmp)
+                os.unlink(tmp)
+        for backup in backups.values():
+            os.unlink(backup)
 
 
 @contextlib.contextmanager
@@ -145,12 +168,16 @@ def canonical(v):
     return int(v) if isinstance(v, float) and v.is_integer() else v
 
 
-def write_manifest(path, M):
+def write_manifest(path, M, pairs=()):
     """The kit manifest's own format (JSON.stringify(m, null, 2) + newline): a round trip leaves other lanes' bytes alone."""
-    tmp = f'{path}.{os.getpid()}.tmp'
-    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-        f.write(json.dumps(canonical(M), indent=2, ensure_ascii=False) + '\n')
-    os.replace(tmp, path)
+    tmp = f'{path}.{os.getpid()}.manifest.tmp'
+    try:
+        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(json.dumps(canonical(M), indent=2, ensure_ascii=False) + '\n')
+        install([*pairs, (tmp, path)])
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 SIZE = {  # size class, tier note
@@ -158,85 +185,103 @@ SIZE = {  # size class, tier note
     'capsized': ('medium', 1200), 'burned': ('medium', 1200), 'rib_cage': ('medium', 1200),
     'mast_stump': ('small', 1200), 'skiff': ('small', 1200), 'dinghy': ('tiny', 1200),
 }
-entries, report = [], []
-for wid, fn, cls, budget in wk_wrecks.WRECKS:
-    if ONLY and wid not in ONLY:
-        continue
-    reset_scene(); wk_lib.ensure_materials()
-    root, info = fn()
-    fname = f'wreck_{wid}.glb'
-    _, tris = export(root, fname)
-    entries.append(dict(id='wreck_' + wid, file=fname, kind='wreck', size_class=cls, loa_m=root['loa_m'], sits=root['sits'],
-                        tris=tris, tris_epitaph=info['tris_epitaph'], budget=budget, nodes=node_info(root)))
-    report.append((fname, tris, budget))
-for pid, fn in wk_props.PROPS:
-    if ONLY and pid not in ONLY:
-        continue
-    reset_scene(); wk_lib.ensure_materials()
-    if pid == 'cove_lifeboat_station' and '--cape-z' in ARGV:
-        if COMPRESS:
-            raise ValueError('Only the raw island bake can use the cape elevation')
-        root, info = fn(cape_z=float(ARGV[ARGV.index('--cape-z') + 1]))
-    else:
+# Explicit raw-only builds keep their scratch files for the lineup tools.
+with (tempfile.TemporaryDirectory(dir=OUTPUT) if COMPRESS else contextlib.nullcontext(OUTPUT)) as work:
+    RAW = os.path.join(work, 'raw')
+    STAGED = os.path.join(work, 'public', 'harbour', 'kit')
+    os.makedirs(RAW, exist_ok=True)
+    if COMPRESS:
+        os.makedirs(STAGED)
+
+    entries, report = [], []
+    for wid, fn, cls, budget in wk_wrecks.WRECKS:
+        if ONLY and wid not in ONLY:
+            continue
+        reset_scene(); wk_lib.ensure_materials()
         root, info = fn()
-    fname = f'wreck_{pid}.glb'
-    _, tris = export(root, fname)
-    entries.append(dict(id='wreck_' + pid, file=fname, kind='cove', size_class=root['class'], tris=tris, budget=PROP_BUDGET,
-                        nodes=node_info(root)))
-    report.append((fname, tris, PROP_BUDGET))
+        fname = f'wreck_{wid}.glb'
+        _, tris = export(root, fname)
+        entries.append(dict(id='wreck_' + wid, file=fname, kind='wreck', size_class=cls, loa_m=root['loa_m'], sits=root['sits'],
+                            tris=tris, tris_epitaph=info['tris_epitaph'], budget=budget, nodes=node_info(root)))
+        report.append((fname, tris, budget))
+    for pid, fn in wk_props.PROPS:
+        if ONLY and pid not in ONLY:
+            continue
+        reset_scene(); wk_lib.ensure_materials()
+        if pid == 'cove_lifeboat_station' and '--cape-z' in ARGV:
+            if COMPRESS:
+                raise ValueError('Only the raw island bake can use the cape elevation')
+            root, info = fn(cape_z=float(ARGV[ARGV.index('--cape-z') + 1]))
+        else:
+            root, info = fn()
+        fname = f'wreck_{pid}.glb'
+        _, tris = export(root, fname)
+        entries.append(dict(id='wreck_' + pid, file=fname, kind='cove', size_class=root['class'], tris=tris, budget=PROP_BUDGET,
+                            nodes=node_info(root)))
+        report.append((fname, tris, PROP_BUDGET))
 
-for r in report:
-    print(f'EXPORT {r[0]:36s} tris={r[1]:5d} budget={r[2]:5d} {"OVER" if r[1] > r[2] else "ok"}')
-print('OVER BUDGET:', [r for r in report if r[1] > r[2]])
-if COMPRESS:
-    for e in entries:
-        compress(os.path.join(RAW, e['file']), os.path.join(STAGED, e['file']))
-        e['kb'] = num(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+    for r in report:
+        print(f'EXPORT {r[0]:36s} tris={r[1]:5d} budget={r[2]:5d} {"OVER" if r[1] > r[2] else "ok"}')
+    print('OVER BUDGET:', [r for r in report if r[1] > r[2]])
+    if COMPRESS:
+        for e in entries:
+            compress(os.path.join(RAW, e['file']), os.path.join(STAGED, e['file']))
+            e['kb'] = num(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
 
 
-def merged_manifest(M):
-    """The manifest as it stands now (read with the lock held) with this run's items in it."""
-    if ONLY:
-        items = M['wreck_kit']['items']
-        byid = {e['id']: e for e in entries}
-        missing = set(byid) - {it['id'] for it in items}
-        if missing:
-            raise SystemExit(f'--only: not in the shipped wreck_kit, run a full export: {sorted(missing)}')
-        M['wreck_kit']['items'] = [byid.get(it['id'], it) for it in items]
+    def merged_manifest(M):
+        """The manifest as it stands now (read with the lock held) with this run's items in it."""
+        if ONLY:
+            items = M['wreck_kit']['items']
+            byid = {e['id']: e for e in entries}
+            missing = set(byid) - {it['id'] for it in items}
+            if missing:
+                raise SystemExit(f'--only: not in the shipped wreck_kit, run a full export: {sorted(missing)}')
+            M['wreck_kit']['items'] = [byid.get(it['id'], it) for it in items]
+            return M
+        M['wreck_kit'] = dict(
+            version=2,
+            generator='scripts/harbour/blender/wrecks/export.py (lookdev: scripts/harbour/blender/wrecks/render.py)',
+            status='new kit, not yet wired: the runtime still places wreck_a/b/c from "props"',
+            axes='glTF: +x bow, +y up, +z FRONT (seaward / camera side; the epitaph board faces +z). Origin = the ground '
+                 'under the wreck: y = 0 is the sand surface ("sits": sand) or the sea surface ("sits": water). Pose is BAKED '
+                 '(heel, pitch, burial, broken back): place at ground height, yaw only, do not heel again. Geometry below '
+                 'y = -0.7 is culled (keel buried); allow up to ~0.5 m of terrain unevenness.',
+            materials=dict(
+                hb_opaque='COLOR_0.rgb = albedo with the weathering baked PER CORNER (sun bleach, salt tide mark, weed/kelp line, '
+                          'damp contact), COLOR_0.a = pattern id / 16 (style C table). No _BRAND / _PAINT: wrecks are never liveried.',
+                hb_emissive='lantern glass: emissive x uLamp (same contract as the civic kit)',
+                hb_window='hut / station panes: COLOR_0.r = lit, .g = warmth (civic contract)'),
+            epitaph=dict(node='epitaph', board_m=[BOARD_W, BOARD_H], uv='TEXCOORD_0', rect=[0, 0, 1, 1],
+                         reads_from='+z (front)', text='coin name (u left->right, v bottom->top); keep a 6% margin; dark ink on '
+                         'the weathered cream board (COLOR_0 ~ #CDC4AE)',
+                         note='every wreck carries one, beside it on its front side; hide it to use the standalone '
+                              'wreck_cove_epitaph posts in the memorial row instead (recommended scale 2-2.5x at harbour zoom)'),
+            two_sided='hb_opaque parts that are seen from both sides (holed hulls, rags, pennants) carry duplicated reversed '
+                      'faces: keep backface culling ON.',
+            items=entries,
+        )
         return M
-    M['wreck_kit'] = dict(
-        version=2,
-        generator='scripts/harbour/blender/wrecks/export.py (lookdev: scripts/harbour/blender/wrecks/render.py)',
-        status='new kit, not yet wired: the runtime still places wreck_a/b/c from "props"',
-        axes='glTF: +x bow, +y up, +z FRONT (seaward / camera side; the epitaph board faces +z). Origin = the ground '
-             'under the wreck: y = 0 is the sand surface ("sits": sand) or the sea surface ("sits": water). Pose is BAKED '
-             '(heel, pitch, burial, broken back): place at ground height, yaw only, do not heel again. Geometry below '
-             'y = -0.7 is culled (keel buried); allow up to ~0.5 m of terrain unevenness.',
-        materials=dict(
-            hb_opaque='COLOR_0.rgb = albedo with the weathering baked PER CORNER (sun bleach, salt tide mark, weed/kelp line, '
-                      'damp contact), COLOR_0.a = pattern id / 16 (style C table). No _BRAND / _PAINT: wrecks are never liveried.',
-            hb_emissive='lantern glass: emissive x uLamp (same contract as the civic kit)',
-            hb_window='hut / station panes: COLOR_0.r = lit, .g = warmth (civic contract)'),
-        epitaph=dict(node='epitaph', board_m=[BOARD_W, BOARD_H], uv='TEXCOORD_0', rect=[0, 0, 1, 1],
-                     reads_from='+z (front)', text='coin name (u left->right, v bottom->top); keep a 6% margin; dark ink on '
-                     'the weathered cream board (COLOR_0 ~ #CDC4AE)',
-                     note='every wreck carries one, beside it on its front side; hide it to use the standalone '
-                          'wreck_cove_epitaph posts in the memorial row instead (recommended scale 2-2.5x at harbour zoom)'),
-        two_sided='hb_opaque parts that are seen from both sides (holed hulls, rags, pennants) carry duplicated reversed '
-                  'faces: keep backface culling ON.',
-        items=entries,
-    )
-    return M
 
 
-if COMPRESS:
-    mpath = os.path.join(KIT, 'manifest.json')
-    with manifest_lock():
-        with open(mpath, encoding='utf-8') as f:
-            M = merged_manifest(json.load(f))
-        install([(os.path.join(STAGED, e['file']), os.path.join(KIT, e['file'])) for e in entries])
-        write_manifest(mpath, M)
-        # capacities for the rebuilt items (they come in without one); the script writes the same format
-        for args in ([], ['--check']):
-            subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/wreck-capacity.mjs'), *args], cwd=ROOT, check=True)
-    print('manifest merged', mpath, [e['id'] for e in entries])
+    if COMPRESS:
+        mpath = os.path.join(KIT, 'manifest.json')
+        with manifest_lock():
+            with open(mpath, encoding='utf-8') as f:
+                M = merged_manifest(json.load(f))
+            # Count capacities against a complete private kit. The Node tool resolves its kit relative to its script.
+            for item in M['wreck_kit']['items']:
+                dest = os.path.join(STAGED, item['file'])
+                if not os.path.exists(dest):
+                    shutil.copyfile(os.path.join(KIT, item['file']), dest)
+            scripts = os.path.join(work, 'scripts', 'harbour')
+            os.makedirs(scripts)
+            for script in ('wreck-capacity.mjs', 'glb-json.mjs'):
+                shutil.copyfile(os.path.join(ROOT, 'scripts', 'harbour', script), os.path.join(scripts, script))
+            manifest = os.path.join(STAGED, 'manifest.json')
+            write_manifest(manifest, M)
+            for args in ([], ['--check']):
+                subprocess.run(['node', os.path.join(scripts, 'wreck-capacity.mjs'), *args], cwd=work, check=True)
+            pairs = [(os.path.join(STAGED, e['file']), os.path.join(KIT, e['file'])) for e in entries]
+            install([*pairs, (manifest, mpath)])
+        print('manifest merged', mpath, [e['id'] for e in entries])

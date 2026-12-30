@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { simSeedKey } from "../../../src/harbour/sim/seeds";
@@ -138,7 +138,7 @@ async function replace(temp: string | null, path: string) {
   else await rm(path, { force: true });
 }
 
-interface LockOwner { pid: number; startedAt: string; stage: string; mode: "publish" | "rollback" }
+interface LockOwner { pid: number; token: string; startedAt: string; stage: string; mode: "publish" | "rollback" }
 
 function alive(pid: number) {
   try {
@@ -164,6 +164,28 @@ async function acquire(lock: string, owner: LockOwner) {
     return held;
   }
   return null;
+}
+
+/** Swap just the owner, never leaving a gap in which an ordinary publisher could acquire the lock.
+ * The exclusive claim becomes owner.json in the same rename that releases the claim. */
+async function takeOver(lock: string, dead: LockOwner, owner: LockOwner) {
+  const claim = lock + ".recovery.lock", path = join(lock, "owner.json");
+  const handle = await open(claim, "wx");
+  try {
+    try {
+      const held: LockOwner = await json(path);
+      // Compare the entire record so interrupted pre-token publications can still be recovered.
+      assert.deepEqual(held, dead, "Publish lock owner changed during recovery");
+      assert(!alive(held.pid), "Publish lock owner is alive");
+      await handle.writeFile(encode(owner));
+    } finally {
+      await handle.close();
+    }
+    await rename(claim, path);
+  } catch (error) {
+    await rm(claim, { force: true });
+    throw error;
+  }
 }
 
 /**
@@ -199,17 +221,12 @@ export async function installStage(stage: string, rollback: boolean, install = r
   install = await realpath(install);
   assert(stage !== install);
   const lock = join(install, ".archipelago-publish.lock");
-  const owner: LockOwner = { pid: process.pid, startedAt: new Date().toISOString(), stage, mode: rollback ? "rollback" : "publish" };
+  const owner: LockOwner = { pid: process.pid, token: randomUUID(), startedAt: new Date().toISOString(), stage, mode: rollback ? "rollback" : "publish" };
   const dead = await acquire(lock, owner);
   if (dead) {
     if (!rollback || dead.stage !== stage)
       throw Error(`An interrupted ${dead.mode} (pid ${dead.pid}) left the installed world half switched. Restore it first: npm run world:rollback -- --stage ${dead.stage}`);
-    // only one recovery can move the dead lock aside
-    const aside = lock + "." + randomUUID();
-    await rename(lock, aside);
-    const raced = await acquire(lock, owner);
-    await rm(aside, { recursive: true });
-    if (raced) throw Error("Another publisher took the lock");
+    await takeOver(lock, dead, owner);
   }
   const temps: string[] = [];
   let stuck = false;
@@ -264,6 +281,10 @@ export async function installStage(stage: string, rollback: boolean, install = r
     throw error;
   } finally {
     await Promise.all(temps.map(t => rm(t, { force: true })));
-    if (!stuck) await rm(lock, { recursive: true });
+    if (!stuck) {
+      const held: LockOwner = await json(join(lock, "owner.json"));
+      assert(held.pid === owner.pid && held.token === owner.token, "Publish lock owner changed before release");
+      await rm(lock, { recursive: true });
+    }
   }
 }

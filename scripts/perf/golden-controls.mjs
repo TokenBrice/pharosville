@@ -64,7 +64,11 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   const identity = legacy ? identityEntry : identityEntry?.system;
   if (!fleet?.atlas || !identity?.dresser || !identity?.flags) throw new Error("Golden requires emblem and crest atlases, not fallback logos");
   if (fleet.atlas.logos === "wait") await fleet.atlas.loadLogos();
-  while (fleet.atlas.logos !== "done" || !identity.dresser.complete || identity.scanning || (!emptyFixture && identity.flags.flags.count === 0)) {
+  for (;;) {
+    const state = fleet.atlas.logos;
+    if (state === "failed") throw new Error("Golden emblem atlas failed to decode; refusing a fallback capture");
+    if ((state === "loaded" || state === "done") && identity.dresser.complete && !identity.scanning
+      && (emptyFixture || identity.flags.flags.count > 0)) break;
     if (performance.now() > deadline) throw new Error("Golden requires decoded emblems and completely published office crest flags");
     await new Promise((r) => setTimeout(r, 100));
   }
