@@ -200,11 +200,18 @@ describe("depeg event records", () => {
     Object.assign(input.depegEvents, { events: [{ startedAt: 1e20, endedAt: null, direction: "above", peakDeviationBps: 12, source: "live" }], total: 1 });
     requests(); mount(); await toggle("Depeg history");
     expect(screen.getByText("Started (date unavailable).")).toBeTruthy();
+    expect(screen.queryByRole("img", { name: /Depeg severity/ })).toBeNull();
     expect(screen.getByText("Ongoing recorded event")).toBeTruthy();
   });
 });
 
 describe("reserve provenance and composition", () => {
+  it("keeps a 99.9% reserve total distinct from full reconciliation", async () => {
+    input.stablecoinReserves.reserves = [{ name: "Cash", pct: 99.9, risk: "low" }];
+    requests(); mount(); await toggle("Backing");
+    expect(screen.getByText(/Reported shares total 99.9%/)).toBeTruthy();
+  });
+
   it("formats reserve percentages without exposing floating-point precision", async () => {
     input.stablecoinReserves.reserves = [
       { name: "Treasuries", pct: 100 / 3, risk: "low" },

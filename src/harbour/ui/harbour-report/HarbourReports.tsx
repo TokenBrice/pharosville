@@ -1,7 +1,6 @@
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useStore, useUISlice } from "../hooks";
-import { getFeed } from "../services";
-import { useReadingNow } from "../source-state";
+import { modelPayloads, useReadingNow } from "../source-state";
 import { browserObservation, returnDigest, visitTrail, watchSlip } from "./digest";
 import { harbourReport, type ReportSentence } from "./report";
 import { readingSession } from "./recorder";
@@ -15,19 +14,19 @@ export function ReportSentences({ sentences }: { sentences: ReportSentence[] }) 
 
 /** This visit's frozen baseline (and remembered marks) against the current comparable reading. */
 export function useReturnReading() {
-  const store = useStore(), model = useUISlice((s) => s.model), now = useReadingNow();
+  const store = useStore(), model = useUISlice((s) => s.model), now = useReadingNow(model?.builtAtMs);
   const session = readingSession();
   const baseline = useSyncExternalStore(session.subscribe, session.getSnapshot, session.getSnapshot);
-  const payloads = getFeed(store.ctx)?.payloads;
+  const payloads = modelPayloads(store);
   const current = useMemo(() => browserObservation(model, payloads ?? {}, now), [model, payloads, now]);
   return { previous: baseline.unavailable ? null : baseline.prior, marks: baseline.unavailable ? [] : baseline.marks, current, session };
 }
 
 export function HarbourReports() {
-  const store = useStore(), model = useUISlice((s) => s.model), now = useReadingNow();
+  const store = useStore(), model = useUISlice((s) => s.model), now = useReadingNow(model?.builtAtMs);
   const { previous, marks, current, session } = useReturnReading();
   const [days, setDays] = useState<1 | 7>(1), [open, setOpen] = useState(false), [slip, setSlip] = useState(false);
-  const payloads = getFeed(store.ctx)?.payloads;
+  const payloads = modelPayloads(store);
   const digest = useMemo(() => {
     const trail = visitTrail(marks, current);
     return [...returnDigest(previous, current), ...(trail ? [trail] : [])];

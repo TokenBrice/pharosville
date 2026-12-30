@@ -1,15 +1,16 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { optionalLazy } from "../OptionalLazy";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 
 export interface RitePerformance { stop(): void; readonly done: Promise<void> }
 /** Loads its audio module with a dynamic import (never at first paint) and starts on the context the click created. */
 export type RiteStart = (ctx: AudioContext, onCaption: (text: string) => void) => Promise<RitePerformance>;
 
-function FailedPlayer({ onFail }: { onFail?: () => void }) {
-  useEffect(() => { onFail?.(); }, [onFail]);
-  return <p className="hb-caption">The sound could not load; nothing was played.</p>;
+export function createRiteContext(): AudioContext | null {
+  try { return typeof AudioContext === "function" ? new AudioContext() : null; }
+  catch { return null; }
 }
 
-const Player = lazy(() => import("./AudioRitePlayer").catch(() => ({ default: FailedPlayer as unknown as typeof import("./AudioRitePlayer").default })));
+const Player = optionalLazy(() => import("./AudioRitePlayer"));
 
 /**
  * An audible rite, started only by an explicit click. The click itself creates the AudioContext (so every browser
@@ -27,7 +28,7 @@ export function AudioRite({ label, start }: { label: string; start: RiteStart })
   useEffect(() => releaseOwned, [releaseOwned]);
   if (first === undefined) {
     return <button type="button" className="hb-textbtn" onClick={() => {
-      const ctx = typeof AudioContext === "function" ? new AudioContext() : null;
+      const ctx = createRiteContext();
       owned.current = ctx;
       setFirst(ctx);
     }}>{label}</button>;

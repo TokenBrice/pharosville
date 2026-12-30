@@ -884,7 +884,8 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 /* ------------------------------------------------------------------ sheets and cards over the world */
 /* Guide and Help share a sheet. Only the reading scrolls so the guide's actions stay within reach. */
 .hb-help, .hb-guide { right: 14px; top: var(--top, 14px); width: min(100% - 28px, 30em); max-height: calc(100dvh - var(--top, 14px) - 14px); }
-.hb-help { z-index: 2; }
+.hb-guide { z-index: 2; }
+.hb-help { z-index: 3; }
 .hb-help-body { padding: 0 var(--s6) var(--s6); }
 .hb-help-preferences { display: grid; gap: var(--s3); margin-top: var(--s5); }
 .hb-guide { --top:72px; padding: var(--s3) var(--s5); }

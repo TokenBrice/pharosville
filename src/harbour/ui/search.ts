@@ -86,7 +86,7 @@ const KEYED = new Map<string, (v: string) => { test: Test; sources: readonly Sea
     const want = PEG_ALIASES.get(v) ?? [v];
     return { test: (b) => want.includes(normPeg(b.pegType)), sources: ["stablecoins"] };
   }],
-  ["chain", (v) => /^[a-z0-9-]+$/.test(v) ? { test: (b) => b.chainShares.some((c) => c.usd > 0 && c.chain.toLowerCase().startsWith(v)), sources: ["stablecoins"] } : null],
+  ["chain", (v) => /^[a-z0-9-]+$/.test(v) ? { test: (b) => b.chainShares.some((c) => c.usd > 0 && (c.chain.toLowerCase().startsWith(v) || c.chain.toLowerCase().replace(/\s+/g, "-").startsWith(v))), sources: ["stablecoins"] } : null],
 ]);
 
 /**

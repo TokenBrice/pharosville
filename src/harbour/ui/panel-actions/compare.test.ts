@@ -18,11 +18,11 @@ describe("comparison folio truth table", () => {
     expect(coin.cells.peg).toMatchObject({ text: "0 bps", source: "pegSummary" });
     expect(coin.cells.dews).toMatchObject({ text: "Calm 10", source: "stress" });
     expect(coin.cells.grade).toMatchObject({ text: "A", source: "safetyGrades" });
-    expect(coin.cells.spread.text).toBe("1 chains · HHI 1.000");
+    expect(coin.cells.spread.text).toBe("1 chain · HHI 1.000");
     expect(chain.cells.peg).toMatchObject({ text: "Does not apply to a chain.", source: null, state: "n/a" });
     expect(chain.cells.change7d).toMatchObject({ text: "+0.40%", source: "chains", state: "current" });
     expect(chain.cells.grade).toMatchObject({ text: "Not graded · chain health 80", source: "chains" });
-    expect(chain.cells.spread.text).toBe("1 coins · HHI 1.000");
+    expect(chain.cells.spread.text).toBe("1 coin · HHI 1.000");
     for (const [k] of COMPARE_METRICS) expect(ghost.cells[k]).toMatchObject({ text: "Not found in the current register.", source: null, state: "n/a" });
     expect(t.link).toBe("https://pharosville.pharos.watch/?cmp=ship.usdc-circle,chain.ethereum,ship.ghost-coin");
   });
@@ -53,7 +53,7 @@ describe("comparison folio truth table", () => {
     expect(csv[0]).toBe("reading,subject_kind,subject_id,subject,value,source,source_state,source_updated_utc,generated_utc");
     expect(csv).toHaveLength(1 + COMPARE_METRICS.length * 3);
     expect(csv[1]).toMatch(/^Supply \(USD\),ship,usdc-circle,USDC,\$1\.00B,stablecoins,current,\d{4}-.* UTC,\d{4}-.* UTC$/);
-    expect(csv.find((r) => r.startsWith("Chain spread · HHI,ship"))).toContain("1 chains · HHI 1.000");
+    expect(csv.find((r) => r.startsWith("Chain spread · HHI,ship"))).toContain("1 chain · HHI 1.000");
     expect(compareFile(t, "csv")).toMatch(/^pharosville-compare-\d{8}T\d{6}Z\.csv$/);
   });
 

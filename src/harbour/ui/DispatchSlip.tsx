@@ -3,7 +3,7 @@ import { isCoreBoat, type Boat, type DewsBand, type HarbourModel } from "../mode
 import { buildHarbourDispatch } from "./dispatch";
 import { bps, titleCase } from "./format";
 import { useStore, useUISlice } from "./hooks";
-import { readingSentence, sourceTruth } from "./source-state";
+import { hasObservations, readingSentence, sourceTruth } from "./source-state";
 import { stamped } from "./bits";
 import type { PickHit } from "./services";
 
@@ -32,9 +32,9 @@ export function readDispatch(model: HarbourModel | null): Dispatch {
   const current = (k: Parameters<typeof sourceTruth>[1]) => sourceTruth(model, k).state === "current";
   const p = model?.readings.psi;
   const psi = p?.lit && !p.stale && p.score != null && Number.isFinite(p.score) && current("stability") ? { score: p.score, band: p.band ?? null } : null;
-  const alerts = current("stress") ? core.filter((b) => b.dews && SEVERITY[b.dews] >= SEVERITY.ALERT)
+  const alerts = current("stablecoins") && current("stress") && hasObservations(model, "stress") ? core.filter((b) => b.dews && SEVERITY[b.dews] >= SEVERITY.ALERT)
     .sort((a, b) => SEVERITY[b.dews!] - SEVERITY[a.dews!] || (b.dewsScore ?? 0) - (a.dewsScore ?? 0)) : null;
-  const depegs = current("pegSummary") ? core.filter((b) => b.activeDepeg)
+  const depegs = current("stablecoins") && current("pegSummary") && (hasObservations(model, "pegSummary") || core.some((b) => b.activeDepeg)) ? core.filter((b) => b.activeDepeg)
     .sort((a, b) => Math.abs(b.pegDeviationBps ?? 0) - Math.abs(a.pegDeviationBps ?? 0)) : null;
   return { psi, alerts, depegs, lead: depegs?.[0] ?? alerts?.[0] ?? null };
 }

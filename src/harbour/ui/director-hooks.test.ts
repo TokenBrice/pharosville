@@ -88,9 +88,12 @@ describe("P2-C the Reader's Loupe", () => {
       Object.assign(out, hit.id === "big" ? { x: 810, y: 505, visible: true } : { x: 1500, y: 900, visible: true });
       return out;
     });
+    const bounds = vi.spyOn(f.canvas, "getBoundingClientRect");
     f.store.toggleLoupe();
     expect(f.store.loupeGeometry()).toEqual({ x: 800, y: 500, r: LOUPE_RADIUS_PX });
     f.frame(1 / 60, 10_000);
+    expect(f.store.loupeGeometry(true)).toEqual({ x: 800, y: 500, r: LOUPE_RADIUS_PX });
+    expect(bounds).toHaveBeenCalledOnce();
     expect(f.woodblock.setLoupe).toHaveBeenLastCalledWith(800, 500, LOUPE_RADIUS_PX, 1);
     const notes = f.store.getSnapshot().loupeNotes!;
     expect(notes.map((n) => n.label)).toEqual(["BIG"]);

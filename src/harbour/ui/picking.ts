@@ -15,7 +15,7 @@ import { isPointOccluded, occlusionSources, vesselSampleHeights, vesselVisibilit
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
-import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
+import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, zoneFor, ZONE_PANEL, type CivicPlot } from "./places";
 import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
 import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
@@ -133,6 +133,8 @@ export class AnalyticPicking implements PickingService {
 
   private get layout(): HarbourLayout | null { return getLayout(this.ctx); }
 
+  canvasRect() { this.begin(); return this.rect; }
+
   private begin(): void {
     if (this.inFrame && this.projectionReady) return;
     if (this.rectDirty) {
@@ -210,7 +212,7 @@ export class AnalyticPicking implements PickingService {
         this.project(x, 0.4, z, a);
         if (!a.visible) continue;
         this.project(x, 4.5, z, b);
-        if (segDist(clientX, clientY, a.x, a.y, b.x, b.y) < Math.max(7, 2.2 * this.ppm(x, 0, z))) return { kind: "landmark", id: HARBOUR_TUG };
+        if (segDist(clientX, clientY, a.x, a.y, b.x, b.y) < Math.max(7, 2.2 * this.ppm(x, 0, z))) return { kind: "landmark", id: HARBOUR_TUG, at: [x, 0, z] };
       }
     }
 
@@ -409,8 +411,7 @@ export class AnalyticPicking implements PickingService {
   private surface(r: THREE.Ray, g: GroundLike, seaLevel: number, out: THREE.Vector3): boolean | null {
     const o = r.origin, d = r.direction;
     if (d.y > -1e-4) return null;
-    const horiz = Math.max(1e-4, Math.hypot(d.x, d.z));
-    const dt = 0.75 / horiz;
+    const dt = 0.75;
     const tSea = (seaLevel - o.y) / d.y;
     for (let t = Math.max(0, (SKY_TOP - o.y) / d.y); t < tSea; t += dt) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -624,7 +625,7 @@ export class AnalyticPicking implements PickingService {
       return this.worldPosition({ kind: "landmark", id: "wreck-cove" });
     }
     if (hit.kind === "landmark") {
-      if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? [T.x[0], 0, T.z[0]] : null; }
+      if (hit.id === HARBOUR_TUG) { if (hit.at) return hit.at; const T = getSim(this.ctx)?.tugs; return T?.count ? [T.x[0], 0, T.z[0]] : null; }
       const id = canonicalPlaceId(hit.id);
       const place = this.placeOf(id);
       if (place) return place.ground;
@@ -652,7 +653,7 @@ export class AnalyticPicking implements PickingService {
       return this.project(sim.pose.position[i * 3], this.mastTop(i) + 1.5, sim.pose.position[i * 3 + 2], out);
     }
     if (hit.kind === "landmark") {
-      if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? this.project(T.x[0], 6, T.z[0], out) : null; }
+      if (hit.id === HARBOUR_TUG) { if (hit.at) return this.project(hit.at[0], 6, hit.at[2], out); const T = getSim(this.ctx)?.tugs; return T?.count ? this.project(T.x[0], 6, T.z[0], out) : null; }
       const id = canonicalPlaceId(hit.id);
       const lantern = id === "pharos" ? this.ctx.services.get("lighthouse")?.lanternPosition : undefined;
       if (lantern) return this.project(lantern.x, lantern.y + 7, lantern.z, out);
@@ -695,7 +696,17 @@ export class UIPicking implements PickingService {
   constructor(private readonly ctx: EngineContext) { this.own = new AnalyticPicking(ctx); }
   beginFrame(): void { this.own.beginFrame(); }
   endFrame(): void { this.own.endFrame(); }
-  dispose(): void { letteringHover.uHoverK.value = 0; this.own.dispose(); }
+  canvasRect() { return this.own.canvasRect(); }
+  dispose(): void {
+    const world = getWorldPicking(this.ctx);
+    world?.setHover?.(null);
+    world?.setSelected?.(null);
+    if (this.ctx.uniforms) landmarkHover(this.ctx.uniforms).set(null);
+    getCove(this.ctx)?.focus?.(null, null);
+    this.setChartLens("off");
+    letteringHover.uHoverK.value = 0;
+    this.own.dispose();
+  }
 
   choices(clientX: number, clientY: number): PickHit[] {
     // The fleet's exact rendered-hull pick is already a direct hit: no chooser and no analytic all-boat scan.
@@ -765,7 +776,7 @@ export class UIPicking implements PickingService {
     const info = this.own.hoverInfo(hit);
     if (info) return [info.bounds.minX, info.bounds.minZ, info.bounds.maxX, info.bounds.maxZ];
     if (hit.kind !== "landmark") return null;
-    const zone = seaZones(getLayout(this.ctx)).find((z) => z.id === hit.id || z.id === AREA_ZONE[hit.id]);
+    const zone = zoneFor(getLayout(this.ctx), hit.id);
     if (!zone?.polygon.length) return null;
     let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
     for (const [x, z] of zone.polygon) { a = Math.min(a, x); b = Math.min(b, z); c = Math.max(c, x); d = Math.max(d, z); }

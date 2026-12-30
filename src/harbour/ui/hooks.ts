@@ -47,8 +47,9 @@ export function usePresence(open: boolean, ms = 200): [boolean, boolean] {
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open) {
-      const r = requestAnimationFrame(() => requestAnimationFrame(() => setEntered(true)));
-      return () => cancelAnimationFrame(r);
+      let inner: number | undefined;
+      const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setEntered(true)); });
+      return () => { cancelAnimationFrame(outer); if (inner != null) cancelAnimationFrame(inner); };
     }
     const t = setTimeout(() => { setMounted(false); setEntered(false); }, ms);
     return () => clearTimeout(t);

@@ -1,3 +1,4 @@
+import { edgeSubject } from "./harbour/ui/edge-subject";
 import { canonicalSubjectUrl, parseSubject, parseSubjectAlias, parseSubjectUrl } from "../shared/lib/selection-link";
 import { MIN_LONG_SIDE_PX, MIN_SHORT_SIDE_PX } from "./systems/viewport-gate";
 
@@ -9,9 +10,9 @@ export const CANONICAL_ORIGIN = "https://pharosville.pharos.watch/";
 /** The link the welcome hands to a larger screen: the canonical origin plus a valid subject only (D18's codec). */
 export function harbourLink(search: string, hash: string, resolved?: string | null): string {
   // P2-C the edge's alias resolution (functions/index.ts data-pv-sel: a checked-in id) wins over the raw alias
-  const edge = resolved ? parseSubject(resolved) : null;
-  if (edge) return canonicalSubjectUrl(edge);
   const link = parseSubjectUrl({ search, hash });
+  const edge = resolved && link.alias ? parseSubject(resolved) : null;
+  if (edge) return canonicalSubjectUrl(edge);
   return canonicalSubjectUrl(link.subject);
 }
 
@@ -53,17 +54,27 @@ export function startWelcome(page: HTMLElement): () => void {
   const status = page.querySelector<HTMLElement>("[data-pv-copy-status]");
   const gauge = page.querySelector<HTMLElement>("[data-pv-gauge]");
   const subject = page.querySelector<HTMLElement>("#pv-shared-subject");
-  const resolved = subject?.getAttribute("data-pv-sel") ?? null;
-  // P2-C an alias the edge did not name still gets an honest line (textContent: nothing typed becomes markup)
-  if (subject?.hidden) {
-    const note = aliasNote(location.search);
-    if (note) { subject.textContent = note; subject.hidden = false; }
-  }
+  const initialSearch = location.search;
+  const resolved = edgeSubject(subject, initialSearch);
+  const original = subject?.hidden ? null : subject?.textContent;
+  let disposed = false, copySeq = 0;
+  const refresh = () => {
+    copySeq++;
+    status?.replaceChildren();
+    if (!subject) return;
+    const line = location.search === initialSearch && resolved ? original : aliasNote(location.search);
+    subject.textContent = line ?? "";
+    subject.hidden = !line;
+  };
+  refresh();
+  addEventListener("popstate", refresh);
   const redraw = () => { if (gauge) drawGauge(gauge); };
   const onCopy = () => {
-    const url = harbourLink(location.search, location.hash, resolved);
+    const seq = ++copySeq;
+    const active = () => !disposed && seq === copySeq;
+    const url = harbourLink(location.search, location.hash, location.search === initialSearch ? resolved : null);
     const fallback = () => {
-      if (!status) return;
+      if (!status || !active()) return;
       const label = document.createElement("label"), field = document.createElement("input");
       field.readOnly = true;
       field.value = url;
@@ -73,7 +84,9 @@ export function startWelcome(page: HTMLElement): () => void {
       field.select();
     };
     if (!navigator.clipboard?.writeText) { fallback(); return; }
-    navigator.clipboard.writeText(url).then(() => { if (status) status.textContent = "Link copied. Opens latest readings."; }, fallback);
+    try {
+      navigator.clipboard.writeText(url).then(() => { if (status && active()) status.textContent = "Link copied. Opens latest readings."; }, fallback);
+    } catch { fallback(); }
   };
   copy?.addEventListener("click", onCopy);
   if (copy) copy.hidden = false;
@@ -81,6 +94,8 @@ export function startWelcome(page: HTMLElement): () => void {
   redraw();
   addEventListener("resize", redraw);
   return () => {
+    disposed = true;
+    removeEventListener("popstate", refresh);
     removeEventListener("resize", redraw);
     copy?.removeEventListener("click", onCopy);
   };

@@ -13,5 +13,10 @@ export function mountHarbourUI(engine: Engine, el: HTMLElement): () => void {
   if (import.meta.env.DEV) (window as unknown as { __harbourUI?: HarbourUIStore }).__harbourUI = store;
   const root = createRoot(el);
   root.render(<StoreContext.Provider value={store}><SectionErrorBoundary name="harbour-controls" fallback={(retry, attempts) => <div className="hb-ui" data-palette={store.getSnapshot().palette ?? "day"}><OverlayFailure scope="controls" retry={retry} attempts={attempts} /></div>}><HarbourUI /></SectionErrorBoundary></StoreContext.Provider>);
-  return () => { root.unmount(); store.dispose(); };
+  return () => {
+    root.unmount();
+    store.dispose();
+    const dev = window as Window & { __harbourUI?: HarbourUIStore };
+    if (import.meta.env.DEV && dev.__harbourUI === store) delete dev.__harbourUI;
+  };
 }

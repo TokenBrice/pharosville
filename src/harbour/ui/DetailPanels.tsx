@@ -1,4 +1,5 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { optionalLazy } from "./OptionalLazy";
+import { Suspense, useEffect, useState } from "react";
 import dead from "@shared/data/dead-stablecoins.json";
 import type { DeadStablecoin } from "@shared/types/market";
 import { parseRestrikeSearch } from "@shared/lib/selection-link";
@@ -15,7 +16,7 @@ import { COMPARE_EVENT } from "./panel-actions/CompareAction";
 installDeadRecords(dead as DeadStablecoin[]);
 installYardBook(prelaunch.coins);
 
-const CompareHost = lazy(() => import("./CompareFolio").then((m) => ({ default: m.CompareHost })));
+const CompareHost = optionalLazy<object>(() => import("./CompareFolio").then((m) => ({ default: m.CompareHost })));
 const consumedRestrike = new WeakSet<object>();
 
 export default function DetailPanels({ closeLedger, closePanel, closeSearch }: {
@@ -30,6 +31,8 @@ export default function DetailPanels({ closeLedger, closePanel, closeSearch }: {
   // through the store's proof owner so NauticalInstruments and Postcard stay in sync.
   useEffect(() => {
     const arm = () => setCompare(true);
+    const onPop = () => { if (new URLSearchParams(location.search).has("cmp")) arm(); };
+    addEventListener("popstate", onPop);
     addEventListener(COMPARE_EVENT, arm);
     const restrike = parseRestrikeSearch(location.search);
     if (restrike && store.ctx && !consumedRestrike.has(store)) {
@@ -41,7 +44,7 @@ export default function DetailPanels({ closeLedger, closePanel, closeSearch }: {
         if (restrike.lens) store.setProofLens(restrike.lens);
       }
     }
-    return () => removeEventListener(COMPARE_EVENT, arm);
+    return () => { removeEventListener("popstate", onPop); removeEventListener(COMPARE_EVENT, arm); };
   }, [store]);
   return <>
     <Ledger onClose={closeLedger} /><SidePanel onClose={closePanel} /><Search onClose={closeSearch} />

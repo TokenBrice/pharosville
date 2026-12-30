@@ -1,3 +1,4 @@
+import { edgeSubject } from "./edge-subject";
 /**
  * The Place Index: the single source of truth for every named destination in the archipelago (the eight chain
  * harbours, the civic set pieces and the named sea zones). A pure, deterministic read of the installed layout:
@@ -315,7 +316,7 @@ export function parseSubjectAliases(loc: { search: string; hash: string }): Subj
   const query = new URLSearchParams(loc.search);
   // Consume the edge's validated alias resolution (functions/index.ts data-pv-sel) when no canonical ?sel= was given
   if (!query.has("sel") && typeof document !== "undefined") {
-    const edgeRaw = document.getElementById("pv-shared-subject")?.getAttribute("data-pv-sel");
+    const edgeRaw = edgeSubject(document.getElementById("pv-shared-subject"), loc.search);
     const edge = edgeRaw ? parseSubject(edgeRaw) : null;
     if (edge && (base.alias || query.has("coin") || query.has("ship") || query.has("chain") || query.has("place"))) {
       return { subject: edge, chart: base.chart, obsolete: false, invalid: false, alias: base.alias ?? (query.has("coin") ? "coin" : query.has("ship") ? "ship" : query.has("chain") ? "chain" : "place") };

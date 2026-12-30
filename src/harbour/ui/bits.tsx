@@ -22,11 +22,11 @@ export function truthState(m: HarbourModel | null): { state: Freshness; word: st
 }
 
 export function Logo({ src, label, color, size }: { src: string | null; label: string; color: string; size?: number }) {
-  const [broken, setBroken] = useState(false);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const style = size ? { width: size, height: size } : undefined;
   return (
     <span className="hb-logo" style={style} aria-hidden="true">
-      {src && !broken ? <img src={runtimeLogoPath(src)} alt="" onError={() => setBroken(true)} /> : <span style={{ background: color }}>{label.slice(0, 2)}</span>}
+      {src && src !== brokenSrc ? <img src={runtimeLogoPath(src)} alt="" onError={() => setBrokenSrc(src)} /> : <span style={{ background: color }}>{label.slice(0, 2)}</span>}
     </span>
   );
 }
@@ -108,11 +108,11 @@ export function FleetStrip({ rows, total, onBoat }: { rows: Array<{ id: string; 
 
 /** A chain's crest on its house colour (many crests are white on transparent). */
 export function Crest({ chain, color, size = 52 }: { chain: string; color: string; size?: number }) {
-  const [broken, setBroken] = useState(false);
+  const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const src = chainLogo(chain);
   return (
     <span className="hb-crest" style={{ width: size, height: size, background: color }} aria-hidden="true">
-      {src && !broken ? <img src={src} alt="" onError={() => setBroken(true)} /> : <span>{chain.slice(0, 2)}</span>}
+      {src && src !== brokenSrc ? <img src={src} alt="" onError={() => setBrokenSrc(src)} /> : <span>{chain.slice(0, 2)}</span>}
     </span>
   );
 }

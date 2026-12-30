@@ -9,11 +9,14 @@ let state: CompareTray = { subjects: [], open: false, dropped: 0 };
 const fns = new Set<() => void>();
 const same = (a: CompareSubject, b: CompareSubject) => a.id === b.id && (a.kind === b.kind || !!a.bare || !!b.bare);
 
-function write(next: CompareTray): void {
+function write(next: CompareTray, sync = true): void {
   state = next;
-  if (typeof location !== "undefined" && typeof history !== "undefined") {
+  if (sync && typeof location !== "undefined" && typeof history !== "undefined") {
     const search = withCompareSearch(location.search, next.open ? next.subjects : []);
-    if (search !== location.search) history.replaceState(history.state, "", `${location.pathname}${search}${location.hash}`);
+    if (search !== location.search) {
+      try { history.replaceState(history.state, "", location.pathname + search + location.hash); }
+      catch { /* The local tray is still available. */ }
+    }
   }
   for (const fn of fns) fn();
 }
@@ -36,9 +39,8 @@ export const compareTray = {
   /** Open from a shared `?cmp=` link (DetailPanels' mount); null when the link holds no valid subject. */
   fromSearch(search: string): ReturnType<typeof parseCompareSearch> | null {
     const link = parseCompareSearch(search);
-    if (!link.subjects.length) return null;
-    write({ subjects: link.subjects, open: true, dropped: link.truncated });
-    return link;
+    write({ subjects: link.subjects, open: link.subjects.length > 0, dropped: link.truncated }, false);
+    return link.subjects.length ? link : null;
   },
   /** Tests only. */
   reset(): void { state = { subjects: [], open: false, dropped: 0 }; for (const fn of fns) fn(); },

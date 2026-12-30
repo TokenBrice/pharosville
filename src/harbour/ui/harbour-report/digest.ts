@@ -152,7 +152,7 @@ export interface VisitMark {
   offPeg: string[];
 }
 const MarkSchema = z.tuple([time, z.tuple([ObservationSchema.shape.psi.shape.score, identity, z.boolean(), time]), z.tuple([z.number().finite().nonnegative(), index, index]), identity, z.array(id).max(1000)]);
-const RingSchema = z.object({ v: z.literal(2), last: z.unknown(), marks: z.array(MarkSchema).max(MARK_LIMIT) }).strict();
+const RingSchema = z.object({ v: z.literal(2), last: z.unknown(), marks: z.array(z.unknown()).catch([]) }).strict();
 export interface ReadingRing { last: BrowserObservation | null; marks: VisitMark[] }
 
 export function visitMark(r: BrowserObservation): VisitMark {
@@ -176,7 +176,7 @@ export function serializeRing(ring: ReadingRing): string | null {
 
 /**
  * Read v2 (or, losslessly, a v1 single observation as the ring's only visit). Marks must be strictly increasing and
- * never in the future; an invalid mark list discards the marks but keeps a valid latest observation, and vice versa.
+ * never in the future; a corrupt mark cannot discard a valid latest observation, and vice versa.
  */
 export function parseRing(raw: string | null, nowMs: number): ReadingRing | null {
   if (raw == null || raw.length > READING_LIMIT || byteSize(raw) > READING_LIMIT) return null;
@@ -187,10 +187,16 @@ export function parseRing(raw: string | null, nowMs: number): ReadingRing | null
   const ring = RingSchema.safeParse(wire);
   if (!ring.success) return null;
   const last = ring.data.last == null ? null : decodeObservation(ring.data.last, nowMs);
-  const marks = ring.data.marks.map(([savedAt, [score, method, complete, date], [usd, complete2, coins], pegMethod, offPeg]): VisitMark =>
-    ({ savedAt, psi: { score, method, complete, date }, supply: { usd, complete: complete2, coins }, pegMethod, offPeg }));
-  const ordered = marks.every((m, i) => m.savedAt <= nowMs && (i === 0 || m.savedAt > marks[i - 1].savedAt) && m.supply.complete <= m.supply.coins && unique(m.offPeg));
-  return { last, marks: ordered && (!last || !marks.length || marks.at(-1)!.savedAt === last.savedAt) ? marks : last ? [visitMark(last)] : [] };
+  const marks: VisitMark[] = [];
+  for (const rawMark of ring.data.marks.slice(-MARK_LIMIT)) {
+    const parsed = MarkSchema.safeParse(rawMark);
+    if (!parsed.success) continue;
+    const [savedAt, [score, method, complete, date], [usd, covered, coins], pegMethod, offPeg] = parsed.data;
+    if (date > savedAt || savedAt > (last?.savedAt ?? nowMs) || savedAt <= (marks.at(-1)?.savedAt ?? -1) || covered > coins || !unique(offPeg)) continue;
+    marks.push({ savedAt, psi: { score, method, complete, date }, supply: { usd, complete: covered, coins }, pegMethod, offPeg });
+  }
+  if (last && marks.at(-1)?.savedAt !== last.savedAt) marks.push(visitMark(last));
+  return { last, marks: marks.slice(-MARK_LIMIT) };
 }
 
 /** Shoals membership among comparable covered coins (same peg methodology on both readings). */
@@ -281,29 +287,46 @@ export function createReadingSession(storage: () => ReadingStorage, nowMs: numbe
   } catch { unavailable = true; }
   let state = { prior: ring.last, marks: ring.marks, unavailable };
   const publish = () => { state = { prior: ring.last, marks: ring.marks, unavailable }; for (const fn of listeners) fn(); };
+  const clear = () => {
+    saved = true;
+    ring = { last: null, marks: [] };
+    publish();
+  };
   return {
+    onStorage(event: StorageEvent) {
+      if (event.newValue != null || (event.key != null && event.key !== READING_KEY && event.key !== LEGACY_READING_KEY)) return;
+      try {
+        // A v1 removal during migration leaves the v2 record in place.
+        if (event.key === LEGACY_READING_KEY && storage().getItem(READING_KEY) != null) return;
+      } catch { unavailable = true; }
+      clear();
+    },
     canSave: () => !saved && !unavailable,
     getSnapshot: () => state,
     subscribe: (fn: () => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; },
     save(record: BrowserObservation): boolean {
       if (saved || unavailable) return false;
-      saved = true;
       if (!ObservationSchema.safeParse(record).success) return false;
-      if (!parseObservation(serializeObservation(record), Date.now())) return false;
-      const marks = [...ring.marks.filter((m) => m.savedAt < record.savedAt), visitMark(record)];
-      const serialized = serializeRing({ last: record, marks });
-      if (!serialized) return false;
+      const now = Math.max(record.savedAt, Date.now());
+      if (!parseObservation(serializeObservation(record), now)) return false;
       try {
         const disk = storage();
+        const latest = disk.getItem(READING_KEY) ?? disk.getItem(LEGACY_READING_KEY);
+        if (latest == null && (ring.last || ring.marks.length)) { clear(); return false; }
+        const current = parseRing(latest, now);
+        if (current?.last && current.last.savedAt > record.savedAt) return false;
+        const marks = [...(current?.marks ?? []).filter((m) => m.savedAt < record.savedAt), visitMark(record)];
+        const serialized = serializeRing({ last: record, marks });
+        if (!serialized) return false;
         disk.setItem(READING_KEY, serialized);
+        saved = true;
         if (legacy) { try { disk.removeItem(LEGACY_READING_KEY); } catch { /* the v1 copy is harmless once v2 is written */ } }
         return true;
       } catch { unavailable = true; publish(); return false; }
     },
     forget() {
-      saved = true; ring = { last: null, marks: [] };
       try { const disk = storage(); disk.removeItem(READING_KEY); disk.removeItem(LEGACY_READING_KEY); } catch { unavailable = true; }
-      publish();
+      clear();
     },
   };
 }

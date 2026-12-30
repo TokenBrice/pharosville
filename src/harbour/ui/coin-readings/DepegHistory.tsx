@@ -1,3 +1,4 @@
+import { validObservationDate } from "@shared/lib/dated-observations";
 import { useId } from "react";
 import { useReadingNow } from "../source-state";
 import type { PanelPayload } from "@shared/types/pharosville-panels";
@@ -51,8 +52,9 @@ function SeverityStrip({ events, active }: { events: DepegEvent[]; active: boole
 
 export function DepegHistory({ data, active = false }: { data: PanelPayload<"depegEvents">; active?: boolean }) {
   const events = [...data.events].sort((a, b) => b.startedAt - a.startedAt).slice(0, 30);
+  const plottable = events.filter((e) => validObservationDate(e.startedAt) && (e.endedAt == null || validObservationDate(e.endedAt)));
   return <>
-    {events.length > 0 && <SeverityStrip events={events} active={active} />}
+    {plottable.length > 0 && <SeverityStrip events={plottable} active={active} />}
     {events.length ? <ol className="hb-list hb-events" aria-label="Depeg events, newest first">
       {events.map((event, index) => <li key={index}>
         <p>Started <EventTime seconds={event.startedAt} />.</p>

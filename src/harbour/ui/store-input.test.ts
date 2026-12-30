@@ -158,17 +158,15 @@ describe("2.1 navigation: place keys, the focus stack and landings", () => {
   };
   const index = buildPlaceIndex(prodLayout as unknown as HarbourLayout);
 
-  it("Tab cycles the archipelago's places round the arc once the world has focus; Shift+Tab goes back", () => {
+  it("keeps Tab and Shift+Tab native after pressing the canvas", () => {
     const f = nav();
-    f.press("Tab");
-    expect(f.store.getSnapshot().selected).toBeNull(); // the overlay keeps Tab until the canvas is pressed
-    f.touch(); f.press("Tab");
-    expect(f.store.getSnapshot().selected).toEqual(index[0].subject);
-    expect(f.store.getSnapshot().announce).toBe(`${index[0].subtitle}, 1 of ${index.length}.`);
-    f.press("Tab");
-    expect(f.store.getSnapshot().selected).toEqual(index[1].subject);
-    f.press("Tab", { shiftKey: true }); f.press("Tab", { shiftKey: true });
-    expect(f.store.getSnapshot().selected).toEqual(index[index.length - 1].subject);
+    f.touch();
+    for (const shiftKey of [false, true]) {
+      const tab = new KeyboardEvent("keydown", { key: "Tab", shiftKey, cancelable: true });
+      dispatchEvent(tab);
+      expect(tab.defaultPrevented).toBe(false);
+      expect(f.store.getSnapshot().selected).toBeNull();
+    }
   });
 
   it("Backspace and Escape climb the focus stack to the archipelago; 0 rises to it from anywhere", () => {
@@ -507,6 +505,25 @@ describe("visitor-paced current Watch", () => {
     f.ctx.services.set("model", { ...f.model }); f.frame(); return f;
   };
 
+  it("keeps Long Watch on blur and holds a paused subject through a pace change", () => {
+    const f = ranked();
+    f.store.startWatch();
+    f.rig.stop();
+    f.store.toggleLongWatch();
+    f.frame(21);
+    dispatchEvent(new Event("blur"));
+    expect(f.store.getSnapshot().watch?.symbol).toBe("M");
+    f.store.toggleWatchPause();
+    f.store.toggleLongWatch();
+    const steer = vi.spyOn(f.rig, "steer");
+    f.frame();
+    expect(steer).not.toHaveBeenCalled();
+    expect(f.store.getSnapshot().watch?.symbol).toBe("M");
+    f.store.toggleWatchPause();
+    f.frame();
+    expect(f.store.getSnapshot().watch?.symbol).toBe("D");
+  });
+
   it("holds for 60s under reduced motion and uses Previous/Next/Inspect explicitly", () => {
     const f = ranked(); f.store.motion.setStill(true); f.store.startWatch();
     const at = f.rig.target.clone(); expect(f.store.getSnapshot().watch!.symbol).toBe("M");
@@ -560,4 +577,16 @@ describe("the watch at a landmark, and the moment slip's Look (O7-I4)", () => {
     expect(f.store.getSnapshot().hover).toEqual({ kind: "landmark", id: "pharos" });
     expect(f.store.getSnapshot().selected).toBeNull();
   });
+});
+
+it("aborts delayed captures and leaves subsequent engine frames untouched on teardown", async () => {
+  const f = fixture();
+  const begin = vi.spyOn(f.store.picking, "beginFrame");
+  const capture = f.store.captureFrame();
+  f.store.dispose();
+  f.frame();
+  expect(begin).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(321);
+  await expect(capture).rejects.toMatchObject({ name: "AbortError" });
+  await expect(f.store.captureFrame()).rejects.toMatchObject({ name: "AbortError" });
 });

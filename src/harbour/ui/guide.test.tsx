@@ -167,18 +167,19 @@ it("falls back to the wordmark when the guide launcher has closed", () => {
 });
 
 it("discloses every degraded PSI input at the Pharos stop with the shared wording (truth review)", () => {
-  const feed = f.store.ctx.services.get("feed")!;
-  const current = feed.payloads.stability!.data!.current as { inputDegradation?: { dewsUnavailable?: boolean; depegEventsUnavailable?: boolean } };
+  const current = f.model.readings.psi;
   mount(); act(() => f.store.startGuide(0));
   for (const [degradation, missing] of [
     [{ dewsUnavailable: true }, "stress signals"],
     [{ depegEventsUnavailable: true }, "depeg events"],
     [{ dewsUnavailable: true, depegEventsUnavailable: true }, "stress signals and depeg events"],
   ] as const) {
-    current.inputDegradation = degradation;
+    current.qualified = true;
+    current.inputDegradation = Object.assign({ dewsUnavailable: false, depegEventsUnavailable: false }, degradation);
     act(() => f.store.startGuide(1)); act(() => f.store.startGuide(0));
     expect(screen.getByText(`Computed without ${missing}. A horn shutter narrows the beam until those inputs return.`)).toBeTruthy();
   }
+  current.qualified = false;
   delete current.inputDegradation;
   act(() => f.store.startGuide(1)); act(() => f.store.startGuide(0));
   expect(screen.queryByText(/Computed without/)).toBeNull();

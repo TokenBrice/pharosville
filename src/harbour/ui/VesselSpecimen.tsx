@@ -90,7 +90,7 @@ export default function VesselSpecimen({ b, model }: { b: Boat; model: HarbourMo
     <figcaption>
       <ul className="hb-list" aria-label={`${b.symbol}: the signs on this specimen`}>
         {s.signs.map((g) => <li key={g.id}>
-          <button type="button" className="hb-row" aria-pressed={hot === g.id} onClick={() => setHot(hot === g.id ? null : g.id)} onFocus={() => setHot(g.id)}>
+          <button type="button" className="hb-row" aria-pressed={hot === g.id} onClick={() => setHot(hot === g.id ? null : g.id)}>
             <span><b>{g.title}</b> <em>{g.reading}</em></span><span className="hb-sc">{g.observed ? g.source : "not observed"}</span>
           </button>
           {hot === g.id && <p className="hb-caption">{g.rule}</p>}

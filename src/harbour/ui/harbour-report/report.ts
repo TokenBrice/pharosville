@@ -1,3 +1,5 @@
+import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
+import { validObservationDate } from "@shared/lib/dated-observations";
 import { completeSupply, sameBuckets } from "../../model/supply";
 import { isCoreBoat, type CoinRow, type EndpointKey, type HarbourModel, type HarbourPayloads } from "../../model/types";
 import { endpointTruth } from "../../model/truth";
@@ -36,7 +38,7 @@ function evidenceValue(label: string, value: unknown): string {
   return String(value);
 }
 export const input = (label: string, value: unknown): [string, string] => [label, evidenceValue(label, value)];
-export const dated = (ms: number | null | undefined): string => ms != null && Number.isFinite(ms) ? `${utcObservation(ms / 1000)} UTC` : "Unavailable";
+export const dated = (ms: number | null | undefined): string => ms != null && validObservationDate(ms / 1000) ? `${utcObservation(ms / 1000)} UTC` : "Unavailable";
 export const byId = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0;
 
 /** Do not combine a newly fetched payload with the previous installed model. Age it at read time too. */
@@ -59,8 +61,10 @@ export function harbourReport(model: HarbourModel | null, payloads: HarbourPaylo
   const out: ReportSentence[] = [], window = days === 1 ? "24 hours" : "seven days";
   const sourceInputs = (key: EndpointKey) => {
     const installed = sourceTruth(model, key);
-    const truth = installed.state === "current" ? endpointTruth(key, payloads[key], nowMs) : installed;
-    return [input("Source", PHAROSVILLE_ENDPOINT_REGISTRY[key].path), input("Source updated (UTC)", dated(truth.sourceUpdatedAtMs)), input("Reading state", truthCopy({ kind: "reading", reading: READING_NAMES[key], truth }))];
+    const age = installed.sourceUpdatedAtMs == null ? null : (nowMs - installed.sourceUpdatedAtMs) / 1000;
+    const expired = age != null && age > PHAROSVILLE_ENDPOINT_REGISTRY[key].metaMaxAgeSec * FRESHNESS_RATIOS.DEGRADED;
+    const truth = installed.state === "current" && expired ? { ...installed, state: "stale" as const, ageSec: age } : installed;
+    return [input("Source", PHAROSVILLE_ENDPOINT_REGISTRY[key].path), input("Source updated (UTC)", dated(installed.sourceUpdatedAtMs)), input("Reading state", truthCopy({ kind: "reading", reading: READING_NAMES[key], truth }))];
   };
   const supplyInputs = [...sourceInputs("stablecoins"), input("Comparison bucket", days === 1 ? "circulatingPrevDay" : "circulatingPrevWeek"), input("Reported comparison window", window), input("Previous bucket observation time", "Not supplied by source")];
   if (currentSource(model, payloads, "stablecoins", nowMs)) {
@@ -89,12 +93,12 @@ export function harbourReport(model: HarbourModel | null, payloads: HarbourPaylo
   } else out.push({ text: "Comparison unavailable.", inputs: supplyInputs });
 
   const psiInputs = sourceInputs("stability");
-  const stability = payloads.stability?.data;
+  const stability = model?.truth.stability.receivedAtMs === payloads.stability?.fetchedAtMs ? payloads.stability?.data : undefined;
   const cur = stability?.current;
   const rows = psiObservations([...(stability?.history ?? []), ...(cur?.computedAt != null ? [{ date: cur.computedAt, score: cur.score, methodologyVersion: cur.methodologyVersion ?? stability?.methodology?.version ?? null }] : [])]).filter((r) => r.date * 1000 <= nowMs);
   psiInputs.push(input("Current PSI", cur), ...rows.map((r) => input(`PSI at ${dated(r.date * 1000)}`, { score: r.score, methodology: r.methodologyVersion ?? null })));
   // History supplies no input-degradation evidence, so compatible coverage cannot be established.
-  out.push({ text: ["PSI comparison unavailable.", qualificationCopy(payloads)].filter(Boolean).join(" "), inputs: psiInputs });
+  out.push({ text: ["PSI comparison unavailable.", qualificationCopy(model)].filter(Boolean).join(" "), inputs: psiInputs });
 
   const flowInputs = [...sourceInputs("mintBurn"), input("Reported window", window)];
   // The projected rows retain every field these formatters consume, but omit unrelated upstream block heights.

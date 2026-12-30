@@ -231,7 +231,7 @@ function LoupeReadout({ store }: { store: HarbourUIStore }) {
   const notes = useUISlice((s) => s.loupeNotes ?? NO_NOTES);
   const labels = useRef<Array<HTMLLIElement | null>>([]), lines = useRef<Array<SVGLineElement | null>>([]);
   useFrameWrite(() => {
-    const g = typeof store.loupeGeometry === "function" ? store.loupeGeometry() : null;
+    const g = store.loupeGeometry?.(true);
     notes.forEach((n, i) => {
       const li = labels.current[i], ln = lines.current[i];
       const p = g ? store.picking.screenPosition(n.hit) : null;

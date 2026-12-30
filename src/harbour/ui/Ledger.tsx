@@ -11,10 +11,10 @@ import { wreckHit } from "./Panel";
 import { usePanelSpace } from "./panel-space";
 import { LEDGER_TABS, LEDGER_PANES_MIN_PX, clearCoinFilters, matchesCoinFilters, newLedgerContext, type LedgerTab } from "./ledger-state";
 import type { PickHit } from "./services";
-import { getFeed } from "./services";
+import { installedData } from "./source-state";
 import { usePresence, useStore, useUISlice } from "./hooks";
 import { KeyList } from "./KeyList";
-import { expectedKey, expectedLabel, launchedFromYard, PHASE_NAME, PHASES, UPCOMING_URL, yardCoins, YARD_EXPLANATION, type YardCoin } from "./yard";
+import { expectedKey, expectedLabel, getCivic, launchedFromYard, PHASE_NAME, PHASES, UPCOMING_URL, yardCoins, YARD_EXPLANATION, type YardCoin } from "./yard";
 
 const TABS = LEDGER_TABS;
 const DEFAULT_LEDGER = newLedgerContext();
@@ -30,11 +30,12 @@ export function Ledger({ onClose }: { onClose: () => void }) {
 function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void }) {
   const model = useUISlice((s) => s.model);
   const store = useStore();
-  const yard = yardCoins(store.ctx);
   const ledger = useUISlice((s) => s.ledger) ?? DEFAULT_LEDGER;
   const selected = useUISlice((s) => s.selected);
   const open = useUISlice((s) => s.ledgerOpen);
   const { tab } = ledger;
+  useUISlice((s) => tab === "Admission" && !getCivic(store.ctx)?.yard?.coins ? s.tick : null);
+  const yard = yardCoins(store.ctx);
   const view = ledger.views[tab];
   const resetKey = `${view.query}\u0000${view.sort.key}\u0000${view.sort.dir}\u0000${JSON.stringify(ledger.filters)}`;
   const viewScroll = view.scroll, viewRow = view.row;
@@ -85,7 +86,7 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
     firstFocus.current = false;
   }, [tab, hidden, ledger.returning, resetKey, viewScroll, viewRow, store, flushScroll]);
   useLayoutEffect(() => {
-    if (wasOpen.current && !open) flushScroll(tabRef.current);
+    if (wasOpen.current && !open) { firstFocus.current = true; flushScroll(tabRef.current); }
     wasOpen.current = open;
   }, [open, flushScroll]);
   useEffect(() => () => { flushScroll(tabRef.current); }, [flushScroll]);
@@ -113,14 +114,14 @@ function LedgerBody({ shown, onClose }: { shown: boolean; onClose: () => void })
         <h2 id="hb-ledger-title" className="hb-title" tabIndex={-1} ref={head}>What you are looking at</h2>
         <div className="hb-tabs" role="tablist" aria-label="Ledger sections">
           {TABS.map((t, i) => (
-            <button key={t} type="button" role="tab" id={`hb-tab-${t}`} aria-selected={tab === t} aria-controls={`hb-tp-${t}`} tabIndex={tab === t ? 0 : -1}
+            <button key={t} type="button" role="tab" id={`hb-tab-${t}`} aria-selected={tab === t} aria-controls="hb-ledger-panel" tabIndex={tab === t ? 0 : -1}
               className="hb-tab hb-sc" ref={(el) => { tabRefs.current[i] = el; }} onClick={() => setTab(t)} onKeyDown={(e) => onTabKey(e, i)}>
               {t}{t === "Coins" && model ? ` · ${coreCount}` : t === "Funds" && model ? ` · ${fundCount}` : t === "Admission" ? ` · ${yard.length}` : t === "Chains" && model ? ` · ${model.harbours.length}` : t === "Wrecks" && model ? ` · ${model.readings.wrecks.length}` : ""}
             </button>
           ))}
         </div>
       </div>
-      <div ref={body} onScroll={(e) => { scrollRef.current = e.currentTarget.scrollTop; }} className="hb-ledger-body" role="tabpanel" id={`hb-tp-${tab}`} aria-labelledby={`hb-tab-${tab}`} tabIndex={0}>
+      <div ref={body} onScroll={(e) => { scrollRef.current = e.currentTarget.scrollTop; }} className="hb-ledger-body" role="tabpanel" id="hb-ledger-panel" aria-labelledby={`hb-tab-${tab}`} tabIndex={0}>
         {tab === "Legend" && <Legend model={model} />}
         {tab === "Coins" && <Coins model={model} />}
         {tab === "Funds" && <Funds model={model} />}
@@ -194,7 +195,7 @@ const LEGEND: Array<{ glyph: ReactNode; title: string; rule: string; more: strin
 
 function Legend({ model }: { model: HarbourModel | null }) {
   const store = useStore();
-  const qualification = qualificationCopy(getFeed(store.ctx)?.payloads);
+  const qualification = qualificationCopy(model);
   const reserveCount = model?.reserveCount ?? model?.boats.filter(isTokenizedFund).length ?? 0;
   return (
     <>
@@ -292,11 +293,11 @@ const coinFilterOf = (b: Boat) => `${b.symbol} ${b.name}`;
 const fundFilterOf = (b: Boat, byId: ReadonlyMap<string, Boat>) => `${b.symbol} ${b.name} ${(b.fundMeta?.backedIds ?? []).map((id) => byId.get(id)?.symbol ?? id).join(", ")}`;
 const yardHitOf = (c: YardCoin): PickHit => ({ kind: "yard", id: c.id });
 const yardRowKey = (c: YardCoin) => c.id;
-const yardFilterOf = (c: YardCoin) => `${c.symbol} ${c.name} ${c.phase ?? ""}`;
+const yardFilterOf = (c: YardCoin) => `${c.symbol} ${c.name} ${c.phase ?? ""} ${c.phase ? PHASE_NAME[c.phase] : ""}`;
 const chainHitOf = (h: { chain: string }): PickHit => ({ kind: "harbour", id: h.chain });
 const chainRowKey = (h: { chain: string }) => h.chain;
 const chainFilterOf = (h: { chain: string }) => h.chain;
-const wreckFilterOf = (w: { name: string; symbol: string; cause: string }) => `${w.name} ${w.symbol} ${w.cause}`;
+const wreckFilterOf = (w: { name: string; symbol: string; cause: string; family: keyof typeof FAMILIES }) => `${w.name} ${w.symbol} ${w.cause} ${causeName(w.cause)} ${FAMILIES[w.family].name}`;
 const locateCol = <T,>(store: ReturnType<typeof useStore>, keyOf: (r: T) => string, labelOf: (r: T) => string, hitOf: (r: T) => PickHit): Col<T> => ({
   key: "locate", label: "Locate", get: keyOf,
   cell: (r) => <button type="button" aria-label={`Locate ${labelOf(r)}`} onClick={() => store.readLedger(hitOf(r), true)}>Locate</button>,
@@ -328,13 +329,15 @@ function Coins({ model }: { model: HarbourModel | null }) {
   const ledger = useUISlice((s) => s.ledger) ?? DEFAULT_LEDGER;
   const filters = ledger.filters;
   const core = useMemo(() => (model?.boats ?? []).filter((b) => isCoreBoat(b) && b.state !== "wrecked"), [model]);
+  const pegs = useMemo(() => [...new Set(core.map((b) => b.pegType))].sort(), [core]);
+  const chains = useMemo(() => [...new Set(core.flatMap((b) => b.chainShares.filter((c) => c.usd > 0).map((c) => c.chain)))].sort(), [core]);
   const rows = useMemo(() => core.filter((b) => matchesCoinFilters(b, filters)), [core, filters]);
   const update = (patch: Partial<typeof filters>) => store.updateLedger({ filters: { ...filters, ...patch } });
-  const feed = getFeed(store.ctx)?.payloads.mintBurn;
   const nets = useMemo(() => {
-    const at = feed?.meta?.updatedAt ?? null;
-    return new Map(((feed?.data?.coins ?? []) as Array<CoinFlow & { stablecoinId: string }>).map((c) => [c.stablecoinId, coinNet(c, 1, at)]));
-  }, [feed]);
+    const stamp = model?.truth.mintBurn.sourceUpdatedAtMs;
+    const at = stamp == null ? null : stamp / 1000;
+    return new Map(((model?.readings.flows.coins ?? []) as Array<CoinFlow & { stablecoinId: string }>).map((c) => [c.stablecoinId, coinNet(c, 1, at)]));
+  }, [model]);
   const cols = useMemo<Col<Boat>[]>(() => [
     { key: "symbol", label: "Coin", get: (b) => b.symbol, cell: (b) => <>{readBtn(store, { kind: "boat", id: b.id }, b.symbol, `${b.symbol}, ${b.name}`)} <em className="hb-trunc" title={b.name}>{b.name !== b.symbol ? b.name : ""}</em></> },
     { key: "supply", label: filters.chain ? "Chain supply" : "Supply", num: true, get: (b) => filters.chain ? b.chainShares.find((c) => c.chain === filters.chain)?.usd ?? null : b.supply, cell: (b) => filters.chain ? money(b.chainShares.find((c) => c.chain === filters.chain)?.usd) : supplyFigure(b) },
@@ -352,8 +355,8 @@ function Coins({ model }: { model: HarbourModel | null }) {
     {filters.chain && <h3 className="hb-sec-h hb-sc">Coins with supply on {filters.chain}</h3>}
     <div className="hb-coin-filters" role="group" aria-label="Coin filters">
       {([["offPeg", "Off peg"], ["warning", "Early warning"], ["missingPeg", "Missing peg reading"]] as const).map(([key, label]) => <label key={key}><input type="checkbox" checked={filters[key]} onChange={(e) => update({ [key]: e.target.checked })} />{label}</label>)}
-      <label>Peg <select className="hb-control" value={filters.peg} onChange={(e) => update({ peg: e.target.value })}><option value="">All pegs</option>{[...new Set(core.map((b) => b.pegType))].sort().map((p) => <option key={p} value={p}>{pegName(p)}</option>)}</select></label>
-      <label>Chain <select className="hb-control" value={filters.chain} onChange={(e) => update({ chain: e.target.value })}><option value="">All chains</option>{[...new Set(core.flatMap((b) => b.chainShares.filter((c) => c.usd > 0).map((c) => c.chain)))].sort().map((c) => <option key={c}>{c}</option>)}</select></label>
+      <label>Peg <select className="hb-control" value={filters.peg} onChange={(e) => update({ peg: e.target.value })}><option value="">All pegs</option>{pegs.map((p) => <option key={p} value={p}>{pegName(p)}</option>)}</select></label>
+      <label>Chain <select className="hb-control" value={filters.chain} onChange={(e) => update({ chain: e.target.value })}><option value="">All chains</option>{chains.map((c) => <option key={c}>{c}</option>)}</select></label>
       <button type="button" className="hb-textbtn" onClick={() => { store.updateLedger({ filters: clearCoinFilters() }); store.updateLedgerView("Coins", { query: "", scroll: 0 }); }}>Clear filters</button>
     </div>
     <CompactFreshness model={model} sources={COIN_SOURCES} /><SortTable rows={rows} total={core.length} hitOf={boatHitOf} cols={cols} rowKey={boatRowKey} caption="Supply and holdings: Supply source; deviation: Peg readings; early warning: Stress readings; grade: Safety grades; flows: Flow readings. Every core stablecoin is one boat. Read record keeps the view; Locate finds it in the harbour." initial={{ key: "supply", dir: -1 }} filterOf={coinFilterOf} noun="coins" /></>;
@@ -412,7 +415,7 @@ function PreLaunch({ coins }: { coins: YardCoin[] }) {
 function Chains({ model }: { model: HarbourModel | null }) {
   const store = useStore();
   type H = HarbourModel["harbours"][number];
-  const chainRows = getFeed(store.ctx)?.payloads.chains?.data?.chains;
+  const chainRows = installedData(store, model, "chains")?.chains;
   const byName = useMemo(() => new Map((chainRows ?? []).map((c) => [c.name, c])), [chainRows]);
   const tops = useMemo(() => {
     const out = new Map<string, { symbol: string; usd: number }>();
@@ -420,7 +423,9 @@ function Chains({ model }: { model: HarbourModel | null }) {
     return out;
   }, [model]);
   const top = (h: H) => { const t = tops.get(h.chain); return t && h.supplyUsd > 0 ? { symbol: t.symbol, share: t.usd / h.supplyUsd } : null; };
-  const change = (h: H, k: "change7dPct" | "change30dPct") => byName.get(h.chain)?.[k] ?? null;
+  const change = (h: H, k: "change7dPct" | "change30dPct") => k === "change7dPct"
+    ? model?.readings.chainRows?.find((row) => row.name === h.chain)?.change7dPct ?? null
+    : byName.get(h.chain)?.[k] ?? null;
   const cols = useMemo<Col<H>[]>(() => [
     { key: "chain", label: "Chain", get: (h) => h.chain, cell: (h) => readBtn(store, { kind: "harbour", id: h.chain }, h.chain, h.chain) },
     { key: "supply", label: "Supply", num: true, get: (h) => h.supplyUsd, cell: (h) => money(h.supplyUsd) },
@@ -433,7 +438,7 @@ function Chains({ model }: { model: HarbourModel | null }) {
     { key: "where", priority: 3, label: "Berths", get: (h) => (h.piered ? "own pier" : "Far Ports") },
     locateCol(store, (h) => h.chain, (h) => h.chain, (h) => ({ kind: "harbour", id: h.chain })),
   // eslint-disable-next-line react-hooks/exhaustive-deps -- top and change read tops and byName
-  ], [store, tops, byName]);
+  ], [store, tops, byName, model]);
   if (!model?.hasFleet) return <p className="hb-empty">Awaiting data.</p>;
   return <><Freshness model={model} source="stablecoins" /><Freshness model={model} source="chains" /><p className="hb-caption">{allocationLine(model.boats.filter(isCoreBoat))}</p><SortTable rows={model.harbours} hitOf={chainHitOf} cols={cols} rowKey={chainRowKey} caption={FAR_PORTS_LINE} initial={{ key: "supply", dir: -1 }} filterOf={chainFilterOf} noun="chains" /></>;
 }

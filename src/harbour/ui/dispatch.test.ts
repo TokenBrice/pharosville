@@ -82,6 +82,8 @@ describe("the harbour dispatch", () => {
   it("says calm only when genuinely quiet, and only names what current readings support", () => {
     const m = snapshot();
     m.boats = m.boats.map((b) => ({ ...b, dews: "CALM" as const }));
+    expect(buildHarbourDispatch(m)!.headline).toContain("Peg readings unavailable");
+    m.boats = m.boats.map((b) => ({ ...b, pegDeviationBps: 0 }));
     const quiet = buildHarbourDispatch(m)!;
     const vessels = m.boats.filter((b) => b.state !== "wrecked").length;
     expect(quiet.headline).toBe(`PSI 94.1 · Calm watch across ${vessels} vessels`);

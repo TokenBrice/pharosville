@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { optionalLazy } from "./OptionalLazy";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { DewsBand, HarbourModel, PsiComponentsReading } from "../model/types";
 import { useStore, useUISlice } from "./hooks";
 import { age, bps, MINUS, money, share, titleCase } from "./format";
 
-const TemporalScroll = lazy(() => import("./TemporalScroll"));
-const OneRevolution = lazy(() => import("./OneRevolution"));
+const TemporalScroll = optionalLazy(() => import("./TemporalScroll"));
+const OneRevolution = optionalLazy(() => import("./OneRevolution"));
 
 /** Matching pigment dots for the Prism of the Pharos rays (mirrors beam/prism.ts PRISM_COLORS, without importing three). */
 const PRISM_SWATCH: Readonly<Record<keyof PsiComponentsReading, string>> = {

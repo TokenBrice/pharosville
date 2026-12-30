@@ -126,7 +126,7 @@ function drive(rig: CameraRig): OrbitDrive {
  */
 export function orbitKey(rig: CameraRig, e: KeyboardEvent): void {
   if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.isComposing ||
-      (typeof Element !== "undefined" && e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],[role=dialog]"))) return;
+      (typeof Element !== "undefined" && e.target instanceof Element && e.target.closest("input,textarea,select,[contenteditable],[role=dialog],dialog[open],.hb-compare"))) return;
   const key = e.key.toLowerCase();
   const char = key === "q" || key === "e";
   const dir = key === "q" || (e.shiftKey && e.key === "ArrowLeft")

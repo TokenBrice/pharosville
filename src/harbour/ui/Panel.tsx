@@ -1,4 +1,5 @@
-import { Fragment, lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { optionalLazy } from "./OptionalLazy";
+import { Fragment, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { CAUSE_META } from "@shared/lib/cause-of-death";
 import { deadRecords, FAMILIES, FAMILY_ORDER, type CauseFamily } from "../model/obituary";
 import { anniversaryToday, worldToday } from "../model/anniversary";
@@ -6,13 +7,13 @@ import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type HarbourM
 import { ChainSplit, chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "./bits";
 import { ANNIVERSARY_RULE, FLOW_RULE, HULL_RULE, LETTERING_RULE, OFFICE_RULE, RESERVE_RULE, SAIL_RULE, SEA_RULE, WREATH_RULE, WRECK_RULE, alertCountLine, allocationLine, supplyTotalLine, BOAT_SIGNALS_RULE, circuitStops, FAR_PORTS_LINE, flowTotals, MAIDEN_LINE, REEF_FLARE_LINE, obituaryText, officeLine, quoted, SOUND_FLOW, SOUND_PHAROS, SOUND_SURF, STATION_RULE, stationFact, stormSignalLine, whereLine, whyHere, wreckDate, wreckFormLine, type Whereabouts } from "./facts";
 import { age, bps, causeName, MINUS, money, supplyFigure, pctChange, pegName, share, titleCase, vesselKind } from "./format";
-import { coverageLabel, hasObservations, observedEmpty, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
+import { coverageLabel, hasObservations, observedEmpty, installedData, qualificationCopy, readingCoverage, readingSentence, READING_NAMES, sourceTruth, useReadingNow } from "./source-state";
 import { presentationCopy, usePresentation } from "./presentation";
-import { psiObservations, psiChange, psiRange, type PsiObservation } from "./charts";
+import { psiObservations, psiChange, psiRange } from "./charts";
 import { truthCopy } from "./truth-copy";
 import { useFeedHealth } from "./feed-health";
 import { coinNet, coverageLine, CUSTOMS_BARS, flowValued, flowWindow, grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN, type CoinFlow } from "./flow-copy";
-import { gradeTally } from "../civic/yard";
+import { gradeTally, topMovers } from "../civic/yard";
 import { hasFlowDay } from "../civic/flows";
 import { CHAIN_COLOR, placeName, scopeName } from "./places";
 import { expectedLabel, groupYard, launchedFromYard, PHASE_NAME, PHASES, STAGE_NAME, STAGE_OF, UPCOMING_URL, yardCoins, YARD_EXPLANATION, type YardCoin } from "./yard";
@@ -22,14 +23,14 @@ const STAGE_WORD = { keel: "keel", ribs: "frames", planked: "planks", painted: "
 
 import { stormTrend } from "../weather/director";
 import { usePresence, useStore, useSticky, useUISlice } from "./hooks";
-import { getFeed, getLayout, getLighthouse, titanName, type PickHit } from "./services";
+import { getLayout, getLighthouse, titanName, type PickHit } from "./services";
 import { footprintBounds, frameSubject, usableSpace } from "./camera-moves";
 import { nextPort, selectPlace, SET_PIECES, shortPort } from "./PortolanStrip";
 import * as THREE from "three";
 import type { HarbourUIStore } from "./store";
 import { DEV_OVERRIDE_KEYS } from "../readings/bind";
 import { DayBook } from "./DayBook";
-const DecorativeCalendar = lazy(() => import("./DecorativeCalendar").then((m) => ({ default: m.DecorativeCalendar })));
+const DecorativeCalendar = optionalLazy<object>(() => import("./DecorativeCalendar").then((m) => ({ default: m.DecorativeCalendar })));
 import { usePanelSpace } from "./panel-space";
 import { guideStopFor } from "./Guide";
 import { CoinReadings } from "./coin-readings/CoinReadings";
@@ -39,11 +40,11 @@ import { PanelActions, PanelOutbound } from "./panel-actions/PanelActions";
 import { CompareAction } from "./panel-actions/CompareAction";
 import { AudioRite } from "./harbour-report/AudioRite";
 
-const VesselSpecimen = lazy(() => import("./VesselSpecimen"));
-const Explain = lazy(() => import("./PanelExplainers"));
+const VesselSpecimen = optionalLazy(() => import("./VesselSpecimen"));
+const Explain = optionalLazy(() => import("./PanelExplainers"));
 /** P3-A the pv5 explainers (their own chunk): each prints only what its current source sent. */
 const Ex = (p: { k: ExplainKind; id?: string }) => <Suspense fallback={null}><Explain {...p} /></Suspense>;
-const TransparentAtlas = lazy(() => import("./TransparentAtlas"));
+const TransparentAtlas = optionalLazy(() => import("./TransparentAtlas"));
 /** A closed disclosure whose body (a lazy chunk) is fetched only when it is first opened. */
 function LazySec({ title, children }: { title: string; children: ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -54,11 +55,6 @@ import { PharosSeal } from "./PharosSeal";
 import type { ExplainKind } from "./PanelExplainers";
 
 type Raw = Record<string, unknown>;
-const raw = (store: HarbourUIStore, key: string): Raw | null => {
-  const feed = getFeed(store.ctx);
-  return ((feed?.payloads as Record<string, { data?: unknown } | undefined> | undefined)?.[key]?.data as Raw | undefined) ?? null;
-};
-
 /** Dev only: URL reading overrides bend the world, not the payloads this panel reads, so say so. */
 function DevOverrideNote({ store }: { store: HarbourUIStore }) {
   if (!store.ctx.services.get("readings")?.overridden) return null;
@@ -139,7 +135,7 @@ function panelSources(store: HarbourUIStore, hit: PickHit): EndpointKey[] {
             : hit.id === "shoals" ? ["stablecoins", "pegSummary"] : hit.id === "storm-mast" ? ["stablecoins", "stress"]
               : hit.id === "mint" || hit.id === "burn" || hit.id === "customs-house" || hit.id === "tide-board" ? ["mintBurn"]
                 : hit.id === "registry" ? ["stablecoins", "safetyGrades"]
-                  : hit.id === "warehouse" || hit.id === "reserve-anchorage" ? ["stablecoins"]
+                  : hit.id === "civic-acropolis" || hit.id === "warehouse" || hit.id === "reserve-anchorage" ? ["stablecoins"]
                     : hit.id === "pharos-crag" ? ["stability"] : [];
   return sources;
 }
@@ -156,8 +152,8 @@ function InlineFreshness({ model, source }: { model: HarbourModel | null; source
  */
 function PanelSources({ hit }: { hit: PickHit }) {
   const store = useStore();
-  const now = useReadingNow();
   const model = useUISlice((s) => s.model);
+  const now = useReadingNow(model?.builtAtMs);
   const sources = panelSources(store, hit);
   if (!sources.length) return null;
   // a vessel's five feet and a harbour's two (supply, chain comparisons) print here, once, not in the record's body
@@ -168,11 +164,17 @@ function PanelSources({ hit }: { hit: PickHit }) {
   const oldest = stamps.length ? Math.max(0, (now - Math.min(...stamps)) / 1000) : null;
   const worst = truths.find((t) => t.state === "unavailable" || t.state === "unknown")?.state ?? truths.find((t) => t.state === "stale")?.state ?? "current";
   const n = sources.length;
-  const head = lagging === 0 ? (n === 1 ? "Feed current" : `All ${n} feeds current`) : `${lagging} of ${n} ${n === 1 ? "feed" : "feeds"} not current`;
+  const unobserved = sources.filter((key) => {
+    if (key !== "pegSummary" && key !== "stress") return false;
+    if (key === "pegSummary" && model?.readings.shoals.length) return false;
+    return sourceTruth(model, key).state === "current" && !hasObservations(model, key);
+  });
+  const head = unobserved.length ? unobserved.map((key) => READING_NAMES[key] + " unavailable: no observations").join(" · ")
+    : lagging === 0 ? (n === 1 ? "Feed current" : `All ${n} feeds current`) : `${lagging} of ${n} ${n === 1 ? "feed" : "feeds"} not current`;
   return (
     <details className="hb-sources hb-provenance">
       <summary>
-        <span className="hb-dot" data-state={worst} aria-hidden="true" />
+        <span className="hb-dot" data-state={unobserved.length ? "unavailable" : worst} aria-hidden="true" />
         <span>{head}</span>
         {oldest != null && <span>{oldest < 90 ? "Observed just now" : `Observed ${age(oldest)} ago`}</span>}
         <span className="hb-provenance-open">Sources &amp; timestamps</span>
@@ -204,6 +206,7 @@ function PanelContent({ hit, titleRef }: { hit: PickHit; titleRef: React.RefObje
   if (hit.kind === "boat") {
     const b = model?.boats.find((x) => x.id === hit.id);
     if (b?.state === "wrecked" && deadRecords().has(b.id)) return <ObituaryPanel id={b.id} titleRef={titleRef} />;
+    if (b && isTokenizedFund(b)) return <FundPanel b={b} titleRef={titleRef} />;
     return b ? <BoatPanel b={b} titleRef={titleRef} /> : <Head kicker="Vessel" title={hit.id} sub="no longer on the register" titleRef={titleRef} />;
   }
   if (hit.kind === "wreck") return <ObituaryPanel id={hit.id} titleRef={titleRef} />;
@@ -275,8 +278,7 @@ function SupplyReading({ b, model }: { b: Boat; model: HarbourModel | null }) {
 
 function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
-  useUISlice((s) => s.tick);
-  const w = store.whereaboutsOf(b.id);
+  const w: Whereabouts = { kind: "reserve", place: "Reserve Anchorage" };
   const model = store.getSnapshot().model;
   const meta = b.fundMeta, backedIds = meta?.backedIds ?? [], liveAdapters = new Set(meta?.liveAdapterBackedIds ?? []);
   return (
@@ -328,17 +330,17 @@ function FundPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
 function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
   const store = useStore();
   useUISlice((s) => s.tick); // re-render on tick: whereabouts change
-  if (isTokenizedFund(b)) return <FundPanel b={b} titleRef={titleRef} />;
   const w = store.whereaboutsOf(b.id, true);
-  const peg = ((raw(store, "pegSummary")?.coins as Raw[] | undefined) ?? []).find((c) => c.id === b.id) ?? null;
+  const model = store.getSnapshot().model;
+  const peg = ((installedData(store, model, "pegSummary")?.coins as Raw[] | undefined) ?? []).find((c) => c.id === b.id) ?? null;
   const ref = peg?.pegReference as { valueUsd?: number; source?: string; contributorCount?: number } | undefined;
-  const mint = ((raw(store, "mintBurn")?.coins as Array<CoinFlow & { stablecoinId: string }> | undefined) ?? []).find((c) => c.stablecoinId === b.id) ?? null;
+  const mint = ((model?.readings.flows.coins as Array<CoinFlow & { stablecoinId: string }> | undefined) ?? []).find((c) => c.stablecoinId === b.id) ?? null;
   const flowCoverage = coverageLine(mint?.coverage);
   const flowAvailable = mint && flowCoverage !== "Flow reading unavailable.";
-  const flowAt = getFeed(store.ctx)?.payloads.mintBurn?.meta?.updatedAt ?? null;
+  const stamp = model?.truth.mintBurn.sourceUpdatedAtMs;
+  const flowAt = stamp == null ? null : stamp / 1000;
   const net24 = mint ? coinNet(mint, 1, flowAt) : null;
   const net7 = mint ? coinNet(mint, 7, flowAt) : null;
-  const model = store.getSnapshot().model;
   const sub = `${b.name} · ${titanName(store.ctx, b) ?? vesselKind(b.rig, b.hullClass)}`;
   const signal = stormSignalLine(b, model?.truth.stress.state === "current");
   const backingFunds = (model?.boats ?? []).filter((f) => isTokenizedFund(f) && f.fundMeta?.backedIds.includes(b.id));
@@ -399,7 +401,7 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
               </dl>
               {mint.valuation?.window24h.completeness === "partial" || mint.valuation?.netFlow7d === "partial" ? <p className="hb-caption">{NET_UNAVAILABLE}</p> : null}
               {(!mint.valuation || mint.valuation.window24h.completeness === "unknown" || mint.valuation.netFlow7d === "unknown") && <p className="hb-caption">{VALUATION_UNKNOWN}</p>}
-              {flowAt == null || mint.coverage?.historyStartAt == null || mint.coverage.historyStartAt > flowAt - 7 * 86400 ? <p className="hb-caption">Partial history</p> : null}
+              {flowCoverage !== "Partial history" && (flowAt == null || mint.coverage?.historyStartAt == null || mint.coverage.historyStartAt > flowAt - 7 * 86400) ? <p className="hb-caption">Partial history</p> : null}
             </>}
           </> : <p className="hb-empty">No flow reading is available for this coin.</p>}
           <Ex k="flow" id={b.id} />
@@ -440,11 +442,12 @@ function BoatPanel({ b, titleRef }: { b: Boat; titleRef: React.RefObject<HTMLHea
  * of that chain's tracked supply (the harbour's sum over core coins, not the chain's whole economy).
  */
 function Dependence({ b, model }: { b: Boat; model: HarbourModel | null }) {
-  const rows = b.chainShares.filter((c) => c.usd > 0).slice(0, 8);
+  const positive = b.chainShares.filter((c) => c.usd > 0);
+  const rows = positive.slice(0, 8);
   if (!rows.length) return null;
   const chainUsd = (chain: string) => model?.harbours.find((h) => h.chain === chain)?.supplyUsd ?? 0;
   return <table className="hb-table">
-    <caption>Dependence both ways. “Of that chain” divides by the chain’s tracked stablecoin supply.</caption>
+    <caption>Dependence both ways. “Of that chain” divides by the chain’s tracked stablecoin supply.{positive.length > rows.length && ` Top eight shown, and ${positive.length - rows.length} smaller chains omitted.`}</caption>
     <thead><tr><th scope="col"><span className="hb-sc">Chain</span></th><th scope="col" className="r"><span className="hb-sc">Of this coin</span></th><th scope="col" className="r"><span className="hb-sc">Of that chain</span></th></tr></thead>
     <tbody>{rows.map((c) => <tr key={c.chain}><th scope="row">{c.chain}</th><td className="r">{share(c.share)}</td><td className="r">{chainUsd(c.chain) > 0 ? share(c.usd / chainUsd(c.chain)) : <em>Unavailable</em>}</td></tr>)}</tbody>
   </table>;
@@ -559,15 +562,14 @@ type P = { model: HarbourModel | null; titleRef: React.RefObject<HTMLHeadingElem
 function PharosPanel({ model, titleRef }: P) {
   const store = useStore();
   const p = model?.readings.psi;
-  const stab = raw(store, "stability");
-  const hist = psiObservations((stab?.history as PsiObservation[] | undefined) ?? []);
+  const hist = psiObservations(model?.readings.psiArchive ?? []);
   const lh = getLighthouse(store.ctx);
   return (
     <>
       <Head kicker="The beacon" title="The Pharos" sub="Pharos Stability Index" logo={<PharosSeal size={18} className="hb-panel-seal" />} titleRef={titleRef} />
       <div className="hb-panel-body">
         <Freshness model={model} source="stability" />
-        {qualificationCopy(getFeed(store.ctx)?.payloads) && <p className="hb-caption">{qualificationCopy(getFeed(store.ctx)?.payloads)}</p>}
+        {qualificationCopy(model) && <p className="hb-caption">{qualificationCopy(model)}</p>}
         {p?.score == null ? <p className="hb-why">{readingSentence(model, "stability")}</p> : (
           <>
             <div className="hb-big hb-num">{p.score.toFixed(1)}<small><span className="hb-band" style={{ "--band": PSI_INK[p.band ?? ""] } as React.CSSProperties}>{titleCase(p.band ?? "")}</span></small></div>
@@ -607,7 +609,7 @@ function ShoalsPanel({ model, titleRef }: P) {
   const sea = model?.readings.seaState;
   const bySym = new Map(model?.boats.map((b) => [b.id, b]) ?? []);
   const coverage = readingCoverage(model, "pegSummary") ?? 0;
-  const current = model?.truth.pegSummary.state === "current" && model.truth.stablecoins.state === "current" && hasObservations(model, "pegSummary");
+  const current = model?.truth.pegSummary.state === "current" && model.truth.stablecoins.state === "current" && (hasObservations(model, "pegSummary") || s.length > 0);
   return (
     <>
       <Head kicker="Sea zone · the reef" title="The Shoals" sub={!current ? "Peg readings unavailable" : s.length ? `${s.length} ${s.length === 1 ? "boat" : "boats"} observed off peg` : "No observed depegs"} titleRef={titleRef} />
@@ -776,10 +778,19 @@ function WreckPanel({ model, titleRef }: P) {
 }
 
 /** One dead coin's obituary, in the chart-paper voice: its lived dates, peak, cause, epitaph, story and sources. */
+function externalSource(raw: string | null | undefined): URL | null {
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    return url.protocol === "https:" && !url.username && !url.password ? url : null;
+  } catch { return null; }
+}
+
 export function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["titleRef"] }) {
   const r = deadRecords().get(id);
   if (!r) return <Head kicker="In memoriam" title={id} sub="not in the register of the dead" titleRef={titleRef} />;
   const fam = FAMILIES[r.family];
+  const source = externalSource(r.sourceUrl);
   const filed = (CAUSE_META as Record<string, { label: string } | undefined>)[r.cause]?.label ?? causeName(r.cause);
   return (
     <>
@@ -795,9 +806,9 @@ export function ObituaryPanel({ id, titleRef }: { id: string; titleRef: P["title
           <dt>Pegged to</dt><dd>{pegName(r.pegCurrency)}</dd>
         </dl>
         <Sec title="Obituary"><p className="hb-obit">{obituaryText(r.obituary)}</p></Sec>
-        {r.sourceUrl && (
+        {source && (
           <Sec title="Sources">
-            <p className="hb-obit-src"><a href={r.sourceUrl} target="_blank" rel="noopener noreferrer">{r.sourceLabel ?? new URL(r.sourceUrl).hostname}<span aria-hidden="true"> ↗</span><span className="hb-sr"> (source, opens in a new tab)</span></a></p>
+            <p className="hb-obit-src"><a href={source.href} target="_blank" rel="noopener noreferrer">{r.sourceLabel ?? source.hostname}<span aria-hidden="true"> ↗</span><span className="hb-sr"> (source, opens in a new tab)</span></a></p>
           </Sec>
         )}
         <p className="hb-caption" style={{ marginTop: 16 }}><OutLink href={r.pharosUrl}>Its grave on pharos.watch</OutLink></p>
@@ -832,31 +843,45 @@ function FarPortsPanel({ model, titleRef }: P) {
   );
 }
 
+function LiveFleetStats() {
+  useUISlice((s) => s.tick);
+  const s = useStore().ctx.services.get("sim");
+  if (!s) return null;
+  return (
+    <Sec title="Right now">
+      <dl className="hb-dl">
+        <dt>Under way</dt><dd>{s.stats.underWay}</dd>
+        {s.stats.outings != null && s.stats.outings > 0 && <><dt><em>of which out for a sail</em></dt><dd><em>{s.stats.outings}</em></dd></>}
+        <dt>Alongside</dt><dd>{s.stats.docked}</dd>
+        <dt>On moorings</dt><dd>{s.stats.moored}</dd>
+        <dt>At anchor</dt><dd>{s.stats.anchored}</dd>
+      </dl>
+      {s.stats.outings != null && <p className="hb-caption">A boat out for a sail is decoration: a loop out of its own harbour and back to the same berth.</p>}
+    </Sec>
+  );
+}
+
 function HarbourmasterPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   const model = useUISlice((s) => s.model);
-  useUISlice((s) => s.tick);
   const s = store.ctx.services.get("sim");
+  const piered = new Map(model?.harbours.filter((h) => h.piered).map((h) => [h.chain.toLowerCase().replace(/\s+/g, "-"), h.chain]));
+  const rows = model?.truth.chains.state === "current" ? installedData(store, model, "chains")?.chains : [];
+  const { up, down } = topMovers(rows ?? [], [...piered.keys()]);
   return (
     <>
       <Head kicker="Landmark" title="Harbourmaster’s Office" sub="the day’s movements" titleRef={titleRef} />
       <div className="hb-panel-body">
         <Freshness model={model} source="stablecoins" />
         {s?.frozen && <p className="hb-caption">The data is stale, so every boat finishes its leg and holds.</p>}
-        <Sec title="Movers board"><Freshness model={model} source="chains" /></Sec>
+        <Sec title="Movers board">
+          <Freshness model={model} source="chains" />
+          {up && <p>Largest 24 h gain · {piered.get(up.slug)} {pctChange(up.pct)}</p>}
+          {down && <p>Largest 24 h loss · {piered.get(down.slug)} {pctChange(down.pct)}</p>}
+          {!up && !down && <p>No 24 h movers to display.</p>}
+        </Sec>
 
-        {s && (
-          <Sec title="Right now">
-            <dl className="hb-dl">
-              <dt>Under way</dt><dd>{s.stats.underWay}</dd>
-              {s.stats.outings != null && s.stats.outings > 0 && <><dt><em>of which out for a sail</em></dt><dd><em>{s.stats.outings}</em></dd></>}
-              <dt>Alongside</dt><dd>{s.stats.docked}</dd>
-              <dt>On moorings</dt><dd>{s.stats.moored}</dd>
-              <dt>At anchor</dt><dd>{s.stats.anchored}</dd>
-            </dl>
-            {s.stats.outings != null && <p className="hb-caption">A boat out for a sail is decoration: a loop out of its own harbour and back to the same berth.</p>}
-          </Sec>
-        )}
+        <LiveFleetStats />
         <HarbourReports />
         <DayBook open={store.getSnapshot().selected?.id === "harbourmaster"} />
         <Scenery>
@@ -875,7 +900,8 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
   const h = model?.harbours.find((x) => x.chain === chain);
   const visitors = (model?.boats ?? []).filter(isCoreBoat).map((b) => ({ b, usd: b.chainShares.find((c) => c.chain === chain)?.usd ?? 0 }))
     .filter((x) => x.usd > 0).sort((a, b) => b.usd - a.usd);
-  const chainRow = ((raw(store, "chains")?.chains as Raw[] | undefined) ?? []).find((c) => c.name === chain);
+  const chainRow = installedData(store, model, "chains")?.chains.find((c) => c.name === chain);
+  const week = model?.readings.chainRows?.find((row) => row.name === chain)?.change7dPct;
   const officeState = store.ctx.services.get("readings")?.offices?.[chain];
   const office = officeLine(officeState, chainRow?.change30dPct as number | undefined);
   const port = nextPort(model, chain);
@@ -895,9 +921,9 @@ function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
             <div className="hb-big hb-num">{money(h.supplyUsd)}</div>
             <InlineFreshness model={model} source="chains" />
             <div className="hb-changes">
-              <div><span className="hb-sc">24 h</span><b>{chainRow?.change24hPct == null ? "Comparison unavailable." : pctChange(chainRow.change24hPct as number)}</b></div>
-              <div><span className="hb-sc">7 d</span><b>{chainRow?.change7dPct == null ? "Comparison unavailable." : pctChange(chainRow.change7dPct as number)}</b></div>
-              <div><span className="hb-sc">30 d</span><b>{chainRow?.change30dPct == null ? "Comparison unavailable." : pctChange(chainRow.change30dPct as number)}</b></div>
+              <div><span className="hb-sc">24 h</span><b>{chainRow?.change24hPct == null ? "Comparison unavailable." : pctChange(chainRow.change24hPct)}</b></div>
+              <div><span className="hb-sc">7 d</span><b>{week == null ? "Comparison unavailable." : pctChange(week)}</b></div>
+              <div><span className="hb-sc">30 d</span><b>{chainRow?.change30dPct == null ? "Comparison unavailable." : pctChange(chainRow.change30dPct)}</b></div>
             </div>
 
             {office && <p className="hb-caption">{office}.</p>}
@@ -1156,10 +1182,8 @@ function RoadsPanel({ titleRef }: { titleRef: P["titleRef"] }) {
 }
 
 function ChartRoomPanel({ model, titleRef }: P) {
-  const store = useStore();
   const p = model?.readings.psi;
-  const stab = raw(store, "stability");
-  const hist = psiObservations((stab?.history as PsiObservation[] | undefined) ?? []);
+  const hist = psiObservations(model?.readings.psiArchive ?? []);
   return (
     <>
       <Head kicker="Landmark" title="The Chart Room" sub="the Pharos’s dated observations" titleRef={titleRef} />

@@ -11,6 +11,9 @@ import type { EndpointKey, HarbourModel } from "../model/types";
 import { Freshness } from "./bits";
 import { CornerMark } from "./CornerMark";
 import { transportCopy } from "./feed-health";
+import * as digest from "./harbour-report/digest";
+import * as reports from "./harbour-report/report";
+import { DispatchSlip } from "./DispatchSlip";
 import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
 import { SidePanel } from "./Panel";
@@ -374,12 +377,14 @@ describe("transport health remains independent from observation freshness", () =
 });
 
 describe("the visible reading clock", () => {
-  it("returns a fresh clock on render so a new payload never trips the future-timestamp guard between ticks", () => {
-    function Probe() { return <span data-testid="reading-now">{useReadingNow()}</span>; }
+  it("keeps the clock stable across renders and advances for a new model between ticks", () => {
+    function Probe({ min = 0 }) { return <span data-testid="reading-now">{useReadingNow(min)}</span>; }
     const ui = render(<Probe />);
     expect(ui.getByTestId("reading-now").textContent).toBe(String(TRUTH_NOW));
     vi.setSystemTime(TRUTH_NOW + 45_000);
     ui.rerender(<Probe />);
+    expect(ui.getByTestId("reading-now").textContent).toBe(String(TRUTH_NOW));
+    ui.rerender(<Probe min={TRUTH_NOW + 45_000} />);
     expect(ui.getByTestId("reading-now").textContent).toBe(String(TRUTH_NOW + 45_000));
     ui.unmount();
   });
@@ -417,4 +422,57 @@ describe("truth-review PSI provenance and comparisons", () => {
     const range = within(ui.container).getByText("Observation range").nextElementSibling;
     expect(range?.textContent).toBe("Comparison unavailable across methodology versions.");
   });
+});
+
+it.each(["stale register", "no observations"])("does not announce false calm for %s", async (mode) => {
+  await setup((u) => {
+    if (mode === "no observations") { u.pegSummary.coins = []; u.stress.signals = {}; }
+  });
+  if (mode === "stale register") state.model!.truth.stablecoins.state = "stale";
+  render(<DispatchSlip />);
+  fireEvent.click(screen.getByRole("button", { name: /Harbour dispatch/ }));
+  expect(screen.queryByText(/alerts|No coin is observed off peg|No coin is at Alert/)).toBeNull();
+});
+
+it("keeps the installed chain period when the live feed has advanced", async () => {
+  const feed = await setup();
+  services.set("model-payloads", structuredClone(feed.payloads));
+  const row = feed.payloads.chains!.data!.chains[0];
+  row.change7dPct = 0.5;
+  row.change24hPct = 0.5;
+  feed.payloads.chains!.fetchedAtMs = TRUTH_NOW + 30000;
+  panel({ kind: "harbour", id: "Ethereum" });
+  expect(screen.getByText("+0.40%")).toBeTruthy();
+  expect(screen.queryByText("+50.0%")).toBeNull();
+});
+
+it("reports a confirmed depeg even without a numeric deviation", async () => {
+  await setup((u) => {
+    Object.assign((u.pegSummary.coins as object[])[0], { activeDepeg: true, currentDeviationBps: null });
+  });
+  panel(landmark("shoals"));
+  expect(screen.getByText("1 boat observed off peg")).toBeTruthy();
+  expect(screen.queryByText(/Peg readings unavailable|Positions are last observed|Peg readings: unavailable/)).toBeNull();
+});
+
+it("does not reparse the reports on five fleet ticks and shows the installed mover", async () => {
+  const feed = await setup();
+  services.set("model-payloads", feed.payloads);
+  feed.payloads.chains!.data!.chains[0].change24hPct = 0.05;
+  const observe = vi.spyOn(digest, "browserObservation"), report = vi.spyOn(reports, "harbourReport");
+  const ui = panel(landmark("harbourmaster"));
+  expect(screen.getByText(/Largest 24 h gain · Ethereum/)).toBeTruthy();
+  const disclosure = screen.getByText("Harbour report").closest("details")!;
+  disclosure.open = true;
+  fireEvent(disclosure, new Event("toggle"));
+  expect(observe).toHaveBeenCalled();
+  expect(report).toHaveBeenCalled();
+  observe.mockClear(); report.mockClear();
+  for (let tick = 1; tick <= 5; tick++) {
+    vi.setSystemTime(TRUTH_NOW + tick * 1000);
+    state.tick = tick;
+    ui.rerender(<SidePanel onClose={() => {}} />);
+  }
+  expect(observe).not.toHaveBeenCalled();
+  expect(report).not.toHaveBeenCalled();
 });

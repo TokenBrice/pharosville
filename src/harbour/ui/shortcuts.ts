@@ -1,7 +1,18 @@
 export const SHORTCUTS_KEY = "harbour.character-shortcuts.v1";
+let unsaved: { storage: Storage | undefined; enabled: boolean } | null = null;
 export function readShortcuts(): boolean {
-  try { return localStorage.getItem(SHORTCUTS_KEY) !== "false"; } catch { return true; }
+  let storage: Storage | undefined;
+  try {
+    storage = localStorage;
+    if (unsaved && storage === unsaved.storage) return unsaved.enabled;
+    return storage.getItem(SHORTCUTS_KEY) !== "false";
+  } catch { return unsaved?.enabled ?? true; }
 }
 export function saveShortcuts(enabled: boolean): void {
-  try { localStorage.setItem(SHORTCUTS_KEY, String(enabled)); } catch { /* usable for this visit */ }
+  let storage: Storage | undefined;
+  try {
+    storage = localStorage;
+    storage.setItem(SHORTCUTS_KEY, String(enabled));
+    unsaved = null;
+  } catch { unsaved = { storage, enabled }; }
 }

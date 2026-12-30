@@ -110,3 +110,14 @@ describe("the Day book's Sounding Stone and the Watch Slip", () => {
     expect(fold.getAttribute("aria-expanded")).toBe("true");
   });
 });
+
+it("reports an unavailable AudioContext on first play and replay", async () => {
+  vi.stubGlobal("AudioContext", class { constructor() { throw new DOMException("disabled", "NotSupportedError"); } });
+  const { store } = harness(), r = rite();
+  render(<StoreContext.Provider value={store}><AudioRite label="Hear it" start={r.start} /></StoreContext.Provider>);
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole("button", { name: "Hear it" }));
+    expect(await screen.findByText(/Web Audio is not available/)).toBeTruthy();
+  }
+  expect(r.start).not.toHaveBeenCalled();
+});

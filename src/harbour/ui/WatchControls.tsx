@@ -53,7 +53,7 @@ export function WatchControls() {
       <button type="button" onClick={() => store.watchNext()}><kbd aria-hidden="true">{ACTIONS.right.cap}</kbd>Next</button>
       <button type="button" aria-pressed={paused} onClick={() => store.toggleWatchPause()}>{paused ? "Resume" : "Pause"}</button>
       <button type="button" aria-pressed={long} title="Long Watch: a slower dwell at each view" onClick={() => store.toggleLongWatch()}>Long Watch</button>
-      <button type="button" onClick={() => store.inspectWatch()}>Inspect</button>
+      <button type="button" disabled={watch.inspectable === false} onClick={() => store.inspectWatch()}>Inspect</button>
       <button type="button" onClick={() => store.stopWatch()}><kbd aria-hidden="true">{ACTIONS.watch.cap}</kbd>Stop watch</button>
     </div>
     <span aria-hidden="true" style={{ display: "block", height: 1, marginTop: 4, background: "var(--rule)", opacity: paused ? 0.4 : 0.8 }}>

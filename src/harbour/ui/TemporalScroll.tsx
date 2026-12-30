@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useNativeDialog } from "./use-native-dialog";
+import { useEffect, useState } from "react";
 import type { PsiArchiveDay } from "../model/types";
 import { useUISlice } from "./hooks";
 import { MINUS } from "./format";
@@ -25,33 +26,33 @@ const STAMP = "#5b4a7a";
  * twin. Paused by default; never auto-runs.
  */
 export default function TemporalScroll({ days, onClose }: { days: readonly PsiArchiveDay[]; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
+  const dialog = useNativeDialog();
   const reduced = useUISlice((s) => s.reducedMotion);
-  const [i, setI] = useState(Math.max(0, days.length - 1));
+  const [selectedDate, setSelectedDate] = useState<number | null>(null);
+  const setI = (index: number) => setSelectedDate(days[index]?.date ?? null);
   const [playing, setPlaying] = useState(false);
-  useLayoutEffect(() => { if (!dialog.current?.open) dialog.current?.showModal?.(); }, []);
-  const safeI = days.length ? Math.max(0, Math.min(i, days.length - 1)) : 0;
+  const index = days.findIndex((d) => d.date === selectedDate);
+  const safeI = index < 0 ? Math.max(0, days.length - 1) : index;
   // play stops on the last day by itself (it never loops)
   const running = playing && days.length >= 2 && safeI < days.length - 1;
   useEffect(() => {
     if (!running) return;
-    const t = setInterval(() => {
-      setI((k) => {
-        const next = playStep(Math.min(k, days.length - 1), days.length);
-        if (next.done) setPlaying(false);
-        return next.index;
-      });
+    const t = setTimeout(() => {
+      const next = playStep(safeI, days.length);
+      setSelectedDate(days[next.index].date);
+      if (next.done) setPlaying(false);
     }, reduced ? PLAY_MS.reduced : PLAY_MS.normal);
-    return () => clearInterval(t);
-  }, [running, reduced, days.length]);
+    return () => clearTimeout(t);
+  }, [running, reduced, days, safeI]);
   const day = days[safeI] ?? null;
   const breaks = new Set(methodologyBreaks(days));
   const profile = scrollProfile(days, W, H);
   const rows = componentRows(day?.components ?? null);
   const scale = Math.max(5, ...rows.map((r) => Math.abs(r.pts)));
-  const close = () => { setPlaying(false); dialog.current?.close?.(); onClose(); };
+  const close = () => { setPlaying(false); onClose(); };
   return (
     <dialog ref={dialog} className="hb-postcard hb-paper hb-neat hb-archive" aria-labelledby="hb-roll-title" style={ARCHIVE_PROOF_STYLE}
+      onClose={(e) => { if (!e.currentTarget.open) onClose(); }}
       onCancel={(e) => { e.preventDefault(); close(); }}>
       <p className="hb-sc" style={{ color: STAMP, letterSpacing: "0.12em", border: `1.5px solid ${STAMP}`, alignSelf: "flex-start", padding: "2px 8px" }} aria-live="polite">
         {day ? archiveStamp(day.date) : "ARCHIVE · NO DATED OBSERVATIONS"}

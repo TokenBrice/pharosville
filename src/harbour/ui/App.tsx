@@ -3,7 +3,9 @@ import { ShipChooser } from "./ShipChooser";
 import { ChartLabels } from "./ChartLabels";
 import { CornerMark } from "./CornerMark";
 import { useStore, useUISlice } from "./hooks";
-import { HoverTag, tagText } from "./HoverTag";
+import { compareTray } from "./panel-actions/compare-state";
+import { isCompactCurrent, readingSentence } from "./source-state";
+import { HoverTag, hoverSources, tagText } from "./HoverTag";
 import { getLayout, sameHit, type PickHit } from "./services";
 import type { HarbourUIStore } from "./store";
 import { Postcard } from "./Postcard";
@@ -18,7 +20,7 @@ import { NauticalInstruments } from "./NauticalInstruments";
 import { Guide } from "./Guide";
 import { WatchControls } from "./WatchControls";
 import { HelpSheet } from "./HelpSheet";
-import { ACTIONS, ActionContext, performAction, type HarbourAction } from "./KeyList";
+import { ACTIONS, ActionContext, ledgerVisible, openLedger, performAction, type HarbourAction } from "./KeyList";
 import { readShortcuts, saveShortcuts } from "./shortcuts";
 import { useOverlayRects } from "./measurements";
 import type { LabelBox } from "./cull";
@@ -30,14 +32,13 @@ const PAN_KEYS: Record<string, "up" | "down" | "left" | "right"> = { ArrowUp: "u
 /** Text fields swallow every key; range/checkbox/radio inputs let the single-key M sound shortcut through. */
 const typing = (t: EventTarget | null, key = "") => t instanceof HTMLElement && (t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName)
   || (t.tagName === "INPUT" && !(/^(?:range|checkbox|radio)$/.test((t as HTMLInputElement).type) && (key === "m" || key === "M"))));
-const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="dialog"], [role="radiogroup"], .hb-sound-wrap, .hb-panel, .hb-ledger, .hb-search, .hb-help');
-let reclaim = false;
+const ownsNavigation = (t: EventTarget | null) => t instanceof HTMLElement && !!t.closest('[role="menu"], [role="tablist"], [role="listbox"], [role="combobox"], [role="slider"], [role="spinbutton"], [role="dialog"], [role="radiogroup"], .hb-sound-wrap, .hb-panel, .hb-ledger, .hb-compare, .hb-search, .hb-help');
 /**
  * `.` / `,`: step the hover tag to the next / previous pickable object on screen (ships in view, harbours, landmarks),
  * in reading order, and announce the tag's own fact. (Shift+Arrows already orbit, so they are not reused here.) The
  * pointer takes the hover back on its next move.
  */
-function stepHover(store: HarbourUIStore, dir: 1 | -1): void {
+function stepHover(store: HarbourUIStore, dir: 1 | -1): PickHit | undefined {
   const s = store.getSnapshot();
   const hits: PickHit[] = [...store.hullsInView().map((id): PickHit => ({ kind: "boat", id })),
     ...(s.model?.harbours ?? []).map((h): PickHit => ({ kind: "harbour", id: h.chain })),
@@ -49,10 +50,11 @@ function stepHover(store: HarbourUIStore, dir: 1 | -1): void {
   if (!pts.length) { store.set({ announce: "Nothing in view." }); return; }
   const at = pts.findIndex((p) => sameHit(p.hit, s.hover));
   const { hit } = pts[at < 0 ? (dir > 0 ? 0 : pts.length - 1) : (at + dir + pts.length) % pts.length];
-  store.hoverLedger(hit);
-  if (!reclaim) { reclaim = true; addEventListener("pointermove", () => { reclaim = false; store.hoverLedger(null); }, { once: true }); }
+  store.hoverLedger(hit, "keyboard");
   const t = tagText(store, s.model, hit);
-  store.set({ announce: t.name ? `${t.name}${t.fact ? `: ${t.fact}` : ""}.` : "" });
+  const qualifications = hoverSources(hit).filter((key) => !isCompactCurrent(s.model, key)).map((key) => readingSentence(s.model, key));
+  store.set({ announce: [t.name + (t.fact ? ": " + t.fact : "") + ".", ...qualifications].join(" ") });
+  return hit;
 }
 
 /**
@@ -89,6 +91,11 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   const tagBox = useRef<LabelBox>({ x: 0, y: 0, w: 0, h: 0, visible: false });
   const [detailsStarted, setDetailsStarted] = useState(() => /[?&](?:cmp|restrike)=/.test(location.search));
   if (!detailsStarted && (ledgerOpen || searchOpen || selected)) setDetailsStarted(true);
+  useEffect(() => {
+    const onPop = () => { if (new URLSearchParams(location.search).has("cmp")) setDetailsStarted(true); };
+    addEventListener("popstate", onPop);
+    return () => removeEventListener("popstate", onPop);
+  }, []);
   const openers = useRef<Record<string, HTMLElement | null>>({});
   const remember = useCallback((layer: string) => {
     const active = document.activeElement;
@@ -135,7 +142,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
     const leavingHelp = id === "search" || id === "ledger" || id === "reading" || (id === "watch" && !store.getSnapshot().watch);
     if (leavingHelp) {
       if (helpOpen) { setHelpOpen(false); restore(".hb-help"); }
-      if (id === "ledger" && store.getSnapshot().ledgerOpen) { closeLedger(); return; }
+      if (id === "ledger" && ledgerVisible(store)) { closeLedger(); return; }
     }
     const active = document.activeElement;
     performAction(store, id);
@@ -143,6 +150,11 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
   }, [store, helpOpen, remember, restore, closeLedger]);
 
   useEffect(() => {
+    let stepped: PickHit | undefined;
+    const reclaim = () => {
+      if (stepped) store.hoverLedger(null, "keyboard");
+      stepped = undefined;
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
       const s = store.getSnapshot();
@@ -160,6 +172,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
         else if (s.guideStop != null) store.closeGuide();
         else if (s.shipChoices?.length) store.set({ shipChoices: [] });
         else if (s.searchOpen) closeSearch();
+        else if (compareTray.get().open) compareTray.close();
         else if (s.selected) closePanel();
         else if (s.ledgerOpen) closeLedger();
         else if (s.watch) store.stopWatch();
@@ -172,7 +185,10 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       if (s.shipChoices?.length || typing(e.target, e.key)) return;
       if ((PAN_KEYS[e.key] || e.key === "Home" || e.key === "End") && ownsNavigation(e.target)) return;
       if (e.key.length === 1 && !shortcuts) return;
-      if ((e.key === "." || e.key === ",") && !s.watch) { e.preventDefault(); stepHover(store, e.key === "." ? 1 : -1); return; }
+      if ((e.key === "." || e.key === ",") && !s.watch) { e.preventDefault();
+        stepped = stepHover(store, e.key === "." ? 1 : -1);
+        if (stepped) addEventListener("pointermove", reclaim, { once: true });
+        return; }
       if (PAN_KEYS[e.key]) {
         e.preventDefault();
         if (!s.watch) store.keyPan(PAN_KEYS[e.key], true);
@@ -189,12 +205,17 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
     addEventListener("keydown", onKey);
     addEventListener("keyup", onKeyUp);
     addEventListener("blur", onBlur);
-    return () => { removeEventListener("keydown", onKey); removeEventListener("keyup", onKeyUp); removeEventListener("blur", onBlur); };
+    return () => { removeEventListener("pointermove", reclaim); reclaim(); removeEventListener("keydown", onKey); removeEventListener("keyup", onKeyUp); removeEventListener("blur", onBlur); };
   }, [store, closeSearch, closePanel, closeLedger, closeHelp, helpOpen, shortcuts, action]);
 
   return (
-    <ActionContext.Provider value={action}><div ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} data-proof={proof || undefined} style={proof ? { ...PALETTE_FADE, ...proofInks(palette) } : PALETTE_FADE}>
-      <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); if (isAwaitingReveal()) return; store.set({ ledgerOpen: true }); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
+    <ActionContext.Provider value={action}><div
+      onKeyDown={(e) => {
+        // Native modal scrolling belongs to the dialog, including when focus rests on a button.
+        if ((e.key === "PageUp" || e.key === "PageDown") && e.target instanceof Element && e.target.closest("dialog[open],.hb-compare")) e.stopPropagation();
+      }}
+      ref={root} className={`hb-ui${reducedMotion ? " hb-reduced" : ""}${capturing ? " hb-capturing" : ""}`} data-palette={palette ?? "day"} data-proof={proof || undefined} style={proof ? { ...PALETTE_FADE, ...proofInks(palette) } : PALETTE_FADE}>
+      <a className="hb-skip hb-control hb-paper" href="#hb-ledger-title" onClick={(e) => { e.preventDefault(); if (isAwaitingReveal()) return; openLedger(store); requestAnimationFrame(() => document.querySelector<HTMLElement>("#hb-ledger-title, #hb-loading-ledger")?.focus()); }}>Skip to harbour readings</a>
       <ChartLabels overlays={overlays} tagBox={tagBox} />
       <HoverTag overlayRef={tagBox} />
       <CornerMark />
@@ -216,7 +237,7 @@ export function HarbourUI({ onLightPreview }: { onLightPreview?: ((hour: number 
       <WatchControls />
       <Slip helpOpen={helpOpen} />
       <Whisper />
-      <div className="hb-sr" aria-live="polite">{chartMode ? "Chart mode on: names shown." : ""}{searchOpen ? "Search open." : ""}{announce}</div>
+      <div className="hb-sr" aria-live="polite">{[chartMode && "Chart mode on: names shown.", searchOpen && "Search open.", announce].filter(Boolean).join(" ")}</div>
     </div></ActionContext.Provider>
   );
 }

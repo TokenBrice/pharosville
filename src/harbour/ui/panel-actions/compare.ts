@@ -29,7 +29,7 @@ export interface CompareTable { columns: CompareColumn[]; sources: CompareSource
 const ABSENT: CompareCell = { text: "Not found in the current register.", source: null, state: "n/a", stale: false };
 const na = (text: string): CompareCell => ({ text, source: null, state: "n/a", stale: false });
 
-const utc = (ms: number | null | undefined) => ms != null && Number.isFinite(ms) ? `${new Date(ms).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")} UTC` : "unverified";
+const utc = (ms: number | null | undefined) => ms != null && Number.isFinite(new Date(ms).getTime()) ? `${new Date(ms).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")} UTC` : "unverified";
 
 /** Herfindahl–Hirschman index over shares (0–1, the shares renormalised to their own sum). */
 export function hhi(values: readonly number[]): number | null {
@@ -64,6 +64,7 @@ function boatColumn(model: HarbourModel, b: Boat): CompareColumn {
   const fund = isTokenizedFund(b), wrecked = b.state === "wrecked";
   const change = b.supply != null && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
   const index = hhi(b.chainShares.map((c) => c.usd));
+  const chains = b.chainShares.filter((c) => c.usd > 0).length;
   const graded = model.truth.safetyGrades?.state === "current";
   const cells: Record<CompareMetric, CompareCell> = {
     supply: b.supply == null ? missing(model, "stablecoins", b.partialSupply ? "Partial reporting; total unavailable." : "Unavailable.") : read(model, "stablecoins", money(b.supply)),
@@ -72,8 +73,8 @@ function boatColumn(model: HarbourModel, b: Boat): CompareColumn {
       ? (b.activeDepeg ? read(model, "pegSummary", "Off peg · deviation unreported") : missing(model, "pegSummary", "No peg reading."))
       : read(model, "pegSummary", `${bps(b.pegDeviationBps)}${b.activeDepeg ? " · off peg" : ""}`),
     dews: fund || wrecked ? na("Not read for this vessel.") : b.dews ? read(model, "stress", `${titleCase(b.dews)}${b.dewsScore != null ? ` ${Math.round(b.dewsScore)}` : ""}`) : missing(model, "stress", "No stress reading."),
-    grade: fund ? na("Tokenized funds are not graded.") : graded ? read(model, "safetyGrades", b.grade ?? "Not rated") : b.grade ? read(model, "safetyGrades", `Last received grade: ${b.grade}`) : missing(model, "safetyGrades", "No grade reading."),
-    spread: index == null ? missing(model, "stablecoins", "No chain breakdown reported.") : read(model, "stablecoins", `${b.chainShares.filter((c) => c.usd > 0).length} chains · HHI ${index.toFixed(3)}`),
+    grade: fund ? na("Tokenized funds are not graded.") : graded ? read(model, "safetyGrades", b.grade && b.grade !== "NR" ? b.grade : "Not rated") : b.grade && b.grade !== "NR" ? read(model, "safetyGrades", `Last received grade: ${b.grade}`) : missing(model, "safetyGrades", "No grade reading."),
+    spread: index == null ? missing(model, "stablecoins", "No chain breakdown reported.") : read(model, "stablecoins", `${chains} ${chains === 1 ? "chain" : "chains"} · HHI ${index.toFixed(3)}`),
     fresh: freshnessCell(model, fund ? ["stablecoins"] : ["stablecoins", "pegSummary", "stress", "safetyGrades"]),
   };
   return { subject: { kind: "ship", id: b.id }, kind: "ship", label: b.symbol, cells };
@@ -92,18 +93,28 @@ function chainColumn(model: HarbourModel, s: CompareSubject, h: Harbour): Compar
     peg: na("Does not apply to a chain."),
     dews: na("Does not apply to a chain."),
     grade: h.healthScore != null && Number.isFinite(h.healthScore) ? read(model, "chains", `Not graded · chain health ${Math.round(h.healthScore)}`) : missing(model, "chains", "Not graded; no chain health reading."),
-    spread: index == null ? missing(model, "stablecoins", "No coin holdings reported.") : read(model, "stablecoins", `${coins.length} coins · HHI ${index.toFixed(3)}`),
+    spread: index == null ? missing(model, "stablecoins", "No coin holdings reported.") : read(model, "stablecoins", `${coins.length} ${coins.length === 1 ? "coin" : "coins"} · HHI ${index.toFixed(3)}`),
     fresh: freshnessCell(model, ["stablecoins", "chains"]),
   };
   return { subject: { kind: "chain", id: cid ?? s.id }, kind: "chain", label: h.chain, cells };
 }
 
+export function columnKey({ kind, subject }: CompareColumn): string {
+  return (kind === "missing" ? (subject.bare ? "bare" : subject.kind) : kind) + "." + subject.id;
+}
+
 export function compareTable(model: HarbourModel | null, subjects: readonly CompareSubject[], nowMs: number): CompareTable {
+  const seen = new Set<string>();
   const columns = subjects.map((s): CompareColumn => {
     const { boat, harbour } = resolveCompareSubject(model, s);
     if (model && boat) return boatColumn(model, boat);
     if (model && harbour) return chainColumn(model, s, harbour);
     return { subject: s, kind: "missing", label: s.id, cells: Object.fromEntries(COMPARE_METRICS.map(([k]) => [k, ABSENT])) as Record<CompareMetric, CompareCell> };
+  }).filter((column) => {
+    const key = columnKey(column);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
   const keys = new Set<EndpointKey>();
   for (const c of columns) for (const cell of Object.values(c.cells)) if (cell.source) keys.add(cell.source);

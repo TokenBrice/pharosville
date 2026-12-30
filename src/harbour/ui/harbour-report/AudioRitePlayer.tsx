@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "../hooks";
-import type { RitePerformance, RiteStart } from "./AudioRite";
+import { createRiteContext, type RitePerformance, type RiteStart } from "./AudioRite";
 
 /**
  * The rite's player (lazy): a live caption for every sound, the transcript so far, and a Stop button (Escape stops
@@ -27,8 +27,7 @@ export default function AudioRitePlayer({ label, start, first, onClaim }: { labe
   const play = async (given?: AudioContext | null) => {
     const prevDone = halt();
     const id = epoch.current;
-    const make = () => typeof AudioContext === "function" ? new AudioContext() : null;
-    const ctx = given === undefined ? make() : given && given.state !== "closed" ? given : given === null ? null : make();
+    const ctx = given === undefined ? createRiteContext() : given && given.state !== "closed" ? given : given === null ? null : createRiteContext();
     if (!ctx) { setLines(["Web Audio is not available in this browser; nothing was played."]); setPhase("failed"); return; }
     live.current = { ctx, perf: null };
     setLines([]); setPhase("loading");

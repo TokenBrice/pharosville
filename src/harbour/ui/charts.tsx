@@ -4,7 +4,7 @@ import { money } from "./format";
 import { grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN, type FlowHour } from "./flow-copy";
 
 export interface PsiObservation { date: number; score: number; methodologyVersion?: string | null }
-export const utcObservation = (seconds: number): string => new Date(seconds * 1000).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
+export const utcObservation = (seconds: number): string => !validObservationDate(seconds) ? "Unavailable" : new Date(seconds * 1000).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
 /** A daily series (every observation at 00:00 UTC) is labelled by its dates alone; any other keeps its times. */
 const observationLabel = (daily: boolean) => (seconds: number): string => daily ? utcObservation(seconds).slice(0, 10) : utcObservation(seconds);
 export const psiObservations = (rows: readonly { date: number; score?: unknown; methodologyVersion?: string | null }[]): PsiObservation[] => datedObservations(rows).filter((r): r is PsiObservation => typeof r.score === "number" && Number.isFinite(r.score)).slice(-30);

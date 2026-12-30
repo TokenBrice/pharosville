@@ -308,7 +308,7 @@ function gardenLine(model: HarbourModel, peg: boolean): string {
  * A vantage's live line: its place's own tag reading (the archipelago's: its fleet and harbours). `peg` = the peg
  * readings are current and unaged (watchSources): without them the garden claims nothing and the Shoals say nothing.
  */
-function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line" | "hakkeiTitle">, peg: boolean): string {
+function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line" | "hakkeiTitle">, peg: boolean, nowMs: number): string {
   if (stop.kind === "harbour") return harbourFact(stop.id, model);
   if (stop.kind === "view") {
     const n = model.boats.filter((b) => b.state !== "wrecked").length, piered = model.harbours.filter((h) => h.piered).length;
@@ -320,6 +320,8 @@ function vantageLine(model: HarbourModel, stop: Omit<WatchStop, "reason" | "line
   }
   if (stop.id === "stroll-garden") return gardenLine(model, peg);
   if (stop.id === "shoals" && !peg) return "";
+  if (stop.id === "pharos" && !currentSource(model, "stability", nowMs)) return "PSI unavailable.";
+  if (stop.id === "storm-mast" && !currentSource(model, "stress", nowMs)) return "Stress readings unavailable.";
   return landmarkFact(stop.id, model, null).fact;
 }
 
@@ -361,7 +363,7 @@ export function eightViews(model: HarbourModel | null, nowMs: number, today: Dat
   for (const v of order) {
     if (out.length >= count) break;
     if (("skip" in v && v.skip && reasons.has(v.skip)) || ids.has(`${v.stop.kind}:${v.stop.id}`)) continue;
-    const line = vantageLine(model, v.stop, sources.peg);
+    const line = vantageLine(model, v.stop, sources.peg, nowMs);
     if (!line) continue;
     out.push({ ...v.stop, reason: "vantage", line, hakkeiTitle: v.title });
   }

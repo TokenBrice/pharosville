@@ -3,7 +3,7 @@ import { BOATS_GUIDE, BOAT_SIGNALS_RULE, FOG_GUIDE, PHAROS_GUIDE, RESERVE_RULE, 
 import { useStore, useUISlice } from "./hooks";
 import { qualificationCopy, readingSentence } from "./source-state";
 import { isCoreBoat, isTokenizedFund, type EndpointKey } from "../model/types";
-import { getFeed, type PickHit } from "./services";
+import type { PickHit } from "./services";
 import { guideStopFor } from "./store";
 
 /** The Shoals stop: how a coin aground prints (P1-15 Moonlit Shoals: every slot inverts, >= 3:1 on the moonlit plate). */
@@ -54,7 +54,7 @@ function GuideReading({ stop }: { stop: number }) {
     : subject?.kind === "boat" ? `${boat?.symbol ?? subject.id}: ${fund ? "Reserve Anchorage" : "supply by chain"}` : reading.title;
   const available = (hit.kind !== "boat" || (!!boat && boat.state !== "wrecked")) && !!store.picking.worldPosition(hit);
   // the same disclosure as the Pharos panel, tag and ledger when the index was computed without an input
-  const qualification = qualificationCopy(getFeed(store.ctx)?.payloads);
+  const qualification = qualificationCopy(model);
   return <section className="hb-guide hb-paper hb-neat" role="dialog" aria-modal="false" aria-labelledby="hb-guide-title" onKeyDown={(e) => {
     e.stopPropagation();
     if (e.key === "Escape") { e.preventDefault(); store.closeGuide(); }

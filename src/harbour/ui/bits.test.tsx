@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { expect, it } from "vitest";
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -26,4 +26,14 @@ it("keeps a reading's UTC stamp unbreakable without changing the sentence (UI AD
   const stamps = container.querySelectorAll(".hb-stamp");
   expect([...stamps].map((s) => s.textContent)).toEqual(["2026-11-09 04:15:46 UTC"]);
   expect(stamped("Chain comparisons: unavailable. Source freshness is unverified.")).toBe("Chain comparisons: unavailable. Source freshness is unverified.");
+});
+
+it("tries a new logo and crest after an image error", () => {
+  const icons = (chain: string) => <><Logo src={chainLogo(chain)} label={chain} color="blue" /><Crest chain={chain} color="blue" /></>;
+  const ui = render(icons("Ethereum"));
+  ui.container.querySelectorAll("img").forEach((img) => fireEvent.error(img));
+  expect(ui.container.querySelectorAll("img")).toHaveLength(0);
+  ui.rerender(icons("Tron"));
+  expect(ui.container.querySelectorAll("img")).toHaveLength(2);
+  ui.unmount();
 });

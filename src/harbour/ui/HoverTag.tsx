@@ -5,26 +5,33 @@ import { deadSummaries, FAMILIES } from "../model/obituary";
 import { placeName } from "./places";
 import { expectedLabel, PHASE_NAME, yardCoins } from "./yard";
 import { useFrame, useFrameWrite, usePresence, useStore, useSticky, useUISlice } from "./hooks";
-import { getFeed, getLayout, sameHit, titanName, type PickHit, type ScreenPoint } from "./services";
+import { getLayout, sameHit, titanName, type PickHit, type ScreenPoint } from "./services";
 import { devicePx, setStyle, tagPlacement, useMeasurements } from "./measurements";
 import { LANDMARK_ENDPOINT } from "../readings/bind";
 import { isTokenizedFund, type EndpointKey, type HarbourModel } from "../model/types";
 import type { HarbourUIStore } from "./store";
 import { supplyFigure } from "./format";
 import { Freshness } from "./bits";
-import { isCompactCurrent, observedEmpty, qualificationCopy } from "./source-state";
+import { isCompactCurrent, observedEmpty, installedData, qualificationCopy } from "./source-state";
 import { scarletSafe } from "../fleet/livery";
 import { crestInk, SET_PIECES, shortPort } from "./PortolanStrip";
 import { money } from "./format";
 
 /** What each civic set-piece's folio opens on. */
-const SET_PIECE_HOVER: Record<string, string> = {
+const SET_PIECE_HOVER: Record<keyof typeof SET_PIECES, string> = {
   "stroll-garden": "the garden island · open its folio", "pharos-crag": "the beacon's rock · open its folio",
-  "civic-acropolis": "the civic terraces · open its folio", heptastadion: "the arch over the Red Passage · open its folio",
+  "civic-acropolis": "the civic terraces · open its folio", "heptastadion-arch": "the arch over the Red Passage · open its folio",
 };
 
 /** A coin's crest pigment: its brand through the One Scarlet firewall (a red brand prints as red ochre, never alarm). */
 const crestOf = (hex: string | null | undefined): string | null => !hex ? null : /^#[0-9a-f]{6}$/i.test(hex) ? scarletSafe(hex) : hex;
+
+export function hoverSources(hit: PickHit): EndpointKey[] {
+  const extraSources: Record<string, EndpointKey> = { "civic-acropolis": "stablecoins", chartroom: "stability", mint: "mintBurn", burn: "mintBurn", "tide-board": "mintBurn", harbourmaster: "chains", "far-ports": "stablecoins", warehouse: "stablecoins", "reserve-anchorage": "stablecoins" };
+  const primary = hit.kind === "landmark" ? LANDMARK_ENDPOINT[hit.id as keyof typeof LANDMARK_ENDPOINT] ?? extraSources[hit.id] : undefined;
+  return hit.kind === "boat" ? ["stablecoins"] : hit.kind === "harbour" ? ["stablecoins", "chains"]
+    : primary === "pegSummary" || primary === "stress" ? [primary, "stablecoins"] : primary ? [primary] : [];
+}
 
 /** The tag's name, one fact, badge and crest for a hit: the words the hover tag prints and keyboard stepping announces. */
 export function tagText(store: HarbourUIStore, model: HarbourModel | null, hit: PickHit): { name: string; fact: string; badge: string; decorative: boolean; swatch: string | null } {
@@ -77,7 +84,7 @@ export function tagText(store: HarbourUIStore, model: HarbourModel | null, hit: 
     const h = model?.harbours.find((x) => x.chain === hit.id);
     name = `${h?.piered ? shortPort(hit.id) : hit.id} Harbour`;
     const office = store.ctx.services.get("readings")?.offices?.[hit.id];
-    const row = (getFeed(store.ctx)?.payloads.chains?.data?.chains ?? []).find((c) => c.name === hit.id);
+    const row = (installedData(store, model, "chains")?.chains ?? []).find((c) => c.name === hit.id);
     const rest = harbourFact(hit.id, model, office, row?.change30dPct).split(" · ").slice(2).join(" · ");
     fact = h ? [`${money(h.supplyUsd)} · ${h.visitors} ${h.visitors === 1 ? "vessel" : "vessels"}`, rest].filter(Boolean).join(" · ") : "harbour";
     if (h?.piered) swatch = crestInk(hit.id);
@@ -149,13 +156,10 @@ function Tag({ hit, shown, overlayRef }: { overlayRef?: RefObject<LabelBox> | un
     measurements.invalidate(ref.current?.firstElementChild as HTMLElement | null);
   }, [measurements, name, fact, badge, swatch]);
   if (!name) return null;
-  const extraSources: Record<string, EndpointKey> = { chartroom: "stability", mint: "mintBurn", burn: "mintBurn", "tide-board": "mintBurn", harbourmaster: "chains", "far-ports": "stablecoins", warehouse: "stablecoins", "reserve-anchorage": "stablecoins" };
-  const primary = hit.kind === "landmark" ? LANDMARK_ENDPOINT[hit.id as keyof typeof LANDMARK_ENDPOINT] ?? extraSources[hit.id] : undefined;
-  const sources: EndpointKey[] = hit.kind === "boat" ? ["stablecoins"] : hit.kind === "harbour" ? ["stablecoins", "chains"]
-    : primary === "pegSummary" || primary === "stress" ? [primary, "stablecoins"] : primary ? [primary] : [];
+  const sources = hoverSources(hit);
   // a fully covered, current, dated reading folds quietly (in DOM for AT); stale, partial or unavailable always prints
   const loud = sources.filter((source) => !isCompactCurrent(model, source));
-  const qualification = hit.kind === "landmark" && hit.id === "pharos" ? qualificationCopy(getFeed(store.ctx)?.payloads) : "";
+  const qualification = hit.kind === "landmark" && hit.id === "pharos" ? qualificationCopy(model) : "";
 
   return (
     <div ref={ref} onPointerEnter={() => store.holdHover(true)} onPointerLeave={() => store.holdHover(false)} className="hb-tag-anchor hb-fade" data-shown={shown} aria-hidden="true">

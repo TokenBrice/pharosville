@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import type { ReactNode } from "react";
+import { Suspense, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { optionalLazy } from "./OptionalLazy";
+import { compareTray } from "./panel-actions/compare-state";
 import { HarbourUI } from "./App";
 import type { UIState } from "./store";
 
@@ -48,6 +50,16 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe("escape layer order", () => {
+  it("closes the comparison tray before the selected panel on global Escape", () => {
+    harness.state.selected = { kind: "boat", id: "coin" };
+    compareTray.add({ kind: "ship", id: "coin" });
+    render(<HarbourUI />);
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(compareTray.get().open).toBe(false);
+    expect(harness.store.select).not.toHaveBeenCalled();
+    compareTray.reset();
+  });
+
   it("Escape closes the top layer, then hover, then automation, and respects consumed events", () => {
     render(<HarbourUI />);
     Object.assign(harness.state, { searchOpen: true, selected: { kind: "boat", id: "coin" }, ledgerOpen: true, watch: { symbol: "X", line: "test" } });
@@ -110,6 +122,19 @@ describe("deferred detail chrome", () => {
 
 describe("detail error boundaries", () => {
   beforeEach(() => { harness.state.ledgerOpen = true; vi.spyOn(console, "error").mockImplementation(() => {}); });
+
+  it("retries just the failed nested section while its coin record remains available", async () => {
+    const load = vi.fn<() => Promise<{ default: () => ReactNode }>>()
+      .mockRejectedValueOnce(new Error("Optional chunk offline"))
+      .mockResolvedValueOnce({ default: () => <p>Explanation restored</p> });
+    const Explain = optionalLazy<object>(load);
+    render(<section><h2>Coin record</h2><Suspense fallback={null}><Explain /></Suspense></section>);
+    const record = screen.getByRole("heading");
+    fireEvent.click(await screen.findByRole("button", { name: "Retry details" }));
+    expect(await screen.findByText("Explanation restored")).toBeTruthy();
+    expect(screen.getByRole("heading")).toBe(record);
+    expect(load).toHaveBeenCalledTimes(2);
+  });
 
   it("recovers a rejected detail import by retrying with a fresh lazy identity", async () => {
     harness.preload.mockRejectedValueOnce(new Error("chunk unavailable")).mockResolvedValueOnce({ default: () => <div>Recovered details</div> });

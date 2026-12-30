@@ -1,3 +1,4 @@
+import { hasObservations } from "./source-state";
 /**
  * The Harbour Dispatch: one sourced opening line for the arrival, plus the expandable slip behind it. A pure
  * selector over the installed model and its readings; it reads no clock and fetches nothing.
@@ -149,7 +150,7 @@ export function buildHarbourDispatch(model: HarbourModel | null, readings: Harbo
   else if (alerts.length) { tail = `${plural(alerts.length, "coin")} at Alert or worse`; severity = worstAlert ? bandSeverity(worstAlert) : "warn"; }
   else if (fleetCurrent && vessels.length) {
     // calm is a reading too: only current stress AND peg readings can say nothing is in distress
-    const gap = !stressCurrent ? feedGap(model, "stress", "Stress readings") : !pegCurrent ? feedGap(model, "pegSummary", "Peg readings") : null;
+    const gap = !stressCurrent || !hasObservations(model, "stress") ? feedGap(model, "stress", "Stress readings") : !pegCurrent || !hasObservations(model, "pegSummary") ? feedGap(model, "pegSummary", "Peg readings") : null;
     tail = gap ? `${gap} · ${plural(vessels.length, "vessel")} on the register` : `Calm watch across ${plural(vessels.length, "vessel")}`;
     severity = "calm";
   } else { tail = fleetCurrent ? "No vessels on the register" : "Awaiting current readings"; severity = "calm"; }

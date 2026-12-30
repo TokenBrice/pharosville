@@ -46,6 +46,7 @@ describe("the Vessel Specimen", () => {
     expect(screen.getByRole("img").getAttribute("aria-label")).toContain("Reefed canvas, Reefed: DEWS Warning");
     const legend = screen.getByRole("list", { name: "USDC: the signs on this specimen" });
     const reef = within(legend).getByRole("button", { name: /Reefed canvas/ });
+    reef.focus();
     fireEvent.click(reef);
     expect(reef.getAttribute("aria-pressed")).toBe("true");
     expect(within(legend).getByText("Reefed sails mean a current DEWS Alert, Warning or Danger, and nothing else.")).toBeTruthy();
@@ -68,6 +69,15 @@ describe("the Transparent Atlas", () => {
       { label: "Tron", holdings: 0.25, holdingsUsd: 25, ports: 0.263, dwell: 0.25 },
       { label: "Celo", holdings: 0.05, holdingsUsd: 5, ports: null, dwell: null },
     ]);
+  });
+
+  it("keeps Far Ports on the graphic and every smaller chain in the table", () => {
+    const b = boat({ chainShares: Array.from({ length: 12 }, (_, i) => ({ chain: "Port " + i, share: 1 / 12, usd: 1 })),
+      circuit: [{ chain: null, where: "far", share: 1, rawShare: 1 }] });
+    render(<TransparentAtlas b={b} />);
+    expect(screen.getByRole("img").textContent).toContain("Far Ports");
+    expect(screen.getByText(/Showing 10 of 13/)).toBeTruthy();
+    expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(13);
   });
 
   it("toggles each tracing sheet by keyboard-reachable checkbox and keeps the table twin whole", () => {

@@ -20,6 +20,17 @@ afterEach(() => { cleanup(); f.dispose(); vi.useRealTimers(); vi.restoreAllMocks
 const mount = () => render(<StoreContext.Provider value={f.store}><Ledger onClose={() => f.store.set({ ledgerOpen: false })} /><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
 
 describe("ledger research context", () => {
+  it("links each tab to the live panel and re-focuses the title on a rapid reopen", () => {
+    mount();
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(document.getElementById(tab.getAttribute("aria-controls")!)).toBe(screen.getByRole("tabpanel"));
+    }
+    screen.getAllByRole("tab")[0].focus();
+    act(() => f.store.set({ ledgerOpen: false }));
+    act(() => f.store.set({ ledgerOpen: true }));
+    expect(document.activeElement?.id).toBe("hb-ledger-title");
+  });
+
   it("keeps query, sort, scroll and row across Read, Locate, Return, tab switches and unmount", () => {
     const ui = mount(), fly = vi.spyOn(f.store, "flyTo");
     fireEvent.click(screen.getByRole("tab", { name: /Coins/ }));

@@ -155,9 +155,9 @@ export function Whisper() {
     const off = () => setPhase((p) => (p === "on" ? "fading" : p));
     const key = (e: KeyboardEvent) => { if (e.key === "Escape" || e.key === "m" || e.key === "M") off(); };
     const timer = setTimeout(off, WHISPER_MS);
-    const epoch = store.ctx.rig?.inputEpoch;
+    const epoch = store.ctx?.rig?.inputEpoch;
     // a drag or zoom on the canvas bumps the rig's input epoch: let go on the next frame (never set state in it)
-    const stopFrames = store.onFrame(() => { if (store.ctx.rig?.inputEpoch !== epoch) queueMicrotask(off); });
+    const stopFrames = store.onFrame(() => { if (store.ctx?.rig?.inputEpoch !== epoch) queueMicrotask(off); });
     addEventListener("pointerdown", off, true);
     addEventListener("wheel", off, { capture: true, passive: true });
     addEventListener("keydown", key, true);
