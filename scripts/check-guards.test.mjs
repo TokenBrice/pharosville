@@ -1505,18 +1505,14 @@ test("visual test scripts", () => {
   assert.match(packageJson.scripts["check:release-readiness"], /npm run test:visual:dist:ci/);
 });
 
-test("CLAUDE.md mirrors AGENTS.md", () => {
-  {
-    const canonicalLine = "`AGENTS.md` is the canonical agent guidance for this repository; keep this file aligned with it.";
-    const lines = (file) => readFileSync(resolve(file), "utf8").replace(/\r\n/g, "\n").split("\n");
-    const claude = lines("CLAUDE.md");
-    assert.equal(claude.filter((line) => line === canonicalLine).length, 1, "CLAUDE.md must carry the canonical-guidance line once");
-    assert.deepEqual(
-      claude.filter((line) => line !== canonicalLine),
-      lines("AGENTS.md"),
-      "AGENTS.md and CLAUDE.md must stay identical except for the canonical-guidance line",
-    );
+test("Claude imports scoped agent guides and shares the canonical skills directory", async () => {
+  const { readlink } = await import("node:fs/promises");
+  for (const file of ["CLAUDE.md", "shared/CLAUDE.md", "shared/data/stablecoins/CLAUDE.md"]) {
+    assert.equal(readFileSync(resolve(file), "utf8").trim(), "@AGENTS.md", file);
+    assert.ok(existsSync(resolve(dirname(file), "AGENTS.md")), `${file} must import a local guide`);
   }
+  assert.equal(await readlink(".claude/skills"), "../.agents/skills");
+  assert.ok(existsSync(".claude/skills/changelog-collect/SKILL.md"));
 });
 
 test("pre-push update lines", () => {
