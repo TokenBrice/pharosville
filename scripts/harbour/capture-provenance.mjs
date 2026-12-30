@@ -5,6 +5,23 @@ export function classifyGpu(identity) {
   return /nvidia|geforce|quadro|radeon|\bamd\b|intel|apple|adreno|mali|powervr|tegra/i.test(identity) ? "hardware" : "unknown";
 }
 
+export function detectGpuBackend(gpu, fallback = "WebGL2") {
+  return gpu.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? fallback;
+}
+
+/** Serialized into the page. Dev captures can fall back to loaded content, built link smoke cannot. */
+export async function collectDeliveryIdentity({ required = false } = {}) {
+  const digest = async (path) => {
+    const response = await fetch(path);
+    if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) {
+      if (required) throw new Error(`Missing built identity ${path}`);
+      return null;
+    }
+    return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
+  };
+  return { documentHash: await digest("/"), assetRegistryHash: await digest("/asset-registry.json") };
+}
+
 /** JSON with sorted keys, so receipts written in another field order still compare equal. */
 const canonical = (value) => JSON.stringify(value, (_key, v) => (v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) : v));

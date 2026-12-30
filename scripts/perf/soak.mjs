@@ -3,6 +3,7 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { PHAROSVILLE_API_ENDPOINT_KEYS } from "../../shared/types/pharosville-endpoint-keys.ts";
 import { runShot } from "./frame.mjs";
 import { createHash } from "node:crypto";
 import { trackResources, runSoak } from "./soak-scenarios.mjs";
@@ -68,7 +69,7 @@ async function main() {
     report = await runShot([
       "--url", url.href, ...(options.reducedMotion ? ["--reduced-motion"] : []),
       ...(fixtureHash ? ["--fixture-hash", fixtureHash] : []), "--cdp", "--init-script-file", initFile,
-      "--eval", `(${runSoak.toString()})(${JSON.stringify(options)})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0",
+      "--eval", `(${runSoak.toString()})(${JSON.stringify({ ...options, endpointKeys: PHAROSVILLE_API_ENDPOINT_KEYS })})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0",
       "--width", a.width, "--height", a.height, "--dpr", a.dpr, "--ready-timeout", a["ready-timeout"],
       "--timeout", String(Math.max(240, (mounted ? minutes * 60 : 0) + cycles * (options.readyTimeoutMs / 1000 + refreshes * 30 + options.settle / 500))),
       ...(a.profile === "igpu" ? ["--igpu"] : []),

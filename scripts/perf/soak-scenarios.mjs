@@ -113,7 +113,7 @@ export async function runSoak(options) {
       for (let refresh = 0; refresh < options.refreshes; refresh++) {
         window.__scenario?.advanceTo(Math.floor((cycle * options.refreshes + refresh + 1) * Math.min(300_000, 86_400_000 / (options.cycles * options.refreshes + 1))));
         const revision = engine.ctx.services.get("readiness").revision;
-        await Promise.all(["stablecoins", "chains", "stability", "pegSummary", "stress", "safetyGrades", "mintBurn"].map((key) => feed.refresh(key)));
+        await Promise.all(options.endpointKeys.map((key) => feed.refresh(key)));
         await waitFor(() => window.__harbourStats?.renderedRevision > revision, "refreshed model rendered");
         const errors = Object.entries(feed.payloads).filter(([, value]) => value.error).map(([key, value]) => `${key}: ${value.error}`);
         if (errors.length) throw new Error(`Soak feed refresh failed: ${errors.join("; ")}`);

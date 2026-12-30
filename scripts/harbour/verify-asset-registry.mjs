@@ -15,6 +15,7 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
 import { glbCapacity, readGlbJson } from "./glb-json.mjs";
+import { PACK_COUNTS } from "./build-asset-registry.mjs";
 import { retainAssets } from "./retain-assets.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), dist = resolve(process.argv[2] ?? "dist");
@@ -38,7 +39,7 @@ assert.ok(kitLodPack && kitFullPack && civicPack, "three hashed packs");
 assert.equal(packs.size, 3, "no other pack ships");
 const packCounts = Object.fromEntries([["kit-lod", kitLodPack], ["kit-full", kitFullPack], ["civic", civicPack]]
   .map(([name, pack]) => [name, Object.keys(packs.get(pack.url).entries).length]));
-assert.deepEqual(packCounts, { "kit-lod": 38, "kit-full": 34, civic: 17 }, "pack membership counts");
+assert.deepEqual(packCounts, PACK_COUNTS, "pack membership counts");
 const kitManifest = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
 const expectedLod = [
   ...kitManifest.hulls.map((h) => `/harbour/kit/${h.lod}`),
@@ -66,7 +67,7 @@ for (const h of emittedKit.hulls) {
 assert.ok(registry.preloads.some((entry) => entry.url === kitLodPack.url), "kit-lod preload");
 assert.ok(registry.preloads.some((entry) => entry.url === civicPack.url), "civic preload");
 assert.ok(!registry.preloads.some((entry) => entry.url === kitFullPack.url), "kit-full deferred");
-// Every GLB shipped under public/harbour (kit, civic, v2 legacy and the v3 archipelago cells) has exactly one transport.
+// Every GLB shipped under public/harbour (kit, civic and archipelago cells) has exactly one transport.
 const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true }))
   .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
 const shippedGlbs = (await walk(resolve(root, "public/harbour"))).filter((file) => file.endsWith(".glb"))

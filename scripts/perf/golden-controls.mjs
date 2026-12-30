@@ -1,17 +1,20 @@
-export function initializeCapture(controls) {
-  let seed = controls.seed >>> 0;
-  Math.random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  const NativeDate = Date;
+import { PHAROSVILLE_API_ENDPOINT_KEYS } from "../../shared/types/pharosville-endpoint-keys.ts";
+import { pinCaptureClock, replayInitScript } from "./snapshot-replay.mjs";
+
+export function goldenInitScript(snapshot, controls) {
+  return `${replayInitScript(snapshot)}
+window.__scenario.advanceTo(${JSON.stringify(controls.atMs ?? 0)});
+(${initializeCapture.toString()})(${JSON.stringify(controls)}, ${pinCaptureClock.toString()});`;
+}
+
+export function goldenSetupScript(controls) {
+  return `(${freezeCapture.toString()})(${JSON.stringify(controls)}, ${verifyEmblemTile.toString()}, ${PHAROSVILLE_API_ENDPOINT_KEYS.length})`;
+}
+
+function initializeCapture(controls, pinClock) {
   window.__goldenNow = controls.epoch;
   window.__scenarioEpoch = controls.epoch - (controls.atMs ?? 0);
-  function PinnedDate(...args) {
-    if (!new.target) return new NativeDate(window.__goldenNow).toString();
-    return Reflect.construct(NativeDate, args.length ? args : [window.__goldenNow], new.target);
-  }
-  PinnedDate.prototype = NativeDate.prototype;
-  Object.setPrototypeOf(PinnedDate, NativeDate);
-  PinnedDate.now = () => window.__goldenNow;
-  window.Date = PinnedDate;
+  pinClock({ seed: controls.seed, now: () => window.__goldenNow });
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (callback) => raf(() => callback(0));
   try { localStorage.setItem("pv:intro-seen", "1"); } catch { /* storage policy */ }
@@ -37,7 +40,7 @@ export function verifyEmblemTile({ image, meta, logoCount, canvas, createCanvas 
   if (!expected.some((value, i) => i % 4 === 3 && value > 0) || !actual.every((value, i) => value === expected[i])) throw new Error("Golden atlas does not contain the decoded logo tile");
 }
 
-export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }, verifyTile) {
+export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }, verifyTile, endpointCount = PHAROSVILLE_API_ENDPOINT_KEYS.length) {
   const e = window.__harbour;
   if (!e) throw new Error("No Harbour engine");
   const data = e.systems.find((s) => s.name === "data");
@@ -45,7 +48,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   let legacySince = 0;
   for (;;) {
     const feed = e.ctx.services.get("feed"), readiness = e.ctx.services.get("readiness");
-    const base = e.ready.size === e.systems.length && Object.keys(feed?.payloads ?? {}).length === 7;
+    const base = e.ready.size === e.systems.length && Object.keys(feed?.payloads ?? {}).length === endpointCount;
     if (readiness) {
       // Current contract: a prepared, coherent model with no pending preparation.
       if (base && readiness.prepared && !data.preparing && !data.dirty && data.queued == null) break;
@@ -54,7 +57,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
       legacySince ||= performance.now();
       if (performance.now() - legacySince > 3000) break;
     }
-    if (performance.now() > deadline) throw new Error("Golden requires all systems, seven payloads and a prepared coherent model");
+    if (performance.now() > deadline) throw new Error("Golden requires all systems, all payloads and a prepared coherent model");
     await new Promise((r) => setTimeout(r, 100));
   }
   // System readiness precedes deferred emblem decode and the office scan's asynchronous

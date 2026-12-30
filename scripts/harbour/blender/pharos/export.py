@@ -18,10 +18,11 @@ The GLB is authored at the platform centre, unrotated; the runtime stands it at 
 Every export asserts the anchors the runtime reads (contract() below) before it writes anything public. The meshopt GLB
 and its .gz are made and checked beside the raw one, then renamed into place; a failed compression publishes nothing.
 """
-import sys, os, json, subprocess, gzip, shutil, struct
+import sys, os, json
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, gzip_file, manifest_lock, write_manifest
 sys.path.insert(0, os.path.join(HERE, '..', 'hulls'))
 sys.path.insert(0, HERE)
 import bpy
@@ -161,31 +162,6 @@ def palette_check(objs):
     return n
 
 
-def check_glb(path):
-    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
-    with open(path, 'rb') as f:
-        data = f.read()
-    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
-    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
-    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
-        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
-
-
-def install(pairs):
-    """Publish validated (staged, public) files: copy them all beside their targets, then rename. A failed export or a
-    full disk leaves every shipped file whole."""
-    temps = [(src, dst, f'{dst}.{os.getpid()}.tmp') for src, dst in pairs]
-    try:
-        for src, _, tmp in temps:
-            shutil.copyfile(src, tmp)
-        for _, dst, tmp in temps:
-            os.replace(tmp, dst)
-    finally:
-        for _, _, tmp in temps:
-            if os.path.exists(tmp):
-                os.remove(tmp)
-
-
 reset_scene()
 root, info = geo.build()
 root['runtime'] = ('pharos: rotate node "mirror" about up (beam along its +Z); "lantern" = fire height (beam origin); '
@@ -210,39 +186,36 @@ for o in objs:
     o.select_set(True)
 bpy.context.view_layer.objects.active = root
 stem = os.path.splitext(os.path.basename(OUT))[0] if OUT else 'lighthouse'
-raw = os.path.join(RAW, stem + '.raw.glb')
-bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
-                          export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
-                          export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
-                          export_materials='EXPORT', export_normals=True, export_texcoords=True,
-                          export_image_format='NONE', export_animations=False)
-nodes = {o.name: gl(o.matrix_world.translation) for o in objs if o.type == 'EMPTY'}
-out = OUT or os.path.join(PUB, 'lighthouse.glb')
-staged = os.path.join(RAW, stem + '.staged.glb')
-r = subprocess.run(['npx', '--yes', '@gltf-transform/cli@4.1.1', 'meshopt', raw, staged], capture_output=True, text=True, timeout=600, cwd=ROOT)
-if r.returncode != 0:
-    print('MESHOPT failed', r.stderr[-800:])
-    raise SystemExit(1)
-check_glb(staged)
-published = [(staged, out)]
-if '--no-compress' not in ARGV:
-    with open(staged, 'rb') as fh:
-        data = fh.read()
-    with open(staged + '.gz', 'wb') as fh:
-        fh.write(gzip.compress(data, 9, mtime=0))
-    published.append((staged + '.gz', out + '.gz'))
-install(published)
-bbox = None
-ms = [o for o in objs if o.type == 'MESH']
-if ms:
-    from mathutils import Vector
-    pts = [o.matrix_world @ v.co for o in ms for v in o.data.vertices]
-    lo = [round(min(p[i] for p in pts), 3) for i in range(3)]
-    hi = [round(max(p[i] for p in pts), 3) for i in range(3)]
-    bbox = dict(min=lo, max=hi, size=[round(b - a, 3) for a, b in zip(lo, hi)])
-report = dict(version=VERSION, tris=st, nodes=nodes, ao=ao, warm_safe=warm, bbox_blender_m=bbox,
-              bytes=os.path.getsize(out), bytes_gz=os.path.getsize(out + '.gz') if os.path.exists(out + '.gz') else None,
-              info={k: (round(v, 2) if isinstance(v, float) else v) for k, v in info.items()},
-              kb=round(os.path.getsize(out) / 1024, 1), kb_raw=round(os.path.getsize(raw) / 1024, 1))
-json.dump(report, open(os.path.join(RAW, (stem + '.' if OUT else '') + 'export.json'), 'w'), indent=1)
-print('PHAROS_EXPORT', json.dumps(report))
+with export_dirs(RAW) as (_, raw_dir, staging):
+    raw = os.path.join(raw_dir, stem + '.raw.glb')
+    bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
+                              export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
+                              export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
+                              export_materials='EXPORT', export_normals=True, export_texcoords=True,
+                              export_image_format='NONE', export_animations=False)
+    nodes = {o.name: gl(o.matrix_world.translation) for o in objs if o.type == 'EMPTY'}
+    out = OUT or os.path.join(PUB, 'lighthouse.glb')
+    staged = os.path.join(staging, stem + '.glb')
+    compress(raw, staged, level='high', timeout=600)
+    published = [(raw, os.path.join(RAW, stem + '.raw.glb')), (staged, out)]
+    gz = out + '.gz'
+    if '--no-compress' not in ARGV:
+        gzip_file(staged, python_gzip=True)
+        gz = staged + '.gz'
+        published.append((gz, out + '.gz'))
+    bbox = None
+    ms = [o for o in objs if o.type == 'MESH']
+    if ms:
+        from mathutils import Vector
+        pts = [o.matrix_world @ v.co for o in ms for v in o.data.vertices]
+        lo = [round(min(p[i] for p in pts), 3) for i in range(3)]
+        hi = [round(max(p[i] for p in pts), 3) for i in range(3)]
+        bbox = dict(min=lo, max=hi, size=[round(b - a, 3) for a, b in zip(lo, hi)])
+    report = dict(version=VERSION, tris=st, nodes=nodes, ao=ao, warm_safe=warm, bbox_blender_m=bbox,
+                  bytes=os.path.getsize(staged), bytes_gz=os.path.getsize(gz) if os.path.exists(gz) else None,
+                  info={k: (round(v, 2) if isinstance(v, float) else v) for k, v in info.items()},
+                  kb=round(os.path.getsize(staged) / 1024, 1), kb_raw=round(os.path.getsize(raw) / 1024, 1))
+    summary = os.path.join(RAW, (stem + '.' if OUT else '') + 'export.json')
+    with manifest_lock(os.path.join(RAW, '.pharos-manifest.lock')):
+        write_manifest(summary, report, published, kit=False)
+    print('PHAROS_EXPORT', json.dumps(report))

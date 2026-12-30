@@ -66,7 +66,7 @@
  */
 import { replaySnapshot, pinCaptureClock } from "../perf/snapshot-replay.mjs";
 import { createHash } from "node:crypto";
-import { capturePaths, classifyGpu, drainGovernor, requireSnapshot } from "./capture-provenance.mjs";
+import { capturePaths, classifyGpu, collectDeliveryIdentity, detectGpuBackend, drainGovernor, requireSnapshot } from "./capture-provenance.mjs";
 import { observeLongTasks } from "./long-tasks.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { captureLock, connectShared } from "./shared-browser.mjs";
@@ -684,17 +684,10 @@ async function collectBaseProvenance(gpu, fallbackBackend) {
       driver = info.gpu.devices.map((device) => ({ vendor: device.driverVendor ?? null, version: device.driverVersion ?? null }));
     } finally { await system.detach(); }
   } catch { /* driver details are not exposed on every CDP backend */ }
-  const deliveryIdentity = await page.evaluate(async () => {
-    const hash = async (path) => {
-      const response = await fetch(path);
-      if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) return null;
-      return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
-    };
-    return { documentHash: await hash("/"), assetRegistryHash: await hash("/asset-registry.json") };
-  });
+  const deliveryIdentity = await page.evaluate(collectDeliveryIdentity);
   const device = await page.evaluate(() => ({ platform: navigator.platform, userAgent: navigator.userAgent,
     input: navigator.maxTouchPoints > 0 ? "touch" : "pointer", reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches }));
-  return { schemaVersion: 1, gpu, backend: gpu.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? fallbackBackend,
+  return { schemaVersion: 1, gpu, backend: detectGpuBackend(gpu, fallbackBackend),
     buildHashKind: build.sourceHash ? "serving-source" : deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? "document-registry" : "loaded-content",
     device, deliveryIdentity, browser: await browser.version(), driver, driverAvailability: driver?.some((device) => device.version) ? "CDP SystemInfo" : "unavailable",
     buildHash: build.sourceHash ?? createHash("sha256").update(JSON.stringify(deliveryIdentity.documentHash && deliveryIdentity.assetRegistryHash ? deliveryIdentity : build.content)).digest("hex"), fixtureHash };

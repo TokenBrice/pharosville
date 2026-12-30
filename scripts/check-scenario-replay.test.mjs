@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { goldenInitScript, goldenSetupScript } from "./perf/golden-controls.mjs";
 import { createReplay, replayInitScript, replaySnapshot } from "./perf/snapshot-replay.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
@@ -31,6 +32,7 @@ test("capture accepts the canonical steps and leaves non-API requests alone", as
   assert.equal(await fetch("/asset.js"), "network");
   assert.equal(await fetch("https://other.test/api/chains"), "network");
   await assert.rejects(fetch("/api/missing"), /snapshot missing/);
+  await assert.rejects(fetch("http://["), TypeError);
 });
 
 for (const status of [204, 205, 304]) test(`capture replays ${status} without a body`, async () => {
@@ -74,4 +76,26 @@ test("capture accepts every scenario fixture and cancels pending requests", asyn
       assert.equal((await fetch(path)).status, row.status ?? 200, file);
     }
   }
+});
+
+test("golden initialization replays the selected step with a pinned clock, RNG and boot frame", async () => {
+  const scenario = { epoch: 1000, steps: [
+    { atMs: 0, responses: { "/api/a": { body: "before" } } },
+    { atMs: 50, responses: { "/api/a": { body: "after" } } },
+  ] };
+  const context = {
+    ...globals, Date: class extends Date {}, requestAnimationFrame: callback => callback(123),
+    document: { documentElement: { appendChild() {} }, createElement: () => ({}) },
+    fetch: async () => "network",
+  };
+  context.window = context;
+  runInNewContext(goldenInitScript(scenario, { atMs: 50, epoch: 1050, seed: 42 }), context);
+  assert.equal(await (await context.fetch("/api/a")).text(), "after");
+  assert.equal(await context.fetch("https://other.test/api/a"), "network");
+  assert.equal(context.Date.now(), 1050);
+  context.__goldenNow += 10;
+  assert.equal(new context.Date().getTime(), 1060);
+  assert.equal(runInNewContext("Math.random()", context), 0.2523451747838408);
+  assert.equal(context.requestAnimationFrame(t => t), 0);
+  await assert.rejects(runInNewContext(goldenSetupScript({}), context), /No Harbour engine/);
 });

@@ -4,9 +4,10 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { initializeCapture, freezeCapture, verifyEmblemTile } from "./golden-controls.mjs";
+import { goldenInitScript, goldenSetupScript } from "./golden-controls.mjs";
+import { loadEndpointPaths } from "./origin.mjs";
 import { runShot } from "./frame.mjs";
-import { createReplay, replayInitScript } from "./snapshot-replay.mjs";
+import { createReplay } from "./snapshot-replay.mjs";
 
 const { values: a } = parseArgs({ options: {
   help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/golden" }, snapshot: { type: "string" },
@@ -40,7 +41,7 @@ Compare same GPU/profile/DPR/snapshot hash with compare.mjs; human native-resolu
 async function main() {
   if (a["record-snapshot"]) {
     const snapshot = { epoch: Date.now(), responses: {} };
-    for (const path of ["/api/stablecoins", "/api/chains", "/api/stability-index?detail=true", "/api/peg-summary", "/api/stress-signals", "/api/safety-grades", "/api/mint-burn-flows"]) {
+    for (const path of await loadEndpointPaths()) {
       const response = await fetch(new URL(path, a.origin), { headers: { accept: "application/json" } });
       if (!response.ok) throw new Error(`Snapshot ${path}: HTTP ${response.status}`);
       const body = await response.text();
@@ -66,14 +67,14 @@ async function main() {
   await mkdir(out, { recursive: true });
   const controls = { atMs: Number(a["at-ms"]), epoch: snapshot.epoch + Number(a["at-ms"]), seed: Number(a.seed), elapsed: Number(a.elapsed), filmstrip, interval, emptyFixture: !!a["empty-fixture"] };
   const initFile = resolve(out, "capture-init.js");
-  await writeFile(initFile, `${replayInitScript(snapshot)}\nwindow.__scenario.advanceTo(${Number(a["at-ms"])});\n(${initializeCapture.toString()})(${JSON.stringify(controls)});`);
+  await writeFile(initFile, goldenInitScript(snapshot, controls));
   const manifest = { meta: { tool: "golden", date: new Date().toISOString(), origin: a.origin, snapshot: resolve(a.snapshot), snapshotSha256: createHash("sha256").update(snapshotText).digest("hex"), profile: a.profile, quality: a.quality, ...controls, protocol: "pinned Date/RNG/boot-rAF; converged private clocks and uniforms; zero-delta stills or fixed-step normal motion", humanReviewRequired: true }, captures: [] };
   let failure;
   outer: for (const dpr of dprs) for (const view of views) for (const hour of hours) for (const season of seasons) for (const band of weather) {
     const id = `${view}-t${hour}-${season}-${band.toLowerCase()}-d${dpr}`;
     const url = new URL(a.origin);
     for (const [key, value] of Object.entries({ view: view === "closest" ? "heart" : view, t: hour, season, weather: band, quality: a.quality, dpr, motion: filmstrip ? "full" : "reduce", intro: "0" })) url.searchParams.set(key, value);
-    const setup = `(${freezeCapture.toString()})(${JSON.stringify({ ...controls, closest: view === "closest", band })}, ${verifyEmblemTile.toString()})`;
+    const setup = goldenSetupScript({ ...controls, closest: view === "closest", band });
     try {
       const report = await runShot(["--url", url.href, "--fixture-hash", manifest.meta.snapshotSha256, "--init-script-file", initFile, "--eval", setup, "--eval-wait", "0", "--frame-eval", "window.__goldenRender(window.__captureFrameIndex)", "--seconds", "0", "--wait", "0", "--dpr", dpr, "--width", a.width, "--height", a.height, "--ready-timeout", a["ready-timeout"], ...(a.profile === "igpu" ? ["--igpu"] : []), ...(filmstrip > 1 ? ["--burst", String(filmstrip - 1), "--interval", "0"] : [])], resolve(out, id));
       manifest.captures.push({ id, file: `${id}.png`, frames: filmstrip || 1, gpu: report.gpu, provenance: report.provenance, stats: report.stats, state: report.evalResult });

@@ -1,5 +1,5 @@
 import { classifyGpu } from "../harbour/capture-provenance.mjs";
-import { percentile, positiveSamples as positive } from "./extras-budget.mjs";
+import { percentile, positiveSamples as positive } from "./perf-utils.mjs";
 
 export function validateSteadyOptions(options) {
   if (options.assert && !options.snapshot?.trim()) {

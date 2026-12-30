@@ -1,7 +1,7 @@
 /**
  * BRAND COLOURS (unified into `npm run sync:pharos-watch`): slug-keyed logos → data/brand-colors.json "#primary|#secondary".
- * The heuristic is scripts/pharosville/extract-brand-colors.mjs's (saturation-weighted hue histogram, grey fallback,
- * livery-safe lightness clamp, OKLab distance guard), but it decodes with sharp instead of a browser, and it is
+ * Sharp decodes each logo for a saturation-weighted hue histogram, grey fallback,
+ * livery-safe lightness clamp and OKLab distance guard. Processing is
  * INCREMENTAL: only ids that are new, whose logo moved, or whose logo bytes changed in this sync are (re)derived. Every
  * other entry is kept verbatim, so a sync never churns colours it did not need to touch. data/brand-color-overrides.json
  * always wins, verbatim, over a derived or an existing colour; after removing an override, `--recompute <id,...|all>`

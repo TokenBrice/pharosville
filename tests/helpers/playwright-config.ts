@@ -15,6 +15,15 @@ interface PharosvilleProjectUse {
   viewport: typeof PHAROSVILLE_BASE_VIEWPORT;
 }
 
+export function buildSharedUse(baseURL: string, trace: TraceMode): PharosvilleProjectUse {
+  return {
+    baseURL,
+    viewport: PHAROSVILLE_BASE_VIEWPORT,
+    contextOptions: { reducedMotion: "reduce" },
+    trace,
+  };
+}
+
 const browserDeviceProfiles = {
   chromium: devices["Desktop Chrome"],
   firefox: devices["Desktop Firefox"],

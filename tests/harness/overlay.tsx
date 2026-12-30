@@ -1,3 +1,4 @@
+import { PHAROSVILLE_API_ENDPOINT_KEYS } from "../../shared/types/pharosville-endpoint-keys";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { HarbourUI } from "../../src/harbour/ui/App";
@@ -134,7 +135,7 @@ export async function mountOverlayHarness(element: HTMLElement) {
     recovery: (active: boolean) => showRecovery(active),
     postcardFailure: (active: boolean) => { postcardFailure = active; },
     fail: () => fail(),
-    async refresh() { await Promise.all(["stablecoins", "chains", "stability", "pegSummary", "stress", "safetyGrades", "mintBurn"].map((key) => feed.refresh(key as Parameters<typeof feed.refresh>[0]))); set({ model: buildHarbourModel(feed.payloads, Date.now()), tick: state.tick + 1 }); present(); },
+    async refresh() { await Promise.all(PHAROSVILLE_API_ENDPOINT_KEYS.map((key) => feed.refresh(key))); set({ model: buildHarbourModel(feed.payloads, Date.now()), tick: state.tick + 1 }); present(); },
     dispose() { root.unmount(); store.dispose(); },
   };
 }

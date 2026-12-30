@@ -6,7 +6,10 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { classifyGpu } from "../harbour/capture-provenance.mjs";
-import { median } from "./frame.mjs";
+import { evidenceUrl, median, percentile, positiveSamples, verdict } from "./perf-utils.mjs";
+
+// supersample-receipt still consumes these through this module.
+export { evidenceUrl, percentile, positiveSamples, verdict };
 
 export const EXTRA_STATES = [
   { id: "dawn", hour: 6.9, weather: "CALM", season: "summer", extras: ["crowns", "twilight"] },
@@ -39,23 +42,10 @@ export function extrasMatrix() {
   });
 }
 
-export function verdict(rows) {
-  const status = rows.some((r) => r.status === "FAIL") ? "FAIL" : rows.some((r) => r.status !== "PASS") ? "UNVERIFIED" : "PASS";
-  return { status, exitCode: status === "PASS" ? 0 : status === "FAIL" ? 1 : 78, rows };
-}
 export function budgetDelta(before, after, yardstick, fraction, noise = 0) {
   if (![before, after, yardstick, fraction, noise].every(Number.isFinite) || before <= 0 || after <= 0 || yardstick <= 0 || fraction < 0 || noise < 0) return { status: "UNVERIFIED" };
   const deltaMs = after - before, limitMs = fraction * yardstick + noise;
   return { status: deltaMs <= limitMs + 1e-9 ? "PASS" : "FAIL", deltaMs, limitMs, yardstickMs: yardstick, percentOfLow: 100 * deltaMs / yardstick, noiseMs: noise };
-}
-export function evidenceUrl(value) {
-  try { return new URL(value); } catch { return null; }
-}
-export function percentile(values, p) {
-  return [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * p))];
-}
-export function positiveSamples(values) {
-  return Array.isArray(values) && values.length >= 100 && values.every((v) => Number.isFinite(v) && v > 0);
 }
 
 /** Reject labels/rounded medians without the underlying, matched, non-disjoint samples. */

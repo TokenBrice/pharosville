@@ -12,12 +12,7 @@ import sys
 import os
 import json
 import struct
-import subprocess
 import importlib
-import contextlib
-import fcntl
-import shutil
-import tempfile
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,7 +37,9 @@ from tt_titans import (  # noqa: E402
     TITANS, build, build_titan_lod, BUDGET_BY_CLASS, LOD_BUDGET_BY_CLASS, MAX_DIMS_BY_CLASS,
 )
 
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, manifest_lock, write_manifest, gzip_file
+
 OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'titans')
 KIT = os.path.join(ROOT, 'public', 'harbour', 'kit')
 os.makedirs(OUTPUT, exist_ok=True)
@@ -99,19 +96,6 @@ def fresh():
     ensure_titan_materials()
 
 
-def compress(src, dst):
-    r = subprocess.run(
-        ['npx', '-y', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst, '--level', 'medium'],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    if r.returncode != 0:
-        print('COMPRESS FAIL', dst, r.stderr[-800:])
-        raise SystemExit(1)
-    check_glb(dst)
-    with open(dst + '.gz', 'wb') as f:
-        f.write(subprocess.run(['gzip', '-9', '-n', '-c', dst], check=True, capture_output=True).stdout)
-
-
 def verify_glb_ao(path):
     """Read GLB JSON chunk and return list of mesh names that carry `_AO`."""
     with open(path, 'rb') as f:
@@ -125,90 +109,7 @@ def verify_glb_ao(path):
     return has_ao
 
 
-def check_glb(path):
-    """A staged GLB must be whole and meshopt-compressed before it may replace a shipped one."""
-    with open(path, 'rb') as f:
-        data = f.read()
-    whole = len(data) >= 20 and struct.unpack_from('<4sII', data) == (b'glTF', 2, len(data))
-    g = json.loads(data[20:20 + struct.unpack_from('<I', data, 12)[0]]) if whole else {}
-    if 'EXT_meshopt_compression' not in g.get('extensionsUsed', []):
-        raise SystemExit(f'{path}: not a complete meshopt GLB; nothing was published')
-
-
-def install(pairs):
-    """Stage the complete set beside its destinations, manifest last. Keep the old inodes until every swap succeeds."""
-    temps, backups, done = [], {}, []
-    try:
-        for src, dst in pairs:
-            tmp = f'{dst}.{os.getpid()}.tmp'
-            temps.append((tmp, dst))
-            shutil.copyfile(src, tmp)
-            if os.path.exists(dst):
-                backup = tmp + '.bak'
-                os.link(dst, backup)
-                backups[dst] = backup
-        for tmp, dst in temps:
-            os.replace(tmp, dst)
-            done.append(dst)
-    except BaseException:
-        failed = []
-        for dst in reversed(done):
-            backup = backups.pop(dst, None)  # retain this backup if restoration itself fails
-            try:
-                if backup is None:
-                    os.unlink(dst)
-                else:
-                    os.replace(backup, dst)
-            except OSError as error:
-                failed.append((dst, backup, str(error)))
-        if failed:
-            raise RuntimeError(f'Incomplete rollback (destination, backup, error): {failed}')
-        raise
-    finally:
-        for tmp, _ in temps:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        for backup in backups.values():
-            os.unlink(backup)
-
-
-@contextlib.contextmanager
-def manifest_lock():
-    """Held around every read-merge-write of the shared kit/manifest.json, so parallel exporters keep each other's entries.
-    Build and compress outside it."""
-    with open(os.path.join(ROOT, 'outputs', 'harbour', '.kit-manifest.lock'), 'w') as f:
-        fcntl.flock(f, fcntl.LOCK_EX)    # released when the file closes, a crash included
-        yield
-
-
-def canonical(v):
-    """Numbers as JSON.stringify writes them (3, not 3.0; never -0)."""
-    if isinstance(v, dict):
-        return {k: canonical(x) for k, x in v.items()}
-    if isinstance(v, (list, tuple)):
-        return [canonical(x) for x in v]
-    return int(v) if isinstance(v, float) and v.is_integer() else v
-
-
-def write_manifest(path, M, pairs=()):
-    """The kit manifest's own format (JSON.stringify(m, null, 2) + newline): a round trip leaves other lanes' bytes alone."""
-    tmp = f'{path}.{os.getpid()}.manifest.tmp'
-    try:
-        with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
-            f.write(json.dumps(canonical(M), indent=2, ensure_ascii=False) + '\n')
-        install([*pairs, (tmp, path)])
-    finally:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-
-
-# Explicit raw-only builds keep their scratch files for the lineup tools.
-with (tempfile.TemporaryDirectory(dir=OUTPUT) if COMPRESS else contextlib.nullcontext(OUTPUT)) as work:
-    RAW = os.path.join(work, 'raw')
-    STAGED = os.path.join(work, 'staged')
-    os.makedirs(RAW, exist_ok=True)
-    if COMPRESS:
-        os.makedirs(STAGED)
+with export_dirs(OUTPUT, COMPRESS) as (_, RAW, STAGED):
 
     hulls, lods, report, dim_errors = [], [], [], []
     for vid, coin, cls, _, desc in TITANS:
@@ -273,6 +174,7 @@ with (tempfile.TemporaryDirectory(dir=OUTPUT) if COMPRESS else contextlib.nullco
             src = os.path.join(RAW, fname)
             dst = os.path.join(STAGED, fname)
             compress(src, dst)
+            gzip_file(dst)
             if not fname.endswith('_lod.glb'):
                 ao_meshes = verify_glb_ao(dst)
                 if not {'hull', 'deck', 'mast'}.issubset(set(ao_meshes)):

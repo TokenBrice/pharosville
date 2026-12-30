@@ -44,11 +44,11 @@ Pipeline: Blender glTF export (outputs/harbour/ports/<run>/<slug>.raw.glb) -> sc
 EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling. All of it
 happens in outputs/harbour/ports/; public/ changes only once every monument of the run has passed.
 """
-import sys, os, math, json, random, subprocess, struct, shutil, fcntl
-import tempfile
+import sys, os, math, json, random, subprocess, struct
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, gzip_file, manifest_lock, write_manifest
 sys.path.insert(0, os.path.join(HERE, '..', 'hulls'))
 sys.path.insert(0, os.path.join(HERE, '..', 'pharos'))
 import bpy
@@ -1384,69 +1384,29 @@ def verify_glb(slug, path):
     return dict(tris_glb=tris, bytes=size, validator=dict(errors=val['errors'], warnings=val['warnings']))
 
 
-def install(pairs):
-    """Stage the complete set beside its destinations, manifest last. Keep the old inodes until every swap succeeds."""
-    temps, backups, done = [], {}, []
-    try:
-        for src, dst in pairs:
-            tmp = f'{dst}.{os.getpid()}.tmp'
-            temps.append((tmp, dst))
-            shutil.copyfile(src, tmp)
-            if os.path.exists(dst):
-                backup = tmp + '.bak'
-                os.link(dst, backup)
-                backups[dst] = backup
-        for tmp, dst in temps:
-            os.replace(tmp, dst)
-            done.append(dst)
-    except BaseException:
-        failed = []
-        for dst in reversed(done):
-            backup = backups.pop(dst, None)  # retain this backup if restoration itself fails
-            try:
-                if backup is None:
-                    os.unlink(dst)
-                else:
-                    os.replace(backup, dst)
-            except OSError as error:
-                failed.append((dst, backup, str(error)))
-        if failed:
-            raise RuntimeError(f'Incomplete rollback (destination, backup, error): {failed}')
-        raise
-    finally:
-        for tmp, _ in temps:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-        for backup in backups.values():
-            os.unlink(backup)
-
-
-def export(slug, root, staging):
+def export(slug, root, raw_dir, staging):
     os.makedirs(PUB, exist_ok=True)
     objs = descendants(root)
     bpy.ops.object.select_all(action='DESELECT')
     for o in objs:
         o.select_set(True)
     bpy.context.view_layer.objects.active = root
-    raw = os.path.join(staging, f'{slug}.raw.glb')
+    raw = os.path.join(raw_dir, f'{slug}.raw.glb')
     bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
                               export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
                               export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
                               export_materials='EXPORT', export_normals=True, export_texcoords=True,
                               export_image_format='NONE', export_animations=False)
     out = os.path.join(staging, f'{slug}.glb')
-    r = subprocess.run(['node', 'scripts/harbour/meshopt.mjs', raw, out, 'high'], capture_output=True, text=True,
-                       timeout=600, cwd=ROOT)
-    assert r.returncode == 0, f'meshopt failed: {r.stderr[-800:]}'
+    compress(raw, out, level='high', timeout=600)
     rep = verify_glb(slug, out)
     if not NO_GZ:
-        with open(out + '.gz', 'wb') as fh:
-            subprocess.run(['gzip', '-9', '-n', '-c', out], stdout=fh, check=True)
+        gzip_file(out)
     rep.update(bytes_gz=None if NO_GZ else os.path.getsize(out + '.gz'), kb_raw=round(os.path.getsize(raw) / 1024, 1))
     return rep
 
 
-def main(staging):
+def main(raw_dir, staging):
     report = {}
     for slug in SPEC:
         if ONLY and slug not in ONLY:
@@ -1457,20 +1417,16 @@ def main(staging):
             import pharos_bake
             info['ao'] = pharos_bake.bake_ao([o for o in descendants(root) if o.name == slug])
         info['palette_corners'] = palette_check(descendants(root))
-        info.update(export(slug, root, staging))
+        info.update(export(slug, root, raw_dir, staging))
         report[slug] = info
         print('PORT_MONUMENT', slug, json.dumps(info))
     files = [f'{slug}.glb{ext}' for slug in report for ext in (('',) if NO_GZ else ('', '.gz'))]
     pairs = [(os.path.join(staging, f), os.path.join(PUB, f)) for f in files]
-    with open(os.path.join(OUTPUT, '.ports-manifest.lock'), 'w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        summary = os.path.join(staging, 'ports.export.json')
-        with open(summary, 'w', encoding='utf-8') as f:
-            json.dump(report, f, indent=1)
-        install([*pairs, (summary, os.path.join(OUTPUT, 'ports.export.json'))])
+    with manifest_lock(os.path.join(OUTPUT, '.ports-manifest.lock')):
+        write_manifest(os.path.join(OUTPUT, 'ports.export.json'), report, pairs, kit=False)
     print('PORT_MONUMENTS_OK', json.dumps({s: (r['tris'], r['bytes'], r['bytes_gz']) for s, r in report.items()}))
 
 
 os.makedirs(OUTPUT, exist_ok=True)
-with tempfile.TemporaryDirectory(dir=OUTPUT) as staging:
-    main(staging)
+with export_dirs(OUTPUT) as (_, raw_dir, staging):
+    main(raw_dir, staging)

@@ -11,7 +11,6 @@
  * Profiles (separate processes only because their launch flags differ):
  *   standard  :9333   normal vsync
  *   uncapped  :9334   --disable-gpu-vsync --disable-frame-rate-limit
- *   webgpu    :9335   --enable-unsafe-webgpu --enable-features=Vulkan
  *   igpu      :9336   headless ANGLE on GL/EGL instead of Vulkan: lands on the AMD Raphael iGPU (laptop-class
  *                     proxy; shot.mjs --igpu refuses any other GPU string), normal vsync
  *   igpu-uncapped :9337  the same, with the uncapped flags (shot.mjs --igpu --uncapped)
@@ -33,7 +32,6 @@ const ROOT = "/var/tmp/harbour-capture";
 export const PROFILES = {
   standard: { port: 9333, flags: [] },
   uncapped: { port: 9334, flags: ["--disable-gpu-vsync", "--disable-frame-rate-limit"] },
-  webgpu: { port: 9335, flags: ["--enable-unsafe-webgpu"] },
   igpu: { port: 9336, flags: [], angle: "gl-egl" },
   "igpu-uncapped": { port: 9337, flags: ["--disable-gpu-vsync", "--disable-frame-rate-limit"], angle: "gl-egl" },
 };

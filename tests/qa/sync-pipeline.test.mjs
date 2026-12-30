@@ -484,25 +484,44 @@ it.skipIf(!python)("Blender exporters publish staged files whole and never lose 
   const root = await mkdtemp(join(tmpdir(), "pv-exporters-"));
   onTestFinished(() => rm(root, { recursive: true, force: true }));
   await mkdir(join(root, "outputs/harbour"), { recursive: true });
-  // The exporters need Blender; their publishing helpers do not. Load those from each file and drive them for real.
+  // Copy the shared module with its relative root intact so its real default kit lock lives in the scratch tree.
+  const helper = "scripts/harbour/blender/_export_util.py";
+  await mkdir(dirname(join(root, helper)), { recursive: true });
+  await copyFile(join(repo, helper), join(root, helper));
   await writeFile(join(root, "probe.py"), `
-import ast, contextlib, fcntl, json, os, shutil, struct, sys
+import ast, json, os, sys
 ROOT, script, step = sys.argv[1:4]
-names = {'check_glb', 'install', 'manifest_lock', 'canonical', 'write_manifest'}
-tree = ast.parse(open(script, encoding='utf-8').read())
-exec(compile(ast.Module([n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in names], []), script, 'exec'))
+sys.path.insert(0, os.path.join(ROOT, 'scripts', 'harbour', 'blender'))
+from _export_util import check_glb, export_dirs, install, manifest_lock, write_manifest
+
+name = os.path.basename(os.path.dirname(script))
+kit = name in ('hulls', 'titans', 'wrecks')
+direct_install = name in ('wrecks', 'vegetation')
 path = os.path.join(ROOT, 'manifest.json')
 if step == 'merge':
     for i in range(20):
         with manifest_lock():
             M = json.load(open(path, encoding='utf-8'))
-            M[f'{os.path.basename(os.path.dirname(script))}-{i}'] = [i + 0.0, -0.0, 0.5]
+            M[f'{name}-{i}'] = [i + 0.0, -0.0, 0.5]
             write_manifest(path, M)
 elif step == 'install':
+    # Check wiring without importing bpy, then exercise the actual helpers.
+    tree = ast.parse(open(script, encoding='utf-8').read())
+    imported = {a.name for n in tree.body if isinstance(n, ast.ImportFrom) and n.module == '_export_util' for a in n.names}
+    calls = {n.func.id: n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+    needed = {'compress', 'export_dirs', 'manifest_lock', 'install' if direct_install else 'write_manifest'}
+    if name in ('titans', 'ports', 'pharos', 'vegetation'):
+        needed.add('gzip_file')
+    assert needed <= imported and needed <= calls.keys(), name
+    if kit:
+        assert not calls['manifest_lock'].args and not calls['manifest_lock'].keywords
     p = lambda n: os.path.join(ROOT, n)
     try:
-        install([(p('new-a'), p('a')), (p('missing'), p('b'))])
+        with export_dirs(ROOT) as (work, raw, staged), export_dirs(ROOT) as (work2, raw2, staged2):
+            assert raw != raw2 and staged != staged2 and all(map(os.path.isdir, [raw, raw2, staged, staged2]))
+            install([(p('new-a'), p('a')), (p('missing'), p('b'))])
     except FileNotFoundError:
+        assert not os.path.exists(work) and not os.path.exists(work2)
         print('refused')
 elif step == 'rollback':
     p = lambda n: os.path.join(ROOT, n)
@@ -512,16 +531,19 @@ elif step == 'rollback':
     for fail in ('created', 'b', 'manifest.json'):
         swaps = []
         def injected(src, dst):
+            if not swaps and not direct_install:
+                with open(f'{path}.{os.getpid()}.manifest.tmp', encoding='utf-8') as manifest:
+                    assert json.load(manifest) == {'attempt': fail}
             swaps.append(os.path.basename(dst))
             if dst == p(fail):
                 raise OSError('injected swap failure')
             replace(src, dst)
         os.replace = injected
         try:
-            if 'write_manifest' in globals():
-                write_manifest(path, {'attempt': fail}, pairs)
-            else:
+            if direct_install:
                 install([*pairs, (p('new-a'), path)])
+            else:
+                write_manifest(path, {'attempt': fail}, pairs, kit=kit)
         except OSError as error:
             assert str(error) == 'injected swap failure'
         else:
@@ -541,16 +563,17 @@ elif step == 'check':
   expect(Object.keys(merged)).toHaveLength(60);
   expect(text).toBe(`${JSON.stringify(merged, null, 2)}\n`);
 
-  for (const name of ["pharos", "titans", "hulls", "civic", "wrecks", "ports"]) {
+  const exporters = ["pharos", "titans", "hulls", "civic", "wrecks", "ports", "vegetation"];
+  for (const name of exporters) {
     for (const [file, body] of [["a", "shipped a"], ["b", "shipped b"], ["new-a", "new"]]) await put(root, file, body);
     expect((await probe(name, "install")).stdout, name).toBe("refused\n");
-    if (name !== "pharos") await probe(name, "rollback");
+    await probe(name, "rollback");
     expect([await readFile(join(root, "a"), "utf8"), await readFile(join(root, "b"), "utf8")], name).toEqual(["shipped a", "shipped b"]);
     expect((await readdir(root)).filter((file) => file.endsWith(".tmp")), name).toEqual([]);
   }
   const glb = await readFile(join(repo, "public/harbour/kit/dinghy.glb"));
   await writeFile(join(root, "cut.glb"), glb.subarray(0, -4));
-  for (const name of ["pharos", "titans", "hulls", "civic", "wrecks"]) {
+  for (const name of exporters) {
     await probe(name, "check", join(repo, "public/harbour/kit/dinghy.glb"));
     await expect(probe(name, "check", join(root, "cut.glb")), name).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("nothing was published") });
   }

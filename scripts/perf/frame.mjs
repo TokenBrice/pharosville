@@ -8,7 +8,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { CHROME_PATH } from "../harbour/shared-browser.mjs";
+import { CHROME_PATH } from "../harbour/chrome-path.mjs";
+import { maxLoadCeiling, median } from "./perf-utils.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export async function runShot(args, base) {
@@ -25,11 +26,6 @@ export async function runShot(args, base) {
   }).finally(() => new Promise((done) => log.end(done)));
   if (code !== 0) throw Object.assign(new Error(`preview exited ${code}; see ${base}.log`), { exitCode: code });
   return JSON.parse(await readFile(`${base}.json`, "utf8"));
-}
-
-export function median(values) {
-  const sorted = values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
-  return sorted.length ? (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 : null;
 }
 
 export async function runFrame(args, capture = runShot) {
@@ -89,7 +85,7 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
   ].filter(Boolean).join("\n");
   const initFile = resolve(out, "capture-init.js");
   if (init) await writeFile(initFile, init);
-  const summary = { meta: { tool: "frame", date: new Date().toISOString(), origin: a.origin, machine: a.machine, warmupMs: Number(a.settle), cpuThrottle: Number(a["cpu-throttle"]), maxLoad: Math.min(4, os.availableParallelism() * 0.75), loadavgStart: os.loadavg(), contended: false, uncapped: !a.paced, paced: !!a.paced, apiLatency: a.snapshot ? "replayed" : "live", prof: a.prof, timerless: !!a.timerless, quality: a.quality, displayDprs: dprs, thermal: "not recorded", browser: "shared Chrome; GPU identity in each run", notes: "No CI GPU pass implied. Compare quiet same-state runs only." }, scenarios: [] };
+  const summary = { meta: { tool: "frame", date: new Date().toISOString(), origin: a.origin, machine: a.machine, warmupMs: Number(a.settle), cpuThrottle: Number(a["cpu-throttle"]), maxLoad: maxLoadCeiling(os.availableParallelism()), loadavgStart: os.loadavg(), contended: false, uncapped: !a.paced, paced: !!a.paced, apiLatency: a.snapshot ? "replayed" : "live", prof: a.prof, timerless: !!a.timerless, quality: a.quality, displayDprs: dprs, thermal: "not recorded", browser: "shared Chrome; GPU identity in each run", notes: "No CI GPU pass implied. Compare quiet same-state runs only." }, scenarios: [] };
   let failure;
   outer: for (const profile of profiles) for (const dpr of dprs) for (const view of views) for (const hour of hours) for (const season of seasons) for (const state of weather) for (const probe of probes) {
     const id = `${profile}-d${dpr}-${view}-t${hour}-${season}-${state}-${probe}`;

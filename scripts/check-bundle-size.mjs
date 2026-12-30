@@ -12,13 +12,7 @@ import {
   forbiddenBundleChunks,
 } from "./bundle-budgets.mjs";
 
-export {
-  aggregateBudgets,
-  audioJsChunkPattern,
-  bundleBudgets,
-  forbiddenCoreAudioMarkers,
-  forbiddenBundleChunks,
-} from "./bundle-budgets.mjs";
+export { audioJsChunkPattern, forbiddenCoreAudioMarkers };
 
 export function collectBundleChunks(distRoot = resolve(process.cwd(), "dist")) {
   const assetsRoot = join(distRoot, "assets");

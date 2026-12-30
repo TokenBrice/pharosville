@@ -8,6 +8,19 @@ import { createHash } from "node:crypto";
 import { promisify, parseArgs } from "node:util";
 import { gzip, brotliCompress, constants } from "node:zlib";
 
+// The Pages handler and endpoint registry use extensionless TS imports that Node cannot resolve directly.
+async function loadTypescriptEntry(entry) {
+  const { build } = await import("esbuild");
+  const path = fileURLToPath(new URL(`../../${entry}`, import.meta.url));
+  const result = await build({ entryPoints: [path], bundle: true, platform: "node", format: "esm", write: false, logLevel: "silent" });
+  return import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
+}
+
+export async function loadEndpointPaths() {
+  const { PHAROSVILLE_ENDPOINT_PATHS } = await loadTypescriptEntry("shared/lib/pharosville-endpoint-registry.ts");
+  return PHAROSVILLE_ENDPOINT_PATHS;
+}
+
 export async function loadOriginEnv(root) {
   const { loadEnv } = await import("vite");
   const env = resolveLocalPharosEnv(root, loadEnv("development", root, "PHAROS_API_"));
@@ -101,11 +114,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const port = Number(values.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
   const env = await loadOriginEnv(root);
-  const [{ build }, { parseCloudflareHeaders }] = await Promise.all([
-    import("esbuild"), import("../pharosville/check-security-headers.mjs"),
+  const [{ onRequest }, { parseCloudflareHeaders }] = await Promise.all([
+    loadTypescriptEntry("functions/api/[[path]].ts"), import("../pharosville/check-security-headers.mjs"),
   ]);
-  const result = await build({ entryPoints: [resolve(root, "functions/api/[[path]].ts")], bundle: true, platform: "node", format: "esm", write: false, logLevel: "silent" });
-  const { onRequest } = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString("base64")}`);
   // Pages placeholders match one path segment; its single splat may span nested directories.
   const rules = [...parseCloudflareHeaders(await readFile(resolve(root, "public/_headers"), "utf8"))].map(([route, headers]) => ({
     pattern: new RegExp(`^${route.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/:[A-Za-z]\w*/g, "[^/]+").replace(/\*/g, ".*")}$`),

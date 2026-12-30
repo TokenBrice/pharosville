@@ -1,4 +1,4 @@
-import { median } from "./frame.mjs";
+import { median } from "./perf-utils.mjs";
 
 export const SOAK_METRICS = ["geometries", "textures", "programs", "heapBytes", "listeners", "workerTargets", "trackedWorkers", "audioContexts"];
 

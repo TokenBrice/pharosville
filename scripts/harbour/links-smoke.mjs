@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { evidenceUrl } from "../perf/extras-budget.mjs";
-import { classifyGpu, requireSnapshot } from "./capture-provenance.mjs";
+import { classifyGpu, collectDeliveryIdentity, detectGpuBackend, requireSnapshot } from "./capture-provenance.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { CHROME_PATH } from "./shared-browser.mjs";
 import { pinCaptureClock, replaySnapshot } from "../perf/snapshot-replay.mjs";
@@ -103,15 +103,8 @@ export async function runLinksSmoke({ url, canary, name, second, secondName, sna
     provenance = { gpu };
     if (classifyGpu(gpu) !== "hardware") return { ...evaluateLinks({ provenance }), provenance };
     observation.initial = await panel(page, urls.firstSubject, name);
-    const identity = await page.evaluate(async () => {
-      const digest = async (path) => {
-        const response = await fetch(path);
-        if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) throw new Error(`Missing built identity ${path}`);
-        return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
-      };
-      return { documentHash: await digest("/"), assetRegistryHash: await digest("/asset-registry.json") };
-    });
-    provenance = { gpu, browser: await browser.version(), backend: gpu.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? "WebGL2",
+    const identity = await page.evaluate(collectDeliveryIdentity, { required: true });
+    provenance = { gpu, browser: await browser.version(), backend: detectGpuBackend(gpu),
       device: await page.evaluate(() => ({ platform: navigator.platform })), deliveryIdentity: identity,
       buildHash: createHash("sha256").update(JSON.stringify(identity)).digest("hex"), fixtureHash };
     const historyBefore = await page.evaluate(() => history.length);
