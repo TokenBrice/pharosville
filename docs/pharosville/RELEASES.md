@@ -44,14 +44,14 @@ changelog and version files.
    npm run validate:release
    ```
 
-4. Merge only through the protected pull request path after `validate` and
-   `visual` pass (the `build` job produces `dist/` for `visual`, and the
-   advisory `world` job runs `npm run test:world` when archipelago files change
-   and gates `deploy` on `main`). `validate` owns static checks, typecheck,
-   lint, and unit/contract tests (`validate:verify`); `build` owns the
-   production build, bundle budgets, and `perf:bytes` (`validate:build`);
-   `visual` runs the built artifact's GPU-less DOM/accessibility contract
-   in Chromium and Firefox ([TESTING.md](./TESTING.md#test-inventory)).
+4. Merge only through the protected pull request path after the required status
+   checks `validate`, `visual` and `world` pass; all three also gate `deploy` on
+   `main`. `validate` owns static checks, typecheck, lint, and unit/contract
+   tests (`validate:verify`); `build` owns the production build, bundle budgets,
+   `perf:bytes`, and `check:asset-registry` (`validate:build`) and produces
+   `dist/` for `visual`; `world` always reports and runs `npm run test:world`
+   when archipelago compile inputs change; `visual` runs the built artifact's
+   GPU-less DOM/accessibility contract in Chromium and Firefox ([TESTING.md](./TESTING.md#test-inventory)).
    Required approvals are zero only while the repository has a single
    write-capable collaborator; `npm run check:branch-protection` manually verifies
    a viable review policy and requires approval once another reviewer exists.
@@ -70,6 +70,23 @@ changelog and version files.
 
 The workflow is idempotent. A rerun verifies an existing matching tag or
 release instead of creating a duplicate.
+
+## Required GitHub Settings
+
+A GitHub admin manages these four settings; no commit, workflow or agent can
+apply them. Confirm them in GitHub rather than assuming they are in place.
+
+| Setting | Required state | Confirm |
+| --- | --- | --- |
+| `main` branch protection | `validate`, `visual` and `world` are required status checks | `npm run check:branch-protection` |
+| Dependabot alerts | Enabled | `gh api repos/TokenBrice/pharosville/vulnerability-alerts` returns 204, not 404 |
+| `production` environment | Deployment branches restricted to `main` | `gh api repos/TokenBrice/pharosville/environments/production` |
+| Cloudflare deploy secrets | `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` exist only in the `production` environment | `gh secret list --env production`, and neither name in `gh secret list` |
+
+Add the environment secrets and see one green deploy before deleting the
+repository copies. The canary has no environment, so its KV readback uses a
+separate repository secret, `CLOUDFLARE_READBACK_ACCOUNT_ID`; set that first
+([OBSERVABILITY.md](./OBSERVABILITY.md#the-canary-probe-and-independent-kv-readback)).
 
 ## Recovery
 

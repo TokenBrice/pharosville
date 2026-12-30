@@ -10,13 +10,18 @@ this file holds what the numbers mean.
 | Serve a production build like Pages | `npm run perf:origin -- --dist dist --port 4180` | any |
 | Static byte gate | `npm run perf:bytes -- --dist dist --json outputs/perf/bytes.json` | CI-safe |
 | Cold/repeat arrival timing | `npm run perf:load -- --url 'http://127.0.0.1:4180/?t=12&view=heart&intro=0' --runs 5 --config fast4g --arm both --out outputs/perf/load/summary.json` | GPU |
-| Steady frame time | `npm run perf:frame -- --assert --machine quiet --profiles standard --runs 3 --seconds 30` | GPU |
+| Steady frame time | `npm run perf:frame -- --assert --machine quiet --profiles standard --runs 3 --seconds 30 --snapshot "outputs/perf/{weather}.json"` | GPU |
 | Deterministic stills and motion | `npm run perf:golden -- --snapshot FILE` | GPU |
 | Compare two golden sets | `npm run perf:compare -- --help` | any |
 | Leak and recovery soak | `npm run perf:soak -- --assert --snapshot FILE --out DIR` | GPU |
 | Art contact sheet | `node scripts/harbour/contact-sheet.mjs --snapshot FILE --origin URL --out DIR` | GPU |
 | Arrival readiness smoke | `node scripts/harbour/arrival-smoke.mjs --url http://127.0.0.1:4180/` | GPU |
 | Live receipt after deploy | `npm run smoke:live -- --url https://pharosville.pharos.watch --sha FULL_COMMIT_SHA --receipt outputs/perf/canonical.json` | any |
+
+The steady assertion replays pinned fixtures. Before running `--assert`, record
+matching `CALM` and `DANGER` data as `outputs/perf/CALM.json` and
+`outputs/perf/DANGER.json` ([snapshots](#snapshots-goldens-and-baselines));
+without a pinned fixture the verdict is UNVERIFIED.
 
 GPU lanes exit `0` PASS, `1` FAIL or **`78` SKIP/UNVERIFIED** (no real GPU,
 unknown GPU identity, CI, or missing evidence), never a false PASS. CI runs only

@@ -96,12 +96,17 @@ Targeted asset checks (no frame-time or visual claim):
 
 ```bash
 node scripts/harbour/verify-asset-registry.mjs dist
+node scripts/harbour/check-asset-delivery.mjs dist https://YOUR-PREVIEW.pharosville.pages.dev --http
 node scripts/harbour/check-asset-delivery.mjs dist https://YOUR-PREVIEW.pharosville.pages.dev
 ```
 
 The first checks every stored hash, shipped GLB, pack bounds, pruned `dist/` and
-a bounded two-release/rollback fixture (A→B→B). The second fetches every object
-in Chromium with `DecompressionStream` removed; it does not substitute for
+a bounded two-release/rollback fixture (A→B→B). The second is pure Node and starts
+no browser: it checks every object's status, content encoding, type, one-year
+immutable caching and decoded bytes, trying failed objects up to three times. The
+production deploy workflow runs this `--http` mode against the live origin. The
+third fetches every object in the shared Chrome with `DecompressionStream` removed,
+so it also proves native browser decoding. Neither delivery check substitutes for
 Firefox/Safari or live rollback checks.
 
 ## Pre-push hook

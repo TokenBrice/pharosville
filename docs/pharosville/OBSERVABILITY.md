@@ -297,8 +297,11 @@ To enable readback (operator-only):
    zone or API-key access. KV tokens may cover the account's namespaces; use a dedicated account
    if namespace isolation is required. Store the token directly as GitHub repository secret
    `CF_KV_READ_TOKEN`, never in a file, command argument or monitor.
-2. Store the namespace id as repository secret `CLIENT_ERROR_KV_NAMESPACE_ID`. Reuse the existing
-   `CLOUDFLARE_ACCOUNT_ID` secret from deployment; confirm all three refer to the binding's account.
+2. Store the namespace id as repository secret `CLIENT_ERROR_KV_NAMESPACE_ID`, and the id of
+   the account owning it as repository secret `CLOUDFLARE_READBACK_ACCOUNT_ID`. Confirm all three refer
+   to the binding's account. The canary has no environment, so it cannot read the deploy credentials:
+   keep `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` confined to the `production` environment
+   ([RELEASES.md](./RELEASES.md#required-github-settings)).
    Enter values through **Repository Settings → Secrets and variables → Actions → New repository
    secret**; do not paste values into issue comments or workflow output.
 3. Confirm the deployed `CLIENT_ERROR_KV` binding (read-only) in Pages Settings → Bindings; change it

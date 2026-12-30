@@ -305,5 +305,6 @@ Agents never push, open PRs, tag or release. Releases go through
 in [TESTING.md](./TESTING.md).
 
 After a successful main-push Pages deployment, the workflow checks the production
-origin's asset bytes, browser-native content decoding and immutable caching;
+origin's asset bytes, content encoding and immutable caching (over HTTP via
+`scripts/harbour/check-asset-delivery.mjs` with `--http`, without launching a browser);
 an asset-delivery mismatch fails the deploy job.

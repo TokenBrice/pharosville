@@ -30,7 +30,7 @@ for repeatable camera sweeps, day and night checks, and interpretation.
 | Node script tests | `npm run test:script-tests` | request-classifier, scenario-replay, smoke-live, capture and byte-ledger tooling (guards live in `npm run test:guard-scripts`; static checks run in parallel via `scripts/run-static-checks.mjs` inside `npm run validate:verify`) |
 | Playwright DOM contract | `npm run test:visual` | `tests/visual/harbour-dom.spec.ts` |
 | Playwright dist suite | `npm run test:visual:dist` | built `dist/` visual specs (Chromium by default) |
-| Playwright dist CI lane | `npm run test:visual:dist:ci` | `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` in Chromium and Firefox (36 tests; CI `visual` job). `subject-links.spec.ts` is `@hardware-required`: local hardware coverage only |
+| Playwright dist CI lane | `npm run test:visual:dist:ci` | `harbour-dom.spec.ts` and `overlay-accessibility.spec.ts` in Chromium and Firefox (CI `visual` job; list the current tests with `npm run test:visual:dist:ci -- --list`). `subject-links.spec.ts` is `@hardware-required`: local hardware coverage only |
 | Playwright dist accessibility (Firefox) | `npm run test:visual:dist:accessibility:firefox` | Firefox `@visual-accessibility` run in the local deploy gate |
 
 **GLSL compile check.** `src/harbour/world/woodblock-renderer.test.ts` compiles
@@ -67,7 +67,7 @@ SwiftShader and report fiction. Use `npm run preview`, which runs
 `scripts/harbour/shot.mjs`. Every capture goes through
 `scripts/harbour/shared-browser.mjs`: ONE persistent **headless** Chrome per
 profile on the real GPU (ANGLE/Vulkan on Linux), launched directly from the
-`CHROME_PATH` binary (default in `scripts/harbour/chrome-path.mjs`). Each capture
+fixed `CHROME_PATH` binary in `scripts/harbour/chrome-path.mjs`. Each capture
 opens a tab under a shared lock, so captures are serialised and no window opens
 on the operator's desktop. Never `chromium.launch`, run headed Playwright or
 start `google-chrome` yourself; `node scripts/harbour/shared-browser.mjs stop`
@@ -115,8 +115,8 @@ alternative “canvas or failure” pass. Boundary cases cover 719×600, 720×59
 720×600 and 600×720, plus denial/readmission and a small physical screen.
 
 `tests/visual/overlay-accessibility.spec.ts` bundles a test-only StoreContext
-harness in memory, using actual overlay components and canonical data projections;
-it stands in for the renderer by publishing each model's fleet as fully drawn.
+harness, cached in the temp directory by input hash, using actual overlay
+components and canonical data projections; it stands in for the renderer by publishing each model's fleet as fully drawn.
 It runs axe WCAG 2.2 A/AA checks on search, every ledger tab, coin/landmark
 details, sound choices, stale/outage details, existing recovery content, the help
 and controls sheet with its preferences and the native postcard dialog, with

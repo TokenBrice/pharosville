@@ -20,5 +20,5 @@ Applies to `shared/**`.
 
 - `npm run typecheck`.
 - `npm run build` when exported types or shared imports change.
-- `npm test` for the standalone app's default suite.
-- Focused shared tests may be run by explicit file path after confirming they are standalone-safe; broad `shared/**` host-repo test sweeps are not part of the default PharosVille gate.
+- `npm test` runs the default suite. `vitest.config.ts` includes `shared/**/*.test.ts` in it, so every shared test must be standalone-safe.
+- Run one shared test by path while iterating, for example `npx vitest run shared/lib/selection-link.test.ts`.

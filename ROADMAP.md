@@ -8,7 +8,7 @@ These priorities have no promised delivery dates.
 - Keep the desktop and tablet gate. Both screen and window must meet `720×600` (long × short side) before mounting the world or fetching data.
 - Improve visual proof for GitHub readers with small, current screenshots and social previews.
 - Keep branch protection, dependency updates, CodeQL, and live smoke checks healthy.
-- Set up external uptime monitoring using the [operations runbook](./docs/pharosville/OPERATIONS.md).
+- Set up external uptime monitoring using the [external monitoring runbook](./docs/pharosville/OBSERVABILITY.md#external-monitoring).
 
 ## Good First Issue Candidates
 
