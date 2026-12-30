@@ -4,9 +4,9 @@ name: Sync pharos-watch data
 # pre-launch book, the logo book (public/logos + data/logos.json), brand
 # colours and the cemetery (shared/data/dead-stablecoins.json). It runs
 # `npm run sync:pharos-watch` against a read-only checkout of pharos-watch,
-# rebuilds the sail-emblem atlas when the logos changed (assets/harbour/emblems.png
-# reference + public/harbour/emblems.{webp,avif,json}, sharp only, byte-identical
-# to a local build), republishes the archipelago world when a synced file is a
+# rebuilds the sail-emblem atlas when the logos or the listing policy changed
+# (public/harbour/emblems.{webp,avif,json}, sharp only, byte-identical to a local
+# build), republishes the archipelago world when a synced file is a
 # compiler input (compilerClosure(), else checkStage() fails "Compiler changed")
 # and opens (or refreshes) ONE pull
 # request from the `sync/pharos-watch` branch when the data changed. If the world
@@ -172,7 +172,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
-          git add -A -- "${paths[@]}" assets/harbour/emblems.png public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
+          git add -A -- "${paths[@]}" public/harbour/emblems.webp public/harbour/emblems.avif public/harbour/emblems.json
           world_changed=""
           if [ "$WORLD_REBUILT" = "true" ]; then
             # exactly what `world:publish` installs
@@ -201,7 +201,7 @@ jobs:
             echo '```'
             echo
             if [ "$EMBLEMS_REBUILT" = "true" ]; then
-              echo "The sail-emblem atlas (assets/harbour/emblems.png + public/harbour/emblems.{webp,avif,json}) was rebuilt from the synced logos in this run."
+              echo "The sail-emblem atlas (public/harbour/emblems.{webp,avif,json}) was rebuilt from the synced logos and listing policy in this run."
             else
               echo "No logo or listing-policy change: the sail-emblem atlas was not rebuilt."
             fi

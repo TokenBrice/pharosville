@@ -3,6 +3,7 @@ import type {
   Pier, PolygonV3, PortMonumentAnchorV3, Vec2, Vec3,
 } from "../../../src/harbour/layout/types";
 import type { CivicPlot, SeaZone } from "../../../src/harbour/identity/types";
+import { CLASS_ORDER, LOA } from "../../../src/harbour/model/classify";
 import { slotFootprint } from "../../../src/harbour/sim/footprint";
 import fleet from "../../../src/harbour/sim/hull-footprints.json";
 import civicKit from "../../../public/harbour/civic/manifest.json";
@@ -15,8 +16,8 @@ export type World = HarbourLayout & Required<Pick<HarbourLayout,
 export const capacity: Record<string, Record<HullClass, number>> = requirements;
 export const cells = ["archipelago-west", "archipelago-east", "archipelago-outer"];
 const hull: LayoutHullTable = {
-  classes: ["flagship", "large", "medium", "small", "boat", "skiff"],
-  loa: { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 },
+  classes: [...CLASS_ORDER],
+  loa: { ...LOA },
   beam: { flagship: 6.6, large: 5.2, medium: 4.8, small: 3.4, boat: 3.2, skiff: 2.2 },
   mastAboveDeck: { flagship: 22, large: 15, medium: 10.5, small: 9, boat: 6.8, skiff: 4.7 },
   mooring: { flagship: "finger", large: "finger", medium: "finger", small: "finger", boat: "finger", skiff: "swing" },

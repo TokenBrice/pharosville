@@ -36,7 +36,7 @@ export interface BoatPlan {
   segSlot: Int32Array;
   /** Leg: departure slot (dock: same as segSlot). */
   segFrom: Int32Array;
-  /** Leg: 0, or 1 + the loop variant it sails (an outing's loop; a scenic leg's offshore loop out of her departure gate). */
+  /** Leg: 0, 1 + the loop variant an outing sails, or plan-paths' ROUTE_AVOID_ZONES. */
   segLoop: Uint8Array;
   staticSlot: number;
   /** A static hull with harbour outings: her legs run from staticSlot round a loop back to it (decorative). */

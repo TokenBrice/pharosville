@@ -44,7 +44,7 @@ async function fleetAt(epoch: number) {
     const req = planPathRequests(sailing, now, (key) => built.has(key));
     return [...req.now, ...req.soon].map((r): [string, ReturnType<typeof buildPlanLegPath>["path"], boolean] => {
       const key = pathKey(...r);
-      const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(L, base, ...r);
+      const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(L, ...r);
       built.add(key); return [key, result.path, result.bad];
     });
   };
@@ -107,7 +107,7 @@ for (const epoch of [1794165544398, 1794189387491, T0_MS]) it(`separates the fle
   const cold = new HarbourSim(buildHarbourModel({}, epoch), layout, epoch, coast);
   const prepared = { plan, rafts: L.slots.slice(base), paths: initial, holds };
   const extra = cold.adoptionRequests(prepared, model, time).map((r): ReturnType<typeof paths>[number] => {
-    const result = buildPlanLegPath(L, base, ...r);
+    const result = buildPlanLegPath(L, ...r);
     return [pathKey(...r), result.path, result.bad];
   });
   cold.setModel(model, time, { ...prepared, paths: [...initial, ...extra] });
@@ -138,12 +138,12 @@ for (const epoch of [1794165544398, 1794189387491, T0_MS]) it(`separates the fle
 // Council #2 A05, A06, A07, OP-05: what each hull does from one frame to the next, anywhere in the cycle.
 it("never snaps a hull or runs the Titans into each other, at the reported instants and over the whole cycle", async () => {
   const epoch = 1794165544398;
-  const { L, base, plan, sailing, sim, paths, beams } = await fleetAt(epoch);
+  const { L, plan, sailing, sim, paths, beams } = await fleetAt(epoch);
   const usdt = sim.indexOf("usdt-tether"), usdc = sim.indexOf("usdc-circle");
   expect(Math.min(usdt, usdc)).toBeGreaterThanOrEqual(0);
   // (the sim asks for every Titan leg ahead)
   const asked = sim.pathRequests(epoch);
-  const titanPaths = [...asked.now, ...asked.soon].map((r): ReturnType<typeof paths>[number] => { const x = buildPlanLegPath(L, base, ...r); return [pathKey(...r), x.path, x.bad]; });
+  const titanPaths = [...asked.now, ...asked.soon].map((r): ReturnType<typeof paths>[number] => { const x = buildPlanLegPath(L, ...r); return [pathKey(...r), x.path, x.bad]; });
   sim.seedPaths(sim.plan, titanPaths);
   const pose = (offset: number) => {
     const entries = paths(epoch + offset);
@@ -202,7 +202,7 @@ it("poses the same fleet on a cold seek into a crossing, a turn or a Titan's det
     const prepared = { plan, rafts: L.slots.slice(base), paths: initial, holds };
     cold.setModel(model, epoch, prepared);
     for (const s of [cold, sim]) for (const now of [time - 2_000, time]) {
-      const { now: a, soon: b } = s.pathRequests(now), entries = [...a, ...b].map((r): typeof initial[number] => { const x = buildPlanLegPath(L, base, ...r); return [pathKey(...r), x.path, x.bad]; });
+      const { now: a, soon: b } = s.pathRequests(now), entries = [...a, ...b].map((r): typeof initial[number] => { const x = buildPlanLegPath(L, ...r); return [pathKey(...r), x.path, x.bad]; });
       s.seedPaths(s.plan, entries);
     }
     for (let ms = -2_000; ms <= 0; ms += 16) sim.poseAt(time + ms);

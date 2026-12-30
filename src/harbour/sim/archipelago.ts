@@ -9,7 +9,7 @@
  *    sea SDF only approximate it. Final hull clearance checks read it through SimLayout.hard.
  *  - The navigation domain (the sea SDF's bounds, else the layout's): outside it nothing navigates.
  *
- * v1/v2 layouts never reach this module's hot paths: `isArchipelagoV3` gates every caller.
+ * Island-less layouts (the small sim test fixtures) skip this module: `isArchipelagoV3` gates every caller.
  */
 import type { HarbourLayout, IslandV3, PolygonV3, Vec2 } from "../layout/types";
 

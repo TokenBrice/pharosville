@@ -14,7 +14,7 @@ Applies to `shared/**`.
 - `shared/lib/**` must stay runtime-neutral and avoid frontend-only or Worker-only globals unless explicitly abstracted.
 - Import shared runtime logic as `@shared/lib/...` from frontend code; import shared type/schema modules as `@shared/types...`. Avoid relative cross-boundary imports.
 - `shared/types/pharosville.ts` holds the API payload schemas. Keep constants the edge needs in the Zod-free `shared/types/pharosville-endpoint-keys.ts`; `functions/**` must not load `zod`.
-- Active stablecoin ids come only from `shared/lib/stablecoins/runtime-active-ids.ts`. The full upstream registry is not copied here.
+- Active stablecoin ids come only from `shared/lib/stablecoins/runtime-active-ids.ts`. The full upstream registry is not copied here: `shared/data/stablecoins/runtime-slim.json` holds the frozen cemetery rows only, and pre-launch coins live in `src/harbour/data/prelaunch.json`.
 
 ## Common Checks
 

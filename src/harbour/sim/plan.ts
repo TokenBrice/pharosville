@@ -9,7 +9,7 @@ import { CLASS_ORDER, u01 } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel, type HullClass } from "../model/types";
 import { addRaftSlot, blockedHops, profileFor, routeNodesAvoiding, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
 import { ACCEL, legTiming, newLegTiming, type PathRec } from "./path";
-import { OFFSHORE_VARIANTS, outingMetres, outingTrack, outingVariants, scenicExtraMetres, trackClearOf } from "./outings";
+import { outingMetres, outingTrack, outingVariants, trackClearOf } from "./outings";
 import { buildLegPath } from "./routes";
 import { hypot } from "./math";
 import { footprint, isTitanBoat, slotFootprint } from "./footprint";
@@ -40,17 +40,6 @@ export const OUTING_MAX_FRAC = 0.75;
 export const OUTING_SHARE = 0.95;
 /** A hull spends at most this share of its circuit under way; long circuits stretch the period. */
 export const MAX_SAIL_FRAC = 0.56;
-/**
- * Scenic legs (D22): this share of the mid-size and smaller circuit hulls sail legs of their round by
- * their departure gate's offshore loop (still bound for the next chain: the loop is on the way there),
- * when their period has the slack, up to SCENIC_SAIL_FRAC of it under way. Dock time at each stop stays
- * ∝ its share. Tuning, not data; the big ships keep to the lanes.
- */
-export const SCENIC_SHARE = 0.85;
-export const SCENIC_SAIL_FRAC = 0.8;
-const SCENIC_CLASSES: ReadonlySet<HullClass> = new Set<HullClass>(["medium", "small", "boat", "skiff"]);
-/** Offshore a hull makes up to OPEN_WATER_MAX × her harbour speed: a scenic loop's metres count at this pace. */
-const SCENIC_PACE = 1.35;
 /** A berth is reserved this long before arrival and after departure (approach/exit fairway). */
 export const RESERVE_IN_S = 30;
 export const RESERVE_OUT_S = 50;
@@ -214,14 +203,6 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   let overflow = 0;
   const { legSeconds, laneMetres } = planTiming(L);
 
-
-  // a scenic leg's time: the plain leg's, plus the loop's extra metres at an offshore pace (-1: none)
-  const scenicSeconds = (from: string, to: string, cls: HullClass, v: number): number => {
-    const ga = L.gates.get(from), gb = L.gates.get(to);
-    const m = ga && gb ? scenicExtraMetres(L, ga.outNode, gb.inNode, v) : -1;
-    return m < 0 ? -1 : legSeconds(from, to, cls) + m / (SPEED[cls] * SCENIC_PACE);
-  };
-
   const whereOfStop = (chain: string | null) => {
     const w = L.whereOf(chain);
     return L.pools.has(w) ? w : "far";
@@ -236,9 +217,8 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     return slot.index;
   };
 
-  // ---- v3 conflict zones: exact, atomic interval reservations (see ZONE_PAD_S)
-  const zones = L.zones ?? [];
-  const zoned = !!L.v3 && zones.length > 0;
+  // ---- conflict zones: exact, atomic interval reservations (see ZONE_PAD_S)
+  const zones = L.zones;
   const zoneTl = zones.map(() => new Timeline());
   const zoneLog: ZoneReservation[] = [];
   let zoneHolds = 0, zoneAvoided = 0, zoneConflicts = 0;
@@ -246,7 +226,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   const legPaths = outPaths ?? new Map<string, { path: PathRec; bad: boolean }>();
   const zoneTm = newLegTiming();
   const slotNearZone = new Uint8Array(baseSlots);
-  if (zoned) {
+  if (zones.length) {
     for (let s = 0; s < baseSlots; s++) {
       const sl = L.slots[s];
       let near = zones.some((zn) => inZone(zn, sl.x, sl.z, 24));
@@ -272,10 +252,10 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   const legPath = (from: number, to: number, cls: HullClass, loop: number, foot: HullFootprint) => {
     const k = pathKey(from, to, cls, loop, foot.loa, foot.beam);
     let r = legPaths.get(k);
-    if (!r) legPaths.set(k, (r = buildPlanLegPath(L, baseSlots, from, to, cls, loop, foot.loa, foot.beam)));
+    if (!r) legPaths.set(k, (r = buildPlanLegPath(L, from, to, cls, loop, foot.loa, foot.beam)));
     return r;
   };
-  type Seg = { kind: number; a: number; e: number; slot: number; from: number; scenic: number };
+  type Seg = { kind: number; a: number; e: number; slot: number; from: number; loop: number };
   /**
    * The exact boat-local intervals the hull of leg `i` spends in each zone, as the sim will sail it
    * (sim.ensureLeg's early/late borrowing and legTiming's holds included).
@@ -327,9 +307,9 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     for (let i = 0; i < nS; i++) {
       const sg = segs[i];
       if (sg.kind !== SEG_LEG || sg.from < 0 || sg.slot < 0) continue;
-      if (!sg.scenic && sg.from < baseSlots && sg.slot < baseSlots && !slotNearZone[sg.from] && !slotNearZone[sg.slot]
+      if (sg.from < baseSlots && sg.slot < baseSlots && !slotNearZone[sg.from] && !slotNearZone[sg.slot]
         && !gateRouteNearZone(L.slots[sg.from].outNode, L.slots[sg.slot].inNode, cls, foot)) continue;
-      const leg = legPath(sg.from, sg.slot, cls, sg.scenic, foot);
+      const leg = legPath(sg.from, sg.slot, cls, 0, foot);
       if (leg.bad) continue; // never sailed: the sim holds her clear (reservePlanHolds)
       const ranges = pathZoneRanges(zones, leg.path.pts, leg.path.n, foot.loa / 2 + 1);
       if (!ranges.length) continue;
@@ -368,10 +348,10 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
           if (!wrap) { sg.e -= dt; nd.a -= dt; }
         }
       }
-      if (!done && !sg.scenic) {
+      if (!done) {
         // round every conflict zone instead (her window there is taken)
         const alt = legPath(sg.from, sg.slot, cls, ROUTE_AVOID_ZONES, foot);
-        if (!alt.bad && !pathZoneRanges(zones, alt.path.pts, alt.path.n, foot.loa / 2 + 1).length) { sg.scenic = ROUTE_AVOID_ZONES; zoneAvoided++; continue; }
+        if (!alt.bad && !pathZoneRanges(zones, alt.path.pts, alt.path.n, foot.loa / 2 + 1).length) { sg.loop = ROUTE_AVOID_ZONES; zoneAvoided++; continue; }
       }
       if (done) { pending.set(i, { path: leg.path, ranges, minD, w }); continue; }
       // nothing fits: logged, never reserved. The sim finds the clash and holds her in open water (saturatedHolds)
@@ -485,7 +465,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
   const nodeB = (node: number) => { let g = nodeBuckets.get(node); if (!g) nodeBuckets.set(node, (g = new Uint8Array(NB))); return g; };
   const bucketOf = (g: number) => Math.floor((((g % CYCLE_S) + CYCLE_S) % CYCLE_S) / GATE_BUCKET_S) % NB;
   // departures per lane node: an outing leaves at least a bucket after/before any other departure from
-  // her gate (two off together would sail out as twins, and a scenic leg sails the same loops)
+  // her gate (two off together would sail out as twins)
   const outDep = new Map<number, Uint8Array>();
   const depB = (node: number) => { let d = outDep.get(node); if (!d) outDep.set(node, (d = new Uint8Array(NB))); return d; };
 
@@ -540,19 +520,8 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     }
     const n = merged.length;
     const legs = merged.map((s, i) => legSeconds(s.where, merged[(i + 1) % n].where, b.hullClass));
-    let sail = legs.reduce((a, v) => a + v, 0);
+    const sail = legs.reduce((a, v) => a + v, 0);
     const T = snapPeriod(Math.max(PERIOD_MIN[b.hullClass] * 60, sail / MAX_SAIL_FRAC));
-    // scenic legs, first out of the stop she lies at longest, while the period has room for them
-    const scenic = new Uint8Array(n);
-    // (v3 conflict zones: a scenic loop is never reserved through them, so circuits keep to the plain legs)
-    if (!zoned && SCENIC_CLASSES.has(b.hullClass) && u01(b.id + "#scenic") < SCENIC_SHARE) {
-      const v = Math.floor(u01(b.id + "#scenic-v") * OFFSHORE_VARIANTS);
-      const order = merged.map((_, i) => i).sort((x, y) => merged[y].share - merged[x].share || x - y);
-      for (const i of order) {
-        const sc = scenicSeconds(merged[i].where, merged[(i + 1) % n].where, b.hullClass, v);
-        if (sc > legs[i] && sail + sc - legs[i] <= SCENIC_SAIL_FRAC * T) { sail += sc - legs[i]; legs[i] = sc; scenic[i] = v + 1; }
-      }
-    }
     const dockTotal = T - sail;
     const dwell = merged.map((s) => s.share * dockTotal);
     const reps = CYCLE_S / T;
@@ -603,9 +572,9 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     const slots = best!.slots;
     // commit: reservations, gate events, overflow rafts
     let si = 0;
-    const segs: Array<{ kind: number; a: number; e: number; slot: number; from: number; scenic: number }> = [];
+    const segs: Seg[] = [];
     for (let r = 0; r < reps; r++) for (const sgm of local) {
-      if (sgm.kind !== SEG_DOCK) { segs.push({ kind: SEG_LEG, a: r * T + sgm.a, e: r * T + sgm.e, slot: -1, from: -1, scenic: scenic[sgm.stop] }); continue; }
+      if (sgm.kind !== SEG_DOCK) { segs.push({ kind: SEG_LEG, a: r * T + sgm.a, e: r * T + sgm.e, slot: -1, from: -1, loop: 0 }); continue; }
       const w = merged[sgm.stop].where;
       const a = r * T + sgm.a - offset - RESERVE_IN_S, e = r * T + sgm.e - offset + RESERVE_OUT_S;
       let s = slots[si++];
@@ -615,7 +584,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       buckets(w)[bucketOf(r * T + sgm.e - offset)] = 1;
       if (L.slots[s].inNode >= 0) nodeB(L.slots[s].inNode)[bucketOf(r * T + sgm.a - offset)]++;
       if (L.slots[s].outNode >= 0) { nodeB(L.slots[s].outNode)[bucketOf(r * T + sgm.e - offset)]++; depB(L.slots[s].outNode)[bucketOf(r * T + sgm.e - offset)]++; }
-      segs.push({ kind: SEG_DOCK, a: r * T + sgm.a, e: r * T + sgm.e, slot: s, from: s, scenic: 0 });
+      segs.push({ kind: SEG_DOCK, a: r * T + sgm.a, e: r * T + sgm.e, slot: s, from: s, loop: 0 });
     }
     for (let r = 0; r < reps; r++) for (const lg of legsLocal) for (let t = lg.a; t < lg.e; t += 60) {
       const mi = Math.floor((((r * T + t - offset) % CYCLE_S) + CYCLE_S) % CYCLE_S / 60);
@@ -627,7 +596,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
       segs[i].from = segs[i - 1].slot;
       segs[i].slot = segs[(i + 1) % segs.length].slot;
     }
-    const retimed = zoned && reserveZones(b.id, b.hullClass, segs, offset, foot, isHero);
+    const retimed = zones.length > 0 && reserveZones(b.id, b.hullClass, segs, offset, foot, isHero);
     const p = empty(b, "circuit");
     p.period = T; p.offset = offset; p.legSeconds = sail;
     p.segStart = Float64Array.from(segs, (s) => s.a);
@@ -635,7 +604,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     p.segKind = Uint8Array.from(segs, (s) => s.kind);
     p.segSlot = Int32Array.from(segs, (s) => s.slot);
     p.segFrom = Int32Array.from(segs, (s) => s.from);
-    p.segLoop = Uint8Array.from(segs, (s) => s.scenic);
+    p.segLoop = Uint8Array.from(segs, (s) => s.loop);
     // (dock seconds as retimed for the zones, if they were)
     merged.forEach((s, i) => p.dwell.set(s.where, retimed ? segs.reduce((sum, g, k) => (g.kind === SEG_DOCK && k % (2 * n) === 2 * i ? sum + g.e - g.a : sum), 0) / reps : dwell[i]));
     plans.set(b.id, p);
@@ -670,8 +639,8 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
     const tracks = outingVariants(L, p.staticSlot).filter((v) => {
       const tr = outingTrack(L, p.staticSlot, v)!;
       let ok = raftFree.get(tr.track);
-      // (v3: an outing is never reserved through a conflict zone or under a bridge deck)
-      if (ok == null) raftFree.set(tr.track, (ok = trackClearOf(tr.track, raftSlots, RAFT_CLEAR) && !(L.v3 && ((L.zones?.length && polylineInZones(L.zones, tr.track, L.loa.large / 2)) || (L.bridges?.length && polylineUnderBridges(L.bridges, tr.track, L.loa.large / 2))))));
+      // (an outing is never reserved through a conflict zone or under a bridge deck)
+      if (ok == null) raftFree.set(tr.track, (ok = trackClearOf(tr.track, raftSlots, RAFT_CLEAR) && !polylineInZones(zones, tr.track, L.loa.large / 2) && !polylineUnderBridges(L.bridges, tr.track, L.loa.large / 2)));
       return ok;
     }).map((v) => {
       const tr = outingTrack(L, p.staticSlot, v)!;
@@ -757,7 +726,7 @@ export function buildPlan(model: HarbourModel, L: SimLayout, outPaths?: Map<stri
 
   const boats = model.boats.map((b) => plans.get(b.id)!);
   const stats: PlanStats = { circuitBoats: nCircuit, staticBoats: nStatic, outingBoats: nOuting, expectedOutings: expOuting, expectedUnderWay: expUnderWay + expOuting, expectedDockingsPerMin: expDock, overflow, periodsMin: periods };
-  if (!zoned) return { key: model.planKey, boats, byId: plans, stats, legSeconds, laneMetres };
+  if (!zones.length) return { key: model.planKey, boats, byId: plans, stats, legSeconds, laneMetres };
   stats.zoneHolds = zoneHolds; stats.zoneAvoided = zoneAvoided; stats.zoneConflicts = zoneConflicts;
   return { key: model.planKey, boats, byId: plans, stats, zones: zoneLog, legSeconds, laneMetres };
 }

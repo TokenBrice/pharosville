@@ -12,7 +12,7 @@ import type { CoastGrid } from "./obstacles";
 import { seedOutings } from "./outings";
 import { seedLegTimes } from "./plan";
 import { buildPlanLegPath } from "./plan-paths";
-import { matchingSeeds, SIM_SEED_VERSION, SIM_SEED_VERSION_V3, simSeedKey, simSeedVersion, type SimSeeds } from "./seeds";
+import { matchingSeeds, SIM_SEED_VERSION, simSeedKey, type SimSeeds } from "./seeds";
 import { HarbourSim } from "./sim";
 import { loadCoast } from "./test-coast";
 import { makePayloads, T0_MS } from "./test-fixtures";
@@ -50,15 +50,11 @@ describe("versioned exact layout seeds", () => {
     } finally { footprints[0].beam_m = beam; }
   });
 
-  it("keys archipelago seeds apart from v1/v2 ones (and leaves v2 keys untouched)", async () => {
-    const arch = makeArchipelagoLayout();
-    const v2 = { ...layout, version: 2 } as HarbourLayout;
-    expect(simSeedVersion(v2)).toBe(SIM_SEED_VERSION);
-    expect(simSeedVersion(arch)).toBe(SIM_SEED_VERSION_V3);
-    expect(SIM_SEED_VERSION_V3).not.toBe(SIM_SEED_VERSION);
-    const v3Key = await simSeedKey(arch, null);
-    expect(v3Key).not.toBe(await simSeedKey({ ...arch, version: 2 } as HarbourLayout, null));
-    expect(await matchingSeeds({ ...seed, key: v3Key }, arch, null)).toBe(seed.version === SIM_SEED_VERSION_V3);
+  it("carries the current seed version and keys each layout apart", async () => {
+    expect(seed.version).toBe(SIM_SEED_VERSION);
+    const arch = makeArchipelagoLayout(), key = await simSeedKey(arch, null);
+    expect(key).not.toBe(await simSeedKey(makeArchipelagoLayout({ crown: 33 }), null));
+    expect(await matchingSeeds({ ...seed, key }, arch, null)).toBe(true);
   });
 
   it.each(["fleet", "stale"])("preserves every plan, route and pose field bit for bit for %s", (scenario) => {
@@ -71,9 +67,9 @@ describe("versioned exact layout seeds", () => {
     const seeded = new HarbourSim(model, L, now, null, seededPlan);
     expect(seeded.plan.boats).toStrictEqual(direct.plan.boats);
     expect(seeded.plan.stats).toStrictEqual(direct.plan.stats);
-    const request = direct.pathRequests(now), base = direct.layout.slots.length - direct.rafts().length;
+    const request = direct.pathRequests(now);
     for (const [from, to, cls, loop, loa, beam] of [...request.now, ...request.soon]) {
-      expect(buildPlanLegPath(seeded.layout, base, from, to, cls, loop, loa, beam)).toStrictEqual(buildPlanLegPath(direct.layout, base, from, to, cls, loop, loa, beam));
+      expect(buildPlanLegPath(seeded.layout, from, to, cls, loop, loa, beam)).toStrictEqual(buildPlanLegPath(direct.layout, from, to, cls, loop, loa, beam));
     }
     for (const delta of [0, 1, 1000, 60_000, 240_000]) expect(seeded.poseAt(now + delta)).toStrictEqual(direct.poseAt(now + delta));
   }, 120_000);

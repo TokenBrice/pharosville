@@ -114,7 +114,6 @@ export interface BuildOptions {
 // ------------------------------------------------------------------ outputs
 
 export type RigFamily = "usd" | "eur" | "gold" | "fiat" | "other";
-export type ListingClass = "core-stablecoin" | "tokenized-fund" | "stablecoin-variant" | "review-hold" | "excluded";
 export type BoatListingClass = "core-stablecoin" | "tokenized-fund";
 export type BoatState = "circuit" | "moored" | "shoals" | "wrecked" | "reserve";
 export type DewsBand = "CALM" | "WATCH" | "ALERT" | "WARNING" | "DANGER";
@@ -279,8 +278,6 @@ export interface PsiReading {
   avg24h: number | null;
   /** Seconds per beam revolution (PSI_SWEEP_DURATION); null when unlit. */
   sweepSec: number | null;
-  /** 0..1 beam reach/brightness from the score; null when unlit. */
-  reach: number | null;
   lamp: "white" | "amber" | "red" | null;
   stale: boolean;
   /**
@@ -304,6 +301,16 @@ export interface SeaStateReading {
   /** 0 calm (<0.5 %), 1 (0.5–2 %), 2 (2–10 %), 3 (>10 %); null when unknown. */
   step: 0 | 1 | 2 | 3 | null;
   stale: boolean;
+  /** Share of live-core supply with a peg observation or a confirmed depeg (1 = full coverage); absent when unknown. */
+  coverage?: number;
+  /** Share of live-core supply with neither a peg observation nor a confirmed depeg (1 − coverage). */
+  unobservedShare?: number;
+  /** Confirmed off-peg share (every unobserved coin on peg); equals offPegShare. */
+  minOffPegShare?: number;
+  /** Confirmed plus unobserved share (every unobserved coin off peg). */
+  maxOffPegShare?: number;
+  /** [minOffPegShare, maxOffPegShare] spans a sea-state threshold: `step` is withheld (null), never calm. */
+  uncertain?: boolean;
 }
 
 export interface WeatherReading {

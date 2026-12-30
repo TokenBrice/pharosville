@@ -59,7 +59,7 @@ scope.onmessage = ({ data: m }) => {
     if (m.type === "paths") {
       const paths: PreparedPlan["paths"] = [];
       if (layoutKey === m.layoutKey) for (const request of m.legs) {
-        const { path, bad } = buildPlanLegPath(L, base, ...request);
+        const { path, bad } = buildPlanLegPath(L, ...request);
         paths.push([pathKey(...request), path, bad]);
       }
       const holds = reservePlanHolds(L, holdingPlans, paths);
@@ -83,7 +83,7 @@ scope.onmessage = ({ data: m }) => {
       const key = pathKey(...request);
       // Plain & zone-avoiding legs never depend on later overflow rafts; reuse paths already built during zone reservation.
       const reuse = (request[3] & 0x7f) === 0 ? plannedPaths.get(key) : undefined;
-      const { path, bad } = reuse ?? buildPlanLegPath(L, base, ...request);
+      const { path, bad } = reuse ?? buildPlanLegPath(L, ...request);
       // One unsafe leg must never fail the whole fleet: the flag travels with the path and the main
       // sim handles it per boat (badOuting / route-unavailable hold), as before S16-I6.
       prepared.paths.push([key, path, bad]);

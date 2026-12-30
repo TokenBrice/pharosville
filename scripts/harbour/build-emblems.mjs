@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * Builds the sail-emblem atlas for the Harbour fleet:
- *   assets/harbour/emblems.png  — 4096 px wide, rows of 128² slots (32 per row), sRGB + alpha (authoring reference, not deployed)
- *   public/harbour/emblems.avif — the same atlas, AVIF 4:4:4 q70 (what the runtime loads; premultiplied PSNR checked here)
+ *   public/harbour/emblems.avif — 4096 px wide, rows of 128² slots (32 per row), sRGB + alpha, AVIF 4:4:4 q70 (what the
+ *                                 runtime loads; premultiplied PSNR checked here)
  *   public/harbour/emblems.webp — the same atlas, lossy RGB + lossless alpha (the runtime's fallback when AVIF fails)
  *   public/harbour/emblems.json — { slot, cols, width, height, ids: { coinId: slotIndex } }
  *
- * Every coin logo (data/logos.json → public/logos/*) is set on a WHITE ROUNDEL with a thin warm rim
+ * Only coins that can sail get a slot: the register (src/harbour/model/build.ts) turns away excluded, frozen, variant
+ * and review-hold ids (shared/data/stablecoins/listing-policy.json) and bare llama ids, so their logos are left out.
+ *
+ * Every such coin's logo (data/logos.json → public/logos/*) is set on a WHITE ROUNDEL with a thin warm rim
  * (dark logos vanish on tanbark/ochre cloth without one) and clipped to a circle so square logos read
  * as roundels too. A logo drawn only in white gets an INK roundel instead: on the white one it is a blank disc. Coins without a logo get a generated monogram at runtime (fleet/emblems.ts) in the
  * free slots after these.
@@ -38,8 +41,10 @@ const ROUNDEL = await roundel("#fff"), INK_ROUNDEL = await roundel("#212b3a");
 const CLIP = svg(SIDE, SIDE, `<circle cx="${LOGO_R}" cy="${LOGO_R}" r="${LOGO_R}" fill="#fff"/>`);
 
 const logos = JSON.parse(await readFile(join(ROOT, "data/logos.json"), "utf8"));
-const ids = Object.keys(logos).sort((a, b) => (a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0));
-// one tile per logo FILE (a coin listed under its llama id and its registry slug shares one slot)
+const policy = JSON.parse(await readFile(join(ROOT, "shared/data/stablecoins/listing-policy.json"), "utf8"));
+const ashore = new Set([...policy.excludedIds, ...policy.frozenIds, ...policy.variantIds, ...policy.reviewHoldIds]);
+const ids = Object.keys(logos).filter((id) => !ashore.has(id) && !/^\d+$/.test(id)).sort((a, b) => (a.length - b.length) || (a < b ? -1 : a > b ? 1 : 0));
+// one tile per logo FILE (coins that share a logo share one slot)
 const paths = [...new Set(ids.map((id) => logos[id]))];
 
 /** The logo rasterised at twice the clip square (first frame of an animated file), as a PNG buffer. */
@@ -101,11 +106,10 @@ const { data: ref, info } = await sharp({ create: { width: WIDTH, height: rows *
   .toBuffer({ resolveWithObject: true });
 const rawOpts = { raw: { width: info.width, height: info.height, channels: info.channels } };
 const atlas = {
-  png: await sharp(ref, rawOpts).png({ compressionLevel: 9 }).toBuffer(),
   webp: await sharp(ref, rawOpts).webp({ quality: 90, alphaQuality: 100, effort: 6 }).toBuffer(),
   avif: await sharp(ref, rawOpts).avif({ quality: 70, effort: 6, chromaSubsampling: "4:4:4" }).toBuffer(),
 };
-// the lossy copies against the lossless atlas, on premultiplied RGBA (what the sail samples: colour under alpha 0 is moot)
+// the lossy copies against the composited atlas, on premultiplied RGBA (what the sail samples: colour under alpha 0 is moot)
 for (const ext of ["avif", "webp"]) {
   const d = await sharp(atlas[ext]).ensureAlpha().raw().toBuffer();
   let se = 0;
@@ -121,7 +125,6 @@ const slotOf = new Map(paths.map((p, i) => [p, i]));
 const map = Object.fromEntries(ids.map((id) => [id, slotOf.get(logos[id])]));
 // staged beside their targets, then renamed together: the images and the slot map always describe one another
 const outputs = [
-  ["assets/harbour/emblems.png", atlas.png],
   ["public/harbour/emblems.webp", atlas.webp],
   ["public/harbour/emblems.avif", atlas.avif],
   ["public/harbour/emblems.json", JSON.stringify({ slot: SLOT, cols: COLS, width: WIDTH, height: rows * SLOT, ids: map }) + "\n"],

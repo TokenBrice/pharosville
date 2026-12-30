@@ -140,6 +140,12 @@ export interface Mooring {
   class: HullClass;
   position: Vec3;
   swingRadius: number;
+  /** Where the hull's centre lies, on her rode from the buoy. */
+  boatCenter: Vec3;
+  headingRad: number;
+  /** Lane node id she comes and goes by. */
+  gate: string;
+  approach: Vec2[];
 }
 
 export type LayoutLightKind = "window" | "lamp" | "arch_lamp" | "pierhead" | "harbourlight" | "hearth";

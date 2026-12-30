@@ -15,7 +15,7 @@ function prepared(real = false) {
   const opts = { pieredChains: real ? layout.piers.map((p) => p.chain) : PIERED, dead: [] };
   const model = buildHarbourModel(makePayloads({ n: 40 }), T0_MS, opts);
   const L = buildSimLayout(layout), base = L.slots.length, plan = buildPlan(model, L);
-  const build = (rs: PathRequest[]): PreparedPlan["paths"] => rs.map((r) => { const p = buildPlanLegPath(L, base, ...r); return [pathKey(...r), p.path, p.bad]; });
+  const build = (rs: PathRequest[]): PreparedPlan["paths"] => rs.map((r) => { const p = buildPlanLegPath(L, ...r); return [pathKey(...r), p.path, p.bad]; });
   const req = planPathRequests(plan.boats, T0_MS, () => false);
   const value: PreparedPlan = { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base), paths: build([...req.now, ...req.soon]) };
   const sim = new HarbourSim(buildHarbourModel({}, T0_MS, opts), layout, T0_MS);
@@ -104,7 +104,7 @@ describe("worker-only ordinary playback", () => {
       return [x, z];
     }));
     const built = requests.map((r): PreparedPlan["paths"][number] => {
-      const p = buildPlanLegPath(sim.layout, sim.layout.slots.length, ...r);
+      const p = buildPlanLegPath(sim.layout, ...r);
       return [pathKey(...r), p.path, p.bad];
     });
     sim.seedPaths(sim.plan, built);

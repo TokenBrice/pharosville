@@ -157,7 +157,7 @@ it("reserves different holding water for boats sharing a rejected leg, outside e
   const plan = buildPlan(buildHarbourModel(makePayloads({ n: 2 }), T0_MS, { pieredChains: PIERED, dead: [] }), L);
   const p = plan.boats[0], twin = { ...p, id: "twin" }, seg = 1;
   const key = pathKey(p.segFrom[seg], p.segSlot[seg], p.cls, p.segLoop[seg], p.loa, p.beam);
-  const path = buildPlanLegPath(L, L.slots.length, p.segFrom[seg], p.segSlot[seg], p.cls, p.segLoop[seg], p.loa, p.beam).path;
+  const path = buildPlanLegPath(L, p.segFrom[seg], p.segSlot[seg], p.cls, p.segLoop[seg], p.loa, p.beam).path;
   const holds = reservePlanHolds(L, [p, twin], [[key, path, true]]);
   expect(holds).toHaveLength(2);
   expect(holds[0][1].index).not.toBe(holds[1][1].index);

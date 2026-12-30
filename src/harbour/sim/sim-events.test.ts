@@ -122,9 +122,9 @@ describe("HarbourSim events and transitions", () => {
     expect(worst).toBe(0);
   });
 
-  it("swinging moorings (layout v2) lie to the wind and keep their slot", () => {
-    const v2 = makeLayout({ moorings: true });
-    const sim = new HarbourSim(model, v2, T0_MS, null, buildPlan);
+  it("swinging moorings lie to the wind and keep their slot", () => {
+    const swinging = makeLayout({ moorings: true });
+    const sim = new HarbourSim(model, swinging, T0_MS, null, buildPlan);
     const p = sim.poseAt(T0_MS);
     const moored = [...Array(p.count).keys()].filter((i) => sim.slotOf(i)?.kind === "mooring" && p.phase[i] === PH_MOORED && sim.plan.boats[i].kind === "static");
     // (outings take a good share of the mooring field out at any moment: enough still lie on their rode)

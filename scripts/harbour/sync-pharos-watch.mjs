@@ -252,7 +252,7 @@ try {
     if (anything) {
       const stat = await git(ROOT, "diff", "--shortstat", "--", ...Object.values(FILES), "public/logos").catch(() => "");
       console.log(`[sync] changed: ${changed.join(", ") || "logo files only"}${stat ? ` (${stat})` : ""}`);
-      if (L.writes.size || L.deletes.length) console.log("[sync] logo files changed: rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs` (the sync workflow does it for you)");
+      if (L.writes.size || L.deletes.length || changed.includes(FILES.logos) || changed.includes(FILES.listingPolicy)) console.log("[sync] logos or listing policy changed: rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs` (the sync workflow does it for you)");
     } else {
       console.log("[sync] already in sync: nothing written");
     }

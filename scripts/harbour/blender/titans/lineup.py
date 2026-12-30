@@ -12,10 +12,11 @@ import json
 import math
 import subprocess
 import importlib
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-HULLS = os.path.abspath(os.path.join(HERE, '..', 'hulls'))
+HERE = str(Path(__file__).resolve().parent)
+HULLS = str(Path(HERE).parent / 'hulls')
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 
 
@@ -26,8 +27,8 @@ def arg(n, d):
 MODE = arg('--mode', 'board')
 HEADING = float(arg('--heading', '-24'))
 TAG = arg('--tag', '')
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-OUT = arg('--out', os.path.join(ROOT, 'outputs', 'wb-w4-lineup'))
+ROOT = str(Path(HERE).parents[3])
+OUT = arg('--out', os.path.join(ROOT, 'outputs', 'harbour', 'titans', 'lineup'))
 os.makedirs(OUT, exist_ok=True)
 
 # Import kit lineup for preview materials, sea, sky & camera helpers (unknown mode renders nothing)

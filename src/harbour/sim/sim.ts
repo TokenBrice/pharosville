@@ -118,7 +118,6 @@ const SETTLE_S = 25;
 const LINES_IN_S = 7, LINES_OUT_S = 4;
 /** The fender bump: she carries a little way into the fenders, rebounds, settles (s, rad/s, m). */
 const BUMP_T0 = 0.8, BUMP_W = (2 * PI) / 4, BUMP_DECAY = 1.6, BUMP_END = 7, BUMP_A = 0.2;
-const SHOALS_RING = 14;
 /** Own lane jitter (± m, by id), so hulls making the same speed do not stack exactly. */
 const LANE_JITTER = 1.2;
 /** Within this many seconds of a berth she holds her own line, and bigger hulls keep off her instead. */
@@ -339,7 +338,7 @@ export class HarbourSim {
   /** Exact immutable timing answers used by hydrated plan methods, not a main-thread allocator. */
   seedLegTimes(entries: ReadonlyArray<[string, RepLeg]>): void { seedLegTimes(this.layout, entries); this.poseVersion++; }
 
-  /** The layout-only outing and scenic answers (gate loops, metres), warmed off the main thread likewise (outings.outingSeed). */
+  /** The layout-only outing answers (gate loops, metres), warmed off the main thread likewise (outings.outingSeed). */
   seedOutings(seed: OutingSeed): void { seedOutings(this.layout, seed); this.poseVersion++; }
 
   /** Use the posed leg, including early departures, late arrivals and spare time at either dock. */
@@ -619,7 +618,7 @@ export class HarbourSim {
       else if (!model.boats.length) this.plan = emptyPlan(model.planKey, this.layout);
       else throw new Error("A populated simulation requires a prepared plan");
       // Authored plain legs depend only on this immutable layout and their endpoint/class content.
-      // Raft endpoints and scenic choices depend on the new plan's complete raft-clearance set.
+      // Raft endpoints and outing loops depend on the new plan.
       for (const k of this.pathCache.keys()) {
         const [from, to, , loop] = k.split(">");
         if (+from >= this.baseSlots || +to >= this.baseSlots || loop?.startsWith("s")) this.pathCache.delete(k);
@@ -952,69 +951,11 @@ export class HarbourSim {
     let cx = 0, cz = 0;
     for (const s of src) { cx += L.slots[s].x; cz += L.slots[s].z; }
     if (src.length) { cx /= src.length; cz /= src.length; }
-    let x = cx, z = cz;
-    if (L.v3 || zone === "shoals") return this.openWaterSlot(zone, k, cx, cz, hull);
-    if (zone === "reserve") {
-      const foot = slotFootprint("large", L), reach = foot.loa * 0.5 + 2.5, g = L.graph;
-      const v = L.view;
-      const laneClear = (px: number, pz: number): boolean => {
-        for (let i = 0; i < g.n; i++) {
-          const ax = g.x[i], az = g.z[i];
-          if (hypot(px - ax, pz - az) < 25) return false;
-          for (let j = 0; j < g.n; j++) {
-            if (i === j || g.next[i * g.n + j] !== j || !Number.isFinite(g.dist[i * g.n + j])) continue;
-            const dx = g.x[j] - ax, dz = g.z[j] - az, l2 = dx * dx + dz * dz;
-            const u = l2 > 0 ? max(0, min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
-            if (hypot(px - (ax + dx * u), pz - (az + dz * u)) < 25) return false;
-          }
-        }
-        return true;
-      };
-      const ok = (px: number, pz: number): boolean => {
-        if (v && (px < v[0] + 15 || px > v[2] - 15 || pz < v[1] + 15 || pz > v[3] - 15)) return false;
-        if (L.hard(px, pz) < 14) return false;
-        for (let d = 0; d < 8; d++) {
-          const h = L.windFrom + d * (PI / 4);
-          if (hullClearance(L.hard, px - sin(h) * 2.5, pz - cos(h) * 2.5, h, foot.loa, foot.beam) <= 1.5) return false;
-        }
-        for (const s of L.slots) {
-          if (this.spareExtras.has(s.index)) continue;
-          const other = (s.loa ?? L.loa[s.cls]) * 0.5 + s.swing;
-          if (hypot(px - s.x, pz - s.z) < reach + other + 5) return false;
-        }
-        return laneClear(px, pz);
-      };
-      let found = false;
-      for (let rad = 28; rad <= 380 && !found; rad += 14) {
-        const steps = max(16, round(rad * 0.6));
-        for (let s = 0; s < steps; s++) {
-          const off = s === 0 ? 0 : (s % 2 === 1 ? 1 : -1) * Math.ceil(s / 2);
-          const ang = -PI / 4 + (off / steps) * PI * 2;
-          const px = cx + cos(ang) * rad, pz = cz + sin(ang) * rad;
-          if (ok(px, pz)) { x = px; z = pz; found = true; break; }
-        }
-      }
-      if (!found) {
-        const a = k * 2.399963, r = 90 + 12 * sqrt(k + 1);
-        x = cx + cos(a) * r; z = cz + sin(a) * r;
-      }
-    } else {
-      const a = k * 2.399963, r = SHOALS_RING + 6 * sqrt(k + 1);
-      x = cx + cos(a) * r; z = cz + sin(a) * r;
-    }
-    const node = nearestNode(L.graph, x, z);
-    const slot: Slot = {
-      index: L.slots.length, id: `${zone}/extra/${k + 1}`, where: zone, cls: zone === "reserve" ? "large" : "medium", kind: zone,
-      x, z, heading: L.windFrom, swing: zone === "reserve" ? 2.5 : 0, inNode: node, outNode: node,
-      approach: node >= 0 ? [[L.graph.x[node], L.graph.z[node]], [x, z]] : [[x, z]], astern: false,
-      mode: zone === "wreck" ? "beached" : "anchor", warp: null, line: null, conflicts: [],
-    };
-    return this.storeExtra(slot);
+    return this.openWaterSlot(zone, k, cx, cz, hull);
   }
 
   /**
-   * v3 overflow (replaces the centroid ring, which could land a hull on an island or under a deck): the
-   * nearest open water to the zone's centroid where the hull, swinging through every heading (or lying
+   * Overflow: the nearest open water to the zone's centroid where the hull, swinging through every heading (or lying
    * to the wind, beached), clears every coast, pier and bridge pier by the SDF, keeps off bridge decks,
    * conflict zones and the other slots' swing circles, and (when it can) the lanes. Deterministic in
    * (layout, zone, k); a hull is never placed aground.
@@ -1052,8 +993,8 @@ export class HarbourSim {
         const other = (s.loa ?? L.loa[s.cls]) * 0.5 + s.swing;
         if (hypot(px - s.x, pz - s.z) < reach + other + 5) return false;
       }
-      if (L.bridges?.length && polylineUnderBridges(L.bridges, [[px, pz]], reach + 6)) return false;
-      if (L.zones?.length && L.zones.some((zn) => inZone(zn, px, pz, reach + 6))) return false;
+      if (L.bridges.length && polylineUnderBridges(L.bridges, [[px, pz]], reach + 6)) return false;
+      if (L.zones.some((zn) => inZone(zn, px, pz, reach + 6))) return false;
       return !strict || laneClear(px, pz);
     };
     let x = NaN, z = NaN;
@@ -1093,12 +1034,12 @@ export class HarbourSim {
 
   // ------------------------------------------------------------------ voyages
 
-  /** `loop`: 0, or 1 + the loop variant the leg sails (plan.segLoop: an outing's loop, or a scenic leg's offshore loop). */
+  /** `loop`: plan.segLoop (0, an outing's loop variant + 1, or ROUTE_AVOID_ZONES). */
   private legPathFor(fromSlot: number, toSlot: number, r: BoatRt, loop = 0, key = pathKey(fromSlot, toSlot, r.cls, loop, r.loa, r.beam)): PathRec | null {
     let p = this.pathCache.get(key);
     // The injected planner is the synchronous, test-only reference implementation.
     if (!p && this.planner) {
-      const b = buildPlanLegPath(this.layout, this.baseSlots, fromSlot, toSlot, r.cls, loop, r.loa, r.beam);
+      const b = buildPlanLegPath(this.layout, fromSlot, toSlot, r.cls, loop, r.loa, r.beam);
       const entries: PreparedPlan["paths"] = [[key, b.path, b.bad]];
       this.seedPaths(this.plan, entries, reservePlanHolds(this.layout, this.plan.boats, entries)); p = b.path;
       this.builtThisFrame++;

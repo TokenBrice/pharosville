@@ -12,7 +12,7 @@ const SIM_SEED_SOURCE = `
 export {buildSimLayout} from './src/harbour/sim/layout-graph.ts';
 export {legTimes} from './src/harbour/sim/plan.ts';
 export {outingSeed} from './src/harbour/sim/outings.ts';
-export {simSeedVersion,simSeedKey} from './src/harbour/sim/seeds.ts';`;
+export {SIM_SEED_VERSION,simSeedKey} from './src/harbour/sim/seeds.ts';`;
 
 const COMPILER_ENTRIES = ["scripts/harbour/archipelago/cli.ts"];
 const SIM_SEED_SCRIPT = "scripts/harbour/build-sim-seeds.mjs";

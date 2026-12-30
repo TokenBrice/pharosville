@@ -1,7 +1,7 @@
 /**
  * Generate committed exact sim seeds: node scripts/harbour/build-sim-seeds.mjs
  * Run whenever layout/coast or sim geometry/timing/outing algorithms change.
- * Bump SIM_SEED_VERSION (v1/v2) or SIM_SEED_VERSION_V3 (archipelago) for semantic algorithm changes.
+ * Bump SIM_SEED_VERSION for semantic algorithm changes.
  * No npm/build hook is required.
  * --data-root <stage>: a staged checkout (<stage>/src/harbour/data/layout.json, SDF under <stage>/public)
  * or a flat archipelago stage (<stage>/layout.json, SDF at <stage>/public<sdf> or <stage><sdf>); the
@@ -31,7 +31,7 @@ const source = `
 export {buildSimLayout} from './src/harbour/sim/layout-graph.ts';
 export {legTimes} from './src/harbour/sim/plan.ts';
 export {outingSeed} from './src/harbour/sim/outings.ts';
-export {simSeedVersion,simSeedKey} from './src/harbour/sim/seeds.ts';`;
+export {SIM_SEED_VERSION,simSeedKey} from './src/harbour/sim/seeds.ts';`;
 const result = await build({ stdin: { contents: source, resolveDir: fileURLToPath(root), sourcefile: 'sim-seed-generator.ts', loader: 'ts' }, absWorkingDir: fileURLToPath(root), bundle: true, write: false, platform: 'node', format: 'esm', define: { 'import.meta.env': '{"PROD":true,"DEV":false}' }, metafile: true });
 const api = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
 const layout = JSON.parse(await readFile(layoutUrl, 'utf8'));
@@ -46,7 +46,7 @@ for (const path of sources) hash.update(path).update(await readFile(new URL(path
 const L = api.buildSimLayout(layout, coast);
 const legs = api.legTimes(L), outings = api.outingSeed(L);
 outings.lanes = null; // generation-only distance grid; exact loop/metre answers suffice at runtime
-const seed = { version: api.simSeedVersion(layout), key: await api.simSeedKey(layout, coast), algorithms: hash.digest('hex'), sources, legs, outings };
+const seed = { version: api.SIM_SEED_VERSION, key: await api.simSeedKey(layout, coast), algorithms: hash.digest('hex'), sources, legs, outings };
 const output = values.out ? pathToFileURL(resolve(values.out)) : new URL('sim-seeds.json', layoutUrl);
 const payload = JSON.stringify(seed) + '\n';
 if (values.check) {

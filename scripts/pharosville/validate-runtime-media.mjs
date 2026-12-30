@@ -17,6 +17,7 @@ const logosRoot = resolve(publicRoot, "logos");
 const errors = [];
 const referencedLogos = new Set();
 const referencedHarbourMedia = new Set();
+const CEMETERY_REGISTER = "src/harbour/model/cemetery-logos.json";
 // Retired v2 runtime media: deleted from public/, never fetched by the v3 world. No source may name these
 // paths and none of the files may ship.
 const RETIRED_HARBOUR_MEDIA = new Set([
@@ -85,6 +86,11 @@ function validateStablecoinLogos() {
     referencedLogos.add(mediaPath.slice("/logos/".length));
   }
 
+  // A grave may share a top-level logo, which then needs no entry of its own in the logo book.
+  for (const path of cemeteryLogoPaths()) {
+    if (path.startsWith("/logos/") && !path.startsWith("/logos/cemetery/")) referencedLogos.add(path.slice("/logos/".length));
+  }
+
   // Original logo bytes remain registered build sources. The runtime map may
   // name an additional exact, smaller WebP, but never an unregistered source.
   const runtimeMapPath = resolve(logosRoot, "lossless.json");
@@ -94,7 +100,7 @@ function validateStablecoinLogos() {
   } else {
     for (const [source, target] of Object.entries(runtimeMap)) {
       if (!source.startsWith("/logos/") || !referencedLogos.has(source.slice("/logos/".length))) {
-        errors.push(`lossless.json source is not registered in data/logos.json: ${source}`);
+        errors.push(`lossless.json source is not registered in data/logos.json or ${CEMETERY_REGISTER}: ${source}`);
         continue;
       }
       if (typeof target !== "string" || target !== `${source}.lossless.webp`) {
@@ -113,19 +119,25 @@ function validateStablecoinLogos() {
     .map((entry) => entry.name)) {
     if (fileName === "lossless.json") continue;
     if (!referencedLogos.has(fileName)) {
-      errors.push(`Top-level stablecoin logo is not referenced by data/logos.json: ${fileName}`);
+      errors.push(`Top-level stablecoin logo is not referenced by data/logos.json or ${CEMETERY_REGISTER}: ${fileName}`);
     }
   }
 }
 
-/** The cemetery marks ship whole: each registered path must render, and no file may be left without a grave. */
+function cemeteryLogoPaths() {
+  return new Set(Object.values(JSON.parse(readFileSync(resolve(repoRoot, CEMETERY_REGISTER), "utf8"))));
+}
+
+/**
+ * Each registered mark must render. Marks of the cemetery's own live in logos/cemetery/ and need a grave each; one that
+ * matches a top-level logo is registered there instead of shipping twice.
+ */
 function validateCemeteryLogos() {
-  const register = "src/harbour/model/cemetery-logos.json";
-  const paths = new Set(Object.values(JSON.parse(readFileSync(resolve(repoRoot, register), "utf8"))));
-  for (const path of paths) validatePublicPath(path, register);
+  const paths = cemeteryLogoPaths();
+  for (const path of paths) validatePublicPath(path, CEMETERY_REGISTER);
   const files = readdirSync(join(logosRoot, "cemetery"));
   for (const file of files) {
-    if (!paths.has(`/logos/cemetery/${file}`)) errors.push(`Cemetery logo is not referenced by ${register}: ${file}`);
+    if (!paths.has(`/logos/cemetery/${file}`)) errors.push(`Cemetery logo is not referenced by ${CEMETERY_REGISTER}: ${file}`);
   }
   return files.length;
 }

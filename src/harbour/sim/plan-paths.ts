@@ -3,15 +3,15 @@ import { addRaftSlot, AnchorageUnavailable, profileFor, type SimLayout, type Slo
 import { pathUnderBridges, pathZoneRanges, polylineUnderBridges } from "./bridges";
 import { domainDistance } from "./archipelago";
 import { clearance, hullClearance } from "./obstacles";
-import { buildOutingPath, buildScenicPath, scenicClearOf } from "./outings";
+import { buildOutingPath } from "./outings";
 import type { PathRec } from "./path";
-import { boatLocalTime, findSegment, CYCLE_S, RAFT_CLEAR, SEG_DOCK, type BoatPlan, type PlanData } from "./plan-core";
+import { boatLocalTime, findSegment, CYCLE_S, SEG_DOCK, type BoatPlan, type PlanData } from "./plan-core";
 import { buildLegPath } from "./routes";
 
 export const PREFETCH_S = 240;
 /**
- * v3: plan.segLoop flag for a plain leg the planner routed round every conflict zone (its reserved
- * window there was taken). Never set on a loop (scenic/outing) leg.
+ * plan.segLoop flag for a plain leg the planner routed round every conflict zone (its reserved
+ * window there was taken). Never set on an outing's leg.
  */
 export const ROUTE_AVOID_ZONES = 0x80;
 /** Endpoint/class/loop identity, with the rendered length and beam when owned by a boat. */
@@ -59,18 +59,16 @@ export function pathBuffers(paths: PreparedPlan["paths"]): Set<ArrayBufferLike> 
 }
 
 /**
- * The whole hull stays clear of land and decks all along a path (and its astern prefix). v3: the
+ * The whole hull stays clear of land and decks all along a path (and its astern prefix), the
  * route exists for her at all, and wherever she reaches under a bridge deck she is beneath a span that
  * clears her measured air draft across her corridor (checked on the final, smoothed path).
  */
 export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): boolean {
-  if (L.v3) {
-    if (p.unreachable) return false;
-    if (L.bridges?.length) {
-      const hull = profileFor(L, loa, beam), sea = L.seaLevel ?? 0;
-      if (!pathUnderBridges(L.bridges, p.pts, p.n, hull, sea, p.hdg).ok) return false;
-      if (p.rev && !pathUnderBridges(L.bridges, p.rev.pts, p.rev.n, hull, sea, undefined).ok) return false;
-    }
+  if (p.unreachable) return false;
+  if (L.bridges.length) {
+    const hull = profileFor(L, loa, beam), sea = L.seaLevel;
+    if (!pathUnderBridges(L.bridges, p.pts, p.n, hull, sea, p.hdg).ok) return false;
+    if (p.rev && !pathUnderBridges(L.bridges, p.rev.pts, p.rev.n, hull, sea, undefined).ok) return false;
   }
   const field = L.field, dom = field?.domain, hard = L.hard, safeR = loa / 2 + 4;
   const hcFn = hullClearance;
@@ -109,35 +107,29 @@ export function pathClear(L: SimLayout, p: PathRec, loa: number, beam: number): 
 }
 
 /**
- * The path of a plan leg on layout L, whose slots past `baseSlots` are the plan's rafts. `loop`: 0, or 1 +
- * the loop variant the leg sails (plan.segLoop: an outing's loop, or a scenic leg's offshore loop). `bad`:
- * any route whose hull would touch land or a deck after repair is rejected. A pure function of (layout, rafts, leg): sim/warm-legs workers build the same.
+ * The path of a plan leg on layout L. `loop`: 0, 1 + the loop variant an outing sails, or ROUTE_AVOID_ZONES
+ * (plan.segLoop). `bad`: any route whose hull would touch land or a deck after repair is rejected. A pure
+ * function of (layout, leg): sim/warm-legs workers build the same.
  */
-export function buildPlanLegPath(L: SimLayout, baseSlots: number, fromSlot: number, toSlot: number, cls: HullClass, loop: number, loa = L.loa[cls], beam = L.beam[cls]): { path: PathRec; bad: boolean } {
-  // v3: a plain leg the planner sent round the conflict zones
-  const avoidZones = !!L.v3 && (loop & ROUTE_AVOID_ZONES) !== 0;
+export function buildPlanLegPath(L: SimLayout, fromSlot: number, toSlot: number, cls: HullClass, loop: number, loa = L.loa[cls], beam = L.beam[cls]): { path: PathRec; bad: boolean } {
+  // a plain leg the planner sent round the conflict zones
+  const avoidZones = (loop & ROUTE_AVOID_ZONES) !== 0;
   if (avoidZones) loop &= ~ROUTE_AVOID_ZONES;
   // from a slot back to itself: a harbour outing's loop
   const out = fromSlot === toSlot && loop ? buildOutingPath(L, fromSlot, cls, loop - 1, loa, beam) : null;
-  // a scenic leg by the departure gate's offshore loop (one that would touch land or a deck sails the plain leg)
-  // (nor one whose loop runs through the plan's overflow rafts)
-  const scenic = loop > 0 && fromSlot !== toSlot && scenicClearOf(L, fromSlot, toSlot, loop - 1, L.slots.slice(baseSlots).filter((s) => s.kind === "raft"), RAFT_CLEAR);
-  let sc = scenic ? buildScenicPath(L, fromSlot, toSlot, cls, loop - 1, loa, beam) : null;
-  if (sc && (!pathClear(L, sc, loa, beam) || unreservedCrossing(L, sc, loa))) sc = null;
-  const path = out ?? sc ?? buildLegPath(L, fromSlot, toSlot, cls, loa, beam, avoidZones);
+  const path = out ?? buildLegPath(L, fromSlot, toSlot, cls, loa, beam, avoidZones);
   path.setFrom = sailSetAt(L.slots[fromSlot]); path.setTo = sailSetAt(L.slots[toSlot]);
-  // v3: an outing's loop is never reserved through a conflict zone or under a bridge: it is not sailed
+  // an outing's loop is never reserved through a conflict zone or under a bridge: it is not sailed
   return { path, bad: !pathClear(L, path, loa, beam) || (!!out && unreservedCrossing(L, out, loa)) || (avoidZones && unreservedCrossing(L, path, loa)) };
 }
 
 /**
- * v3: a loop (scenic/outing) leg or a zone-avoiding leg is not in the planner's conflict reservations, so
+ * An outing's loop or a zone-avoiding leg is not in the planner's conflict reservations, so
  * it may neither enter a conflict zone nor pass under a bridge deck.
  */
 export function unreservedCrossing(L: SimLayout, p: PathRec, loa: number): boolean {
-  if (!L.v3) return false;
-  if (L.zones?.length && pathZoneRanges(L.zones, p.pts, p.n, loa / 2).length) return true;
-  if (L.bridges?.length) {
+  if (L.zones.length && pathZoneRanges(L.zones, p.pts, p.n, loa / 2).length) return true;
+  if (L.bridges.length) {
     const pts: Array<[number, number]> = [];
     for (let i = 0; i < p.n; i += 2) pts.push([p.pts[i * 2], p.pts[i * 2 + 1]]);
     pts.push([p.pts[(p.n - 1) * 2], p.pts[(p.n - 1) * 2 + 1]]);

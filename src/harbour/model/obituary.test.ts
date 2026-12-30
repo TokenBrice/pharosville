@@ -18,7 +18,8 @@ describe("the dead, as Wreck Cove tells them", () => {
 
   it("merges every frozen runtime-slim obituary with the dead coins and rejects id collisions", () => {
     // (the daily data sync grows both lists: no count is pinned, only that neither is empty and nobody is lost)
-    const frozenRows = slimRows.filter((r) => r.status === "frozen");
+    const frozenRows = slimRows;
+    expect(frozenRows.every((r) => r.status === "frozen")).toBe(true);
     expect(deadRows.length).toBeGreaterThan(0);
     expect(frozenRows.length).toBeGreaterThan(0);
     expect(merged).toHaveLength(deadRows.length + frozenRows.length);
@@ -33,7 +34,7 @@ describe("the dead, as Wreck Cove tells them", () => {
     expect(dead).toEqual(merged.map(runtimeShape)); // DetailPanels' alias resolves to the complete book without unused contracts
     expect(scenery).toHaveLength(merged.length);
     expect(scenery.some((d) => d.id === "mim-abracadabra" && d.symbol === "MIM")).toBe(true);
-    const frozen = slimRows.find((r) => r.status === "frozen")!;
+    const frozen = slimRows[0];
     const mapped = frozenToDeadShape(frozen);
     expect(mapped).toMatchObject({
       id: frozen.id, name: frozen.name, symbol: frozen.symbol,

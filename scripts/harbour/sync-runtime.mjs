@@ -1,6 +1,5 @@
-/** Builders for the slim browser-side stablecoin registry cuts derived during pharos-watch sync. */
+/** Builders for the slim stablecoin registry cuts derived during pharos-watch sync. */
 import { isActiveRegistryCoin } from "./sync-listing-policy.mjs";
-import { safeHttpsUrl } from "./sync-prelaunch.mjs";
 
 const sortAsc = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -33,55 +32,27 @@ export function buildRuntimeActiveIds(coins, order, listingDecisions = null) {
   return `${JSON.stringify(ids, null, 1)}\n`;
 }
 
-/** The fields the browser reads from a pre-launch coin (src/harbour/ui/yard.ts) or a frozen one (src/harbour/model/static-data.ts). */
-const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "launchPhase", "launchPhaseDetail", "expectedLaunchDate", "milestones", "obituary", "contracts"];
+/** The fields the cemetery build reads from a frozen coin (src/harbour/model/static-data.ts). */
+const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "obituary"];
 
 /**
- * The browser's registry: only the non-excluded pre-launch and frozen (with obituary) coins,
- * in canonical order, trimmed to SLIM_KEYS (flags to pegCurrency), so the full registry never ships.
- * Returns the file's exact text.
+ * The cemetery's registry cut: only the frozen coins that carry an obituary, in canonical order, trimmed to SLIM_KEYS
+ * (flags to pegCurrency), so the full registry never ships. Pre-launch coins live only in the yard's order book
+ * (src/harbour/data/prelaunch.json). Returns the file's exact text.
  */
 export function buildRuntimeSlim(coins, order, listingDecisions = null) {
   const byId = new Map(coins.map((c) => [c.id, c]));
-  const classById = listingDecisions?.listingClassById ?? null;
-  const include = (c) => {
-    if (!c) return false;
-    if (c.status === "pre-launch") return !classById || classById[c.id] !== "excluded";
-    if (c.status === "frozen") return c.obituary != null;
-    return false;
-  };
-  const seen = new Set();
-  const orderedIds = [];
-  for (const id of order) {
-    if (seen.has(id)) continue;
-    seen.add(id);
-    orderedIds.push(id);
-  }
-  if (classById) {
-    for (const id of coins.map((c) => c?.id).filter((id) => typeof id === "string").sort(sortAsc)) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      orderedIds.push(id);
-    }
-  }
-  const slim = orderedIds.flatMap((id) => {
+  // a decided registry may hold coins its canonical order has not caught up with: they follow, sorted by id
+  const extra = listingDecisions?.listingClassById
+    ? coins.map((c) => c?.id).filter((id) => typeof id === "string").sort(sortAsc)
+    : [];
+  const slim = [...new Set([...order, ...extra])].flatMap((id) => {
     const c = byId.get(id);
-    if (!include(c)) return [];
+    if (c?.status !== "frozen" || c.obituary == null) return [];
     const row = {};
     for (const k of SLIM_KEYS) {
       if (c[k] === undefined) continue;
-      if (k === "flags") {
-        row[k] = { pegCurrency: c.flags?.pegCurrency ?? "USD" };
-      } else if (k === "milestones" && Array.isArray(c[k])) {
-        row[k] = c[k].map((m) => {
-          if (!m || typeof m !== "object" || Array.isArray(m)) return m;
-          const { sourceUrl, ...rest } = m;
-          const clean = safeHttpsUrl(sourceUrl);
-          return clean ? { ...rest, sourceUrl: clean } : rest;
-        });
-      } else {
-        row[k] = c[k];
-      }
+      row[k] = k === "flags" ? { pegCurrency: c.flags?.pegCurrency ?? "USD" } : c[k];
     }
     return [row];
   });

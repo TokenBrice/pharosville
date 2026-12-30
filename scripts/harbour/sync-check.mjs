@@ -203,14 +203,13 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
 
   const deadIds = new Set((readJson("shared/data/dead-stablecoins.json") ?? []).map((d) => d.id));
 
-  // Validate runtime-slim.json
+  // Validate runtime-slim.json: the frozen cemetery rows only (pre-launch coins live in prelaunch.json alone)
   try {
     const slim = readJson(RUNTIME_SLIM);
     if (!Array.isArray(slim)) {
       errors.push(`${RUNTIME_SLIM} must be a JSON array`);
     } else {
       const seenSlim = new Set();
-      const slimPreIds = new Set();
       for (const row of slim) {
         if (!row || typeof row !== "object" || Array.isArray(row) || typeof row.id !== "string" || !SLUG_ID.test(row.id)) {
           errors.push(`${RUNTIME_SLIM} contains invalid row: ${JSON.stringify(row).slice(0, 80)}`);
@@ -218,10 +217,7 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
         }
         if (seenSlim.has(row.id)) errors.push(`${RUNTIME_SLIM} contains duplicate id: ${row.id}`);
         seenSlim.add(row.id);
-        if (row.status === "pre-launch") {
-          slimPreIds.add(row.id);
-          if (excludedSet.has(row.id)) errors.push(`${RUNTIME_SLIM} pre-launch entry ${row.id} is excluded in ${LISTING_POLICY_PATH}`);
-        } else if (row.status === "frozen") {
+        if (row.status === "frozen") {
           if (!row.obituary) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} is missing obituary`);
           if (frozenSet.size > 0 && !frozenSet.has(row.id)) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} is missing from ${LISTING_POLICY_PATH}.frozenIds`);
           if (deadIds.has(row.id)) errors.push(`${RUNTIME_SLIM} frozen entry ${row.id} collides with shared/data/dead-stablecoins.json`);
@@ -230,8 +226,6 @@ export function validateSyncedCatalogs({ readJson, hasFile }) {
         }
         if (activeIdSet.has(row.id)) errors.push(`${RUNTIME_SLIM} entry ${row.id} also appears in ${RUNTIME_ACTIVE_IDS}`);
       }
-      for (const id of prelaunchIds) if (!slimPreIds.has(id)) errors.push(`src/harbour/data/prelaunch.json entry ${id} missing from ${RUNTIME_SLIM}`);
-      for (const id of slimPreIds) if (!prelaunchIds.has(id)) errors.push(`${RUNTIME_SLIM} pre-launch entry ${id} missing from src/harbour/data/prelaunch.json`);
     }
   } catch {
     errors.push(`${RUNTIME_SLIM} is missing or invalid JSON: run ${SYNC_COMMAND}`);

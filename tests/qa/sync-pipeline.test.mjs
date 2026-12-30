@@ -72,14 +72,12 @@ it("projects canonical active IDs, sanitizes yard data, and leaves the second sy
   await put(root, "data/brand-color-overrides.json", { yard: "#123456|#789abc" });
   await sync();
   expect(await read(root, `${registry}/runtime-active-ids.json`)).toEqual(["core", "extra"]);
-  const slim = await read(root, `${registry}/runtime-slim.json`);
-  expect(slim).toHaveLength(1);
-  expect(slim[0]).toMatchObject({ id: "yard", flags: { pegCurrency: "USD" } });
-  expect(slim[0].milestones[0]).not.toHaveProperty("sourceUrl");
+  expect(await read(root, `${registry}/runtime-slim.json`)).toEqual([]); // the yard is in prelaunch.json alone
   expect(await read(root, "data/brand-colors.json")).toEqual({ core: "#777777|#777777", yard: "#123456|#789abc" });
   expect(await read(root, "src/harbour/data/prelaunch.json")).toMatchObject({
     count: 1, phases: { beta: 1 }, coins: [{ id: "yard", logo: "/logos/yard.svg", brandColor: "#123456" }],
   });
+  expect((await read(root, "src/harbour/data/prelaunch.json")).coins[0].milestones[0]).not.toHaveProperty("sourceUrl");
   expect((await check()).stdout).toContain("vendored data ok");
   const stamp = await readFile(join(root, "data/pharos-watch-sync.json"));
   expect((await sync()).stdout).toContain("already in sync");
@@ -99,10 +97,10 @@ it("rejects each malformed frozen field before publication and in CI, then repai
     obituary: { causeOfDeath: "abandoned", deathDate: "2026-01-01", peakMcap: 1000, epitaph: "Ice", obituary: "Retired",
       sourceUrl: "https://example.invalid/", sourceLabel: "Announcement" } };
   const path = `${registry}/coins/ice.json`, slimPath = `${registry}/runtime-slim.json`;
-  await put(source, path, coin);
+  await put(source, path, { ...coin, contracts: [{ chain: "ethereum", address: "0x0", decimals: 18 }] });
   await sync();
   const good = await read(root, slimPath);
-  expect(good).toContainEqual(coin);
+  expect(good).toEqual([coin]);
   const before = await tree(root);
   await put(source, "public/logos/core.svg", svg("#abcdef")); // a pending media change must also stay unpublished
   for (const [field, value] of [["sourceUrl", "javascript:alert(1)"], ["deathDate", "2026-13-32"], ["peakMcap", -1], ["pegCurrency", "BOGUS_CCY"]]) {
@@ -115,10 +113,12 @@ it("rejects each malformed frozen field before publication and in CI, then repai
   const broken = structuredClone(coin);
   Object.assign(broken.obituary, { sourceUrl: "javascript:alert(1)", deathDate: "2026-13-32", peakMcap: -1 });
   broken.flags.pegCurrency = "BOGUS_CCY";
-  await put(root, slimPath, good.map((row) => row.id === coin.id ? broken : row));
+  await put(root, slimPath, [broken]);
   const failure = await check().catch((error) => error);
   expect(failure.code).toBe(1);
   for (const field of ["sourceUrl", "deathDate", "peakMcap", "pegCurrency"]) expect(failure.stderr).toContain(field);
+  await put(root, slimPath, [...good, { ...yard, flags: { pegCurrency: "USD" } }]);
+  await expect(check()).rejects.toMatchObject({ stderr: expect.stringContaining('entry yard has unexpected status "pre-launch"') });
   await put(source, path, coin);
   await sync();
   expect(await read(root, slimPath)).toEqual(good);
@@ -137,6 +137,17 @@ it("writes no books, media or stamp on duplicate yard IDs and succeeds after cor
   await rm(join(source, duplicate));
   await sync();
   await check();
+});
+
+it("keeps a retired top-level logo, and its alternate, while a grave shares it", async (t) => {
+  const { root, plan } = await fixture(t);
+  await put(root, "public/logos/lossless.json", {});
+  for (const name of ["grave", "spare"]) await put(root, `public/logos/${name}.svg`, svg("red"));
+  await put(root, "data/logos.json", { yard: "/logos/grave.svg", core: "/logos/spare.svg" });
+  await put(root, "src/harbour/model/cemetery-logos.json", { "grave-2024-01": "/logos/grave.svg", "own-2024-01": "/logos/cemetery/own.png" });
+  const result = await plan();
+  expect(result.logos).toEqual({ yard: "/logos/yard.svg", core: "/logos/core.svg" });
+  expect(result.deletes).toEqual(["/logos/spare.svg"]);
 });
 
 it("ignores nested source paths, moves aliases together and retires only obsolete media", async (t) => {
@@ -429,12 +440,13 @@ it("fails the emblem build on an undecodable or empty logo and keeps a white mar
   const base = await mkdtemp(join(tmpdir(), "pv-emblems-"));
   onTestFinished(() => rm(base, { recursive: true, force: true }));
   const root = join(base, "a #b"); // a path that is not its own URL
-  for (const dir of ["scripts/harbour", "assets/harbour", "public/harbour"]) await mkdir(join(root, dir), { recursive: true });
+  for (const dir of ["scripts/harbour", "public/harbour"]) await mkdir(join(root, dir), { recursive: true });
   await symlink(join(repo, "node_modules"), join(root, "node_modules"));
   const script = join(root, "scripts/harbour/build-emblems.mjs");
   await copyFile(join(repo, "scripts/harbour/build-emblems.mjs"), script);
   const build = () => run(process.execPath, [script], { timeout: 20_000 });
   const mark = (fill) => `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"><path d="M4 4h24v8H4z" fill="${fill}"/></svg>`;
+  await put(root, `${registry}/listing-policy.json`, { excludedIds: ["out"], frozenIds: ["ice"], variantIds: ["var"], reviewHoldIds: ["hold"] });
   await put(root, "public/logos/a.svg", mark("#ffffff"));
   await put(root, "public/logos/b.svg", mark("#2255aa"));
   for (const [name, body] of [["bad.png", "invalid image"], ["empty.svg", mark("none")]]) {
@@ -442,17 +454,19 @@ it("fails the emblem build on an undecodable or empty logo and keeps a white mar
     await put(root, "data/logos.json", { a: "/logos/a.svg", c: `/logos/${name}` });
     await expect(build()).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining(name) });
     expect(await readdir(join(root, "public/harbour"))).toEqual([]);
-    expect(await readdir(join(root, "assets/harbour"))).toEqual([]);
   }
-  await put(root, "data/logos.json", { a: "/logos/a.svg", b: "/logos/b.svg", twin: "/logos/b.svg" });
+  // the logos of coins that never sail are not even read
+  const ashore = Object.fromEntries(["7", "out", "ice", "var", "hold"].map((id) => [id, "/logos/bad.png"]));
+  await put(root, "data/logos.json", { a: "/logos/a.svg", b: "/logos/b.svg", twin: "/logos/b.svg", ...ashore });
   await build();
   expect((await read(root, "public/harbour/emblems.json")).ids).toEqual({ a: 0, b: 1, twin: 1 });
   expect((await readdir(join(root, "public/harbour"))).sort()).toEqual(["emblems.avif", "emblems.json", "emblems.webp"]);
-  const { data, info } = await sharp(join(root, "assets/harbour/emblems.png")).raw().toBuffer({ resolveWithObject: true });
-  const at = (x, y) => [...data.subarray((y * info.width + x) * info.channels, (y * info.width + x) * info.channels + 3)];
-  expect(at(64, 64)).toEqual([255, 255, 255]); // the white mark
-  expect(at(64, 10)).toEqual([0x21, 0x2b, 0x3a]); // on ink
-  expect(at(128 + 64, 10)).toEqual([255, 255, 255]); // any other mark stays on white
+  const { data, info } = await sharp(join(root, "public/harbour/emblems.webp")).raw().toBuffer({ resolveWithObject: true });
+  /** Within the lossy encoder's reach of the colour drawn there. */
+  const near = (x, y, rgb) => rgb.every((v, c) => Math.abs(data[(y * info.width + x) * info.channels + c] - v) <= 12);
+  expect(near(64, 64, [255, 255, 255])).toBe(true); // the white mark
+  expect(near(64, 14, [0x21, 0x2b, 0x3a])).toBe(true); // on ink
+  expect(near(128 + 64, 14, [255, 255, 255])).toBe(true); // any other mark stays on white
 });
 
 it("writes wreck capacities in the manifest's own format and fails on what it cannot count", async ({ onTestFinished }) => {

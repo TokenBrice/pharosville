@@ -14,7 +14,8 @@
  *      its monogram).
  * An .svg that is mostly an embedded bitmap, or past the media validator's vector ceiling, is rasterised to a 256 px
  * .png (sharp, pinned by the lockfile, so CI and local runs agree); the source .svg hash is kept in the sync stamp so it
- * is only re-rasterised when the source changes. Files this run leaves unreferenced are deleted.
+ * is only re-rasterised when the source changes. Files this run leaves unreferenced are deleted; a top-level logo that
+ * a grave shares (src/harbour/model/cemetery-logos.json) counts as referenced.
  * Every path read, written or deleted here is contained: the source book, the cemetery register and lossless.json are data.
  * Runtime-only lossless WebP alternates and logos/lossless.json are regenerated alongside the originals;
  * originals stay the emblem/brand-colour build sources, and only smaller, exact RGBA alternates are selected.
@@ -244,7 +245,8 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   }
 
   // files this run orphaned (an old .svg whose entries all moved to the source's .png)
-  const kept = new Set(Object.values(merged));
+  const graves = await readJson(join(root, "src/harbour/model/cemetery-logos.json"));
+  const kept = new Set([...Object.values(merged), ...Object.values(graves).filter(topLevel)]);
   const orphans = Object.values(own).filter((p) => topLevel(p) && !kept.has(p));
 
   // The URL map is a runtime projection, not a mutation of the synced source

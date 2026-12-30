@@ -6,6 +6,7 @@
 import type { HarbourLayout, HullClass, Vec2, Vec3 } from "../layout/types";
 import { u01 } from "../model/classify";
 import type { HarbourPayloads, PayloadByKey } from "../model/types";
+import { PROFILE_ALL } from "./bridges";
 
 export const T0_MS = Date.UTC(2026, 9, 14, 12, 0, 0);
 export const PIERED = ["Ethereum", "Tron", "Solana", "Base"];
@@ -52,6 +53,14 @@ export function makeLayout(opts: { berthsPerClass?: number; moorings?: boolean }
   // The ring fixture uses anchorages; real-layout tests cover pontoon rows and their fairways.
   const farRows = CLASSES.map((cls, c) => ({ cls, line: [] as Vec2[],
     slots: Array.from({ length: 70 }, (_, j) => [-300 + j * 9, 0, -460 - c * 30] as Vec3) }));
+  const moorings = Array.from({ length: opts.moorings ? 60 : 0 }, (_, j) => {
+    const cls: HullClass = j % 2 ? "skiff" : "boat", x = -110 + (j % 10) * 24, z = -75 + Math.floor(j / 10) * 26;
+    const swing = Math.max(LOA[cls] * 0.5 + 1, 9 - LOA[cls] * 0.5), headingRad = -2.35; // (into the prevailing wind)
+    const loop = nodes.slice(0, N).sort((a, b) => Math.hypot(a.position[0] - x, a.position[2] - z) - Math.hypot(b.position[0] - x, b.position[2] - z))[0];
+    return { id: `moor-${j}`, chain: PIERED[j % 4], class: cls, position: [x, 0, z] as Vec3, swingRadius: 9, headingRad, gate: loop.id,
+      boatCenter: [x - Math.sin(headingRad) * swing, 0, z - Math.cos(headingRad) * swing] as Vec3,
+      approach: [[loop.position[0], loop.position[2]], [x, z]] as Vec2[] };
+  });
   const layout = {
     version: 1, units: "m", seaLevel: 0, deckY: 1.2, bounds: { min: [-600, -6, -600], max: [600, 60, 600] },
     camera: { presets: { overview: { target: [0, 0, 0], distance: 700, fovDeg: 25, pitchDeg: 35, yawDeg: 45 } }, panClamp: { min: [-500, -500], max: [500, 500] } },
@@ -59,6 +68,7 @@ export function makeLayout(opts: { berthsPerClass?: number; moorings?: boolean }
     island: { coast: [], bay: [], breakwater: [], mole: [] },
     piers,
     lanes: { oneWay: true, nodes, edges },
+    lanesV3: edges.map((e) => ({ id: `${e.from}>${e.to}`, ...e, path: [], widthM: 15, conflictIds: [], profileMask: PROFILE_ALL })),
     landmarks: [],
     zones: {
       shoals: { polygon: [], slots: Array.from({ length: 12 }, (_, j) => [400 + (j % 4) * 25, 0, -40 + Math.floor(j / 4) * 25] as Vec3) },
@@ -66,8 +76,7 @@ export function makeLayout(opts: { berthsPerClass?: number; moorings?: boolean }
       slipway: { polygon: [], slots: [[0, 0, 60]], launchPath: [[0, 40], [0, 90], [0, 140]] },
       farPorts: { polygon: [], rows: farRows },
     },
-    moorings: opts.moorings ? Array.from({ length: 60 }, (_, j) => ({ id: `moor-${j}`, chain: PIERED[j % 4], class: (j % 2 ? "skiff" : "boat") as HullClass,
-      position: [-110 + (j % 10) * 24, 0, -75 + Math.floor(j / 10) * 26] as Vec3, swingRadius: 9 })) : undefined,
+    moorings,
   };
   return layout as unknown as HarbourLayout;
 }

@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import runtimeSlim from "@shared/data/stablecoins/runtime-slim.json";
 import prelaunch from "../data/prelaunch.json";
 import scenery from "virtual:pharosville-prelaunch";
 import type { EngineContext } from "../engine/types";
@@ -33,11 +32,9 @@ describe("the Shipyard's book", () => {
     for (const c of REGISTRY_YARD) expect(["keel", "ribs", "planked", "painted", "rigged"]).toContain(c.stage);
   });
 
-  it("aligns slim pre-launch records with prelaunch.json, including the launched phase", () => {
-    const slimPre = runtimeSlim.filter((c) => c.status === "pre-launch").map(toYardCoin);
-    expect(slimPre.length).toBeGreaterThan(0);
-    expect(new Set(slimPre.map((c) => c?.id))).toEqual(new Set(prelaunch.coins.map((c) => c.id)));
-    expect(slimPre.some((c) => c?.phase === "launched" && c.stage === "rigged")).toBe(true);
+  it("takes the whole yard from prelaunch.json, including the launched phase", () => {
+    expect(new Set(REGISTRY_YARD.map((c) => c.id))).toEqual(new Set(prelaunch.coins.map((c) => c.id)));
+    expect(REGISTRY_YARD.some((c) => c.phase === "launched" && c.stage === "rigged")).toBe(true);
   });
 
   it("normalises phase labels and guards missing fields", () => {
@@ -74,16 +71,13 @@ describe("the Shipyard's book", () => {
     expect(scenery.coins.every((c) => !("milestones" in c) && !("launchPhaseDetail" in c))).toBe(true);
   });
 
-  it("restores full descriptions and snapshot milestone sources before details mount", () => {
+  it("restores full descriptions and milestone sources before details mount", () => {
     installYardBook(prelaunch.coins);
     for (const row of prelaunch.coins) {
       const actual = REGISTRY_YARD.find((c) => c.id === row.id)!;
       expect(actual.phaseDetail).toBe(toYardCoin(row)!.phaseDetail);
-      const snapshot = runtimeSlim.find((c) => c.id === row.id);
-      const sources = new Map(toYardCoin(snapshot)?.milestones.map((m) => [`${m.date}|${m.title}`, m.sourceUrl]) ?? []);
-      expect(actual.milestones).toEqual(toYardCoin(row)!.milestones.map((m) => ({
-        ...m, ...(m.sourceUrl || !sources.get(`${m.date}|${m.title}`) ? {} : { sourceUrl: sources.get(`${m.date}|${m.title}`) }),
-      })));
+      expect(actual.milestones).toEqual(toYardCoin(row)!.milestones);
     }
+    expect(REGISTRY_YARD.some((c) => c.milestones.some((m) => m.sourceUrl))).toBe(true);
   });
 });

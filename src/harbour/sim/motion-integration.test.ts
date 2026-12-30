@@ -36,7 +36,7 @@ vi.mock("./warm-legs", () => ({ warmLegsOffThread: (layout: ReturnType<typeof ma
     async prepare(model: Parameters<typeof buildPlan>[0], nowMs: number) {
       L.slots.length = base;
       const plan = buildPlan(model, L), req = planPathRequests(plan.boats, nowMs, () => false);
-      return { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base), paths: [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, base, ...r); return [pathKey(...r), result.path, result.bad]; }) };
+      return { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base), paths: [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, ...r); return [pathKey(...r), result.path, result.bad]; }) };
     },
     async paths(planRevision: number, layoutKey: string) { return { planRevision, layoutKey, paths: [] }; },
   };

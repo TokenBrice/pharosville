@@ -5,18 +5,17 @@
 
 Boats are built in-scene by the same builder the GLB export uses (hb_hulls.build_boat), then posed exactly the
 way the runtime will pose them (furl morph, boom swing, jib about its stay, heel pivot). Style C materials are
-reused from agents/.../p1/style-c (kit pattern shader, lighting state) for the preview only.
+reused from ../island (kit pattern shader, lighting state) for the preview only. Renders land in outputs/harbour/hulls/lineup.
 """
-import sys, os, math, random, subprocess
+import sys, os, json, math, random, site, subprocess
+from pathlib import Path
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-STYLE_C = os.path.join(ROOT, 'agents', '2026-10-13-pharosville-reboot', 'p1', 'style-c')
+HERE = str(Path(__file__).resolve().parent)
+ROOT = str(Path(__file__).resolve().parents[4])
 sys.path.insert(0, HERE)
-sys.path.insert(1, STYLE_C)
-for p in ('/home/ahirice/.local/lib/python3.14/site-packages',):
-    if p not in sys.path:
-        sys.path.append(p)
+sys.path.insert(1, str(Path(HERE).parent / 'island'))
+if site.getusersitepackages() not in sys.path:     # Blender skips the user site; scipy may live there
+    sys.path.append(site.getusersitepackages())
 import importlib
 import hb_lib; importlib.reload(hb_lib)
 import hb_hulls; importlib.reload(hb_hulls)
@@ -39,22 +38,24 @@ def arg(n, d):
 MODE = arg('--mode', 'docked')
 SAMPLES = int(arg('--samples', '48'))
 PCT = int(arg('--pct', '100'))
-OUT = arg('--out', os.path.join(ROOT, 'agents', '2026-10-13-pharosville-reboot', 'p2', 'hulls'))
+OUT = arg('--out', os.path.join(ROOT, 'outputs', 'harbour', 'hulls', 'lineup'))
 SCRATCH = os.path.join(ROOT, 'outputs', 'harbour', 'hulls')
 os.makedirs(OUT, exist_ok=True); os.makedirs(SCRATCH, exist_ok=True)
 random.seed(5)
 reset_scene()
 scene = bpy.context.scene
 
-# ------------------------------------------------------------------ emblem atlas from the real logos
+# ------------------------------------------------------------------ emblem atlas from the real logos (data/logos.json ids)
 COINS = {
-    'usd_cat_skiff': ('8-lusd.svg', 'LUSD'), 'usd_sloop_boat': ('15-dola.svg', 'DOLA'), 'usd_sloop_small': ('118-gho.svg', 'GHO'),
-    'usd_cutter_medium': ('5-dai.svg', 'DAI'), 'usd_schooner_large': ('2-usdc.svg', 'USDC'), 'usd_ship_flagship': ('1-usdt.svg', 'USDT'),
-    'eur_botter_boat': ('55-eura.svg', 'EURA'), 'eur_botter_small': ('51-eurs.svg', 'EURS'), 'eur_botter_medium': ('101-eure.svg', 'EURe'),
-    'eur_botter_large': ('50-eurc.svg', 'EURC'), 'gold_brig_medium': ('gold-paxg.svg', 'PAXG'), 'gold_brig_large': ('gold-xaut.svg', 'XAUT'),
-    'fiat_lugger_boat': ('289-xsgd.svg', 'XSGD'), 'fiat_lugger_small': ('122-gyen.svg', 'GYEN'), 'fiat_lugger_medium': ('140-egbp.svg', 'eGBP'),
-    'other_work_skiff': ('93-djed.svg', 'DJED'), 'other_work_boat': ('84-bob.svg', 'BOB'), 'other_work_small': ('10-mim.svg', 'MIM'),
+    'usd_cat_skiff': ('lusd-liquity', 'LUSD'), 'usd_sloop_boat': ('dola-inverse-finance', 'DOLA'), 'usd_sloop_small': ('gho-aave', 'GHO'),
+    'usd_cutter_medium': ('dai-makerdao', 'DAI'), 'usd_schooner_large': ('usdc-circle', 'USDC'), 'usd_ship_flagship': ('usdt-tether', 'USDT'),
+    'eur_botter_boat': ('eura-angle', 'EURA'), 'eur_botter_small': ('eurs-stasis', 'EURS'), 'eur_botter_medium': ('eure-monerium', 'EURe'),
+    'eur_botter_large': ('eurc-circle', 'EURC'), 'gold_brig_medium': ('paxg-paxos', 'PAXG'), 'gold_brig_large': ('xaut-tether', 'XAUT'),
+    'fiat_lugger_boat': ('xsgd-straitsx', 'XSGD'), 'fiat_lugger_small': ('gyen-gyen', 'GYEN'), 'fiat_lugger_medium': ('140', 'eGBP'),
+    'other_work_skiff': ('93', 'DJED'), 'other_work_boat': ('bob-zkbob', 'BOB'), 'other_work_small': ('mim-abracadabra', 'MIM'),
 }
+with open(os.path.join(ROOT, 'data', 'logos.json')) as _f:
+    LOGOS = json.load(_f)
 NSLOT = 5
 
 
@@ -64,14 +65,13 @@ def build_atlas():
     atlas = Image.new('RGBA', (S * NSLOT, S * NSLOT), (0, 0, 0, 0))
     brands = {}
     tmp = os.path.join(SCRATCH, 'logo_tmp.png')
-    for k, (vid, (fn, _)) in enumerate(COINS.items()):
-        src = os.path.join(ROOT, 'public', 'logos', fn)
-        png = os.path.join(ROOT, 'public', 'logos', {'gold-xaut.svg': 'xaut-tether.png'}.get(fn, fn[:-4] + '.png'))
-        if os.path.exists(src):
+    for k, (vid, (coin, _)) in enumerate(COINS.items()):
+        src = os.path.join(ROOT, 'public', LOGOS[coin].lstrip('/'))
+        if src.endswith('.svg'):
             subprocess.run(['rsvg-convert', '-w', str(int(S * 0.74)), '-h', str(int(S * 0.74)), '--keep-aspect-ratio', src, '-o', tmp], check=True)
             lg = Image.open(tmp).convert('RGBA')
-        else:   # the logo set moved to raster for some coins
-            lg = Image.open(png).convert('RGBA')
+        else:
+            lg = Image.open(src).convert('RGBA')
             lg.thumbnail((int(S * 0.74), int(S * 0.74)), Image.LANCZOS)
         a = np.asarray(lg).astype(np.float32) / 255
         m = (a[..., 3] > 0.6)
@@ -100,7 +100,7 @@ ATLAS, BRAND, SLOT = build_atlas()
 # ------------------------------------------------------------------ preview materials (runtime contract, Blender maths)
 SX, C, sep, comb, node, link, rgb, mixc, mulc, addc, noise3, vscale, sock = (ncm.SX, ncm.C, ncm.sep, ncm.comb, ncm.node, ncm.link,
                                                                           ncm.rgb, ncm.mixc, ncm.mulc, ncm.addc, ncm.noise3, ncm.vscale, ncm.sock)
-ncm.build_kit_material()
+ncm.build_kit_material(); ncm.build_glass_material()
 ncm.build_glow_material('lamp', lin('#3B3A33'), PAL['brass'], 'LAMP_K')
 
 
@@ -590,24 +590,28 @@ if MODE == 'vignette':
         PILES.append((bpos.x, bpos.y, 0.55))
         r_, R_ = place(vid, *V[vid][1:], (*xy, 0), hd, 1.0, seed=10 + k)
         moor_lines(r_, R_, to_pts=[('bow_cleat', bpos + Vector((0, 0, 0.9)))])
-    # style C houses on the quay (P1 kit GLBs), for scale and charm
+    # style C houses on the quay, built by the island kit, for scale and charm
+    NP = ncm.PAL
+    houses = {
+        'house_a_falu_gable': dict(w=7.0, d=9.0, floors=2, wall=NP['wall_falu'], wall_pat='boards', roof=NP['roof_red'], roof_style='tiles',
+                                   ridge='y', pitch=47, flowers=True),
+        'house_b_ochre_slate_tall': dict(w=7.2, d=9.4, floors=3, fh=2.6, wall=NP['wall_ochre'], wall_pat='boards', roof=NP['roof_slate'],
+                                         roof_style='slate', ridge='y', pitch=50, shutters=True, shutter_col=NP['door_blue']),
+        'house_c_white_render': dict(w=7.6, d=9.0, floors=2, wall=NP['wall_white'], wall_pat='render', roof=NP['roof_red'], roof_style='tiles',
+                                     ridge='y', pitch=45, flowers=True, door_col=NP['door_red']),
+        'house_d_blue_tar': dict(w=8.0, d=9.4, floors=2, wall=NP['wall_blue'], wall_pat='boards', roof=NP['roof_tar'], roof_style='tar',
+                                 ridge='y', pitch=42, door_col=NP['door_red']),
+        'house_e_turf_cottage': dict(w=9.0, d=6.8, floors=1, fh=3.0, wall=NP['wall_white'], wall_pat='render', roof=NP['turf'], roof_style='turf',
+                                     ridge='x', pitch=32, flowers=True),
+        'house_f_warehouse': dict(w=12.0, d=8.6, floors=2, fh=3.0, wall=NP['wall_falu'], wall_pat='boards', roof=NP['roof_tar'], roof_style='tar',
+                                  ridge='x', pitch=38, win_pitch=3.0),
+    }
     hv = ['house_a_falu_gable', 'house_c_white_render', 'house_b_ochre_slate_tall', 'house_d_blue_tar', 'house_f_warehouse',
           'house_c_white_render', 'house_a_falu_gable', 'house_e_turf_cottage']
     hx = -52.0
     for k, hn in enumerate(hv):
-        before = set(bpy.data.objects)
-        bpy.ops.import_scene.gltf(filepath=os.path.join(STYLE_C, 'glb', hn + '.glb'))
-        new = [o for o in bpy.data.objects if o not in before]
         w = 13.0 if 'warehouse' in hn else 9.0
-        for o in new:
-            if o.parent is None:
-                o.location = (hx + w / 2, 33.0, QZ); o.rotation_euler = (0, 0, 0)
-            if o.type == 'MESH':
-                if o.data.color_attributes:
-                    o.data.color_attributes[0].name = 'Col'
-                for i, m in enumerate(o.data.materials):
-                    if m and m.name.startswith('M_kit'):
-                        o.data.materials[i] = ncm.M['kit']
+        nk.build_house(f'{hn}_{k}', dict(houses[hn], win_faces=['-y', '-x', '+x']), (hx + w / 2, 33.0, QZ), seed=200 + list(houses).index(hn))
         hx += w + 1.5
     # a dinghy at the pier stairs
     dg, _ = build_dinghy(); dg.location = (2.6, 17.0, 0); dg.rotation_euler = (0, 0, math.radians(80)); dress(dg, None, BRAND['usd_sloop_small'])

@@ -29,9 +29,9 @@ describe("versioned exact layout seeds (class-crossing)", () => {
     const seeded = new HarbourSim(model, L, T0_MS, null, buildPlan);
     expect(seeded.plan.boats).toStrictEqual(direct.plan.boats);
     expect(seeded.plan.stats).toStrictEqual(direct.plan.stats);
-    const request = direct.pathRequests(T0_MS), base = direct.layout.slots.length - direct.rafts().length;
+    const request = direct.pathRequests(T0_MS);
     for (const [from, to, cls, loop, loa, beam] of [...request.now, ...request.soon]) {
-      expect(buildPlanLegPath(seeded.layout, base, from, to, cls, loop, loa, beam)).toStrictEqual(buildPlanLegPath(direct.layout, base, from, to, cls, loop, loa, beam));
+      expect(buildPlanLegPath(seeded.layout, from, to, cls, loop, loa, beam)).toStrictEqual(buildPlanLegPath(direct.layout, from, to, cls, loop, loa, beam));
     }
     for (const delta of [0, 1, 1000, 60_000, 240_000]) expect(seeded.poseAt(T0_MS + delta)).toStrictEqual(direct.poseAt(T0_MS + delta));
   }, 120_000);

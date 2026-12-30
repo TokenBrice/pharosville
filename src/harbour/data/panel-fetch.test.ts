@@ -10,6 +10,7 @@ import { panelUpstreamFixtures, PANEL_NOW, PANEL_COIN_ID } from "../__fixtures__
 import { PanelFetcher } from "./panel-fetch";
 import { PanelLiquidityRowSchema } from "@shared/types/pharosville-panels";
 import runtimeSlim from "@shared/data/stablecoins/runtime-slim.json";
+import prelaunch from "./prelaunch.json";
 
 const signal = () => new AbortController().signal;
 function mockReading(key: typeof PHAROSVILLE_PANEL_ENDPOINT_KEYS[number], change: Record<string, ProjectionJson> = {}, headers: HeadersInit = {}) {
@@ -34,7 +35,7 @@ describe("coin-panel fetch path", () => {
 
   it("never requests a pre-launch, frozen, live-only or malformed subject", async () => {
     const request = mockReading("depegEvents");
-    for (const key of PHAROSVILLE_PANEL_ENDPOINT_KEYS) for (const id of ["unknown", "USDC-CIRCLE", "usdc-circle/extra", ...runtimeSlim.map((coin) => coin.id)]) {
+    for (const key of PHAROSVILLE_PANEL_ENDPOINT_KEYS) for (const id of ["unknown", "USDC-CIRCLE", "usdc-circle/extra", ...[...prelaunch.coins, ...runtimeSlim].map((coin) => coin.id)]) {
       expect(await new PanelFetcher().fetch(key, id, signal())).toMatchObject({ state: "unavailable", data: null });
     }
     expect(request).not.toHaveBeenCalled();

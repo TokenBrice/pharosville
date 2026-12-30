@@ -15,7 +15,7 @@ Applies to `shared/data/stablecoins/**`.
 - Treat the four synced Listing Policy 2.0 runtime catalogs as generated; never edit them by hand:
   - `listing-policy.json`: fund, variant, review-hold, excluded and frozen ids, with fund and variant metadata.
   - `runtime-active-ids.json`: the active ids.
-  - `runtime-slim.json`: pre-launch and frozen entries.
+  - `runtime-slim.json`: the frozen entries the cemetery buries, without contracts. Pre-launch entries live only in `src/harbour/data/prelaunch.json`.
   - `social-cards.json`: symbol and name per id for the edge social cards.
 - Refresh those four together with `npm run sync:pharos-watch` ([sync runbook](../../../docs/pharosville/OPERATIONS.md#sync-pharos-watch-data)). `scripts/harbour/sync-check.mjs` (`npm run check:pharos-watch-sync`, in `validate:docs`) fails on structural or cross-file violations.
 - The same sync refreshes `shared/data/dead-stablecoins.json`, the cemetery's retired coins, one level up.

@@ -4,19 +4,20 @@ import runtimeSlim from "../data/stablecoins/runtime-slim.json";
 import { DEAD_STABLECOINS } from "./dead-stablecoins";
 import { DeadStablecoinAssetSchema, parseDeadStablecoinAssets, parseFrozenStablecoinAssets } from "./stablecoins/dead-schema";
 
-const frozen = runtimeSlim.filter((coin) => coin.status === "frozen");
+const frozen = runtimeSlim;
 
 describe("cemetery assets", () => {
   it("checks the dead registry without changing the records cast at runtime", () => {
     expect(parseDeadStablecoinAssets(deadStablecoinAsset, "shared/data/dead-stablecoins.json")).toEqual(DEAD_STABLECOINS);
   });
 
-  it("validates normalized frozen rows including VNDC and keeps contract metadata out of the strict schema", () => {
+  it("validates normalized frozen rows including VNDC", () => {
     const rows = parseFrozenStablecoinAssets(frozen, "runtime-slim.json");
+    expect(rows.length).toBeGreaterThan(0);
     expect(rows).toHaveLength(frozen.length);
     const vndc = rows.find((row) => row.id === "vndc-jade-labs");
     expect(vndc).toMatchObject({ pegCurrency: "VND", deathDate: "2026-03-23" });
-    expect(vndc?.contracts?.[0]).not.toHaveProperty("decimals");
+    expect(frozen.some((coin) => "contracts" in coin)).toBe(false);
     expect(parseDeadStablecoinAssets(rows, "normalized frozen rows")).toEqual(rows);
   });
 

@@ -24,26 +24,6 @@ import {
   type WeatherReading,
 } from "./types";
 
-/*
- * The sea state's peg coverage, declared here (module augmentation) rather than in types.ts, which is a transitive
- * source of the versioned sim seeds (data/sim-seeds.json `algorithms`): a type-only field must not invalidate them.
- * Fold into types.ts at the next seed-digest republish.
- */
-declare module "./types" {
-  interface SeaStateReading {
-    /** Share of live-core supply with a peg observation or a confirmed depeg (1 = full coverage); absent when unknown. */
-    coverage?: number;
-    /** Share of live-core supply with neither a peg observation nor a confirmed depeg (1 − coverage). */
-    unobservedShare?: number;
-    /** Confirmed off-peg share (every unobserved coin on peg); equals offPegShare. */
-    minOffPegShare?: number;
-    /** Confirmed plus unobserved share (every unobserved coin off peg). */
-    maxOffPegShare?: number;
-    /** [minOffPegShare, maxOffPegShare] spans a sea-state threshold: `step` is withheld (null), never calm. */
-    uncertain?: boolean;
-  }
-}
-
 const PSI_BANDS = new Set<string>(Object.keys(PSI_SWEEP_DURATION));
 export const DEWS_LEVEL: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
 const DEWS_BY_LEVEL: DewsBand[] = ["CALM", "WATCH", "ALERT", "WARNING", "DANGER"];
@@ -65,7 +45,6 @@ export function psiReading(stability: StabilityPayload | null, truth: EndpointTr
     band,
     avg24h: cur?.avg24h ?? null,
     sweepSec: lit && band ? PSI_SWEEP_DURATION[band] : null,
-    reach: lit && score != null ? Math.min(1, Math.max(0, score / 100)) : null,
     lamp: !lit || !band ? null : band === "BEDROCK" || band === "STEADY" ? "white"
       : band === "TREMOR" || band === "FRACTURE" ? "amber" : "red",
     stale: truth.state === "stale",

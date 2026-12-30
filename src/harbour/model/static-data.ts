@@ -10,7 +10,7 @@ export type CemeteryScenery = Pick<DeadStablecoin, "id" | "name" | "symbol" | "p
 /** The dead-coin entry shape shared by the cemetery's dead and frozen rows. */
 export type CemeteryEntry = DeadStablecoin & { archivedDataAvailable?: boolean | undefined };
 
-/** The fields of a `runtime-slim.json` row the cemetery consumes (frozen rows carry an obituary block). */
+/** The fields of a `runtime-slim.json` row the cemetery consumes: every row is a frozen coin with an obituary block. */
 export interface RuntimeSlimRow {
   id: string;
   name: string;
@@ -27,7 +27,6 @@ export interface RuntimeSlimRow {
     sourceUrl?: string | undefined;
     sourceLabel?: string | undefined;
   } | undefined;
-  contracts?: DeadStablecoin["contracts"];
 }
 
 /**
@@ -55,7 +54,6 @@ export function frozenToDeadShape(coin: RuntimeSlimRow): CemeteryEntry {
     sourceUrl: obituary.sourceUrl,
     sourceLabel: obituary.sourceLabel,
     ...(coin.llamaId ? { llamaId: coin.llamaId } : {}),
-    contracts: coin.contracts,
     archivedDataAvailable: true,
   };
 }

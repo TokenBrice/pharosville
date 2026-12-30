@@ -165,7 +165,9 @@ describe("buildRuntimeActiveIds & buildRuntimeSlim Policy 2.0 filtering", () => 
     { id: "excl-active", name: "Excl", symbol: "EA", flags: { pegCurrency: "USD" } },
     { id: "pre-ok", name: "Pre OK", symbol: "PO", status: "pre-launch", flags: { pegCurrency: "USD" } },
     { id: "pre-excl", name: "Pre Excl", symbol: "PE", status: "pre-launch", flags: { pegCurrency: "USD" } },
-    { id: "frozen-ok", name: "Frozen OK", symbol: "FO", status: "frozen", obituary: { causeOfDeath: "abandoned", deathDate: "2026-01", epitaph: "e", obituary: "o", sourceUrl: "https://example.com", sourceLabel: "s" }, flags: { pegCurrency: "USD" } },
+    { id: "frozen-ok", name: "Frozen OK", symbol: "FO", status: "frozen", obituary: { causeOfDeath: "abandoned", deathDate: "2026-01", epitaph: "e", obituary: "o", sourceUrl: "https://example.com", sourceLabel: "s" }, flags: { pegCurrency: "USD", navToken: true }, contracts: [{ chain: "ethereum", address: "0x0", decimals: 18 }] },
+    { id: "frozen-extra", name: "Frozen Extra", symbol: "FX", status: "frozen", obituary: {}, flags: { pegCurrency: "USD" } },
+    { id: "frozen-late", name: "Frozen Late", symbol: "FL", status: "frozen", obituary: {}, flags: { pegCurrency: "USD" } },
     { id: "frozen-no-obit", name: "Frozen No Obit", symbol: "FN", status: "frozen", flags: { pegCurrency: "USD" } },
   ];
   const listingDecisions = {
@@ -184,7 +186,7 @@ describe("buildRuntimeActiveIds & buildRuntimeSlim Policy 2.0 filtering", () => 
       "frozen-no-obit": "core-stablecoin",
     },
   };
-  const order = ["fund-a", "core-a", "quar-a", "del-a", "excl-active", "pre-ok", "pre-excl", "frozen-ok", "frozen-no-obit", "var-a"];
+  const order = ["frozen-late", "fund-a", "core-a", "quar-a", "del-a", "excl-active", "pre-ok", "pre-excl", "frozen-ok", "frozen-no-obit", "var-a"];
 
   it("emits canonical active non-excluded IDs plus sorted active extras", () => {
     expect(JSON.parse(buildRuntimeActiveIds(coins, order, listingDecisions))).toEqual([
@@ -213,11 +215,12 @@ describe("buildRuntimeActiveIds & buildRuntimeSlim Policy 2.0 filtering", () => 
     ))).toEqual(["explicit", "active", "untracked"]);
   });
 
-  it("emits non-excluded pre-launch and frozen-with-obituary rows in canonical order", () => {
+  it("emits only frozen-with-obituary rows, in canonical order and without contracts", () => {
     const slim = JSON.parse(buildRuntimeSlim(coins, order, listingDecisions));
-    expect(slim.map((r) => r.id)).toEqual(["pre-ok", "frozen-ok"]);
-    expect(slim[0].flags).toEqual({ pegCurrency: "USD" });
+    expect(slim.map((r) => r.id)).toEqual(["frozen-late", "frozen-ok", "frozen-extra"]);
+    expect(slim[1].flags).toEqual({ pegCurrency: "USD" });
     expect(slim[1].obituary).toBeTruthy();
+    expect(slim.some((r) => "contracts" in r)).toBe(false);
   });
 });
 

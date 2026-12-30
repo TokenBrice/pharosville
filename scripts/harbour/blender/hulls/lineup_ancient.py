@@ -7,8 +7,9 @@ Reuses lineup.py (golden world, preview materials, emblem atlas from the real lo
 lineup.py from rendering its own scenes. Logos: each new variant shows the coin of the kit variant it replaces.
 """
 import sys, os, math, json
+from pathlib import Path
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = str(Path(__file__).resolve().parent)
 sys.path.insert(0, HERE)
 import importlib
 import lineup as LU
@@ -22,7 +23,7 @@ from hb_hulls import CLASS_LOA, build_buoy, build_dinghy
 ARGV = LU.ARGV
 SHEET = LU.arg('--sheet', 'family')
 FAM = LU.arg('--fam', 'usd')
-OUT = LU.arg('--out', os.path.join(LU.ROOT, 'agents', '2026-10-15-classical-town', 'p7a'))
+OUT = LU.arg('--out', os.path.join(LU.ROOT, 'outputs', 'harbour', 'hulls', 'ancient'))
 os.makedirs(OUT, exist_ok=True)
 scene = LU.scene
 V = {v[0]: v for v in HA.ANCIENT_VARIANTS}

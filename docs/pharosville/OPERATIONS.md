@@ -235,8 +235,8 @@ npm run sync:pharos-watch -- --repo git@github.com:TokenBrice/pharos-watch.git -
 It reads authored, tracked upstream files only, plans everything in memory,
 and on any schema violation (shared/'s strict cemetery schema, a broken
 logo, a malformed launch date) writes nothing and exits 1. A second run
-changes no byte. It prints a per-file summary; when logo files changed,
-rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs`.
+changes no byte. It prints a per-file summary; when logo files or
+the listing policy changed, rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs`.
 `data/pharos-watch-sync.json` stamps the source commit; `npm run
 check:pharos-watch-sync` (in `validate:docs`) fails on missing referenced
 files and warns once the stamp is older than 30 days.

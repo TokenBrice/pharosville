@@ -38,7 +38,6 @@ describe("v3 archipelago fixture", () => {
 
 describe("multi-island obstacles", () => {
   it("rasterises every island and the bridge piers, never the open arch, inside the navigation domain", () => {
-    expect(L.v3).toBe(true);
     expect(L.field?.edges).toBeTruthy();
     for (const isl of layout.islands!) {
       expect(L.hard(isl.center[0], isl.center[1]), isl.id).toBeLessThan(0);
@@ -187,7 +186,7 @@ describe("conflict reservations and the 6-hour replay", () => {
         const req = planPathRequests(sailing, now, (key) => built.has(key));
         return [...req.now, ...req.soon].map((r): [string, ReturnType<typeof buildPlanLegPath>["path"], boolean] => {
           const key = pathKey(...r);
-          const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(SLp, base, ...r);
+          const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(SLp, ...r);
           built.add(key); return [key, result.path, result.bad];
         });
       };

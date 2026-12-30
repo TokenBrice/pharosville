@@ -36,7 +36,7 @@ describe("allocation-only worker parity", () => {
     const prepared: PreparedPlan = {
       plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base),
       paths: [...requests.now, ...requests.soon].map(([from, to, cls, loop, loa, beam]) => {
-        const { path, bad } = buildPlanLegPath(L, base, from, to, cls, loop, loa, beam);
+        const { path, bad } = buildPlanLegPath(L, from, to, cls, loop, loa, beam);
         return [pathKey(from, to, cls, loop, loa, beam), path, bad];
       }),
     };
@@ -45,7 +45,7 @@ describe("allocation-only worker parity", () => {
     expect(main.plan.boats).toStrictEqual(direct.plan.boats);
     for (const delta of [0, 1, 1000, 60_000, 240_000]) {
       const req = main.pathRequests(now + delta);
-      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, base, ...r); return [pathKey(...r), result.path, result.bad]; }));
+      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, ...r); return [pathKey(...r), result.path, result.bad]; }));
       expect(main.poseAt(now + delta)).toStrictEqual(direct.poseAt(now + delta));
     }
   }, 60_000);
@@ -54,7 +54,7 @@ describe("allocation-only worker parity", () => {
 it("transfers every route array once without cloning the live layout", () => {
   const L = buildSimLayout(makeLayout({ berthsPerClass: 1 }));
   const slots = [...L.pools.values()].map((p) => p.get("medium")![0]);
-  const result = buildPlanLegPath(L, L.slots.length, slots[0], slots[1], "medium", 0);
+  const result = buildPlanLegPath(L, slots[0], slots[1], "medium", 0);
   const bytes = result.path.pts.byteLength, entries: PreparedPlan["paths"] = [["route", result.path, result.bad]];
   const buffers = pathBuffers(entries), copy = structuredClone(entries, { transfer: [...buffers] as ArrayBuffer[] });
   expect(buffers.size).toBeGreaterThanOrEqual(5);
