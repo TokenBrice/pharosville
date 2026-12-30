@@ -14,14 +14,16 @@ import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { SCRUB_FRAG } from "./shaders/scrub";
 import { Fsr1Pass, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import {
+  bakeWashiPaper, createWashiPaperTexture, SOFTCLIP_KNEE, WASHI_SIZE, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
+  woodblockFinishedBeaconY, woodblockSoftclipRgb,
   WASHI_FIBRE_STD, WASHI_GAIN, WASHI_GLSL, WASHI_GRAIN_GAIN, WASHI_GRAIN_RMS, WASHI_GRAIN_STD, WASHI_MOD_MAX, WASHI_POOL, WASHI_RMS,
 } from "./shaders/washi";
 import {
-  ATLAS_SEAM, bakeWashiPaper, createWashiPaperTexture, DEFAULT_HORIZON_DIST, KENTO, kentoPx, KEYLINE_GLOW_GUARD, KEYLINE_RECESSION,
-  KEYLINE_SHADOW_PX, keylineMoodInk, LITE_CREASE, SUYARI_EMBOSS, SUYARI_MOODS, suyariPigment, WASHI_SIZE, WB_FUCHI,
-  LITE_HORIZON_FADE, SOFTCLIP_KNEE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
-  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
-  woodblockFinishedBeaconY, woodblockSoftclipRgb, LOUPE, PROOF_LENS_CODE, SURI_STAGES, WB_PROOF, WB_PROOF_PAPER_K,
+  ATLAS_SEAM, DEFAULT_HORIZON_DIST, KENTO, kentoPx, KEYLINE_GLOW_GUARD, KEYLINE_RECESSION,
+  KEYLINE_SHADOW_PX, keylineMoodInk, LITE_CREASE, SUYARI_EMBOSS, SUYARI_MOODS, suyariPigment, WB_FUCHI,
+  LITE_HORIZON_FADE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
+  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect,
+  LOUPE, PROOF_LENS_CODE, SURI_STAGES, WB_PROOF, WB_PROOF_PAPER_K,
 } from "./woodblock-post";
 import { WB_FINISHED_BEACON, WB_KEYLINE_MOOD_INK, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
@@ -252,7 +254,7 @@ describe("P1-02 RT1 layout v2: b7 valid · b6 gold · b5 thin · b4 inShadow · 
   it("scans src/harbour for wbInkTexel(: one 6-argument definition, 9 writers, LUT literal inks, inShadow only from the press", () => {
     const calls = harbourSources.flatMap(({ file, src }) => callArgs(src, "wbInkTexel").map((c) => ({ file, src, ...c })));
     const defs = calls.filter((c) => /vec4\s+$/.test(c.src.slice(Math.max(0, c.at - 8), c.at)));
-    expect(defs.map((d) => d.file)).toEqual([join("world", "shaders", "woodblock.ts")]);
+    expect(defs.map((d) => d.file)).toEqual([join("world", "shaders", "wb-ink.ts")]);
     expect(defs[0]!.args.map((a) => a.split(/\s+/).pop())).toEqual(["viewNormal", "objectId", "ink", "thin", "gold", "inShadow"]);
     const writers = calls.filter((c) => !defs.includes(c) && !/^\s*\*/.test(c.src.slice(c.src.lastIndexOf("\n", c.at) + 1, c.at)));
     expect(writers).toHaveLength(9);   // the press itself + fleet, waterfalls, solids, sky, crests, sea, koi-lagoon, house-flags

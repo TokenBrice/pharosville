@@ -455,6 +455,27 @@ describe("lazy legacy grade (v1/v2 only)", () => {
   }
   const effectsOf = (passes: readonly Pass[]) => passes.flatMap((pass) => (pass as unknown as { effects?: unknown[] }).effects ?? []);
 
+  it.each([false, true])("disposes depth and FSR once across chain and composer teardown (sealed=%s)", async (sealed) => {
+    const { composer, camera, chain } = realChain();
+    const { Fsr1Pass } = await import("./shaders/fsr1");
+    const disposeFsr = vi.spyOn(Fsr1Pass.prototype, "dispose");
+    const staticDepth = { scene: new THREE.Scene(), dispose: vi.fn() };
+    const unregister = vi.fn();
+    const services = new Map<string, unknown>([
+      ["materials", { staticDepth }],
+      ["preparation", { register: () => unregister }],
+    ]);
+    chain.installDepthPrepass({ services, composer, camera } as unknown as EngineContext);
+    expect(await chain.ensureFsr()).toBe(true);
+    await chain.ensureLegacy();
+    if (sealed) chain.seal();
+    chain.dispose();
+    chain.dispose();
+    for (const dispose of [disposeFsr, staticDepth.dispose, unregister]) expect(dispose).toHaveBeenCalledTimes(sealed ? 0 : 1);
+    composer.dispose();
+    for (const dispose of [disposeFsr, staticDepth.dispose, unregister]) expect(dispose).toHaveBeenCalledTimes(1);
+  });
+
   it("v3 never builds tilt-shift, AgX or vignette, and ensureLegacy is a no-op once the press is in", async () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     const mod = await import("./woodblock-post");
@@ -474,8 +495,7 @@ describe("lazy legacy grade (v1/v2 only)", () => {
     expect(passes.filter((pass) => pass.enabled).map((pass) => pass === beam ? "beam" : pass.name))
       .toEqual(["WoodblockMRTPass", "beam", "WoodblockCompositePass", "EffectPass", "EffectPass"]);
     expect(passes.indexOf(wb.main)).toBe(passes.indexOf(wb.composite) + 1);
-    chain.dispose(); beam.dispose();
-    wb.mrt.dispose(); wb.composite.dispose(); wb.finish.dispose();
+    chain.dispose();
     composer.dispose();
   });
 
@@ -503,7 +523,7 @@ describe("lazy legacy grade (v1/v2 only)", () => {
     const blur = (chain.tiltShift!.blurPass as unknown as { scene: THREE.Scene }).scene;
     expect(prep.entries.some((entry) => entry.root === blur)).toBe(true);
     prep.dispose();
-    chain.dispose(); fog.dispose(); beam.dispose();
+    chain.dispose();
     composer.dispose();
   });
 
@@ -591,10 +611,13 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     expect(roots.has((scrub as unknown as { scene: THREE.Scene }).scene)).toBe(false);
     expect(roots.has((wb.composite as unknown as { scene: THREE.Scene }).scene)).toBe(true);
     prep.dispose();
+    const disposals = [
+      scrub, scrub.fullscreenMaterial, wb.mrt, wb.mrt.target, wb.mrt.fullscreenMaterial,
+      wb.composite, wb.composite.fullscreenMaterial, wb.finish, wb.paperFx, wb.paper, wb.keyline, wb.signals,
+    ].map((resource) => vi.spyOn(resource, "dispose"));
     chain.dispose();
-    beam.dispose();
-    wb.mrt.dispose(); wb.composite.dispose(); wb.finish.dispose();
     composer.dispose();
+    for (const dispose of disposals) expect(dispose).toHaveBeenCalledTimes(1);
   });
 
   it("P0-10: hands the sky's horizon distance and the sea level to the composite each frame", () => {
@@ -621,18 +644,21 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
     expect(composite.setHorizon).toHaveBeenCalledTimes(1);
   });
 
-  it("publishes the per-tier woodblock detail weight on every tier change (Low 0 -> Medium 0.5 -> High 1)", () => {
+  it("publishes the per-tier woodblock detail weight on every tier change (Low 0 -> Medium 0.5 -> High 1)", async () => {
     const chain = Object.create(PostChain.prototype) as PostChain;
-    const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, paperFx: { setTooth: vi.fn() } };
+    const { WoodblockPaperEffect } = await import("./woodblock-post");
+    const paperFx = new WoodblockPaperEffect(new THREE.Texture());
+    const wb = { mrt: { setLite: vi.fn() }, composite: { setLite: vi.fn() }, paperFx };
     const bloom = { mipmapBlurPass: new MipmapBlurPass() };
     Object.assign(chain as unknown as Record<string, unknown>, { wb, bloom });
     const apply = (tier: "low" | "medium" | "high") => (chain as unknown as { applyWoodblockTier(t: string): void }).applyWoodblockTier(tier);
     const before = woodblockGlobals.uWbDetail.value;
     try {
-      const seen: number[] = [], levels: number[] = [];
+      const seen: number[] = [], levels: number[] = [], tooth: number[] = [];
       for (const tier of ["low", "medium", "high"] as const) {
         apply(tier);
         seen.push(woodblockGlobals.uWbDetail.value);
+        tooth.push(paperFx.tooth);
         levels.push(bloom.mipmapBlurPass.levels);
       }
       expect(seen).toEqual([0, 0.5, 1]);
@@ -640,13 +666,16 @@ describe("woodblock post: grade LUT skip and washi render DPR", () => {
       expect(levels).toEqual([WB_BLOOM.levels.low, WB_BLOOM.levels.medium, WB_BLOOM.levels.high]);
       expect(levels).toEqual([5, 5, 6]);
       expect(wb.mrt.setLite.mock.calls.map((c) => c[0])).toEqual([true, false, false]);
-      expect(wb.paperFx.setTooth.mock.calls.map((c) => c[0])).toEqual([0.35, 0.7, 1]);   // P1-03: the tooth per tier
+      expect(tooth).toEqual([0.35, 0.7, 1]);   // P1-03: the tooth per tier
       // v2 (no press): the shared weight is left alone
       Object.assign(chain as unknown as Record<string, unknown>, { wb: null });
       apply("low");
       expect(woodblockGlobals.uWbDetail.value).toBe(1);
     } finally {
       woodblockGlobals.uWbDetail.value = before;
+      paperFx.paper.dispose();
+      paperFx.dispose();
+      bloom.mipmapBlurPass.dispose();
     }
   });
 

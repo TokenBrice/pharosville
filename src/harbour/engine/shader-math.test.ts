@@ -44,6 +44,7 @@ const C04_MODULES = [
   "ocean/spray-system.ts",
   "ocean/projected-grid.ts",
   "engine/shaders/fsr1.ts",
+  "engine/shaders/washi.ts",
   "beam/shaders/shaft.ts",
   ...readdirSync(resolve(SRC, "fleet/shaders")).filter((file) => file.endsWith(".ts")).map((file) => `fleet/shaders/${file}`),
   "world/materials.ts",

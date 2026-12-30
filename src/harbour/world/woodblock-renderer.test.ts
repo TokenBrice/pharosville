@@ -39,12 +39,15 @@ import {
   WOODBLOCK_MOODS, WOODBLOCK_TOKENS,
 } from "./woodblock-palette";
 import {
-  bakeWashiPaper, createWashiPaperTexture, createWoodblockTarget, KEYLINE_CREASE, KEYLINE_PX, SOFTCLIP_KNEE,
+  createWoodblockTarget, KEYLINE_CREASE, KEYLINE_PX,
   SUYARI_CORNER, SUYARI_CREAM, SUYARI_FEATHER_PX, SUYARI_NOTCH, SUYARI_OPACITY, SUYARI_TIER_STEPS, SUYARI_TIERS,
-  WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL, WASHI_RMS, WASHI_SIZE, WASHI_TIER_TOOTH,
-  WASHI_TOOTH_NIGHT, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect,
-  woodblockSoftclip, woodblockSoftclipRgb, woodblockTargetSpec,
+  WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect, woodblockTargetSpec,
 } from "../engine/woodblock-post";
+import {
+  bakeWashiPaper, createWashiPaperTexture, SOFTCLIP_KNEE, woodblockSoftclip, woodblockSoftclipRgb,
+  WASHI_GRAIN, WASHI_GRAIN_RMS, WASHI_MOD_MAX, WASHI_OCTAVES, WASHI_POOL, WASHI_RMS, WASHI_SIZE, WASHI_TIER_TOOTH,
+  WASHI_TOOTH_NIGHT,
+} from "../engine/shaders/washi";
 import { CameraRig } from "../engine/camera-rig";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";

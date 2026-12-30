@@ -18,7 +18,6 @@ import { StaticDepthPass } from "../world/depth-prepass";
 import { getHarbourMaterials } from "../world/materials";
 import { detailForQuality, WB_FINISHED_BEACON, woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
 import type { ProofLensInput, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
-import { WASHI_TIER_TOOTH } from "./shaders/washi";
 import type { HiddenKeylinePass, KeylineSignals, KeylineSources, KeylineTargets } from "./hidden-keyline";
 import type { LegacyGrade } from "./post-legacy";
 
@@ -82,7 +81,8 @@ export class NanScrubPass extends Pass {
     renderer.render(this.scene, this.camera);
   }
 
-  dispose(): void { this.mat.dispose(); super.dispose(); }
+  // Pass.dispose() visits both mat and fullscreenMaterial, which reference the same shader.
+  override dispose(): void { this.mat.dispose(); }
 }
 
 /**
@@ -323,7 +323,7 @@ export class PostChain {
     if (this.bloom) setBloomLevels(this.bloom.mipmapBlurPass, WB_BLOOM.levels[tier]);
     this.wb.mrt.setLite(tier === "low");
     this.wb.composite.setLite(tier === "low");
-    this.wb.paperFx.setTooth(WASHI_TIER_TOOTH[tier]);
+    this.wb.paperFx.setTier(tier);
   }
 
   /**
@@ -625,6 +625,7 @@ export class PostChain {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     if (this.wb) this.wbCtx?.tierScopes?.delete(this.wb.composite);
     this.wb?.paper.dispose();
@@ -635,10 +636,12 @@ export class PostChain {
     this.unregFsrPrep.length = 0;
     this.fsrBatch?.dispose();
     this.fsrBatch = null;
-    this.fsrPass?.dispose();
+    // Engine disposes the composer next, including every attached pass (even disabled ones).
+    // Setup can stop before seal() or during FSR preparation, leaving passes outside that list.
+    for (const pass of [this.fsrPass, this.depthPrepass, this.scrub]) {
+      if (pass && !this.composer.passes.includes(pass)) pass.dispose();
+    }
     this.fsrPass = null;
     this.fsrReady = false;
-    this.depthPrepass?.dispose();
-    this.scrub.dispose();
   }
 }
