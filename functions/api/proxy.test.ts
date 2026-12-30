@@ -3,13 +3,13 @@ import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PHAROSVILLE_API_CLIENT_ENDPOINTS } from "../../shared/lib/pharosville-api-client-contract";
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
-import { PHAROSVILLE_API_ENDPOINT_PATHS } from "../../shared/lib/pharosville-api-endpoints";
+import { CRON_INTERVALS_CLIENT } from "../../shared/lib/cron-intervals-client";
 import {
   PHAROSVILLE_PROXY_BLOCKED_VARIANTS,
   PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS,
   type PharosVilleSmokeBlockedVariant,
 } from "../../shared/lib/pharosville-smoke-matrix";
-import { PHAROSVILLE_ENDPOINT_REGISTRY, PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
+import { PHAROSVILLE_ENDPOINT_PATHS, PHAROSVILLE_ENDPOINT_REGISTRY, PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
 import { endpointProjector, type ProjectionJson } from "./_project";
 import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
 import { PHAROSVILLE_API_PAYLOAD_SCHEMAS } from "../../shared/types/pharosville";
@@ -399,7 +399,12 @@ describe("PharosVille API proxy", () => {
     expect(PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS).toEqual(
       PHAROSVILLE_API_CLIENT_ENDPOINTS.map((endpoint) => endpoint.path),
     );
-    expect(PHAROSVILLE_API_ENDPOINT_PATHS).toEqual(PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS);
+    expect(PHAROSVILLE_ENDPOINT_PATHS).toEqual(PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS);
+  });
+
+  it("caches on-demand reserves on the four-hour reserve producer's cadence", () => {
+    expect(CRON_INTERVALS_CLIENT["sync-live-reserves"]).toBe(4 * 3600);
+    expect(PHAROSVILLE_PANEL_ENDPOINT_REGISTRY.stablecoinReserves.cacheTtlSec).toBe(4 * 3600);
   });
 
   it.each(PHAROSVILLE_API_CLIENT_ENDPOINTS)("proxies the allowed endpoint $path", async ({ key, path: endpointPath }) => {

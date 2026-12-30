@@ -1,7 +1,6 @@
 import { z } from "zod";
 import type { LiquidityCoverageClass } from "./market";
 import type { MintBurnCoverageStatus } from "./mint-burn";
-import type { PriceSourceHealthBucketKey } from "../lib/pricing-sources";
 
 export interface CacheStatus {
   ageSeconds: number | null;
@@ -344,7 +343,7 @@ export interface DiscoveryCandidatesResponse {
 }
 
 export interface PriceSourceHealth {
-  sourceDistribution: Record<PriceSourceHealthBucketKey, number>;
+  sourceDistribution: Record<string, number>;
   confidenceDistribution: {
     high: number;
     "single-source": number;

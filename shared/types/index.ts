@@ -15,7 +15,4 @@ export type * from "./yield";
 export type * from "./mint-burn";
 export type * from "./redemption";
 export type * from "./chains";
-export type * from "./request-source";
-export type * from "./api-keys";
-export type * from "./editorial";
 export type * from "./pharosville";
