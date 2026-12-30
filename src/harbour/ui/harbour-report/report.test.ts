@@ -61,10 +61,10 @@ describe("projected harbour report", () => {
 
   it("does not double count duplicate IDs, fabricate totals without comparisons, or overflow", () => {
     const f = reportFixture((u) => {
-      const rows = supplyRows(u);
-      rows.push({ ...rows[0] });
-      rows[1].circulatingPrevDay = null;
+      supplyRows(u)[1].circulatingPrevDay = null;
     });
+    const listed = f.payloads.stablecoins!.data!.peggedAssets;
+    listed.push({ ...listed[0] });
     expect(texts(f)[0]).toBe("Comparison unavailable.");
     expect(texts(f)).toContain("3 coins lack a comparable reading.");
     expect(completeSupply({ a: Number.MAX_VALUE, b: Number.MAX_VALUE })).toBeNull();

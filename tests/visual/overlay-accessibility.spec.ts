@@ -126,7 +126,7 @@ test.describe("outage replay", () => {
     await page.evaluate(() => (window as HarnessWindow).__overlay.recovery(false));
     await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
     await page.evaluate(() => (window as HarnessWindow).__overlay.fail());
-    await expect(page.getByRole("button", { name: "Reload harbor" })).toBeVisible(); await scan(page);
+    await expect(page.getByRole("button", { name: "Reload harbour" })).toBeVisible(); await scan(page);
   });
 });
 

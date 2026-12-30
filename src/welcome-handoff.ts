@@ -1,6 +1,16 @@
-import { edgeSubject } from "./harbour/ui/edge-subject";
 import { canonicalSubjectUrl, parseSubject, parseSubjectAlias, parseSubjectUrl } from "../shared/lib/selection-link";
 import { MIN_LONG_SIDE_PX, MIN_SHORT_SIDE_PX } from "./systems/viewport-gate";
+
+/** The edge resolved aliases for the original document URL only. */
+let initialDocumentSearch: string | undefined;
+function edgeSubject(element: Element | null, search: string): string | null {
+  if (!element?.hasAttribute("data-pv-sel")) return null;
+  if (initialDocumentSearch == null) {
+    const navigation = performance.getEntriesByType?.("navigation")[0];
+    initialDocumentSearch = navigation ? new URL(navigation.name).search : location.search;
+  }
+  return search === initialDocumentSearch ? element.getAttribute("data-pv-sel") : null;
+}
 
 /**
  * The welcome's own script, loaded by main.tsx only below the gate (never with the world): "Copy harbour link"

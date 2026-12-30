@@ -577,7 +577,9 @@ test("runtime facts", async () => {
   assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= /);
   assert.match(runtimeFactsMarkdown, /- Audio JS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
   assert.match(runtimeFactsMarkdown, /- Lazy CSS: raw <= \d+\.\d KiB \([\d,]+ B\), gzip <= \d+\.\d KiB \([\d,]+ B\)/);
-  assert.match(runtimeFactsMarkdown, /- Harbour lazy chunk: raw <= .* \(1,210,000 B\), gzip <= .* \(400,000 B\)/);
+  const desktopRaw = sharedBundleBudgets.desktop.maxRawBytes.toLocaleString("en-US");
+  const desktopGzip = sharedBundleBudgets.desktop.maxGzipBytes.toLocaleString("en-US");
+  assert.match(runtimeFactsMarkdown, new RegExp(`- Harbour lazy chunk: raw <= .* \\(${desktopRaw} B\\), gzip <= .* \\(${desktopGzip} B\\)`));
   for (const workflow of readdirSync(".github/workflows")) {
     assert.equal(runtimeFactsMarkdown.includes(`\`${workflow}\` (`), true, `runtime facts must list ${workflow}`);
   }

@@ -14,17 +14,17 @@ export const bundleBudgets = {
   desktop: {
     label: "Harbour lazy chunk",
     pattern: /^harbour-app-[A-Za-z0-9_-]+\.js$/,
-    // Measured 1,149,989 B raw / 378,808 B gzip (+~5%); loaded only past the viewport gate.
-    maxRawBytes: 1_210_000,
-    maxGzipBytes: 400_000,
+    // Temporary Track 2 bug-fix headroom; tightened below pre-campaign caps after Track 3/4 dead-code retirement.
+    maxRawBytes: 1_225_000,
+    maxGzipBytes: 408_000,
     required: true,
   },
   detailPanels: {
     label: "Detail panels lazy chunk",
     pattern: /^DetailPanels-[A-Za-z0-9_-]+\.js$/,
-    // Measured 118,724 B raw / 35,045 B gzip (+~8%); keeps full coin/cemetery metadata out of the chunk.
-    maxRawBytes: 130_000,
-    maxGzipBytes: 38_000,
+    // Temporary Track 2 bug-fix headroom; tightened below pre-campaign caps after Track 3/4 dead-code retirement.
+    maxRawBytes: 135_000,
+    maxGzipBytes: 40_000,
     required: true,
   },
   renderer: {
