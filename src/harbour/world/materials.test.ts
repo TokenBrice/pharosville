@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { createWorldUniforms } from "../engine/uniforms";
 import { chainedKitMaterial } from "../life/figure-kit";
@@ -520,4 +520,13 @@ it("E03a: lifts the Pharos' stone (plain marble, ashlar limestone) by LIMEWASH; 
   for (let i = 0; i < c.count; i++) expect(c.getW(i)).toBe(bytes[i * 4 + 3] / 255);
   expect([0, 1, 2, 3, 4].map((i) => patternIdOf(c.getW(i)))).toEqual([0, 2, 12, 4, 0]);
   expect(limewash(new THREE.BufferGeometry())).toBe(0);
+});
+
+describe("HarbourMaterials ownership", () => {
+  it("stops listening to quality once disposed", () => {
+    const stop = vi.fn(), services = new Map<string, unknown>([["quality", { tier: "high", onChange: () => stop }]]);
+    const mats = getHarbourMaterials({ uniforms: createWorldUniforms(), services } as unknown as EngineContext);
+    mats.dispose(); mats.dispose();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 });

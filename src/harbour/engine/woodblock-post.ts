@@ -287,6 +287,13 @@ export function createWoodblockTarget(width: number, height: number, lite: boole
   return rt;
 }
 
+/** Every material of the object writes the press's two attachments (Pass A); anything else waits for the overlay pass. */
+function isPressWriter(material: THREE.Material | THREE.Material[]): boolean {
+  if (!Array.isArray(material)) return material.userData?.wbMrt === true;
+  for (let i = 0; i < material.length; i++) if (material[i]?.userData?.wbMrt !== true) return false;
+  return true;
+}
+
 function isRenderableObject(o: THREE.Object3D): boolean {
   return !!((o as THREE.Mesh).isMesh || (o as THREE.Points).isPoints || (o as THREE.Line).isLine || (o as THREE.Sprite).isSprite);
 }
@@ -310,6 +317,7 @@ export class WoodblockMRTPass extends Pass {
   private savedBeforeRender: THREE.Object3D["onBeforeRender"] | null = null;
   /** Test/diagnostic count of structure cache rebuilds. */
   private structureRebuilds = 0;
+  private partitionWarned = false;
   private readonly beforeRenderHandler = (...args: Parameters<THREE.Object3D["onBeforeRender"]>): void => {
     const overlays = this.overlayObjs;
     for (let i = 0; i < overlays.length; i++) overlays[i]!.visible = true;
@@ -343,11 +351,7 @@ export class WoodblockMRTPass extends Pass {
 
   override set mainScene(scene: THREE.Scene) {
     this.worldScene = scene;
-    this.cacheScene = null;
-    this.cachedNodes.length = 0;
-    this.cachedParents.length = 0;
-    this.cachedChildCounts = new Uint32Array(0);
-    this.renderables.length = 0;
+    this.clearStructure();
   }
   override set mainCamera(camera: THREE.Camera) { this.worldCamera = camera; }
 
@@ -355,6 +359,8 @@ export class WoodblockMRTPass extends Pass {
   setLite(lite: boolean): boolean {
     if (this.liteMode === lite) return false;
     this.liteMode = lite;
+    // Low never partitions the scene: a kept list would pin every node it once held
+    if (lite) this.clearStructure();
     this.recreate(this.targetRT.width, this.targetRT.height);
     return true;
   }
@@ -373,6 +379,14 @@ export class WoodblockMRTPass extends Pass {
   override setSize(width: number, height: number): void {
     const w = Math.max(1, Math.floor(width)), h = Math.max(1, Math.floor(height));
     if (this.targetRT.width !== w || this.targetRT.height !== h) this.targetRT.setSize(w, h);
+  }
+
+  private clearStructure(): void {
+    this.cacheScene = null;
+    this.cachedNodes.length = 0;
+    this.cachedParents.length = 0;
+    this.cachedChildCounts = new Uint32Array(0);
+    this.renderables.length = 0;
   }
 
   private ensureStructure(): void {
@@ -406,6 +420,24 @@ export class WoodblockMRTPass extends Pass {
     for (let i = 0; i < nodes.length; i++) counts[i] = nodes[i]!.children.length;
     this.cachedChildCounts = counts;
     this.cacheScene = this.worldScene;
+    if (import.meta.env?.DEV && !this.partitionWarned) this.warnPartition();
+  }
+
+  /** Dev only: Pass A hides overlays, so one that casts loses its shadow and one that parents a press writer hides it too. */
+  private warnPartition(): void {
+    const faults: string[] = [];
+    for (const o of this.renderables) {
+      const mesh = o as THREE.Mesh, name = o.name || o.type;
+      if (!mesh.material) continue;
+      if (!isPressWriter(mesh.material)) { if (o.castShadow && !("isSprite" in o)) faults.push(`${name} casts a shadow`); continue; }
+      for (let p = o.parent; p; p = p.parent) {
+        const m = (p as THREE.Mesh).material;
+        if (m && !isPressWriter(m)) { faults.push(`${p.name || p.type} hides ${name}`); break; }
+      }
+    }
+    if (!faults.length) return;
+    this.partitionWarned = true;
+    console.warn(`[harbour] non-woodblock meshes lose geometry in the MRT pass: ${faults.slice(0, 8).join("; ")}`);
   }
 
   private isVisibleInScene(o: THREE.Object3D): boolean {
@@ -429,13 +461,7 @@ export class WoodblockMRTPass extends Pass {
       if (!this.isVisibleInScene(o)) continue;
       const mat = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
       if (!mat) continue;
-      let isMrt = true;
-      if (Array.isArray(mat)) {
-        for (let j = 0; j < mat.length; j++) {
-          if (mat[j]?.userData?.wbMrt !== true) { isMrt = false; break; }
-        }
-      } else isMrt = mat.userData?.wbMrt === true;
-      if (isMrt) mrt.push(o); else overlays.push(o);
+      if (isPressWriter(mat)) mrt.push(o); else overlays.push(o);
     }
     for (let i = 0; i < overlays.length; i++) overlays[i]!.visible = false;
   }
@@ -501,11 +527,7 @@ export class WoodblockMRTPass extends Pass {
   }
 
   override dispose(): void {
-    this.cachedNodes.length = 0;
-    this.cachedParents.length = 0;
-    this.cachedChildCounts = new Uint32Array(0);
-    this.renderables.length = 0;
-    this.cacheScene = null;
+    this.clearStructure();
     this.targetRT.dispose();
     this.targetRT.depthTexture?.dispose();
     this.blit.dispose();

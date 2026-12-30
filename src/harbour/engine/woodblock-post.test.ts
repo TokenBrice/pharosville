@@ -9,7 +9,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as THREE from "three";
 import { BlendFunction, BloomEffect, EffectPass, FXAAEffect } from "postprocessing";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { SCRUB_FRAG } from "./shaders/scrub";
 import { Fsr1Pass, FSR_RCAS_FRAG } from "./shaders/fsr1";
@@ -821,5 +821,37 @@ describe("P2-C press hooks: the Reader's Loupe, the living suri and press-proof 
     expect(hexToHsl(WB_PROOF.brass).hDeg).toBeGreaterThan(30);
     const p = new THREE.Color(WB_PROOF.paper);
     expect((0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b) * WB_PROOF_PAPER_K).toBeLessThan(0.9);
+  });
+});
+
+describe("WoodblockMRTPass scene partition", () => {
+  type Caches = { cachedNodes: unknown[]; cachedParents: unknown[]; renderables: unknown[]; cacheScene: unknown; ensureStructure(): void };
+  const pass = (scene: THREE.Scene) => {
+    const mrt = new WoodblockMRTPass(scene, new THREE.PerspectiveCamera());
+    return { mrt, caches: mrt as unknown as Caches };
+  };
+
+  it("lets go of every cached node when Low stops partitioning", () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.Mesh());
+    const { mrt, caches } = pass(scene);
+    caches.ensureStructure();
+    expect(caches.cachedNodes.length).toBeGreaterThan(0);
+    mrt.setLite(true);
+    expect([caches.cachedNodes.length, caches.cachedParents.length, caches.renderables.length, caches.cacheScene]).toEqual([0, 0, 0, null]);
+    mrt.dispose();
+  });
+
+  it("warns once in development about overlays that would lose a shadow or hide a press mesh", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const press = new THREE.MeshBasicMaterial(); press.userData.wbMrt = true;
+    const scene = new THREE.Scene(), overlay = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    overlay.name = "overlay"; overlay.castShadow = true;
+    const child = new THREE.Mesh(new THREE.BufferGeometry(), press); child.name = "stone"; overlay.add(child);
+    scene.add(overlay);
+    const { mrt, caches } = pass(scene);
+    caches.ensureStructure();
+    scene.add(new THREE.Group()); caches.ensureStructure();
+    expect(warn.mock.calls.map(([m]) => m)).toEqual([expect.stringMatching(/overlay casts a shadow; overlay hides stone/)]);
+    warn.mockRestore(); mrt.dispose();
   });
 });

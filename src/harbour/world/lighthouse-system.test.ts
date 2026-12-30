@@ -396,3 +396,60 @@ describe("P3-B the Tide-Stone on the woodblock Pharos", () => {
     system.dispose(ctx);
   });
 });
+
+describe("LighthouseSystem ownership", () => {
+  const merging = () => {
+    const root = new THREE.Group(), stone = new THREE.MeshStandardMaterial({ name: "hb_opaque" });
+    for (const name of ["tower", "statue"]) { const m = new THREE.Mesh(new THREE.BoxGeometry(), stone); m.name = name; root.add(m); }
+    return root;
+  };
+
+  it("disposes the merged tower and releases its textures exactly once", async () => {
+    const { system, ctx, release, mats } = await bootLighthouse({ root: merging() });
+    const merged = (system as unknown as { merged: THREE.Mesh[] }).merged;
+    expect(merged).toHaveLength(1);
+    const freed = vi.fn(); merged[0].geometry.addEventListener("dispose", freed);
+    system.dispose(ctx); system.dispose(ctx);
+    expect(freed).toHaveBeenCalledOnce(); expect(release).toHaveBeenCalledOnce();
+    mats.dispose();
+  });
+
+  it("evicts its patched lens from the shared cache, so the next lighthouse patches a clean program", async () => {
+    const first = await bootLighthouse({ root: new THREE.Group() });
+    const glass = first.root.getObjectByName("beacon_glass") as THREE.Mesh, lens = glass.material as THREE.ShaderMaterial;
+    const freed = vi.fn(); lens.addEventListener("dispose", freed);
+    first.system.dispose(first.ctx);
+    expect(freed).toHaveBeenCalledOnce();
+    expect(glass.parent).toBeNull();
+    const next = new LighthouseSystem();
+    await next.init(first.ctx);
+    const again = (first.root.getObjectByName("beacon_glass") as THREE.Mesh).material as THREE.ShaderMaterial;
+    expect(again).not.toBe(lens);
+    expect(again.fragmentShader).toBe(lens.fragmentShader);
+    next.dispose(first.ctx); first.mats.dispose();
+  });
+
+  it.each(["tower", "textures"])("publishes nothing when disposed while its %s load", async (stage) => {
+    let land!: () => void;
+    const gate = new Promise<void>((done) => { land = done; }), release = vi.fn(), scene = new THREE.Scene();
+    const mats = new WoodblockMaterials(createWorldUniforms()); handoff.current = { materials: mats };
+    vi.spyOn(textures, "acquireFxTextures").mockImplementation(async () => {
+      if (stage === "textures") await gate;
+      return { noise: new THREE.Texture(), release } as unknown as Awaited<ReturnType<typeof textures.acquireFxTextures>>;
+    });
+    const services = new Map<string, unknown>([["layout", { version: 3, pharos: { position: [0, 0, 0], rotationY: 0 }, landmarks: [] }], ["motion", { reduced: false }]]);
+    const ctx = {
+      scene, services, uniforms: createWorldUniforms(), camera: new THREE.PerspectiveCamera(), renderer: { domElement: { height: 700 } },
+      assets: { gltf: async () => { if (stage === "tower") await gate; return { scene: merging() }; } },
+    } as unknown as EngineContext;
+    const system = new LighthouseSystem(), pending = system.init(ctx);
+    await new Promise((done) => setTimeout(done, 0));
+    system.dispose(ctx);
+    const left = scene.children.length;
+    land(); await pending;
+    expect(scene.children).toHaveLength(left);
+    expect(services.has("lighthouse")).toBe(false);
+    expect(release).toHaveBeenCalledTimes(stage === "textures" ? 1 : 0);
+    mats.dispose();
+  });
+});

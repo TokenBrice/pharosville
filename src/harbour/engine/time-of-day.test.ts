@@ -32,6 +32,11 @@ describe("local hour cache", () => {
   beforeEach(() => vi.stubGlobal("location", { search: "", hash: "" }));
   afterEach(() => vi.unstubAllGlobals());
 
+  it("starts without a location (server or worker)", () => {
+    vi.stubGlobal("location", undefined);
+    expect(() => new TimeOfDay()).not.toThrow();
+  });
+
   it("derives local time only once per wall-clock second, including backwards clock jumps", () => {
     const tod = new TimeOfDay(), u = createWorldUniforms();
     const getHours = vi.spyOn(Date.prototype, "getHours");

@@ -536,6 +536,14 @@ describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expans
 
     expect(() => decodeGroundCover(valid.slice(0, valid.byteLength - 4))).toThrow(/truncated/);
   });
+
+  it("rejects non-finite bounds and empty or overflowing extents", () => {
+    const valid = encodeGroundCover(makeTestAnchors());
+    const withFloat = (at: number, value: number) => { const bad = valid.slice(0); new DataView(bad).setFloat32(at, value, true); return bad; };
+    for (let at = 8; at < 32; at += 4) for (const value of [NaN, Infinity]) expect(() => decodeGroundCover(withFloat(at, value))).toThrow(/Invalid HBGC/);
+    for (let at = 20; at < 32; at += 4) for (const value of [0, -1]) expect(() => decodeGroundCover(withFloat(at, value))).toThrow(/Invalid HBGC scale/);
+    expect(() => decodeGroundCover(valid)).not.toThrow();
+  });
 });
 
 describe("Phase 4A — Unified WebGL2 ground-cover shader (full & HB_LITE) + rockDepthMat", () => {

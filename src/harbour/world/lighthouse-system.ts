@@ -155,8 +155,13 @@ export class LighthouseSystem implements WorldSystem {
    */
   private tideStone: TideStone | null = null;
   private disposed = false;
+  /** Meshes merged here (tower + statue): no cached GLB owns their geometry. */
+  private merged: THREE.Mesh[] = [];
+  /** The shared woodblock cache the patched lens program must be evicted from. */
+  private wbMats: WoodblockMaterials | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
+    const gone = () => this.disposed || !!ctx.signal?.aborted;
     // the fire's light joins the scene before the first frame, so no material recompiles when the tower lands
     this.light.castShadow = false;
     this.light.name = "pharos-fire-light";
@@ -170,6 +175,7 @@ export class LighthouseSystem implements WorldSystem {
     const layout = ctx.services.get("layout");
     const ground = ctx.services.get("ground");
     const gltf = await ctx.assets.gltf(LIGHTHOUSE_URL);
+    if (gone()) return;
     const root = gltf.scene;
     getHarbourMaterials(ctx).apply(root);
 
@@ -244,11 +250,11 @@ export class LighthouseSystem implements WorldSystem {
     if (tower?.isMesh) limewash(tower.geometry);
     // the tower and its crowning statue never move (the mirror does): one draw, one shadow draw
     const still = ["tower", "statue"].map(node).filter((o): o is THREE.Mesh => !!(o as THREE.Mesh | undefined)?.isMesh);
-    if (still.length === 2 && still[0].parent === still[1].parent && still[0].parent) mergeStaticMeshes(still, still[0].parent, "pharos");
+    if (still.length === 2 && still[0].parent === still[1].parent && still[0].parent) this.merged = mergeStaticMeshes(still, still[0].parent, "pharos");
     // v3 woodblock press: move static stone/architecture parts onto hb_wb_arch (leaving fire/mirror/courtyard embers intact).
     // legacyColors keeps the Blender kit pattern ids (pharos_v3.py PT: ashlar, plain, boards, tiles…) in _wbpattern
     // before COLOR_0.a becomes clean AO, so the tower carves genuine dressed ashlar courses (recoverPatternIds)
-    const wbMats = archipelagoHandoff(ctx)?.materials ?? null;
+    const wbMats = this.wbMats = archipelagoHandoff(ctx)?.materials ?? null;
     let tide: Promise<void> | null = null;
     if (wbMats) {
       const skip = new Set<THREE.Material | null>([this.ember, this.mirrorMat, this.courtyardEmberMat]);
@@ -267,8 +273,11 @@ export class LighthouseSystem implements WorldSystem {
       });
     }
 
-    this.fx = await acquireFxTextures(ctx);
+    const fx = await acquireFxTextures(ctx);
+    if (gone()) { fx.release(); return; }
+    this.fx = fx;
     await tide;
+    if (gone()) return;
     // v3 woodblock press: the smoke prints as stepped ink-wash wisps (v2 keeps its plume program)
     this.woodblock = ctx.services.get("layout")?.version === 3;
     this.fire = new PharosFire(at("fire_emitter", 87.5), at("smoke_emitter", 96), this.lantern, this.fx.noise, this.light,
@@ -452,6 +461,7 @@ export class LighthouseSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    if (this.disposed) return;
     this.disposed = true;
     const lights = ctx.services.get("lights");
     if (lights) {
@@ -467,8 +477,14 @@ export class LighthouseSystem implements WorldSystem {
     this.upLight.dispose();
     this.ember?.dispose();
     this.mirrorMat?.dispose();
+    for (const mesh of this.merged) mesh.geometry.dispose();
+    this.merged = [];
+    this.lensGlass?.removeFromParent();
     this.lensGlass?.geometry.dispose();
     this.lensGlass = null;
+    // patched in place: left in the shared cache, the next lighthouse would patch it twice
+    this.wbMats?.release(this.lensMat);
+    this.wbMats = null;
     this.lensMat = null;
     // the Tide-Stone owns its record texture and its patched program (a WoodblockMaterials cache entry no other mesh shares)
     this.tideStone?.dispose();
@@ -476,6 +492,9 @@ export class LighthouseSystem implements WorldSystem {
     this.courtyardEmberMat?.dispose();
     this.courtyardEmberMat = null;
     this.fx?.release();
+    this.fx = null;
+    this.root = this.mirror = null;
+    this.fire = null; this.ember = null; this.mirrorMat = null; this.bu = null;
     ctx.services.delete("lighthouse");
   }
 }

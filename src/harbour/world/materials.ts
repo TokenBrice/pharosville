@@ -874,7 +874,11 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
     });
   }
 
+  /** The quality subscription getHarbourMaterials() made for this instance. */
+  stopQuality: (() => void) | undefined;
+
   dispose(): void {
+    this.stopQuality?.(); this.stopQuality = undefined;
     if (this.wbMrt) syncWoodblockSolids(false, false);
     this.wbMrt = false;
     this.staticDepth.dispose();
@@ -928,7 +932,7 @@ export function getHarbourMaterials(ctx: EngineContext): HarbourMaterials {
     if (q) {
       const mats = m;
       mats.setLite(q.tier === "low");
-      q.onChange((s) => mats.setLite(s.tier === "low"));
+      mats.stopQuality = q.onChange((s) => mats.setLite(s.tier === "low"));
     }
     ctx.services.set("materials", m);
   }

@@ -102,4 +102,41 @@ describe("ArchipelagoSystem", () => {
     expect(archipelagoHandoff(ctx)).toBeNull();
     expect(tierScopes.size).toBe(0);
   });
+
+  const v3Context = (cell: Promise<{ scene: THREE.Group }>, archipelago: object) => {
+    const services = new Map<string, unknown>([["layout", { version: 3, archipelago }]]);
+    const scene = new THREE.Scene(), rig = { setOcclusionBVH: vi.fn() };
+    const signal = new AbortController().signal;
+    const ctx = { services, assets: { gltf: () => cell, signal }, signal, uniforms: createWorldUniforms(), scene, rig, tierScopes: new Set() } as unknown as EngineContext;
+    return { ctx, services, scene, rig };
+  };
+
+  it("asks for the optional occlusion BVH once and boots without it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const fetcher = vi.fn(async (_url: string) => ({ ok: false, status: 503 }));
+    vi.stubGlobal("fetch", fetcher);
+    const { ctx, services, rig } = v3Context(Promise.resolve({ scene: new THREE.Group() }), { cells: ["/cell-a.glb"], occlusionBvh: "/harbour/occlusion.bvh" });
+    const sys = new ArchipelagoSystem();
+    await sys.prepareResources(ctx);
+    await sys.init(ctx);
+    expect(fetcher.mock.calls.filter(([url]) => String(url).includes("occlusion"))).toHaveLength(1);
+    expect(warn.mock.calls.filter((call) => call.some((part) => /occlusion/i.test(String(part))))).toHaveLength(1);
+    expect(services.has("occlusion")).toBe(false); expect(rig.setOcclusionBVH).not.toHaveBeenCalled();
+    expect(archipelagoHandoff(ctx)).not.toBeNull();
+    sys.dispose(ctx);
+    vi.unstubAllGlobals(); warn.mockRestore();
+  });
+
+  it("publishes nothing when disposed while its cells load", async () => {
+    let land!: (value: { scene: THREE.Group }) => void;
+    const { ctx, scene } = v3Context(new Promise((done) => { land = done; }), { cells: ["/cell-a.glb"] });
+    const sys = new ArchipelagoSystem();
+    const pending = sys.init(ctx);
+    await vi.dynamicImportSettled();
+    sys.dispose(ctx);
+    land({ scene: new THREE.Group() });
+    await pending;
+    expect(scene.children).toHaveLength(0);
+    expect(archipelagoHandoff(ctx)).toBeNull();
+  });
 });

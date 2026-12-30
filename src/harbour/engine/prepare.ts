@@ -3,7 +3,6 @@ import { PREPARATION_DEFINES, type EngineContext, type PreparationEntry, type Pr
 import { getHarbourMaterials } from "../world/materials";
 import { graphicsValidity } from "./graphics";
 import { PreparationQueue, type PreparationPriority, type SubmissionOptions } from "./preparation-queue";
-import { assertShaderReady, installShaderFailureHook } from "./shader-failure";
 
 const aborted = () => new DOMException("Preparation superseded", "AbortError");
 export const isPreparationAbort = (error: unknown): boolean => error instanceof DOMException && error.name === "AbortError";
@@ -12,6 +11,47 @@ export type PreparationPrioritySource = PreparationPriority | (() => Preparation
 export interface PreparedPrograms { readonly sources: ReadonlySet<THREE.Material>; readonly status: "complete" | "timed-out"; dispose(): void }
 interface PreparedProgram { isReady(): boolean; getUniforms(): unknown; getAttributes(): unknown }
 const PREPARATION_TIMEOUT_MS = 30000;
+const DETACHED_ATTEMPTS = 3;
+
+/**
+ * Prepare a detached root before publication, retrying supersession. Repeated live-material replacement must not erase
+ * a system's scenery: once the attempts run out it is shown as is. Resolves false when cancelled; other errors reject.
+ */
+export async function prepareDetached(
+  preparation: Pick<PreparationService, "prepareGroup"> | undefined, root: THREE.Object3D, label: string, cancelled: () => boolean,
+): Promise<boolean> {
+  for (let attempt = 1; preparation && !cancelled(); attempt++) {
+    try { await preparation.prepareGroup(root); break; }
+    catch (error) {
+      if (cancelled()) return false;
+      if (!isPreparationAbort(error)) throw error;
+      if (attempt < DETACHED_ATTEMPTS) continue;
+      console.warn(`[harbour] ${label} preparation repeatedly superseded; showing current scenery`, error);
+      break;
+    }
+  }
+  return !cancelled();
+}
+
+/** A deadline in visible time: the preparation queue runs on animation frames, which a hidden tab never gets. */
+function visibleDeadline(ms: number, expire: () => void): () => void {
+  const page = typeof document === "undefined" ? undefined : document;
+  let remaining = ms, since = 0, timer: number | undefined;
+  const pause = () => {
+    if (timer === undefined) return;
+    clearTimeout(timer); timer = undefined;
+    remaining -= performance.now() - since;
+  };
+  const sync = () => {
+    if (page?.hidden) { pause(); return; }
+    if (timer !== undefined) return;
+    since = performance.now();
+    timer = window.setTimeout(expire, Math.max(0, remaining));
+  };
+  page?.addEventListener?.("visibilitychange", sync);
+  sync();
+  return () => { clearTimeout(timer); page?.removeEventListener?.("visibilitychange", sync); };
+}
 
 type DefinesRecord = Record<string, string | number | boolean>;
 
@@ -301,16 +341,19 @@ export class ProgramPreparation implements PreparationService {
   private readonly uploads = new WeakMap<THREE.Texture, number>();
   readonly queue = new PreparationQueue();
   private readonly pendingUploads = new WeakMap<THREE.Texture, Promise<void>>();
-  private readonly uninstallShaderFailure: () => void;
-  private readonly active = new Set<AbortController>();
+  /** Running batches; the value marks those covering the whole world (superseded by any change to it). */
+  private readonly active = new Map<AbortController, boolean>();
   private readonly retiring = new Map<THREE.Material, number>();
+  /** World identity: what every attached and registered program was prepared against. */
   private epoch = 0;
+  /** Shared state (season, lighting, teardown) that detached groups and passes were prepared against. */
+  private groupEpoch = 0;
   private seasonRequest = 0;
   private disposed = false;
   private timeoutWarned = false;
   private current: PreparedPrograms | undefined;
   private readonly signatures = new SignatureStore();
-  constructor(private readonly ctx: EngineContext) { this.uninstallShaderFailure = installShaderFailureHook(ctx.renderer); }
+  constructor(private readonly ctx: EngineContext) {}
 
   get generation(): number { return this.epoch; }
   get stats() { return this.queue.stats; }
@@ -324,14 +367,20 @@ export class ProgramPreparation implements PreparationService {
   }
 
   register(entry: PreparationEntry): () => void {
-    this.entries.add(entry); this.invalidate();
-    return () => { this.entries.delete(entry); this.held.get(entry.root)?.dispose(); this.held.delete(entry.root); this.invalidate(); };
+    this.entries.add(entry); this.invalidateWorld();
+    return () => { this.entries.delete(entry); this.held.get(entry.root)?.dispose(); this.held.delete(entry.root); this.invalidateWorld(); };
   }
 
   /** Cancellation also covers queued submissions and compiler polling ownership. */
   invalidate(): void {
+    this.epoch++; this.groupEpoch++;
+    for (const controller of [...this.active.keys()]) controller.abort();
+  }
+
+  /** The attached scene or registered passes changed: detached groups in flight are unaffected and keep going. */
+  invalidateWorld(): void {
     this.epoch++;
-    for (const controller of this.active) controller.abort();
+    for (const [controller, world] of [...this.active]) if (world) controller.abort();
   }
 
   async stageTexture(texture: THREE.Texture, options: SubmissionOptions = {}): Promise<void> {
@@ -416,13 +465,12 @@ export class ProgramPreparation implements PreparationService {
   }
 
   async prepareGroup(root: THREE.Object3D): Promise<void> {
-    this.invalidate();
     // Scene and season changes retry detached additions against the new current state.
     while (!this.disposed) {
-      const epoch = this.epoch;
+      const epoch = this.groupEpoch;
       try {
         const batch = await this.prepare([{ root, camera: this.ctx.camera, target: () => this.ctx.composer.inputBuffer, scene: this.ctx.scene }]);
-        if (epoch !== this.epoch) { batch.dispose(); continue; }
+        if (epoch !== this.groupEpoch) { batch.dispose(); continue; }
         this.held.get(root)?.dispose();
         const sources = new Set<THREE.Material>();
         root.traverse((object) => {
@@ -436,8 +484,11 @@ export class ProgramPreparation implements PreparationService {
         };
         for (const source of sources) source.addEventListener("dispose", release);
         this.held.set(root, { sources: batch.sources, status: batch.status, dispose: release });
+        // The root may be published under any attached parent, where no scene event reports it: tier batches
+        // prepared without it are stale, but other work in flight stays valid.
+        this.epoch++;
         return;
-      } catch (error) { if (!isPreparationAbort(error) || this.disposed || epoch === this.epoch) throw error; }
+      } catch (error) { if (!isPreparationAbort(error) || this.disposed || epoch === this.groupEpoch) throw error; }
     }
     throw aborted();
   }
@@ -462,7 +513,7 @@ export class ProgramPreparation implements PreparationService {
     return this.prepare([
       { root: this.ctx.scene, camera: this.ctx.camera, target: () => this.ctx.composer.inputBuffer, scene: this.ctx.scene },
       ...this.entries,
-    ], scope, signal, priority);
+    ], scope, signal, priority, true);
   }
 
   adopt(batch: PreparedPrograms): void {
@@ -496,14 +547,14 @@ export class ProgramPreparation implements PreparationService {
     });
   }
 
-  async prepare(entries: readonly PreparationEntry[], scope?: () => Restore, signal?: AbortSignal, priority: PreparationPrioritySource = "visible"): Promise<PreparedPrograms> {
+  async prepare(entries: readonly PreparationEntry[], scope?: () => Restore, signal?: AbortSignal, priority: PreparationPrioritySource = "visible", world = false): Promise<PreparedPrograms> {
     const resolvePriority = (): PreparationPriority => (typeof priority === "function" ? priority() : priority);
     const controller = new AbortController();
-    const epoch = this.epoch;
+    const currentEpoch = () => (world ? this.epoch : this.groupEpoch), epoch = currentEpoch();
     const cancel = () => controller.abort();
     signal?.addEventListener("abort", cancel, { once: true });
     if (signal?.aborted || this.disposed) controller.abort();
-    this.active.add(controller);
+    this.active.set(controller, world);
     const materials: THREE.Material[] = [];
     // Matches the colour/depth format of r186's PCF map, including during boot before a live map exists.
     const shadowTarget = new THREE.WebGLRenderTarget(1, 1);
@@ -524,7 +575,7 @@ export class ProgramPreparation implements PreparationService {
       materials.length = 0; shadowTarget.dispose();
     } };
     let timedOut = false;
-    const timeout = window.setTimeout(() => { timedOut = true; cancel(); }, PREPARATION_TIMEOUT_MS);
+    const clearDeadline = visibleDeadline(PREPARATION_TIMEOUT_MS, () => { timedOut = true; cancel(); });
     const onAbort = () => { if (!timedOut) batch.dispose(); };
     controller.signal.addEventListener("abort", onAbort, { once: true });
     try {
@@ -633,7 +684,6 @@ export class ProgramPreparation implements PreparationService {
             restore?.();
             renderer.setRenderTarget(target, face, mip);
           }
-          assertShaderReady(renderer);
         }, { signal: controller.signal, priority: resolvePriority() });
       }
 
@@ -652,18 +702,16 @@ export class ProgramPreparation implements PreparationService {
             const reflect = () => { program.getUniforms(); program.getAttributes(); };
             const graphics = graphicsValidity(this.ctx);
             if (graphics) graphics.checkPreparation(reflect); else reflect();
-            assertShaderReady(renderer);
           }, { signal: controller.signal, priority: resolvePriority() });
         }
       }
       if (controller.signal.aborted) throw aborted();
-      assertShaderReady(renderer);
       graphicsValidity(this.ctx)?.assertValid();
       complete = true;
       return batch;
     } catch (error) {
-      try { assertShaderReady(this.ctx.renderer); graphicsValidity(this.ctx)?.assertValid(); } catch (failure) { batch.dispose(); throw failure; }
-      if (timedOut && !this.disposed && !signal?.aborted && epoch === this.epoch) {
+      try { graphicsValidity(this.ctx)?.assertValid(); } catch (failure) { batch.dispose(); throw failure; }
+      if (timedOut && !this.disposed && !signal?.aborted && epoch === currentEpoch()) {
         // Preparation is an optimization, never permission to erase scenery. Keep submitted program
         // references alive for the first real draw; it may synchronously finish the remaining work.
         if (!this.timeoutWarned) {
@@ -677,7 +725,7 @@ export class ProgramPreparation implements PreparationService {
       throw error;
     }
     finally {
-      clearTimeout(timeout); this.active.delete(controller);
+      clearDeadline(); this.active.delete(controller);
       signal?.removeEventListener("abort", cancel);
       for (const source of observedSources) source.removeEventListener("dispose", cancel);
       controller.signal.removeEventListener("abort", onAbort);
@@ -687,7 +735,7 @@ export class ProgramPreparation implements PreparationService {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true; this.invalidate();
-    this.queue.dispose(); this.uninstallShaderFailure();
+    this.queue.dispose();
     for (const material of this.retiring.keys()) material.dispose();
     this.retiring.clear();
     this.current?.dispose();

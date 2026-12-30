@@ -163,10 +163,12 @@ export function decodeInto(a: Attr, out: Float32Array, at: number, m: THREE.Matr
 export function setBounds(g: THREE.BufferGeometry, box?: THREE.Box3): void {
   if (box) g.boundingBox = box; else g.computeBoundingBox();
   const c = g.boundingBox!.getCenter(new THREE.Vector3());
-  const { arr, stride, off } = strided(g.attributes.position);
+  const pos = g.attributes.position, { arr, stride, off } = strided(pos), { div, signed } = decoding(pos);
+  // the box is in decoded metres: a quantized position must be decoded here too, or the sphere is up to 32,767 × too big
+  const dec = div === 1 ? (v: number) => v : signed ? (v: number) => Math.max(v / div, -1) : (v: number) => v / div;
   let r2 = 0;
-  for (let s = off; s < arr.length; s += stride) {
-    const dx = arr[s]! - c.x, dy = arr[s + 1]! - c.y, dz = arr[s + 2]! - c.z;
+  for (let i = 0, s = off; i < pos.count; i++, s += stride) {
+    const dx = dec(arr[s]!) - c.x, dy = dec(arr[s + 1]!) - c.y, dz = dec(arr[s + 2]!) - c.z;
     r2 = Math.max(r2, dx * dx + dy * dy + dz * dz);
   }
   g.boundingSphere = new THREE.Sphere(c, Math.sqrt(r2));

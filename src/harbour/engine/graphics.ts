@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { EngineContext } from "./types";
 import { BootFailure } from "./failure";
+import { claimShaderErrors } from "./shader-failure";
 
 /** Preparation failures reject that unpublished batch; active draw/bake failures latch the owner. */
 export class GraphicsValidity {
@@ -8,6 +9,14 @@ export class GraphicsValidity {
   private preparing = false;
   private preparationFailed = false;
   readonly onShaderError = () => { if (this.preparing) this.preparationFailed = true; else this.failed = true; };
+  /** The only shader-error hook on the renderer. Install before any system can compile. */
+  install(renderer: THREE.WebGLRenderer): () => void {
+    const release = claimShaderErrors(renderer, this), debug = renderer.debug;
+    if (!debug) return release;
+    debug.checkShaderErrors = true;
+    debug.onShaderError = this.onShaderError;
+    return () => { release(); if (debug.onShaderError === this.onShaderError) debug.onShaderError = null; };
+  }
   assertValid(): void { if (this.failed) throw new BootFailure("shader"); }
   checkPreparation<T>(work: () => T): T {
     this.assertValid();

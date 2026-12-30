@@ -30,7 +30,8 @@
 import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { EngineContext } from "../engine/types";
-import { isAbort } from "../engine/failure";
+import { failureCode, isAbort } from "../engine/failure";
+import { prepareDetached } from "../engine/prepare";
 import type { PortMonumentAnchorV3 } from "../layout/types";
 import type { LightsService } from "../lights/lights-service";
 import { tideFromFraction } from "../readings/bind";
@@ -339,7 +340,8 @@ export interface PortMonumentContext {
   readonly services?: Pick<EngineContext["services"], "get"> | undefined;
 }
 
-type State = "idle" | "waiting" | "loading" | "ready" | "disposed";
+/** `failed`: the load finished without every monument (`loaded` lists the published ones). */
+type State = "idle" | "waiting" | "loading" | "ready" | "failed" | "disposed";
 const TAU = Math.PI * 2;
 const LAMP = /lamp|lantern|window|emissive/i;
 
@@ -363,6 +365,11 @@ export class PortMonuments {
   private baselineMarks: number;
   /** The outer lanterns' LightsService ids (and the store that issued them). */
   private readonly lanternIds: number[] = [];
+  private readonly lanternsOf = new Map<string, number[]>();
+  /** Anchors whose monument could not be shown: their platforms stay unlit. */
+  private readonly dropped = new Set<string>();
+  /** Nilometer programs of ports not published yet, each released exactly once. */
+  private readonly pending = new Set<() => void>();
   private lanternStore: LightsService | null = null;
   private lanternScale = 1;
   /** P3-B per-port Nilometer + kinetic state (index loop each frame: no iterator allocation). */
@@ -411,9 +418,19 @@ export class PortMonuments {
     if (!store) return;
     this.lanternStore = store;
     for (const a of this.anchors) {
-      if (!a?.footprint || !a.position) continue;
-      for (const p of outerLanternPositions(a)) this.lanternIds.push(store.add("outer_lantern", p));
+      if (!a?.footprint || !a.position || this.dropped.has(a.slug)) continue;
+      const ids = outerLanternPositions(a).map((p) => store.add("outer_lantern", p));
+      this.lanternsOf.set(a.slug, ids);
+      this.lanternIds.push(...ids);
     }
+  }
+
+  /** No monument will stand here: take its corner lanterns away rather than light an empty platform. */
+  private drop(anchor: PortMonumentAnchorV3): void {
+    this.dropped.add(anchor.slug);
+    const ids = this.lanternsOf.get(anchor.slug) ?? [];
+    this.lanternsOf.delete(anchor.slug);
+    for (const id of ids) { this.lanternStore?.remove(id); this.lanternIds.splice(this.lanternIds.indexOf(id), 1); }
   }
 
   private fogLanterns(): void {
@@ -455,7 +472,7 @@ export class PortMonuments {
     this.state = "loading";
     const run = this.ctx;
     this.loading = Promise.all(this.anchors.map((a) => this.loadOne(run, a))).then(() => {
-      if (this.state === "loading") this.state = "ready";
+      if (this.state === "loading") this.state = this.dropped.size ? "failed" : "ready";
     });
     return this.loading;
   }
@@ -470,7 +487,7 @@ export class PortMonuments {
     try {
       gltf = await ctx.assets.gltf(anchor.url);
     } catch (e) {
-      if (!isAbort(e) && !this.aborted(ctx)) console.warn(`[harbour] port monument ${anchor.slug} unavailable`, e);
+      if (!isAbort(e) && !this.aborted(ctx)) { console.warn(`[harbour] port monument ${anchor.slug} unavailable`, e); this.drop(anchor); }
       return;
     }
     if (this.aborted(ctx)) return;
@@ -507,22 +524,22 @@ export class PortMonuments {
       port.kinetic[i] = { ...k, wx: w.x, wz: w.z };
     }
     const releasePort = () => {
+      this.pending.delete(releasePort);
       if (!port?.material) return;
-      if (this.materials?.release) this.materials.release(port.material);
+      if (materials?.release) materials.release(port.material);
       else port.material.dispose();
       port.material = null;
     };
-    const preparation = ctx.services?.get("preparation");
-    if (preparation) {
-      try {
-        await preparation.prepareGroup(root);
-      } catch (e) {
-        releasePort();
-        if (!isAbort(e) && !this.aborted(ctx)) console.warn(`[harbour] port monument ${anchor.slug} preparation failed`, e);
-        return;
-      }
+    this.pending.add(releasePort);
+    try {
+      await prepareDetached(ctx.services?.get("preparation"), root, `port monument ${anchor.slug}`, () => this.aborted(ctx));
+    } catch (e) {
+      console.warn(`[harbour] port monument ${anchor.slug} preparation failed`, e);
+      // a program that cannot link would fail the live frame it joins; any other failure only costs a first-use compile
+      if (failureCode(e) === "shader") { releasePort(); this.drop(anchor); return; }
     }
     if (this.aborted(ctx)) { releasePort(); return; }
+    this.pending.delete(releasePort);
     if (port) {
       // Re-sync against the latest chains/truth observed while prepareGroup was pending so stale transitions never leave a fresh gauge wet.
       port.reading = nilometerReading(chainRowFor(this.rowsSeen, port.slug, PORT_MONUMENT_SPECS[port.slug].chain), this.currentSeen);
@@ -674,11 +691,13 @@ export class PortMonuments {
     this.abort.abort();
     for (const id of this.lanternIds) this.lanternStore?.remove(id);
     this.lanternIds.length = 0;
+    this.lanternsOf.clear();
     this.lanternStore = null;
     this.group.removeFromParent();
     this.group.clear();
     this.roots.clear();
     this.sailNodes.length = 0;
+    for (const release of [...this.pending]) release();
     // Evict and free each dedicated Nilometer program through WoodblockMaterials when available.
     for (const p of this.ports) {
       if (this.materials?.release) this.materials.release(p.material);

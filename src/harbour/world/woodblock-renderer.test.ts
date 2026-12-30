@@ -2000,3 +2000,20 @@ ${WB_SOLID_MRT_INK}
     });
   });
 });
+
+describe("WoodblockMaterials cache", () => {
+  it("keys surfaces by full linear colour, emissive and resolved ids, and frees its own lamp pool", () => {
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    const rgb = (r: number) => new THREE.Color().setRGB(r, 0.2, 0.1);
+    expect(mats.surface("arch", { base: rgb(1) })).not.toBe(mats.surface("arch", { base: rgb(3) }));
+    expect(mats.surface("arch", { base: rgb(1) })).toBe(mats.surface("arch", { base: rgb(1) }));
+    expect(mats.surface("emissive", { emissive: rgb(1) })).not.toBe(mats.surface("emissive", { emissive: rgb(2) }));
+    expect(mats.surface("emissive")).toBe(mats.surface("emissive", { role: "lantern" }));
+    // a window prints one tint whatever the GLB says
+    expect(mats.surface("emissive", { role: "window", emissive: rgb(1) })).toBe(mats.surface("emissive", { role: "window" }));
+    const pool = (mats as unknown as { ownPool: THREE.Texture }).ownPool, freed = vi.fn();
+    pool.addEventListener("dispose", freed);
+    mats.dispose();
+    expect(freed).toHaveBeenCalledOnce();
+  });
+});

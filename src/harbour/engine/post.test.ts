@@ -405,6 +405,19 @@ describe("PostChain pass order", () => {
     addedFsr.dispose();
   });
 
+  it("reports a failed FSR setup and stays retryable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const chain = Object.create(PostChain.prototype) as PostChain;
+    Object.assign(chain as unknown as Record<string, unknown>, {
+      composer: { passes: [], outputBuffer: {}, addPass: () => { throw new Error("no target"); } }, preparation: null,
+      fsrPass: null, fsrLoad: null, fsrReady: false, fsrActive: false, fsrPrepRegistered: false, fsrBatch: null,
+      sealed: true, worldPrepared: true, disposed: false, unregFsrPrep: [],
+    });
+    expect(await chain.ensureFsr(undefined, true)).toBe(false);
+    expect(warn).toHaveBeenCalledWith("[harbour] FSR1 setup failed", expect.any(Error));
+    expect(chain.isFsrLoadingOrLoaded()).toBe(false);
+  });
+
   it("shares one FXAA pass across tiers and prepares both FXAA outputs at boot", async () => {
     const { composer, chain, main, fxaa, fxaaScene, fsr } = await scaledComposer();
     expect(chain.applyDisplayScaling(1600, 1000, 0.8, 1)).toBe(true);

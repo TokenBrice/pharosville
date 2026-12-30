@@ -469,7 +469,8 @@ export class PostChain {
           this.fsrReady = true;
           this.syncScreenPass();
           return true;
-        } catch {
+        } catch (error) {
+          if (!isPreparationAbort(error) && !this.disposed && !signal?.aborted) console.warn("[harbour] FSR1 setup failed", error);
           this.fsrLoad = null;
           return false;
         }

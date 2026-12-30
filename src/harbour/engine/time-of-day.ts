@@ -183,6 +183,7 @@ export function dawnDuskSunOffsetDeg(hour: number): number {
 }
 
 function readParam(name: string): string | null {
+  if (typeof location === "undefined") return null;
   const search = new URLSearchParams(location.search);
   const hash = new URLSearchParams(location.hash.replace(/^#\??/, ""));
   return search.get(name) ?? hash.get(name);

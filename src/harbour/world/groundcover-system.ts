@@ -4,11 +4,12 @@ import type { QualityTier } from "../engine/quality";
 import { assetUrl } from "../engine/assets";
 import { ARCHIPELAGO_GROUNDCOVER_URL, consumeBinary } from "../engine/prefetch";
 import { transport } from "../engine/transport";
-import { isAbort } from "../engine/failure";
+import { failureCode, isAbort } from "../engine/failure";
+import { prepareDetached } from "../engine/prepare";
 import { drySeasonAt } from "./ground-year";
 import { buildGroundCoverKit, type GROUNDCOVER_ARCHETYPES as KIT_ARCHETYPES } from "./groundcover-kit";
 import {
-  decodeGroundCover,
+  decodeGroundCover as decodeCodec,
   GROUNDCOVER_ARCHETYPES,
   type DecodedArchetypeInstances,
   type DecodedGroundCover,
@@ -30,7 +31,6 @@ import { wbInkIn } from "./shaders/woodblock";
 
 export { ARCHIPELAGO_GROUNDCOVER_URL };
 export {
-  decodeGroundCover,
   HBGC_HEADER_BYTES,
   HBGC_MAGIC,
   HBGC_MAX_SCALE,
@@ -44,6 +44,21 @@ export type {
   GroundCoverBounds,
   StratumBand,
 } from "./hbgc-codec";
+
+const HBGC_BOUNDS = ["minX", "minY", "minZ", "scaleX", "scaleY", "scaleZ"] as const;
+
+/** The codec's decoder behind a bounds check: one NaN or infinite header float would place every plant nowhere. */
+export function decodeGroundCover(buf: ArrayBuffer, exclude?: (x: number, z: number) => boolean): DecodedGroundCover {
+  const decoded = decodeCodec(buf, exclude), { bounds } = decoded;
+  for (const key of HBGC_BOUNDS) {
+    const value = bounds[key];
+    if (!Number.isFinite(value) || (key.startsWith("scale") && value <= 0)) throw new Error(`Invalid HBGC ${key}: ${value}`);
+  }
+  for (const [min, scale] of [[bounds.minX, bounds.scaleX], [bounds.minY, bounds.scaleY], [bounds.minZ, bounds.scaleZ]]) {
+    if (!Number.isFinite(Math.fround(min + scale))) throw new Error(`Invalid HBGC extent: ${min} + ${scale}`);
+  }
+  return decoded;
+}
 
 // Compile-time pin: the codec's wire order and the kit's archetype order are the same tuple.
 GROUNDCOVER_ARCHETYPES satisfies typeof KIT_ARCHETYPES;
@@ -255,14 +270,12 @@ export class GroundCoverSystem implements WorldSystem {
     }
     this.root.updateMatrixWorld(true);
     // compile hb_wb_groundcover detached, so the lawns never hitch the frame they join
-    const preparation = ctx.services.get("preparation");
-    if (preparation) {
-      try {
-        await preparation.prepareGroup(this.root);
-      } catch (err) {
-        if (isAbort(err) || ctx.signal?.aborted) throw err;
-        console.warn("[harbour] archipelago groundcover preparation failed", err);
-      }
+    try {
+      await prepareDetached(ctx.services.get("preparation"), this.root, "archipelago groundcover", () => this.disposed || !!ctx.signal?.aborted);
+    } catch (err) {
+      // a program that cannot link would fail the live frame it joins
+      if (failureCode(err) === "shader") throw err;
+      console.warn("[harbour] archipelago groundcover preparation failed", err);
     }
     ctx.signal?.throwIfAborted();
     if (this.disposed) return;

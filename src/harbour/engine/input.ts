@@ -1,4 +1,4 @@
-import { orbitKey } from "../ui/camera-moves";
+import { orbitKey, releaseKeyOrbit } from "../ui/camera-moves";
 import type { CameraRig } from "./camera-rig";
 import type { MotionService } from "../ui/services";
 
@@ -56,7 +56,10 @@ const stepFactor = (f: number): number => Math.min(WHEEL_STEP, Math.max(1 / WHEE
 interface GestureLike { scale: number; rotation: number; clientX: number; clientY: number; preventDefault(): void }
 
 const textTarget = (t: EventTarget | null): boolean =>
-  t instanceof Element && t.closest("input,textarea,select,[contenteditable],[role=dialog]") !== null;
+  typeof Element !== "undefined" && t instanceof Element
+  && t.closest("input,textarea,select,[contenteditable],[role=dialog],dialog[open]") !== null;
+/** A modal owns the keyboard wherever focus is (the body, once a focused control inside it is removed). */
+const isModalOpen = (): boolean => typeof document !== "undefined" && !!document.querySelector?.("dialog[open]");
 
 /**
  * Camera input on the canvas. Mouse: drag pans (glued: the ground under the cursor stays under it, with a fling on
@@ -86,6 +89,7 @@ export class CameraInput {
   /** The drag looked about the rail eye (no fling on release). */
   private looked = false;
   private stopEpoch = 0;
+  private directorEpoch = 0;
   private wheelKind: WheelGesture | null = null;
   private wheelAt = -Infinity;
   private pinchAt = -Infinity;
@@ -104,7 +108,7 @@ export class CameraInput {
     on("pointercancel", () => { if (!isAwaitingReveal()) this.cancel(); });
     on("lostpointercapture", (e) => { if (this.pts.has(e.pointerId) && !isAwaitingReveal()) this.cancel(); });
     const keyboard = (e: KeyboardEvent) => {
-      if (isAwaitingReveal() || !this.rig.hasAltitudeCurve) return;
+      if (isAwaitingReveal() || !this.rig.hasAltitudeCurve || isModalOpen()) return;
       orbitKey(this.rig, e);
       this.tiltKey(e);
     };
@@ -207,12 +211,13 @@ export class CameraInput {
       this.looked = false;
     }
     if (e.pointerType === "touch") this.touchSeen = true;
+    // a pointer that ended before this handler ran cannot be captured, and will never report its release
+    try { this.el.setPointerCapture?.(e.pointerId); } catch { this.cancel(); return; }
     this.pts.set(e.pointerId, { orbit, x: e.clientX, y: e.clientY, startX: e.clientX, startY: e.clientY, touch: e.pointerType === "touch" });
-    this.el.setPointerCapture?.(e.pointerId);
     this.gliding = false;
     this.vx = this.vy = 0;
     this.lastMoveAt = performance.now();
-    this.stopEpoch = this.rig.stopEpoch;
+    this.stopEpoch = this.rig.stopEpoch; this.directorEpoch = this.rig.directorEpoch;
     this.mid = this.pts.size === 2 ? this.spread() : null;
     // orbit about the stone or water pressed, not about a target that may be far off
     if (orbit && this.rig.hasAltitudeCurve) this.rig.setOrbitPivot(...this.local(e.clientX, e.clientY), this.height);
@@ -291,7 +296,8 @@ export class CameraInput {
 
   /** Cancellation never turns a partial gesture into a fling. */
   cancel(): void {
-    if (this.gliding || this.pts.size) this.rig.stop();
+    // an interrupted orbit or zoom keeps the chase, as a finished one does
+    if (this.gliding || (this.pts.size && this.rig.mode !== "chase")) this.rig.stop();
     this.rig.setGrab(false);
     this.stopEpoch = this.rig.stopEpoch;
     this.pts.clear(); this.mid = null; this.committed = false;
@@ -327,8 +333,8 @@ export class CameraInput {
   /** Per frame, before the rig: the glide after a fling. */
   update(delta: number): void {
     if (isAwaitingReveal()) return;
-    if (this.stopEpoch !== this.rig.stopEpoch || this.motion?.reduced) {
-      this.stopEpoch = this.rig.stopEpoch;
+    if (this.stopEpoch !== this.rig.stopEpoch || this.directorEpoch !== this.rig.directorEpoch || this.motion?.reduced) {
+      this.stopEpoch = this.rig.stopEpoch; this.directorEpoch = this.rig.directorEpoch;
       if (this.gliding && !this.pts.size) this.rig.setGrab(false);
       this.gliding = false; this.vx = this.vy = 0;
     }
@@ -341,5 +347,5 @@ export class CameraInput {
     if (speed * k <= 12) { this.gliding = false; if (!this.pts.size) this.rig.setGrab(false); }
   }
 
-  dispose(): void { for (const f of this.off) f(); this.off.length = 0; }
+  dispose(): void { releaseKeyOrbit(this.rig); for (const f of this.off) f(); this.off.length = 0; }
 }

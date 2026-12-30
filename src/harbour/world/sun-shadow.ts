@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { FullscreenPass } from "../ocean/gpu-bake";
+import { woodblockGlobals } from "./shaders/woodblock";
 import type { PreparationEntry } from "../engine/types";
 
 /**
@@ -20,6 +21,17 @@ NO_SHADOW.needsUpdate = true;   // (a never-uploaded texture binds as an empty c
 
 const WHITE = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
 WHITE.needsUpdate = true;
+/** The woodblock surfaces' default "no arch pool" texture, captured before LightsSystem binds a real one. */
+const NO_ARCH_POOL = woodblockGlobals.uWbArchPool.value;
+
+/**
+ * Engine teardown, right before `renderer.dispose()`: three keeps a dispose listener (and through it the renderer) on every
+ * texture it uploaded, and these module-owned placeholders outlive each engine. They stay usable: the next renderer uploads
+ * them again. (`NO_SHADOW.compareFunction` is untouched by dispose, so its sampler still matches.)
+ */
+export function releaseWorldPlaceholderTextures(): void {
+  for (const texture of [NO_SHADOW, WHITE, NO_ARCH_POOL]) { texture.dispose(); texture.needsUpdate = true; }
+}
 
 export const sunShadowUniforms = {
   /** the sea plane's sun verdict (SeaShadowMask: 1 lit … 0 shadowed), in shadow uv; WHITE until the first resolve */

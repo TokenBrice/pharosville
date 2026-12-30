@@ -13,13 +13,13 @@ import { ensureMotionService } from "../ui/services";
 import { TimeOfDay } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 import type { EngineContext, HarbourStats, RenderedFleetState, TierPreparationScope, WorldSystem } from "./types";
-import { isPreparationAbort, preparationConsumer, ProgramPreparation, type PreparedPrograms } from "./prepare";
+import { isPreparationAbort, preparationConsumer, prepareDetached, ProgramPreparation, type PreparedPrograms } from "./prepare";
 import type { PreparationPriority } from "./preparation-queue";
 import { backingDpr, backingLimitsFor, TIERS, type BackingLimits, type QualitySettings } from "./quality";
 import { BootFailure, failureCode, type HarbourLifecycle } from "./failure";
 import { GraphicsValidity, probeGraphics } from "./graphics";
 import { getHarbourMaterials, shaderFeatureKey } from "../world/materials";
-import { assertShaderReady } from "./shader-failure";
+import { releaseWorldPlaceholderTextures } from "../world/sun-shadow";
 import { abortable } from "./transport";
 
 /**
@@ -27,7 +27,6 @@ import { abortable } from "./transport";
  * they init right after the first frame. Every reader of their services tolerates their absence.
  */
 const DEFERRED: ReadonlySet<string> = new Set(["life", "identity"]);
-const DEFERRED_PREPARATION_ATTEMPTS = 3;
 /** Keep the boot allowance at full speed until the complete fleet renders (bounded for offline/empty harbours). */
 const BOOTING_FALLBACK_MS = 5_000;
 /** Deferred overlays (life + identity) start after the fleet is on screen, or after this offline fallback. */
@@ -35,6 +34,16 @@ const DEFERRED_INIT_FALLBACK_MS = 8_000;
 /** Vigil cadence: input that wakes the harbour to the full rate, and the lightning flash level that counts as activity. */
 const VIGIL_WAKE_EVENTS = ["pointerdown", "pointermove", "wheel", "keydown"] as const;
 const VIGIL_FLASH = 0.01;
+
+/** Distinct failed-frame causes logged per engine. */
+const FRAME_ERROR_CAP = 16;
+
+/** One bounded line for the console: a driver message can carry a whole shader source, which is never logged. */
+function errorSummary(error: unknown): string {
+  const name = error instanceof Error ? error.name : typeof error;
+  const message = error instanceof Error ? error.message : String(error);
+  return `${name}: ${message.split("\n", 1)[0].slice(0, 160)}`;
+}
 
 /** `?prof=1` stage tags, built once per stage name (a profiled frame laps ~25 stages). */
 const STAGE_TAGS = new Map<string, string>();
@@ -56,6 +65,10 @@ export class Engine {
   private lifecycle: HarbourLifecycle = { state: "BOOTING", code: null };
   private readonly lifecycleListeners = new Set<(state: HarbourLifecycle) => void>();
   private failedFrames = 0;
+  /** What the current frame is running (a system or stage name), for the failed-frame log. */
+  private stage = "";
+  private readonly loggedFrameErrors = new Set<string>();
+  private readonly loggedListeners = new WeakSet<(state: RenderedFleetState) => void>();
   private firstRenderedAt: number | undefined;
   private restorationTimer = 0;
   private bootingReleased = false;
@@ -79,18 +92,31 @@ export class Engine {
   }
 
   private transition(state: HarbourLifecycle["state"], code: HarbourLifecycle["code"]): void {
-    this.lifecycle = { state, code };
-    for (const cb of this.lifecycleListeners) cb(this.lifecycle);
+    const lifecycle = this.lifecycle = { state, code };
+    // an observer's failure must not interrupt recovery, teardown or the other observers
+    for (const cb of this.lifecycleListeners) {
+      try { cb(lifecycle); } catch (error) { console.error("[harbour] lifecycle observer failed", error); }
+    }
   }
 
   private onContextLost(event: Event): void {
     event.preventDefault();
     if (this.disposed || this.aborted) return;
     this.abort();
+    // Armed before observers hear of the loss: one of them may dispose this engine synchronously.
+    this.restorationTimer = window.setTimeout(() => {
+      if (!this.disposed && this.lifecycle.state === "RECOVERING") this.transition("FAILED", "context-lost");
+    }, 30000);
     this.transition("RECOVERING", "context-lost");
-    this.restorationTimer = window.setTimeout(() => this.transition("FAILED", "context-lost"), 30000);
     // Retire old handles while the context is lost. The canvas still owns the restoration listener.
-    if (this.booted) this.releaseWorld();
+    if (this.booted && !this.disposed) this.releaseWorld();
+  }
+  private onSceneAddition(root: THREE.Object3D): void {
+    if (!this.booted) return;
+    let lights = false;
+    root.traverse((object) => { lights ||= (object as THREE.Light).isLight === true; });
+    // A light changes every lit program; anything else only outdates batches covering the whole world.
+    if (lights) this.preparation.invalidate(); else this.preparation.invalidateWorld();
   }
   private onContextRestored(): void {
     if (this.disposed || this.lifecycle.state !== "RECOVERING") return;
@@ -155,7 +181,7 @@ export class Engine {
   private readonly input: CameraInput;
   private readonly onResize = () => this.resize();
   private readonly onVisibility = () => this.reconcileRunning();
-  private readonly onSceneAddition = () => { if (this.booted) this.preparation.invalidate(); };
+  private readonly onSceneChild = (event: { child: THREE.Object3D }) => this.onSceneAddition(event.child);
 
   constructor(readonly container: HTMLElement) {
     // Cold-start telemetry: navigation start -> Engine construction. Idempotent: a remount never moves this mark.
@@ -163,60 +189,92 @@ export class Engine {
     let renderer: THREE.WebGLRenderer;
     try { renderer = new THREE.WebGLRenderer({ antialias: false, stencil: false, depth: true, powerPreference: "high-performance" }); }
     catch (cause) { throw new BootFailure("graphics-buffers", { cause }); }
-    renderer.debug.checkShaderErrors = true;
-    renderer.debug.onShaderError = this.graphics.onShaderError;
-    this.onContextLost = this.onContextLost.bind(this);
-    this.onContextRestored = this.onContextRestored.bind(this);
-    renderer.domElement.addEventListener("webglcontextlost", this.onContextLost);
-    renderer.domElement.addEventListener("webglcontextrestored", this.onContextRestored);
-    const gl = renderer.getContext() as WebGL2RenderingContext;
-    this.backingLimits = backingLimitsFor(gl);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFShadowMap; // r186: soft PCF = PCFShadowMap + shadow.radius (Vogel disk)
-    renderer.info.autoReset = false;
-    container.appendChild(renderer.domElement);
+    // A failure from here on would strand a live context, its canvas and global listeners with no owner to dispose them.
+    const undo: Array<() => void> = [() => renderer.dispose()];
+    try {
+      undo.push(this.graphics.install(renderer));
+      this.onContextLost = this.onContextLost.bind(this);
+      this.onContextRestored = this.onContextRestored.bind(this);
+      renderer.domElement.addEventListener("webglcontextlost", this.onContextLost);
+      renderer.domElement.addEventListener("webglcontextrestored", this.onContextRestored);
+      undo.push(() => {
+        renderer.domElement.removeEventListener("webglcontextlost", this.onContextLost);
+        renderer.domElement.removeEventListener("webglcontextrestored", this.onContextRestored);
+        renderer.domElement.remove();
+      });
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      this.backingLimits = backingLimitsFor(gl);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping; // tone mapping happens in post
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFShadowMap; // r186: soft PCF = PCFShadowMap + shadow.radius (Vogel disk)
+      renderer.info.autoReset = false;
+      container.appendChild(renderer.domElement);
 
-    const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(25, 1, 5, 9000);
-    const rig = new CameraRig(camera);
-    const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
-    this.post = new PostChain(renderer, composer, scene, camera);
-    this.bloom = this.post.bloom;
-    this.governor = new QualityGovernor(gl, (settings) => {
-      this.post.setQuality(settings);
-      if (this.ctx) this.resize();
-    }, !GPU_PROF); // Pass profiling owns elapsed queries: WebGL forbids nesting them.
-    // the layout system tunes the tilt-shift range from its presets
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(25, 1, 5, 9000);
+      const rig = new CameraRig(camera);
+      const composer = new EffectComposer(renderer, { frameBufferType: THREE.HalfFloatType });
+      undo.push(() => composer.dispose());
+      const post = this.post = new PostChain(renderer, composer, scene, camera);
+      undo.push(() => post.dispose());
+      this.bloom = this.post.bloom;
+      const governor = this.governor = new QualityGovernor(gl, (settings) => {
+        this.post.setQuality(settings);
+        if (this.ctx) this.resize();
+      }, !GPU_PROF); // Pass profiling owns elapsed queries: WebGL forbids nesting them.
+      undo.push(() => governor.dispose());
+      // the layout system tunes the tilt-shift range from its presets
 
-    this.ctx = { renderer, scene, camera, rig, composer, uniforms: createWorldUniforms(), timeOfDay: new TimeOfDay(), assets: new AssetStore(this.lifetime.signal), services: new Map(), tierScopes: new Set<TierPreparationScope>(), signal: this.lifetime.signal };
-    this.ctx.services.set("graphics-validity", this.graphics);
-    this.ctx.services.set("post", this.post);
-    this.ctx.services.set("quality", this.governor);
-    this.preparation = new ProgramPreparation(this.ctx);
-    this.ctx.services.set("preparation", this.preparation);
-    this.post.installDepthPrepass(this.ctx);
-    scene.addEventListener("childadded", this.onSceneAddition);
-    this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.hasPreparedQuality(settings));
-    this.governor.publish();
-    this.input = new CameraInput(renderer.domElement, rig, ensureMotionService(this.ctx));
-    addEventListener("resize", this.onResize);
-    document.addEventListener("visibilitychange", this.onVisibility);
-    this.resize();
-    window.__harbour = this;
-    if (this.profile) {
-      window.__harbourProf = this.profile;
-      this.profile.trackUploads(renderer.getContext());
-      const upload = renderer.initTexture.bind(renderer);
-      renderer.initTexture = (texture) => { this.profile!.tag("upload:texture"); return upload(texture); };
-      const prepare = this.preparation.prepare.bind(this.preparation);
-      this.preparation.prepare = (...args) => {
-        this.profile!.tag("preparation:start");
-        return prepare(...args).finally(() => this.profile?.tag("preparation:end"));
-      };
+      const assets = new AssetStore(this.lifetime.signal), services: EngineContext["services"] = new Map();
+      undo.push(() => {
+        try { services.get("motion")?.dispose(); services.get("materials")?.dispose(); }
+        finally { this.lifetime.abort(); assets.dispose(); services.clear(); }
+      });
+      this.ctx = { renderer, scene, camera, rig, composer, uniforms: createWorldUniforms(), timeOfDay: new TimeOfDay(), assets, services, tierScopes: new Set<TierPreparationScope>(), signal: this.lifetime.signal };
+      this.ctx.services.set("graphics-validity", this.graphics);
+      this.ctx.services.set("post", this.post);
+      this.ctx.services.set("quality", this.governor);
+      const preparation = this.preparation = new ProgramPreparation(this.ctx);
+      undo.push(() => preparation.dispose());
+      this.ctx.services.set("preparation", this.preparation);
+      this.post.installDepthPrepass(this.ctx);
+      scene.addEventListener("childadded", this.onSceneChild);
+      this.governor.setPreparation((settings, signal) => this.prepareQuality(settings, signal), (settings) => this.hasPreparedQuality(settings));
+      undo.push(() => this.resolution?.removeEventListener("change", this.onResize)); // (publishing resizes)
+      this.governor.publish();
+      const input = this.input = new CameraInput(renderer.domElement, rig, ensureMotionService(this.ctx));
+      undo.push(() => input.dispose(), () => {
+        removeEventListener("resize", this.onResize);
+        document.removeEventListener("visibilitychange", this.onVisibility);
+      });
+      addEventListener("resize", this.onResize);
+      document.addEventListener("visibilitychange", this.onVisibility);
+      this.resize();
+      window.__harbour = this;
+      undo.push(() => {
+        if (window.__harbour === this) delete window.__harbour;
+        if (window.__harbourProf === this.profile) delete window.__harbourProf;
+        this.profile?.dispose();
+      });
+      if (this.profile) {
+        window.__harbourProf = this.profile;
+        this.profile.trackUploads(renderer.getContext());
+        const upload = renderer.initTexture.bind(renderer);
+        renderer.initTexture = (texture) => { this.profile!.tag("upload:texture"); return upload(texture); };
+        const prepare = this.preparation.prepare.bind(this.preparation);
+        this.preparation.prepare = (...args) => {
+          this.profile!.tag("preparation:start");
+          return prepare(...args).finally(() => this.profile?.tag("preparation:end"));
+        };
+      }
+      prefetchHarbour(this.ctx.assets, this.governor.tier);
+    } catch (error) {
+      for (const release of undo.reverse()) {
+        try { release(); } catch (failure) { console.warn("[harbour] constructor rollback failed", failure); }
+      }
+      throw error;
     }
-    prefetchHarbour(this.ctx.assets, this.governor.tier);
   }
 
   /** v1/v2 only: the legacy grade's AgX tone mapping (null on the v3 woodblock press, which never loads it). */
@@ -224,12 +282,24 @@ export class Engine {
 
   /** Register a system; order of registration is update order. One added after boot (the UI's frame hook) runs once its init settles. */
   add(system: WorldSystem): this {
+    if (this.retired) return this;
     this.systems.push(system);
-    if (this.booted) {
-      this.begun.add(system);
-      void Promise.resolve(system.init(this.ctx)).then(() => { if (!this.disposed) this.ready.add(system); }, (e: unknown) => console.error(`[harbour] ${system.name} init failed`, e));
-    }
+    if (this.booted) void this.initAdded(system);
     return this;
+  }
+
+  private get retired(): boolean { return this.disposed || this.aborted || this.worldReleased; }
+
+  /** A post-boot system belongs to releaseWorld() only once its init settles; one that outlives the world disposes itself. */
+  private async initAdded(system: WorldSystem): Promise<void> {
+    try {
+      await system.init(this.ctx);
+      if (this.retired) { this.disposeSystem(system); return; }
+      this.begun.add(system); this.ready.add(system);
+    } catch (error) {
+      if (!this.retired) console.error(`[harbour] ${system.name} init failed`, error);
+      this.disposeSystem(system);
+    }
   }
 
   /**
@@ -414,25 +484,17 @@ export class Engine {
         const hide = (event: { child: THREE.Object3D }) => {
           additions.set(event.child, event.child.visible); event.child.visible = false;
         };
-        this.ctx.scene.addEventListener("childadded", hide);
         try {
-          await s.init(this.ctx);
+          // Only the synchronous part of init is attributable: across an await any system may add to the scene.
+          let init: void | Promise<void>;
+          this.ctx.scene.addEventListener("childadded", hide);
+          try { init = s.init(this.ctx); } finally { this.ctx.scene.removeEventListener("childadded", hide); }
+          await init;
           if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
           const w = this.container.clientWidth || innerWidth, h = this.container.clientHeight || innerHeight;
           s.resize?.(w, h, this.ctx);
           for (const root of additions.keys()) {
-            for (let attempt = 1; attempt <= DEFERRED_PREPARATION_ATTEMPTS; attempt++) {
-              if (this.disposed || this.aborted) break;
-              try { await this.preparation.prepareGroup(root); break; }
-              catch (error) {
-                if (!isPreparationAbort(error)) throw error;
-                if (this.disposed || this.aborted) break;
-                if (attempt === DEFERRED_PREPARATION_ATTEMPTS) {
-                  // Repeated live-material replacement must not erase the system's scenery.
-                  console.warn(`[harbour] ${s.name} preparation repeatedly superseded; showing current scenery`, error);
-                }
-              }
-            }
+            await prepareDetached(this.preparation, root, s.name, () => this.disposed || this.aborted);
           }
           if (this.disposed || this.aborted) { this.disposeSystem(s); return; }
           this.ready.add(s);
@@ -441,7 +503,6 @@ export class Engine {
           if (!this.disposed && !this.aborted) console.error(`[harbour] ${s.name} init failed`, error);
           this.disposeSystem(s);
         } finally {
-          this.ctx.scene.removeEventListener("childadded", hide);
           for (const [root, visible] of additions) root.visible = visible;
         }
       }
@@ -556,6 +617,7 @@ export class Engine {
       this.failedFrames = 0;
     } catch (error) {
       if (this.aborted || this.disposed) return;
+      this.logFrameError(error);
       if (failureCode(error) === "shader") {
         this.abort(); this.transition("RECOVERING", "shader");
       } else if (++this.failedFrames >= 3) {
@@ -564,12 +626,21 @@ export class Engine {
     }
   }
 
+  /** The first occurrence of each cause (a repeating frame error would otherwise flood the console). */
+  private logFrameError(error: unknown): void {
+    const summary = `frame failed in ${this.stage || "setup"}: ${errorSummary(error)}`;
+    if (this.loggedFrameErrors.has(summary) || this.loggedFrameErrors.size >= FRAME_ERROR_CAP) return;
+    this.loggedFrameErrors.add(summary);
+    console.error(`[harbour] ${summary}`);
+  }
+
   private renderFrame(now: number): void {
     if (this.profile && this.firstFrameMs !== null) { this.profiledFrame(now); return; }
     const { ctx } = this;
     const t0 = this.firstFrameMs === null ? performance.now() : 0;
     const rawDelta = Math.max(0, (now - this.clock.last) / 1000);
     const delta = Math.min(0.1, rawDelta);
+    this.stage = "setup";
     this.clock.last = now;
     this.clock.elapsed += delta;
     const frame = this.frameState;
@@ -581,33 +652,40 @@ export class Engine {
     ctx.uniforms.uCameraPos.value.copy(ctx.camera.position);
     ctx.renderer.info.reset();
     this.governor.begin();
+    // The governor decides last: a new rung resizes (and clears) the canvas that this frame's readers may still copy.
     try {
-      const prof = this.firstFrameMs === null ? this.stats.boot : undefined;
-      for (const s of this.systems) if (this.ready.has(s)) {
-        const ts = prof ? performance.now() : 0;
-        s.update(frame, ctx);
-        if (prof) prof[`u:${s.name}`] = Math.round(performance.now() - ts);
+      try {
+        const prof = this.firstFrameMs === null ? this.stats.boot : undefined;
+        for (const s of this.systems) if (this.ready.has(s)) {
+          const ts = prof ? performance.now() : 0;
+          this.stage = s.name;
+          s.update(frame, ctx);
+          if (prof) prof[`u:${s.name}`] = Math.round(performance.now() - ts);
+        }
+        this.stage = "post";
+        this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
+        ctx.services.get("spray")?.flush?.();
+        const tr = prof ? performance.now() : 0;
+        this.stage = "render";
+        ctx.composer.render(delta);
+        this.graphics.assertValid();
+        if (this.aborted || this.disposed) return;
+        this.recordRendered();
+        if (prof) prof["u:render"] = Math.round(performance.now() - tr);
+      } finally { this.governor.endQuery(); }
+      this.stage = "publish";
+      if (this.firstFrameMs === null) {
+        this.firstFrameMs = performance.now() - this.startMs;
+        if (this.stats.boot) this.stats.boot.firstRender = Math.round(performance.now() - t0);
+        for (const system of this.ready) if (system.prepareIdle) {
+          void system.prepareIdle(ctx).catch((error: unknown) => {
+            if (!isPreparationAbort(error)) console.error(`[harbour] ${system.name} idle preparation failed`, error);
+          });
+        }
+        this.onFirstFrame();
       }
-      this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
-      ctx.services.get("spray")?.flush?.();
-      const tr = prof ? performance.now() : 0;
-      ctx.composer.render(delta);
-      this.graphics.assertValid();
-      if (this.aborted || this.disposed) return;
-      this.recordRendered();
-      if (prof) prof["u:render"] = Math.round(performance.now() - tr);
+      this.publishStats();
     } finally { this.governor.end(rawDelta); }
-    if (this.firstFrameMs === null) {
-      this.firstFrameMs = performance.now() - this.startMs;
-      if (this.stats.boot) this.stats.boot.firstRender = Math.round(performance.now() - t0);
-      for (const system of this.ready) if (system.prepareIdle) {
-        void system.prepareIdle(ctx).catch((error: unknown) => {
-          if (!isPreparationAbort(error)) console.error(`[harbour] ${system.name} idle preparation failed`, error);
-        });
-      }
-      this.onFirstFrame();
-    }
-    this.publishStats();
   }
 
   /** frame() with a lap around each stage (`?prof=1` only; same order, same work). */
@@ -624,6 +702,7 @@ export class Engine {
     let t = start;
     const rawDelta = Math.max(0, (now - this.clock.last) / 1000);
     const delta = Math.min(0.1, rawDelta);
+    this.stage = "setup";
     this.clock.last = now;
     this.clock.elapsed += delta;
     const frame = this.frameState;
@@ -636,25 +715,31 @@ export class Engine {
     ctx.renderer.info.reset();
     this.governor.begin();
     try {
-      t = this.lap("pre", t);
-      for (const s of this.systems) if (this.ready.has(s)) { s.update(frame, ctx); t = this.lap(s.name, t); }
-      this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
-      t = this.lap("post.update", t);
-      ctx.services.get("spray")?.flush?.();
-      t = this.lap("spray", t);
-      ctx.composer.render(delta);
-      this.graphics.assertValid();
-      if (this.aborted || this.disposed) return;
-      this.recordRendered();
-      t = this.lap("render", t);
+      try {
+        t = this.lap("pre", t);
+        for (const s of this.systems) if (this.ready.has(s)) { this.stage = s.name; s.update(frame, ctx); t = this.lap(s.name, t); }
+        this.stage = "post";
+        this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
+        t = this.lap("post.update", t);
+        ctx.services.get("spray")?.flush?.();
+        t = this.lap("spray", t);
+        this.stage = "render";
+        ctx.composer.render(delta);
+        this.graphics.assertValid();
+        if (this.aborted || this.disposed) return;
+        this.recordRendered();
+        t = this.lap("render", t);
+      } finally { this.governor.endQuery(); }
+      this.stage = "publish";
+      this.publishStats();
+      this.lap("tail", t);
+      const end = this.lap("TOTAL", start);
+      if (revision !== this.rendered.revision) p.tag("revision:install");
+      if (textures !== ctx.renderer.info.memory.textures) p.tag("upload:texture-allocation");
+      // recorded before the governor decides: the rung this frame was drawn at
+      p.record({ frame: p.frames, revision: this.rendered.revision, tier: this.governor.tier,
+        dpr: this.governor.dpr, cpuMs: end - start, rafGapMs });
     } finally { this.governor.end(rawDelta); }
-    this.publishStats();
-    this.lap("tail", t);
-    const end = this.lap("TOTAL", start);
-    if (revision !== this.rendered.revision) p.tag("revision:install");
-    if (textures !== ctx.renderer.info.memory.textures) p.tag("upload:texture-allocation");
-    p.record({ frame: p.frames, revision: this.rendered.revision, tier: this.governor.tier,
-      dpr: this.governor.dpr, cpuMs: end - start, rafGapMs });
   }
 
   /** One tier's complete program identity: Low/full feature, preparation/material generations and compile features. */
@@ -777,7 +862,6 @@ export class Engine {
 
   private recordRendered(): void {
     if (!this.canPublish) return;
-    assertShaderReady(this.ctx.renderer);
     if (this.lifecycle.state === "BOOTING") this.transition("READY", null);
     const fleet = this.ctx.services.get("fleet-frame");
     this.rendered.revision = fleet?.revision ?? 0;
@@ -835,7 +919,14 @@ export class Engine {
     st.gpuSkippedQueries = g.gpuSkippedQueries;
     st.quality = g.tier;
     window.__harbourStats = st;
-    for (const cb of this.renderedListeners) cb(this.rendered);
+    for (const cb of this.renderedListeners) {
+      try { cb(this.rendered); }
+      catch (error) {
+        if (this.loggedListeners.has(cb)) continue;
+        this.loggedListeners.add(cb);
+        console.error("[harbour] rendered-frame listener failed", error);
+      }
+    }
   }
 
   resize(forceSystems = false): void {
@@ -857,22 +948,22 @@ export class Engine {
     const changed = w !== this.width || h !== this.height || dpr !== this.pixelRatio || displayDpr !== this.displayPixelRatio || canFsr !== this.fsrScaled;
     if (changed || (forceSystems && canFsr)) {
       // The shader targets resolve at submission time. A size change leaves their formats and features intact.
-      this.width = w; this.height = h; this.pixelRatio = dpr; this.displayPixelRatio = displayDpr;
       this.governor.resetTiming();
-      if (canFsr && this.post.applyDisplayScaling?.(w, h, dpr, displayDpr)) {
-        this.fsrScaled = true;
-      } else {
+      const scaled = canFsr && Boolean(this.post.applyDisplayScaling?.(w, h, dpr, displayDpr));
+      if (!scaled) {
         this.post.disableFsr?.();
-        this.fsrScaled = false;
         renderer.setDrawingBufferSize(w, h, dpr);
         composer.setSize(w, h);
       }
       if (camera.aspect !== w / h) { camera.aspect = w / h; camera.updateProjectionMatrix(); }
-      uniforms.uResolution.value.set(Math.floor(w * dpr), Math.floor(h * dpr));
+      uniforms.uResolution.value.set(Math.max(1, Math.floor(w * dpr)), Math.max(1, Math.floor(h * dpr)));
       this.stats.dpr = dpr;
+      // Committed only once everything took the new size, so a failed resize is retried by the next one.
+      this.width = w; this.height = h; this.pixelRatio = dpr; this.displayPixelRatio = displayDpr; this.fsrScaled = scaled;
     }
-    if (wantFsr && !canFsr && !this.post.isFsrLoadingOrLoaded?.()) {
-      void this.post.ensureFsr?.(this.ctx.signal, this.booted).then((ready) => {
+    // Never before boot completes: registering FSR's passes would supersede the boot preparation in flight.
+    if (this.booted && wantFsr && !canFsr && !this.post.isFsrLoadingOrLoaded?.()) {
+      void this.post.ensureFsr?.(this.ctx.signal, true).then((ready) => {
         if (ready && !this.disposed && !this.aborted && this.post.isFsrReady?.()) this.resize(true);
       });
     }
@@ -950,7 +1041,7 @@ export class Engine {
         for (const type of VIGIL_WAKE_EVENTS) removeEventListener(type, this.vigilWake, { capture: true });
       });
       guard("resolution listener", () => this.resolution?.removeEventListener("change", this.onResize));
-      guard("scene listener", () => this.ctx.scene.removeEventListener("childadded", this.onSceneAddition));
+      guard("scene listener", () => this.ctx.scene.removeEventListener("childadded", this.onSceneChild));
       guard("sound", () => this.ctx.services.get("sound")?.dispose());
       guard("motion", () => this.ctx.services.get("motion")?.dispose());
       guard("materials", () => this.ctx.services.get("materials")?.dispose());
@@ -967,6 +1058,8 @@ export class Engine {
       this.renderedListeners.clear();
       guard("post", () => this.post.dispose());
       guard("composer", () => this.ctx.composer.dispose());
+      // Module-owned textures outlive every engine: drop this renderer's listeners while it can still free their handles.
+      guard("placeholder textures", releaseWorldPlaceholderTextures);
       guard("renderer", () => this.ctx.renderer.dispose());
     }
   }

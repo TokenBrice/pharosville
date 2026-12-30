@@ -126,3 +126,23 @@ it("P0-01: keeps every draw inside the shadow pass attributed to \"shadow\" when
   fleet.geometry.dispose(); hull.geometry.dispose(); depthMaterial.dispose();
   (fleet.material as THREE.Material).dispose(); (hull.material as THREE.Material).dispose();
 });
+
+it("restores and forgets meshes that left the scene", () => {
+  const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(), mesh = new THREE.Mesh();
+  scene.add(mesh);
+  const before = mesh.onBeforeRender;
+  const renderer = {
+    getContext: () => timerGl(), getRenderTarget: () => null, getPixelRatio: () => 1,
+    domElement: { width: 16, height: 10 }, shadowMap: { render: vi.fn() }, render: vi.fn(),
+  };
+  vi.stubGlobal("window", { __harbour: { ctx: { scene } }, __harbourStats: { quality: "high" } });
+  const composer = { passes: [], render: () => renderer.render(scene, camera) };
+  const profile = new GpuPassProfiler(renderer as unknown as THREE.WebGLRenderer, composer as unknown as EffectComposer);
+  const hooked = (profile as unknown as { hooked: Map<THREE.Object3D, unknown> }).hooked;
+  composer.render();
+  expect(hooked.has(mesh)).toBe(true); expect(mesh.onBeforeRender).not.toBe(before);
+  profile.reset(); expect(hooked.has(mesh)).toBe(true);
+  mesh.removeFromParent(); profile.reset();
+  expect(hooked.size).toBe(0); expect(mesh.onBeforeRender).toBe(before);
+  profile.dispose();
+});
