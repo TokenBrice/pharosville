@@ -116,8 +116,8 @@ describe("prepared plans and held poses", () => {
 
   it("reuses complete held poses while draining lookahead and invalidates on wind/model changes", () => {
     const sim = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
-    const internals = sim as unknown as { separate(): void; drainLookahead(): void; prefetch: unknown[] };
-    const separate = vi.spyOn(internals, "separate"), drain = vi.spyOn(internals, "drainLookahead");
+    const internals = sim as unknown as { separation: { separate(t: number): void }; drainLookahead(): void; prefetch: unknown[] };
+    const separate = vi.spyOn(internals.separation, "separate"), drain = vi.spyOn(internals, "drainLookahead");
     // Drain the initial independent lookahead, including version changes from seeded paths.
     sim.poseAt(T0_MS);
     while (internals.prefetch.length) sim.poseAt(T0_MS);

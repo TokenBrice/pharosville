@@ -110,7 +110,7 @@ beforeAll(() => {
   const px = new Float32Array(n), pz = new Float32Array(n), ph = new Float32Array(n);
   const spx = new Float32Array(n), spz = new Float32Array(n), sph = new Float32Array(n);
   const prevV = new Float32Array(n);
-  const s = msim as unknown as { pushX: Float32Array; pushZ: Float32Array };
+  const { separation: s } = msim as unknown as { separation: { pushX: Float32Array; pushZ: Float32Array } };
   let maxJump = 0, maxTurn = 0, shoved = 0, smoothSamples = 0;
   let spins = 0, spinChecked = 0, maxV = 0, maxA = 0;
   for (let k = 0; k < 3600; k++) {
@@ -288,9 +288,9 @@ it("finds Titan bow and stern contacts across the former 36 m grid boundary", ()
   pair.boats[0].id = "usdt-tether"; pair.boats[1].id = "usdc-circle";
   const sim = new HarbourSim(pair, layout, T0_MS, null, memoPlanner("grid-titans"));
   interface Second { x: Float32Array; z: Float32Array; sheer: Float32Array; detour: Float32Array }
-  const p = sim.pose, internal = sim as unknown as {
+  const p = sim.pose, { separation: internal } = sim as unknown as { separation: {
     secondAt(k: number, mid: number): Second; shoveSecond(at: Second): void; laneW: Float32Array; sepW: Float32Array; sepZ: Float32Array;
-  };
+  } };
   // one solved second of the give-way pass, the pair put where the old grid lost them and neither on a detour
   const at = internal.secondAt(T0_MS / 1000, T0_MS / 1000);
   for (const field of [at.x, at.z, at.sheer, at.detour, internal.laneW]) field.fill(0);
