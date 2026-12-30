@@ -32,7 +32,7 @@ import { createHarbourAudio, type HarbourAudio, type HarbourAudioOptions } from 
 import { createLowpass } from "./engine/filters";
 import type { CueGovernor, CueTier } from "./engine/governor";
 import type { AudioTaps, MusicLayerInputs } from "./engine/graph";
-import { createHybridLoader, type HybridNatureRole, type HybridPreload, type HybridSampleStore } from "./engine/hybrid-loader";
+import type { HybridNatureRole, HybridPreload, HybridSampleStore } from "./engine/hybrid-loader";
 import type { LimiterMode } from "./engine/limiter";
 import {
   AIR_RETURN_GAIN, AIR_SENDS, ANNIVERSARY_MA_SEC, clamp01, dbToGain, DUCK_TABLE, MUSIC_PCM_BUDGET_BYTES, PCM_BUDGET_BYTES, STALE_FOG, UI_GRAIN_BYTES, VOICE_CAP, VOICE_LANES, type BalanceMode, type MusicLayerName, type OutputMode, type VoiceLane,
@@ -42,6 +42,7 @@ import { admitLive, triggerOneThird } from "./engine/one-third";
 import { createUiFoley, type PanelCue, type SelectFoley, type UiFoley } from "./engine/ui-foley";
 import { place } from "./engine/spatial";
 import type { Voice, VoicePool } from "./engine/voices";
+import { HybridBeds, PAUSE_RETRACT_SEC } from "./hybrid-beds";
 import type { CueId } from "./legend";
 import { BELL_A4, CONCH_A3, TOLL_D2 } from "./synth/clips";
 import { NOISE_RMS as BED_NOISE_RMS } from "./synth/kit";
@@ -297,22 +298,7 @@ export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = VOICE_LA
 export const AMBIENCE_LANES: readonly VoiceLane[] = ["world", "ceremonial", "ui"];
 /** The droplet loop's PCM (the beds bake it once). */
 export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
-/** A manifest that would not load is asked for again after 30, 60 and 120 s, then not until the next play session. */
-const MANIFEST_RETRIES = 3, MANIFEST_BACKOFF_SEC = 30;
 const DROPLET_KEY = Symbol("droplets");
-const NATURE_IDS = { birds: "garden-birds", crickets: "night-crickets", brook: "garden-brook" };
-interface HybridBed {
-  id: string;
-  buf: AudioBuffer;
-  sources: AudioBufferSourceNode[];
-  gain: GainNode;
-  nodes: AudioNode[];
-  /** Lets go of the store's PCM once both reads have stopped. */
-  free: (() => void) | null | undefined;
-  evictId?: string | undefined;
-}
-/** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
-const PAUSE_RETRACT_SEC = 0.03;
 /** The Cove's bell plays the tolling clip at its own pitch (D2, in key). */
 export const COVE_BELL_RATE = 1;
 
@@ -513,16 +499,9 @@ const clampPan = (x: number, w = 1) => Math.max(-w, Math.min(w, Number.isFinite(
 export class Ambience {
   readonly engine: HarbourAudio;
   readonly hybrid: HybridSampleStore | null;
+  /** The optional CC0 nature loops over the synthesised beds (hybrid-beds.ts); `hybrid` is their store. */
+  private readonly nature: HybridBeds;
   private dropletsReserved = false;
-  private hybridDiurnal: "birds" | "crickets" | null = null;
-  private readonly hybridBeds = new Map<HybridNatureRole, HybridBed>();
-  private readonly fadingBeds = new Set<HybridBed>();
-  private manifestRequested = false;
-  /** Failed manifest reads this play session, and when the next may go out (audio time). */
-  private manifestFails = 0;
-  private manifestAt = -Infinity;
-  private hybridWanted = "";
-  private hybridRetryAt = 0;
   /** Phase 3's ritual hooks (the controller sets them while the music is loaded). */
   onAnniversary: NonNullable<RitualHooks["onAnniversary"]> | null = null;
   onBonsho: NonNullable<RitualHooks["onBonsho"]> | null = null;
@@ -630,13 +609,12 @@ export class Ambience {
       ...(opts.waitForWorklet !== undefined ? { waitForWorklet: opts.waitForWorklet } : {}),
     };
     this.engine = createHarbourAudio(ac, engineOptions);
-    const preload = typeof opts.hybrid === "object" ? opts.hybrid : undefined;
-    this.hybrid = opts.hybrid === false || (opts.hybrid === undefined && this.manual) ? null
-      : createHybridLoader(ac, this.engine, {
-        ...(preload ? { manifest: preload.manifest, predecoded: preload.predecoded } : {}),
-        onReady: () => this.syncHybridBeds(),
-        onEvict: (id) => this.stopBedsOf(id),
-      });
+    this.nature = new HybridBeds({
+      ac, engine: this.engine, manual: this.manual, inputs: this.inputs,
+      active: () => this.active, born: () => this.born, output: () => this.ambIn,
+      level: (role) => natureLevel(role, this.inputs),
+    }, opts.hybrid);
+    this.hybrid = this.nature.store;
     if (this.paused) this.hybrid?.setPaused(true);
     const graph = this.engine.graph;
     // one pool, one governor: the engine's (the music joins the same ones, so VOICE_CAP is never split)
@@ -650,11 +628,7 @@ export class Ambience {
     this.bank = new ClipBank(ac, bankSeed, {
       budgetBytes: Math.min(budget, Math.max(0, headroom)),
       ledger: this.engine,
-      reclaim: () => {
-        if (!this.hybrid?.evictOldest?.()) return false;
-        this.hybridRetryAt = this.ac.currentTime + 15;
-        return true;
-      },
+      reclaim: () => this.nature.reclaim(),
     });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
@@ -706,6 +680,8 @@ export class Ambience {
   get noiseReady(): Promise<unknown> { return this.engine.noiseReady; }
   /** Scheduling (not disposed, not paused): cues received now can sound. */
   get active(): boolean { return !this.disposed && !this.paused; }
+  /** Hybrid nature beds sounding now, the ones fading out included (0 without samples). */
+  get hybridBedCount(): number { return this.nature.count; }
   /** Shared PCM ledger, including the droplet loop even if its reservation was refused. */
   get bytes(): number {
     return this.engine.bytes + (this.beds && !this.dropletsReserved ? DROPLET_BYTES : 0);
@@ -811,7 +787,7 @@ export class Ambience {
         this.dropletsReserved = this.engine.reserveExternal(DROPLET_KEY, DROPLET_BYTES);
         if (this.dropletsReserved) break;
       }
-      this.syncHybridBeds();
+      this.nature.sync();
     }
     const start = this.ac.currentTime, delay = start - this.born;
     this.born = start;
@@ -831,19 +807,7 @@ export class Ambience {
    */
   pause(): void {
     if (!this.disposed) {
-      this.hybrid?.setPaused(true);
-      const liveFade = !this.manual && this.ac.state === "running";
-      if (liveFade) {
-        for (const bed of this.fadingBeds) bed.evictId = undefined;
-        for (const role of [...this.hybridBeds.keys()]) this.fadeHybridBed(role);
-      } else {
-        for (const bed of this.hybridBeds.values()) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
-        this.hybridBeds.clear();
-        for (const bed of [...this.fadingBeds]) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
-      }
-      this.hybridWanted = "";
-      this.manifestRequested = false;
-      this.manifestFails = 0; this.manifestAt = -Infinity;
+      this.nature.pause();
       this.engine.pause();
       // the ambience's own lanes only: the music pauses (and releases) its voices itself
       this.voices.retractLanes(AMBIENCE_LANES, PAUSE_RETRACT_SEC);
@@ -874,7 +838,7 @@ export class Ambience {
   /** Stop and release every ambience one-shot now (the beds stay; the music's lane is the music's own). */
   private releaseVoices(): void {
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
-    for (const bed of [...this.fadingBeds]) { bed.evictId = undefined; this.disconnectHybridBed(bed); }
+    this.nature.releaseFading();
     this.voices.releaseLanes(AMBIENCE_LANES);
   }
 
@@ -887,8 +851,7 @@ export class Ambience {
     this.engine.resume();
     // the noise pool may have finished (or finish) while paused: the beds start now, not while paused
     if (!this.beds && this.engine.noisePool) this.startBeds(this.engine.noisePool);
-    this.hybrid?.setPaused(false);
-    this.syncHybridBeds();
+    this.nature.resume();
     this.governor.flush(this.ac.currentTime);
     if (this.manual) return;
     this.timer = window.setInterval(() => this.step(), TICK_MS);
@@ -926,12 +889,7 @@ export class Ambience {
     }
     this.pause();
     this.disposed = true;
-    for (const bed of [...this.hybridBeds.values(), ...this.fadingBeds]) {
-      bed.evictId = undefined;
-      this.disconnectHybridBed(bed);
-    }
-    this.hybridBeds.clear();
-    this.hybrid?.dispose();
+    this.nature.dispose();
     if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.bank.dispose();
     this.disposal = this.release(fade);
@@ -971,146 +929,7 @@ export class Ambience {
       if (this.queued.some((q) => q.motion)) this.queued = this.queued.filter((q) => !q.motion);
       if (this.pendingThunder.some((e) => e.motion)) this.pendingThunder = this.pendingThunder.filter((e) => !e.motion);
     }
-    this.syncHybridBeds();
-  }
-
-  private syncHybridBeds(): void {
-    const store = this.hybrid;
-    if (!this.active || !store?.enabled) return;
-    if (!store.manifest) {
-      if (!this.manifestRequested && this.manifestFails <= MANIFEST_RETRIES && this.ac.currentTime >= this.manifestAt) {
-        const epoch = this.pumpEpoch;
-        this.manifestRequested = true;
-        void store.loadManifest().then((manifest) => {
-          if (epoch !== this.pumpEpoch) return; // a pause aborted it, and has already reset the count
-          this.manifestRequested = false;
-          if (manifest) { this.syncHybridBeds(); return; }
-          this.manifestAt = this.ac.currentTime + MANIFEST_BACKOFF_SEC * 2 ** this.manifestFails++;
-        });
-      }
-      return;
-    }
-
-    const { night, garden, waterfall } = this.inputs, t = this.ac.currentTime;
-    const next = night < 0.45 ? "birds" : night >= 0.55 ? "crickets" : this.hybridDiurnal ?? (night < 0.5 ? "birds" : "crickets");
-    const other = next === "birds" ? "crickets" : "birds";
-    // A download for the previous time of day may also finish after the switch.
-    const otherId = NATURE_IDS[other];
-    const otherFading = [...this.fadingBeds].some((b) => b.id === otherId);
-    if (this.hybridDiurnal !== next || (!otherFading && store.get(otherId))) {
-      if (!this.manual && this.ac.state === "running" && this.hybridBeds.has(other)) {
-        // Gentle ~3 s twilight crossfade; evict once the outgoing bed finishes fading out.
-        this.fadeHybridBed(other, 0.7, 3, otherId);
-      } else {
-        this.fadeHybridBed(other);
-        store.evict(otherId);
-      }
-      this.hybridDiurnal = next;
-    }
-    const roles: HybridNatureRole[] = [next];
-    if (waterfall > 0.05 || garden > 0.1) roles.push("brook");
-    else this.fadeHybridBed("brook");
-
-    const ids = roles.map((role) => NATURE_IDS[role]), wanted = ids.join(",");
-    // Record the request before materialize, whose onReady can run synchronously. Back off on a refused cache fill.
-    if (wanted !== this.hybridWanted || (t >= this.hybridRetryAt && ids.some((id) => !store.get(id)))) {
-      this.hybridWanted = wanted;
-      this.hybridRetryAt = t + 10;
-      if (this.manual) store.materialize(ids);
-      else void store.request(ids);
-    }
-    for (const role of roles) {
-      const id = NATURE_IDS[role], buf = store.get(id), entry = store.entry(id);
-      let bed = this.hybridBeds.get(role);
-      if (bed && bed.buf !== buf) {
-        this.fadeHybridBed(role);
-        bed = undefined;
-      }
-      if (!buf || !entry) continue;
-      const target = clamp01(natureLevel(role, this.inputs)) * dbToGain(entry.trimDb) * Math.SQRT1_2;
-      if (!bed && target > 1e-5) bed = this.startHybridBed(role, id, buf, t);
-      if (!bed) continue;
-      const param = bed.gain.gain;
-      if (this.aims.get(param) === target) continue;
-      this.aims.set(param, target);
-      param.cancelScheduledValues(t);
-      param.setTargetAtTime(target, t, this.manual && t <= this.born + 0.05 ? 0.05 : 2);
-    }
-  }
-
-  private startHybridBed(role: HybridNatureRole, id: string, buf: AudioBuffer, t: number): HybridBed | undefined {
-    const gain = this.ac.createGain();
-    gain.gain.value = 0;
-    gain.connect(this.ambIn);
-    const bed: HybridBed = { id, buf, sources: [], gain, nodes: [gain], free: this.hybrid?.acquire?.(id) };
-    try {
-      for (const right of [false, true]) {
-        const src = this.ac.createBufferSource();
-        bed.sources.push(src);
-        bed.nodes.push(src);
-        src.buffer = buf;
-        src.loop = true;
-        src.playbackRate.value = right ? 1.008 : 1;
-        if (typeof this.ac.createStereoPanner === "function") {
-          const pan = this.ac.createStereoPanner();
-          bed.nodes.push(pan);
-          pan.pan.value = right ? 0.55 : -0.55;
-          src.connect(pan).connect(gain);
-        } else src.connect(gain);
-        src.start(t, right ? (0.41 * buf.duration) % buf.duration : 0);
-      }
-    } catch {
-      this.disconnectHybridBed(bed);
-      return undefined;
-    }
-    this.hybridBeds.set(role, bed);
-    return bed;
-  }
-
-  private fadeHybridBed(role: HybridNatureRole, tau = 0.005, stopSec = PAUSE_RETRACT_SEC, evictId?: string): void {
-    const bed = this.hybridBeds.get(role);
-    if (!bed) return;
-    this.hybridBeds.delete(role);
-    bed.evictId = evictId;
-    this.fadingBeds.add(bed);
-    const t = this.ac.currentTime, param = bed.gain.gain;
-    param.cancelScheduledValues(t);
-    param.setTargetAtTime(0, t, tau);
-    bed.sources[0]!.onended = () => this.disconnectHybridBed(bed);
-    try { for (const src of bed.sources) src.stop(t + stopSec); }
-    catch { this.disconnectHybridBed(bed); }
-  }
-
-  /** The store dropped `id` under pressure: its reads end now, so the bytes they hold really come back. */
-  private stopBedsOf(id: string): void {
-    const now = this.manual || this.ac.state !== "running";
-    for (const [role, bed] of this.hybridBeds) {
-      if (bed.id !== id) continue;
-      if (!now) { this.fadeHybridBed(role); continue; }
-      this.hybridBeds.delete(role);
-      this.disconnectHybridBed(bed);
-    }
-    if (now) for (const bed of [...this.fadingBeds]) if (bed.id === id) this.disconnectHybridBed(bed);
-  }
-
-  private disconnectHybridBed(bed: HybridBed): void {
-    this.fadingBeds.delete(bed);
-    const evictId = bed.evictId;
-    bed.evictId = undefined;
-    this.aims.delete(bed.gain.gain);
-    bed.gain.gain.cancelScheduledValues(this.ac.currentTime);
-    bed.gain.gain.value = 0;
-    for (const src of bed.sources) {
-      src.onended = null;
-      try { src.stop(); } catch { /* already ended or never started */ }
-      try { src.buffer = null; } catch { /* already released */ }
-    }
-    for (const node of bed.nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
-    bed.free?.();
-    bed.free = null;
-    if (evictId && !this.disposed && ![...this.hybridBeds.values()].some((b) => b.buf === bed.buf) && this.hybrid?.get(evictId) === bed.buf) {
-      this.hybrid.evict(evictId);
-    }
+    this.nature.sync();
   }
 
   /** The beds' inputs: the sea state, the wind, the RENDERED weather and where things lie. */
@@ -1140,7 +959,7 @@ export class Ambience {
 
   /** Scheduler: the beds and the graph follow the inputs; events are queued a little ahead of the audio clock. */
   step(): void {
-    this.syncHybridBeds();
+    this.nature.sync();
     if (this.auditionGate && this.ac.currentTime > this.auditionEnd) this.stopAudition();
     if (this.disposed || this.paused || !this.beds) return;
     const ac = this.ac, graph = this.engine.graph, now = ac.currentTime, ahead = now + LOOKAHEAD, r = this.rnd;

@@ -468,8 +468,7 @@ export async function render(name: string, mute: readonly string[] = [], options
       out.hybridSamplesLoaded = a.hybrid.entries().filter((e) => a.hybrid!.get(e.id) !== null).length;
     }
     out.hybridKotoSwapped = Boolean((music as unknown as { silkReleased?: boolean } | null)?.silkReleased);
-    out.hybridBedsStarted = ((a as unknown as { hybridBeds?: Map<string, unknown> }).hybridBeds?.size ?? 0)
-      + ((a as unknown as { fadingBeds?: Set<unknown> }).fadingBeds?.size ?? 0);
+    out.hybridBedsStarted = a.hybridBedCount;
     const stems = Object.fromEntries(
       STEM_ORDER.map((stem) => {
         const [l, r] = STEM_CHANNELS[stem];

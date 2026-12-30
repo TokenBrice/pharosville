@@ -301,6 +301,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     };
     const predecoded = new Map([["garden-birds", makeBuf(252000, 24000)], ["garden-brook", makeBuf(112000, 16000)]]);
     const { amb } = ambience({ garden: 1, waterfall: 0.8 }, { hybrid: { manifest, predecoded } }, ac);
+    expect(amb.hybridBedCount).toBe(2);
+    expect(ambience({ garden: 1, waterfall: 0.8 }).amb.hybridBedCount).toBe(0);
     // Reserve almost all remaining headroom so storm clips must evict an unpinned nature bed.
     const filler = Math.max(0, PCM_BUDGET_BYTES - amb.engine.bytes - 16_384);
     expect(amb.engine.reserveExternal("tight", filler)).toBe(true);
@@ -315,6 +317,8 @@ describe("harbour sound: the 4-bus graph the ambience feeds", () => {
     expect(bank.ready("drip")).toBe(true);
     expect(amb.hybrid!.bytes).toBeLessThan(beforeHybrid);
     expect(amb.engine.bytes).toBeLessThanOrEqual(PCM_BUDGET_BYTES);
+    amb.dispose(false);
+    expect(amb.hybridBedCount).toBe(0);
   });
 
   it("exposes the limiter's mode and readiness, and the noise pool's", async () => {
