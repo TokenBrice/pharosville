@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseDeadStablecoinAssets } from "../../shared/lib/stablecoins/schema.ts";
+import { parseDeadStablecoinAssets, parseFrozenStablecoinAssets } from "../../shared/lib/stablecoins/dead-schema.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const args = process.argv.slice(2);
@@ -18,6 +18,9 @@ const frozenFile = frozenFlag >= 0 ? args[frozenFlag + 1] : null;
 const problems = [];
 try {
   const rows = parseDeadStablecoinAssets(JSON.parse(readFileSync(file, "utf8")), "dead-stablecoins.json (synced)");
+  // The sync caller supplies candidate frozen IDs only. Check the full frozen rows available on disk.
+  const slim = JSON.parse(readFileSync(join(ROOT, "shared/data/stablecoins/runtime-slim.json"), "utf8"));
+  parseFrozenStablecoinAssets(slim.filter((row) => row.status === "frozen"), "runtime-slim.json (frozen)");
   const seen = new Set();
   const frozenIds = frozenFile
     ? JSON.parse(readFileSync(frozenFile, "utf8"))

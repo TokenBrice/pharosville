@@ -147,7 +147,7 @@ export const CHAIN_RESILIENCE_TIER: Partial<Record<string, ChainResilienceTier>>
 
 /** Get the resilience tier for a chain (defaults to 2). */
 export function getChainResilienceTier(chainId: string): ChainResilienceTier {
-  return CHAIN_RESILIENCE_TIER[chainId] ?? 2;
+  return Object.hasOwn(CHAIN_RESILIENCE_TIER, chainId) ? CHAIN_RESILIENCE_TIER[chainId] ?? 2 : 2;
 }
 
 /* ─── DL Chain Name Resolution ─────────────────────────────── */
@@ -157,6 +157,11 @@ const CHAIN_NAME_TO_ID = new Map<string, string>();
 for (const [id, meta] of Object.entries(CHAIN_META)) {
   CHAIN_NAME_TO_ID.set(meta.name.toLowerCase(), id);
 }
+for (const [alias, id] of Object.entries(CHAIN_ALIASES)) {
+  const name = alias.toLowerCase();
+  CHAIN_NAME_TO_ID.set(name, id);
+  CHAIN_NAME_TO_ID.set(name.replaceAll(" ", "-"), id);
+}
 
 /**
  * Resolve a raw chain key (as it appears in DefiLlama data) to its
@@ -165,18 +170,9 @@ for (const [id, meta] of Object.entries(CHAIN_META)) {
  * Handles: exact ID match, alias resolution, and case-insensitive display-name lookup.
  */
 export function resolveChainId(raw: string): string | null {
-  // Try as-is first (exact ID match or alias)
-  const aliased = CHAIN_ALIASES[raw] ?? raw;
-  if (CHAIN_META[aliased]) return aliased;
-
-  // Try case-insensitive name lookup (DL uses "BSC", "Ethereum", etc.)
-  const byName = CHAIN_NAME_TO_ID.get(raw.toLowerCase());
-  if (byName) {
-    const canonical = CHAIN_ALIASES[byName] ?? byName;
-    return CHAIN_META[canonical] ? canonical : null;
-  }
-
-  return null;
+  if (Object.hasOwn(CHAIN_META, raw)) return raw;
+  const id = CHAIN_NAME_TO_ID.get(raw.toLowerCase());
+  return id && Object.hasOwn(CHAIN_META, id) ? id : null;
 }
 
 /** Chain IDs that have a CHAIN_META entry (all defined chains are potentially active). */

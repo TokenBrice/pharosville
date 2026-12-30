@@ -1,15 +1,14 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_KEYFRAMES, seasonalKeyHour as engineKeyHour, TimeOfDay } from "../src/harbour/engine/time-of-day";
 import { createWorldUniforms } from "../src/harbour/engine/uniforms";
 import * as THREE from "three";
 import { dayOfYear, isSouthernZone, NOMINAL_LATITUDE, solarDay } from "../src/harbour/season/calendar";
 import {
-  NIGHT_KEYS, NIGHT_POSTER_FROM, nightAtKeyHour, nightShell, seasonalKeyHour, visitorNightShare, wantsNightPoster, zonedTime,
+  NIGHT_KEYS, NIGHT_POSTER_FROM, nightAtKeyHour, nightShell, pinnedHour, seasonalKeyHour, visitorNightShare, wantsNightPoster, zonedTime,
 } from "./_poster";
 
-const SHELL_HTML = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+const SHELL_HTML = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const at = (iso: string) => Date.parse(iso);
 const none = new URLSearchParams();
 
@@ -68,6 +67,15 @@ describe("the night key art follows the harbour's own clock", () => {
     // dusk on 9 November at the nominal latitude (sunset ≈ 17.14): golden light keeps the day art, the blue hour opens night
     expect(wantsNightPoster({ timeZone: "Europe/Belgrade", nowMs: at("2026-11-09T15:30:00Z"), search: none })).toBe(false); // 16:30
     expect(wantsNightPoster({ timeZone: "Europe/Belgrade", nowMs: at("2026-11-09T17:00:00Z"), search: none })).toBe(true); // 18:00
+  });
+
+  it("treats only finite clock overrides as pinned for cache policy", () => {
+    for (const search of ["", "t=", "t=nonsense", "t=Infinity", "t=1e999"]) {
+      expect(pinnedHour(new URLSearchParams(search))).toBeNull();
+    }
+    expect(pinnedHour(new URLSearchParams("t=0"))).toBe(0);
+    expect(pinnedHour(new URLSearchParams("t=-2"))).toBe(22);
+    expect(pinnedHour(new URLSearchParams("t=43.5"))).toBe(19.5);
   });
 
   it("follows a pinned ?t= (and its season), and keeps the day art for an unknown clock", () => {

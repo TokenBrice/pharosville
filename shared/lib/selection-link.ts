@@ -21,7 +21,7 @@ export type SubjectPick = { kind: typeof KINDS[SubjectKind]; id: string };
  * `?place=passage` link, all land on the one openable subject.
  */
 export const PLACE_ID_ALIASES: Readonly<Record<string, string>> = { passage: "the-roads" };
-export const canonicalPlaceId = (id: string): string => PLACE_ID_ALIASES[id] ?? id;
+export const canonicalPlaceId = (id: string): string => Object.hasOwn(PLACE_ID_ALIASES, id) ? PLACE_ID_ALIASES[id] : id;
 
 export function parseSubject(raw: string | null): Subject | null {
   if (raw === "lighthouse") return { kind: "place", id: "pharos" };
@@ -60,7 +60,8 @@ export function parseSubjectUrl(url: { search: string; hash: string }): SubjectL
   const aliased = query.has("sel") ? null : parseSubjectAlias(query);
   if (aliased) {
     const chart = (query.has("chart") ? query : hash).get("chart") === "1";
-    return { subject: aliased.subject, chart, obsolete: aliased.subject === null && /pigeonnier$/.test(aliased.raw), invalid: !aliased.subject, alias: aliased.alias };
+    const obsolete = aliased.subject?.kind === "place" && aliased.subject.id === "pigeonnier";
+    return { subject: aliased.subject, chart, obsolete, invalid: !aliased.subject, alias: aliased.alias };
   }
   const params = query.has("sel") ? query : hash;
   const raw = params.get("sel"), subject = parseSubject(raw);
@@ -127,8 +128,10 @@ export function parseCompareSearch(search: string): CompareLink {
   const out: CompareLink = { subjects: [], invalid: 0, truncated: 0 };
   if (raw == null) return out;
   const seen = new Set<string>();
-  for (const part of raw.split(",").slice(0, 16)) {
+  for (const [index, part] of raw.split(",").entries()) {
     if (!part.trim()) continue;
+    // Bound parsing and deduplication, but report every uninspected non-empty entry.
+    if (index >= 16) { out.truncated++; continue; }
     const entry = parseCompareEntry(part);
     if (!entry) { out.invalid++; continue; }
     const key = `${entry.bare ? "?" : entry.kind}.${entry.id}`;
@@ -143,7 +146,10 @@ export function parseCompareSearch(search: string): CompareLink {
 /** The canonical `cmp` value: `ship.usdc-circle,chain.ethereum` (preserving bare IDs until resolved; null when empty). */
 export function formatCompare(subjects: readonly CompareSubject[]): string | null {
   const parts = subjects.slice(0, COMPARE_LIMIT)
-    .map((s) => parseCompareEntry(s.id) && COMPARE_ID.test(s.id) ? (s.bare ? s.id : `${s.kind}.${s.id}`) : null)
+    .map((s) => {
+      const token = s.bare ? s.id : `${s.kind}.${s.id}`;
+      return COMPARE_ID.test(s.id) && parseCompareEntry(token) ? token : null;
+    })
     .filter(Boolean);
   return parts.length ? parts.join(",") : null;
 }

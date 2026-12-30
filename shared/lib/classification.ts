@@ -86,7 +86,7 @@ export const BACKING_LABELS_SHORT: Record<BackingType, string> = {
 };
 
 export function getBackingLabelShort(value: string): string {
-  if (value in BACKING_LABELS_SHORT) {
+  if (Object.hasOwn(BACKING_LABELS_SHORT, value)) {
     return BACKING_LABELS_SHORT[value as BackingType];
   }
   if (value === "fiat" || value === "fiat-backed") return "Fiat";
@@ -96,7 +96,7 @@ export function getBackingLabelShort(value: string): string {
 }
 
 export function getGovernanceLabelShort(value: string): string {
-  if (value in GOVERNANCE_LABELS_SHORT) {
+  if (Object.hasOwn(GOVERNANCE_LABELS_SHORT, value)) {
     return GOVERNANCE_LABELS_SHORT[value as GovernanceType];
   }
   return value;
@@ -105,6 +105,17 @@ export function getGovernanceLabelShort(value: string): string {
 // ---------------------------------------------------------------------------
 // Peg currency labels
 // ---------------------------------------------------------------------------
+
+function fiatPeg<const Tag extends FilterTag>(code: PegCurrency, shortLabel: string, filterTag: Tag) {
+  return {
+    label: `the ${shortLabel}`,
+    shortLabel,
+    filterTag,
+    filterLabel: code,
+    badge: { label: `${code} Peg`, cls: "bg-slate-500/10 text-slate-700 dark:text-slate-400 border-slate-500/20" },
+    chart: { label: code, textColor: "text-slate-700 dark:text-slate-400", bgColor: "bg-slate-500", hex: "#64748b" },
+  };
+}
 
 export const PEG_METADATA = {
   USD: {
@@ -339,6 +350,12 @@ export const PEG_METADATA = {
     },
     chart: { label: "ARS", textColor: "text-stone-700 dark:text-stone-400", bgColor: "bg-stone-500", hex: "#78716c" },
   },
+  VND: fiatPeg("VND", "Vietnamese Dong", "vnd-peg"),
+  HKD: fiatPeg("HKD", "Hong Kong Dollar", "hkd-peg"),
+  INR: fiatPeg("INR", "Indian Rupee", "inr-peg"),
+  PLN: fiatPeg("PLN", "Polish Zloty", "pln-peg"),
+  CZK: fiatPeg("CZK", "Czech Koruna", "czk-peg"),
+  AED: fiatPeg("AED", "UAE Dirham", "aed-peg"),
   GOLD: {
     label: "Gold",
     shortLabel: "Gold",
@@ -613,7 +630,7 @@ export const THREAT_BAND_ORDER: Record<ThreatBand, number> = {
 };
 
 export function isThreatBand(value: string): value is ThreatBand {
-  return value in THREAT_BAND_ORDER;
+  return Object.hasOwn(THREAT_BAND_ORDER, value);
 }
 
 export const THREAT_BAND_LABELS: Record<ThreatBand, string> = {
@@ -657,7 +674,7 @@ export type DewsRiskLevel = "danger" | "warning" | "alert" | "calm";
 export function getDewsRiskLevel(bands: ThreatBand[]): DewsRiskLevel {
   let maxOrder = 0;
   for (const band of bands) {
-    const order = THREAT_BAND_ORDER[band] ?? 0;
+    const order = isThreatBand(band) ? THREAT_BAND_ORDER[band] : 0;
     if (order > maxOrder) maxOrder = order;
   }
   if (maxOrder >= THREAT_BAND_ORDER.DANGER) return "danger";

@@ -1,7 +1,7 @@
 import socialCardsAsset from "../shared/data/stablecoins/social-cards.json";
 import { CHAIN_META, resolveChainId } from "../shared/lib/chains";
-import { canonicalPlaceId, canonicalSubjectUrl, formatSubject, parseSubject, SUBJECT_ALIASES, type Subject, type SubjectAlias } from "../shared/lib/selection-link";
-import { nightShell, wantsNightPoster } from "./_poster";
+import { canonicalPlaceId, canonicalSubjectUrl, formatSubject, parseSubject, parseSubjectAlias, SUBJECT_ALIASES, type Subject, type SubjectAlias } from "../shared/lib/selection-link";
+import { nightShell, pinnedHour, wantsNightPoster } from "./_poster";
 
 type SocialIdentityTable = {
   core: Record<string, [string, string]>;
@@ -139,29 +139,29 @@ const slugOf = (raw: string): string => raw.trim().toLowerCase().replace(/[^a-z0
  */
 export function resolveAliasSubject(query: URLSearchParams): { alias: SubjectAlias; subject: Subject } | null {
   if (query.has("sel")) return null;
-  for (const alias of Object.keys(SUBJECT_ALIASES) as SubjectAlias[]) {
-    const raw = query.get(alias);
-    if (raw == null) continue;
-    const value = raw.trim(), slug = slugOf(value);
-    if (!value || value.length > 120) return null;
-    const kind = SUBJECT_ALIASES[alias];
-    if (kind === "ship") {
-      if (Object.hasOwn(SOCIAL_CARDS.core, slug) || Object.hasOwn(SOCIAL_CARDS.funds, slug)) return { alias, subject: { kind, id: slug } };
-      const upper = value.toUpperCase();
-      const hits = [...Object.entries(SOCIAL_CARDS.core), ...Object.entries(SOCIAL_CARDS.funds)].filter(([, [symbol]]) => symbol.toUpperCase() === upper);
-      return hits.length === 1 ? { alias, subject: { kind, id: hits[0]![0] } } : null;
-    }
-    if (kind === "chain") {
-      const id = resolveChainId(value) ?? resolveChainId(slug.replace(/-/g, " ")) ?? (Object.hasOwn(CHAIN_META, slug) ? slug : null);
-      return id && Object.hasOwn(CHAIN_META, id) ? { alias, subject: { kind, id } } : null;
-    }
-    const direct = canonicalPlaceId(slug);
-    if (Object.hasOwn(PLACE_NAMES, direct)) return { alias, subject: { kind: "place", id: direct } };
-    const bare = slug.replace(/^the-/, "");
-    const byName = Object.entries(PLACE_NAMES).find(([, name]) => { const n = slugOf(name); return n === slug || n.replace(/^the-/, "") === bare; });
-    return byName ? { alias, subject: { kind: "place", id: byName[0] } } : null;
+  const parsed = parseSubjectAlias(query);
+  if (!parsed) return null;
+  const { alias, raw, subject } = parsed;
+  const value = subject?.id ?? raw.trim();
+  if (!value || value.length > 128) return null;
+  const slug = slugOf(value);
+  const kind = SUBJECT_ALIASES[alias];
+  if (kind === "ship") {
+    if (subject && (Object.hasOwn(SOCIAL_CARDS.core, value) || Object.hasOwn(SOCIAL_CARDS.funds, value))) return { alias, subject };
+    if (Object.hasOwn(SOCIAL_CARDS.core, slug) || Object.hasOwn(SOCIAL_CARDS.funds, slug)) return { alias, subject: { kind, id: slug } };
+    const upper = value.toUpperCase();
+    const hits = [...Object.entries(SOCIAL_CARDS.core), ...Object.entries(SOCIAL_CARDS.funds)].filter(([, [symbol]]) => symbol.toUpperCase() === upper);
+    return hits.length === 1 ? { alias, subject: { kind, id: hits[0]![0] } } : null;
   }
-  return null;
+  if (kind === "chain") {
+    const id = resolveChainId(value) ?? resolveChainId(slug.replace(/-/g, " ")) ?? (Object.hasOwn(CHAIN_META, slug) ? slug : null);
+    return id && Object.hasOwn(CHAIN_META, id) ? { alias, subject: { kind, id } } : null;
+  }
+  const direct = canonicalPlaceId(slug);
+  if (Object.hasOwn(PLACE_NAMES, direct)) return { alias, subject: { kind: "place", id: direct } };
+  const bare = slug.replace(/^the-/, "");
+  const byName = Object.entries(PLACE_NAMES).find(([, name]) => { const n = slugOf(name); return n === slug || n.replace(/^the-/, "") === bare; });
+  return byName ? { alias, subject: { kind: "place", id: byName[0] } } : null;
 }
 
 /**
@@ -201,7 +201,7 @@ function metaContentBySelector(card: SocialCardCopy): Record<string, string> {
   };
 }
 
-export function rewriteSocialCard(response: Response, card: SocialCardCopy): Response {
+function rewriteSocialCard(response: Response, card: SocialCardCopy): Response {
   // `html: true` with already-escaped text rather than the escaping text mode,
   // so this path escapes exactly once. The attribute path below escapes exactly
   // once too, in `setAttribute` — hence the raw string there.
@@ -231,79 +231,103 @@ export function rewriteSocialCard(response: Response, card: SocialCardCopy): Res
   return rewriter.transform(response);
 }
 
-/** The night shell's validator: the asset's own ETag marked as the night variant (weak or strong alike). */
+/** Keep weak asset validators weak. A malformed asset tag cannot identify a variant. */
+function variantEtag(etag: string | null, suffix: string): string | null {
+  return etag && /^(?:W\/)?"[!#-~\x80-\xff]*"$/.test(etag) ? `${etag.slice(0, -1)}-${suffix}"` : null;
+}
+
 export function nightEtag(etag: string | null): string | null {
-  return etag && /"$/.test(etag) ? `${etag.slice(0, -1)}-night"` : null;
+  return variantEtag(etag, "night");
 }
 
-function ifNoneMatch(request: Request, etag: string): boolean {
-  const header = request.headers.get("if-none-match");
-  if (!header) return false;
-  const bare = (tag: string) => tag.trim().replace(/^W\//, "");
-  return header.split(",").some((tag) => tag.trim() === "*" || bare(tag) === bare(etag));
+/** Hash all checked-in copy, including the canonical URL and the alias-specific welcome line. */
+async function cardEtag(etag: string | null, card: SocialCardCopy): Promise<string | null> {
+  if (!etag) return null;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(card)));
+  const key = Array.from(new Uint8Array(digest, 0, 16), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return variantEtag(etag, `card-${key}`);
+}
+
+function ifNoneMatch(request: Request, etag: string | null): boolean {
+  const condition = request.headers.get("if-none-match")?.trim();
+  if (!condition) return false;
+  if (condition === "*") return true;
+  if (!etag) return false;
+  // Weak comparison. A comma inside a quoted opaque tag belongs to the tag.
+  const target = etag.replace(/^W\//, "");
+  for (const match of condition.matchAll(/(?:^|,)[ \t]*(?:W\/)?("[!#-~\x80-\xff]*")[ \t]*(?=,|$)/g)) {
+    if (match[1] === target) return true;
+  }
+  return false;
+}
+
+// A string response makes workerd synthesize Content-Length on GET alone. Stream the
+// transformed shell so GET and HEAD both omit the obsolete asset length.
+async function nightBody(response: Response): Promise<ReadableStream<Uint8Array>> {
+  const html = nightShell(await response.text());
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(html));
+      controller.close();
+    },
+  });
+}
+
+function withoutBody(response: Response, headers: Headers, notModified = false): Response {
+  void response.body?.cancel().catch(() => {});
+  return new Response(null, {
+    headers,
+    status: notModified ? 304 : response.status,
+    statusText: notModified ? "Not Modified" : response.statusText,
+  });
 }
 
 /**
- * E28 night key art. Before first paint the shell names the poster for the visitor's own hour (`request.cf.timezone`,
- * or a pinned `?t=`; functions/_poster.ts), so a night visit opens on the night harbour with no swap, no flash and no
- * second image request; an unknown zone keeps the day key art. The night body is a different representation of the
- * same URL, so it carries its own validator (`<asset etag>-night`, no Last-Modified) and is always built from a whole
- * asset response: a conditional request is answered here, never by replaying a body cached at another hour. The
- * security headers pass through unchanged, and nothing from the request is written into the page.
- */
-async function nightResponse(context: PagesContext): Promise<Response> {
-  const asset = new Request(context.request.url, { headers: context.request.headers, method: "GET" });
-  for (const name of ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range"]) asset.headers.delete(name);
-  const response = await context.next(asset);
-  if (response.status !== 200 || !isHtmlResponse(response)) return response;
-  const headers = new Headers(response.headers);
-  const etag = nightEtag(headers.get("etag"));
-  headers.delete("content-length");
-  headers.delete("last-modified");
-  if (etag) headers.set("etag", etag); else headers.delete("etag");
-  if (etag && ifNoneMatch(context.request, etag)) return new Response(null, { headers, status: 304, statusText: "Not Modified" });
-  return new Response(nightShell(await response.text()), { headers, status: response.status, statusText: response.statusText });
-}
-
-/**
- * Cache correctness.
- *
- * This route adds no cache entry of its own — no `caches.default` write — so it
- * introduces no HTML lifetime that could outlive a deploy and pin a stale shell
- * against fresh hashed assets. The response headers come through from the asset
- * untouched, which keeps `/`'s existing revalidation profile and the `_headers`
- * security policy exactly as they are.
- *
- * The social-card rewrite is a pure function of the `sel` query param (or, without one, of the friendly
- * `coin` / `ship` / `chain` / `place` alias, P2-C). It
- * reads no User-Agent, no cookie, no request header at all: a crawler and a
- * visitor on the same URL get byte-identical HTML, so there is no bot variant
- * that could be stored and then served to a person. Variants cannot collide
- * either, since the query string is part of the cache key in every layer that
- * holds this (browser, Cloudflare edge, and the unfurl caches at Slack and X):
- * `?sel=ship.usdc` and `?sel=ship.usdt` are different keys.
- *
- * The night key art (E28, `nightResponse`) is the one input beyond the URL: the
- * edge's `cf.timezone` and the hour. Its body differs only in which poster
- * image the page names, never in a reading, and it carries its own ETag, so
- * the `max-age=0, must-revalidate` profile every layer applies to `/` keeps
- * each revalidation honest: a validator from the other hour never matches.
- *
- * The shell is not delayed. A day request with no `sel=`, or one naming
- * something unknown, returns the asset response object as it arrived — no
- * HTMLRewriter is constructed and no body is buffered; a night request buffers
- * the ~10 KB shell once. There is no upstream fetch on this path at any point,
- * for any request.
+ * Fetch the whole shell for either rewrite, even for HEAD. Only the final representation can
+ * answer a conditional request. A plain day visit keeps the asset's streaming and range support.
+ * The visitor's zone and clock are not request headers, so Vary alone cannot isolate unpinned HTML.
  */
 export async function onRequest(context: PagesContext): Promise<Response> {
-  const url = new URL(context.request.url);
-  const night = context.request.method === "GET"
-    && wantsNightPoster({ timeZone: context.request.cf?.timezone, nowMs: Date.now(), search: url.searchParams });
-  const response = night ? await nightResponse(context) : await context.next();
-  if (context.request.method !== "GET" || response.status !== 200 || !isHtmlResponse(response)) return response;
+  const { request } = context;
+  if (request.method !== "GET" && request.method !== "HEAD") return context.next();
 
-  const card = socialCardForSelection(url.searchParams.get("sel")) ?? socialCardForAlias(url.searchParams);
-  if (!card) return response;
+  const search = new URL(request.url).searchParams;
+  const night = wantsNightPoster({ timeZone: request.cf?.timezone, nowMs: Date.now(), search });
+  const card = socialCardForSelection(search.get("sel")) ?? socialCardForAlias(search);
+  const head = request.method === "HEAD";
+  const scope = pinnedHour(search) === null ? "private" : "public";
+  const cacheControl = `${scope}, max-age=0, must-revalidate`;
+  if (!night && !card) {
+    const response = await context.next();
+    const personalize = scope === "private" && (response.status === 304 || (response.ok && isHtmlResponse(response)));
+    if (!personalize && !head) return response;
+    const headers = new Headers(response.headers);
+    if (personalize) headers.set("cache-control", cacheControl);
+    if (head) return withoutBody(response, headers);
+    return new Response(response.body, { headers, status: response.status, statusText: response.statusText });
+  }
 
-  return rewriteSocialCard(response, card);
+  const asset = new Request(request.url, { headers: request.headers, method: "GET" });
+  for (const name of ["if-none-match", "if-modified-since", "if-match", "if-unmodified-since", "if-range", "range"]) {
+    asset.headers.delete(name);
+  }
+  const response = await context.next(asset);
+  const headers = new Headers(response.headers);
+  if (response.status !== 200 || !isHtmlResponse(response)) return head ? withoutBody(response, headers) : response;
+
+  let etag = headers.get("etag");
+  if (card) etag = await cardEtag(etag, card);
+  if (night) etag = nightEtag(etag);
+  if (etag) headers.set("etag", etag); else headers.delete("etag");
+  headers.delete("content-length");
+  headers.delete("last-modified");
+  headers.delete("accept-ranges");
+  headers.set("cache-control", cacheControl);
+
+  const notModified = ifNoneMatch(request, etag);
+  if (head || notModified) return withoutBody(response, headers, notModified);
+
+  const body = night ? await nightBody(response) : response.body;
+  const shell = new Response(body, { headers, status: response.status, statusText: response.statusText });
+  return card ? rewriteSocialCard(shell, card) : shell;
 }
