@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualityService, QualityTier } from "../engine/quality";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
 import { chainedKitMaterial } from "./figure-kit";
 import { dolphinForce, Dolphins } from "./dolphins";
@@ -14,18 +14,19 @@ import { hydrologyUniforms, waterfallFlow } from "../world/waterfalls";
 import { drySeasonAt } from "../world/ground-year";
 import { shoalsDisc } from "../world/archipelago-system";
 import { woodblockGlobals } from "../world/shaders/woodblock";
-import { toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/wreck-cove";
+import { toroSiteFrom, ToroNagashi, TORO_GLOW } from "../fleet/toro-nagashi";
 import { worldToday } from "../model/anniversary";
 import { almanacDateKey, watchAlmanac, type WatchAlmanac } from "../model/almanac";
 import { toroPlan, WashiStrips, type ToroPlan } from "./toro-nagashi";
 import { lampKindledAt } from "../lights/lamp-wave";
+import { stormOf } from "../weather/director";
 import type { HarbourLayout } from "../layout/types";
 
 /**
  * Phase 4 v3 ARCHIPELAGO LIFE: the archipelago has no walkways.json (v2-only), so its life is placed from the layout
  * alone. P3-02: the birds out per quality tier (high / medium / low), never more than 6 at once (W3-01 M10): the first
- * ARCHIPELAGO_GULLS[tier] slots of archipelagoCast, the whole sky's one bird budget (Gulls `maxShown`; the woodblock
- * sky dome paints no seabirds of its own).
+ * ARCHIPELAGO_GULLS[tier] slots of archipelagoCast, the whole sky's one bird budget (the woodblock sky dome paints no
+ * seabirds of its own).
  */
 export const ARCHIPELAGO_GULLS: Record<QualityTier, number> = { high: 6, medium: 5, low: 3 };
 /** P3-02 the kite's thermal over the Pharos foot (m): above the tower's top, so no wheel ever crosses it. */
@@ -33,29 +34,12 @@ export const V3_KITE_ABOVE = 100;
 /** P3-02 the wild geese: at most one passage per this many seconds (autumn / winter, by day or dusk), their heading. */
 export const GEESE_EVERY_S = 720;
 const GEESE_HEADING = -2.36;
-/**
- * Pharos wheel: its centre east (+x) and south (+z, toward the landing camera) of the tower axis, and its height (m):
- * beside the tower, under the lantern gallery. 92 m off the axis, no wheel (≤ 48 m, ±15 m jitter) reaches the tower,
- * and the gulls' transits west to the cove's hulks pass south of the crag.
- */
-export const V3_PHAROS_WHEEL: readonly [number, number, number] = [60, 58, 70];
+/** The kite's thermal centre, east (+x) and south (+z, toward the landing camera) of the tower axis (m): no wheel reaches it. */
+export const V3_PHAROS_WHEEL: readonly [number, number] = [60, 70];
 /** The Red Passage's open water the dolphins roll in (x, z bounds; kept clear of the islands and the Heptastadion). */
 export const V3_DOLPHIN_WATER = { x0: -44, x1: 30, z0: -118, z1: 18 } as const;
 /** How often (s) the lanterns re-read today's anniversaries. */
 const TORO_RECHECK_S = 20;
-
-/** The v3 gull wheels (x, y, z) from the layout: beside the Pharos, over the Red Passage, over the Stroll Garden. */
-export function archipelagoGullCircles(layout: Pick<HarbourLayout, "pharos" | "landmarks" | "islands" | "seaZones">): THREE.Vector3[] {
-  const out: THREE.Vector3[] = [];
-  const pharos = layout.pharos?.position ?? layout.landmarks.find((l) => l.id === "pharos")?.position;
-  if (pharos) out.push(new THREE.Vector3(pharos[0] + V3_PHAROS_WHEEL[0], V3_PHAROS_WHEEL[1], pharos[2] + V3_PHAROS_WHEEL[2]));
-  const passage = layout.seaZones?.find((z) => z.id === "passage")?.labelAnchor;
-  if (passage) out.push(new THREE.Vector3(passage[0] + 2, 26, passage[1] + 10));
-  const garden = layout.islands?.find((i) => i.id === "stroll-garden");
-  if (garden) out.push(new THREE.Vector3(garden.center[0] + 48, 24, garden.center[1] + 16));
-  if (!out.length) out.push(new THREE.Vector3(0, 30, 0));
-  return out;
-}
 
 /**
  * P3-02 the archipelago's cast, in priority order (a tier draws the first ARCHIPELAGO_GULLS[tier]): the black kite's
@@ -64,13 +48,13 @@ export function archipelagoGullCircles(layout: Pick<HarbourLayout, "pharos" | "l
  */
 export function archipelagoCast(layout: HarbourLayout): BirdSlot[] {
   const sea = layout.seaLevel ?? 0, V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-  const wheel = archipelagoGullCircles(layout)[0]!;
+  const pharos = layout.pharos?.position ?? layout.landmarks.find((l) => l.id === "pharos")?.position ?? [0, 0, 0];
   const hole = layout.islands?.find((i) => i.id === "stroll-garden")?.land[0]?.holes[0];
   const L = hole ? lagoonFrom(hole, sea) : null;
   const [sx, sz] = shoalsDisc(layout);
   const shoal = V(sx, sea + 2.8, sz);
   return [
-    { role: "tobi", at: V(wheel.x, (layout.pharos?.position[1] ?? 0) + V3_KITE_ABOVE, wheel.z) },
+    { role: "tobi", at: V(pharos[0] + V3_PHAROS_WHEEL[0], pharos[1] + V3_KITE_ABOVE, pharos[2] + V3_PHAROS_WHEEL[1]) },
     { role: "sagi", at: L ? V(L.x + L.rx * 0.8, sea + 0.5, L.z) : shoal.clone().setY(sea + 0.5) },
     { role: "chidori", at: L ? V(L.x + 5, sea + 2.2, L.z) : shoal },
     { role: "kari", at: V(sx, sea + 72, sz) },
@@ -146,7 +130,8 @@ export class LifeSystem implements WorldSystem {
   private readonly enabled = new URLSearchParams(location.search).get("life") !== "0";
   private readonly windTo: [number, number] = [0.84, -0.54];
   private wind = 0.35;
-  private covePerched = false;
+  /** dev `?gulls=busy`: the geese pass every two minutes (captures) */
+  private readonly geeseBusy = import.meta.env.DEV && new URLSearchParams(location.search).get("gulls") === "busy";
   /** Phase 4: the archipelago's life (gulls, Red Passage dolphins, the lagoon's koi, the cove's lanterns) */
   private initialized = false;
   private lagoon: KoiLagoonSurface | null = null;
@@ -157,6 +142,14 @@ export class LifeSystem implements WorldSystem {
   /** the ocean told to step aside inside the lagoon's footprint (cleared on dispose) */
   private lagoonSea: KoiLagoonSea | null = null;
   private toroWait = 0;
+  /** The height fields the drift and the lanterns ride, read through one bound function each. */
+  private ground: { heightAt(x: number, z: number): number } | null = null;
+  private ocean: { heightAt(x: number, z: number): number } | null = null;
+  private readonly groundAt = (x: number, z: number): number => this.ground!.heightAt(x, z);
+  private readonly seaAt = (x: number, z: number): number => this.ocean!.heightAt(x, z);
+  /** The cove's hulks the lanterns keep clear of, re-read when the cove lays a new list. */
+  private keepFrom: readonly unknown[] | null = null;
+  private keep: Array<readonly [number, number, number]> = [];
   /** P2-B the cove's unprinted washi strips (month-only wrecks) and today's plan */
   private washi: WashiStrips | null = null;
   private plan: ToroPlan | null = null;
@@ -199,9 +192,7 @@ export class LifeSystem implements WorldSystem {
     const ocean = ctx.services.get("ocean");
 
     // P3-02 the birds: the kite, the egret, the plovers and the geese (<= 6 out at once, in the one gull draw)
-    const perches = (layout.lights ?? []).filter((l) => l.kind === "pierhead").map((l) => new THREE.Vector3(l.position[0], l.position[1] + 0.42, l.position[2]));
-    this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches, cast: archipelagoCast(layout), maxShown: ARCHIPELAGO_GULLS.high }, mats, ARCHIPELAGO_GULLS.high);
-    this.gulls.busy = new URLSearchParams(location.search).get("gulls") === "busy";
+    this.gulls = new Gulls(archipelagoCast(layout), mats);
     this.group.add(this.gulls.mesh);
 
     // dolphins: now and then a pod rolls through the Red Passage's open water, clear of every coast and the bridge piers
@@ -260,7 +251,7 @@ export class LifeSystem implements WorldSystem {
    * motion), the season service's dominant winter and the world it reads.
    */
   private updateKigo(dt: number, ctx: EngineContext, moving: boolean, night: number): void {
-    const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = ctx.services.get("ground");
+    const weather = ctx.services.get("weather"), readings = ctx.services.get("readings"), ground = this.ground = ctx.services.get("ground") ?? null;
     const model = ctx.services.get("model"), season = ctx.services.get("season");
     const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
     this.kigo!.update(dt, {
@@ -270,8 +261,8 @@ export class LifeSystem implements WorldSystem {
         stress: model?.truth?.stress?.state, fog: readings?.fog, reduced: !moving,
       }),
       season: season?.weights ?? null, winter: season ? season.season === "winter" : undefined, fog: readings?.fog ?? 0,
-      storm: THREE.MathUtils.smoothstep(cover, 0.38, 0.75), atlasMix: woodblockGlobals.uAtlasMix.value,
-      viewH: ctx.renderer?.domElement?.height, heightAt: ground ? (x, z) => ground.heightAt(x, z) : undefined,
+      storm: stormOf(cover), atlasMix: woodblockGlobals.uAtlasMix.value,
+      viewH: ctx.renderer?.domElement?.height, heightAt: ground ? this.groundAt : undefined,
       flow: hydrologyUniforms.uFlow.value,
     });
   }
@@ -282,7 +273,7 @@ export class LifeSystem implements WorldSystem {
     const w = ctx.services.get("season")?.weights;
     if (w && w[2] + w[3] > 0.35 && night < 0.75) {
       this.gulls.passGeese(GEESE_HEADING);
-      this.geeseWait = this.gulls.busy ? 120 : GEESE_EVERY_S;
+      this.geeseWait = this.geeseBusy ? 120 : GEESE_EVERY_S;
     } else this.geeseWait = 60;
   }
 
@@ -326,19 +317,11 @@ export class LifeSystem implements WorldSystem {
     const u = ctx.uniforms;
     const night = u.uNight.value;
     this.syncWind(ctx);
-    // gulls stand on the big hulks of Wreck Cove too, once the fleet's cove kit has landed
-    if (!this.covePerched && this.gulls) {
-      const marks = ctx.services.get("cove")?.marks ?? [];
-      const pts = marks.filter((m) => m.perch).sort((a, b) => b.len - a.len).slice(0, 7).map((m) => new THREE.Vector3(...m.perch!));
-      if (pts.length) { this.gulls.addPerches(pts, 3); this.covePerched = true; }
-    }
     this.model = ctx.services.get("model") ?? this.model;
-    const sim = ctx.services.get("sim");
-    this.gulls?.setShips(sim?.pose ?? null, ctx.services.get("mastheads") ?? null);
     if (moving) this.updateGeese(dt, ctx, night);
     // the roost wave: the birds settle as the lamps round them kindle (motion only; reduced motion perches all at once)
     if (this.gulls) { this.windowGlow = u.uWindowGlow?.value ?? 0; this.gulls.settleAt = moving ? this.settleAt : null; }
-    this.gulls?.update(dt, moving, ARCHIPELAGO_GULLS[tier] / ARCHIPELAGO_GULLS.high, night, 0);
+    this.gulls?.update(dt, moving, ARCHIPELAGO_GULLS[tier] / ARCHIPELAGO_GULLS.high, night);
     if (this.kigo) this.updateKigo(dt, ctx, moving, night);
     // dolphins only in the calm bands of a fresh reading (the honest sea has none in a storm or without a reading)
     const weather = ctx.services.get("weather")?.state;
@@ -357,6 +340,8 @@ export class LifeSystem implements WorldSystem {
     const rain = weather && reading && reading.level != null && !reading.stale ? weather.rain : 0;
     this.lagoon?.setHydrology(dry, rain, dt, moving);
     if (this.toro) {
+      this.ocean = ctx.services.get("ocean") ?? null;
+      const seaAt = this.ocean ? this.seaAt : undefined;
       // today's anniversaries (data: the wrecks' full death dates), re-read now and then (the model refreshes)
       this.toroWait -= dt;
       if (this.toroWait <= 0) {
@@ -378,14 +363,16 @@ export class LifeSystem implements WorldSystem {
         }
       }
       if (this.toro.count) {
-        const ocean = ctx.services.get("ocean");
-        const keep = (ctx.services.get("cove")?.marks ?? []).map((m) => [m.x, m.z, Math.max(1.5, m.len * 0.5)] as const);
-        this.toro.update(dt, moving, Math.min(1, night), ocean ? (x, z) => ocean.heightAt(x, z) : undefined, keep);
+        const marks = ctx.services.get("cove")?.marks ?? null;
+        if (marks !== this.keepFrom) {
+          this.keepFrom = marks;
+          this.keep = (marks ?? []).map((m) => [m.x, m.z, Math.max(1.5, m.len * 0.5)] as const);
+        }
+        this.toro.update(dt, moving, Math.min(1, night), seaAt, this.keep);
         if (this.toro.uniforms.uToroGlow.value > TORO_GLOW) this.toro.uniforms.uToroGlow.value = TORO_GLOW;
       }
       if (this.washi?.count) {
-        const ocean = ctx.services.get("ocean");
-        this.washi.update(dt, moving, ocean ? (x, z) => ocean.heightAt(x, z) : undefined);
+        this.washi.update(dt, moving, seaAt);
       }
     }
   }
@@ -401,6 +388,7 @@ export class LifeSystem implements WorldSystem {
     this.lagoon?.dispose(); this.toro?.dispose(); this.washi?.dispose();
     this.gulls = null; this.dolphins = null; this.kigo = null; this.lagoon = null; this.toro = null; this.washi = null;
     this.plan = null; this.almanac = null; this.almanacKey = ""; this.model = null;
+    this.ground = null; this.ocean = null; this.keepFrom = null; this.keep = [];
     this.initialized = false;
   }
 }

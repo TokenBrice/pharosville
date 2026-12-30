@@ -4,16 +4,17 @@ import type { EngineContext } from "../engine/types";
 import { TITANS } from "../fleet/titans";
 import { anniversaryToday } from "../model/anniversary";
 import {
-  attentionFor, beamBreathPeak, beamCrossed, behindOf, burnRateOf, CONCH_GAP_SEC, conchDue, deepAttentionFor,
-  frontThunderDue, momentCue, passAllowed, STALE_FOG, weatherInputs,
+  attentionFor, beamBreathPeak, beamCrossed, burnRateOf, CONCH_GAP_SEC, conchDue, deepAttentionFor,
+  frontThunderDue, momentCue, passAllowed, weatherInputs,
 } from "./feed";
-import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate, gustSwell } from "./ambience";
-import { VOLUME_DEFAULT_STEP } from "./engine/mix";
+import { BREATH_PEAK, birdThinning, cicadaLevel, dayClock, hourStrikes, settleDb, settleRate } from "./ambience";
+import { STALE_FOG, VOLUME_DEFAULT_STEP } from "./engine/mix";
 import {
   CLOSE_AFTER_MS, getSoundController, initialLastOn, musicStateOf, SOUND_STORAGE_KEY, TRIM_AFTER_MS,
   type SoundController, type SoundMode, type SoundSnapshot,
 } from "./controller";
 import { directorInput } from "./music";
+import { behindOf } from "./spatial-layout";
 
 describe("harbour sound: weather and season inputs", () => {
   it("absent services read as fair weather with no season colour", () => {
@@ -225,18 +226,6 @@ describe("harbour sound: Wreck Cove's anniversary bell (deathDate)", () => {
     expect(anniversaryToday("2024-04", today)).toBe(false);
     expect(anniversaryToday("", today)).toBe(false);
     expect(anniversaryToday(undefined, today)).toBe(false);
-  });
-});
-
-describe("harbour sound: the shared gust field", () => {
-  it("the swell follows the paw; its size is the wind strength only, never above the free-running gusts' ceiling", () => {
-    for (const wind of [0, 0.3, 1]) {
-      expect(gustSwell(1, wind, 0.5, 0.5)).toBeGreaterThan(gustSwell(0, wind, 0.5, 0.5));
-      expect(gustSwell(0, wind, 0.5, 1)).toBeLessThanOrEqual(0.5);   // a lull is a lull in any wind
-    }
-    expect(gustSwell(1, 1, 0.5, 0.5) - gustSwell(0, 1, 0.5, 0.5)).toBeGreaterThan(3 * (gustSwell(1, 0, 0.5, 0.5) - gustSwell(0, 0, 0.5, 0.5)));
-    expect(gustSwell(1, 1, 1, 1)).toBeLessThanOrEqual(0.35 + 0.5 + 0.6 + 0.4);
-    expect(Number.isFinite(gustSwell(Number.NaN, 0.3, 0.3, 0.3))).toBe(true);
   });
 });
 
@@ -468,7 +457,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
       ac: { currentTime: 1 }, cueIn: () => ({}), onAnniversary: null, onBonsho: null, onLampNote: null, onCivicRipple: null,
       setVolumeStep: vi.fn(), setBalance: vi.fn(), setOutputMode: vi.fn(), setSoftenSudden: vi.fn(), setModeGates: vi.fn(),
       fadeIn: vi.fn(), fadeOut: vi.fn(), pause: vi.fn(), resume: vi.fn(), trim: vi.fn(), dispose: vi.fn(async () => {}),
-      cue: vi.fn(), panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
+      panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
       engine: { voices: {} },
     };
     const music = {

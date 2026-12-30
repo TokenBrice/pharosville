@@ -5,6 +5,7 @@ import type { EngineContext } from "../engine/types";
 import { ProgramPreparation } from "../engine/prepare";
 import { createWorldUniforms } from "../engine/uniforms";
 import { bakeTexture } from "./gpu-bake";
+import { acquireFxTextures } from "./textures";
 
 beforeEach(() => { vi.useFakeTimers(); vi.stubGlobal("window", globalThis); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -63,6 +64,64 @@ describe("prepared startup bakes", () => {
     const cancelled = expect(pending).rejects.toMatchObject({ name: "AbortError" });
     await vi.advanceTimersByTimeAsync(100); await cancelled;
     expect(h.draws).toHaveLength(1); expect(h.renderer.getRenderTarget()).toBe(h.previous);
+    h.preparation.dispose();
+  });
+});
+
+describe("shared FX textures", () => {
+  const KEY = "fx:textures";
+
+  it("keeps the bake alive for a caller still awaiting when its sibling releases", async () => {
+    const h = harness();
+    const second = vi.fn();
+    const first = acquireFxTextures(h.ctx).then((fx) => { fx.release(); return fx; });
+    const waiting = acquireFxTextures(h.ctx).then((fx) => { second(h.ctx.services.has(KEY)); return fx; });
+    await vi.advanceTimersByTimeAsync(100);
+    await first;
+    const fx = await waiting;
+    expect(second).toHaveBeenCalledWith(true);
+    const freed = vi.fn();
+    h.draws[0]!.target.addEventListener("dispose", freed);
+    expect(freed).not.toHaveBeenCalled();
+    fx.release();
+    expect(freed).toHaveBeenCalledOnce();
+    expect(h.ctx.services.has(KEY)).toBe(false);
+    h.preparation.dispose();
+  });
+
+  it("ignores a repeated release and bakes again once every claim is gone", async () => {
+    const h = harness();
+    const both = Promise.all([acquireFxTextures(h.ctx), acquireFxTextures(h.ctx)]);
+    await vi.advanceTimersByTimeAsync(100);
+    const [a, b] = await both, freed = vi.fn();
+    expect(h.draws).toHaveLength(1);
+    h.draws[0]!.target.addEventListener("dispose", freed);
+    a.release(); a.release();
+    expect(freed).not.toHaveBeenCalled();
+    b.release(); b.release();
+    expect(freed).toHaveBeenCalledOnce();
+    const again = acquireFxTextures(h.ctx);
+    await vi.advanceTimersByTimeAsync(100);
+    const fresh = await again;
+    expect(h.draws).toHaveLength(2);
+    a.release();
+    expect(h.ctx.services.has(KEY)).toBe(true);
+    fresh.release();
+    h.preparation.dispose();
+  });
+
+  it("evicts a failed bake so the next caller retries", async () => {
+    const h = harness(), render = h.renderer.render.getMockImplementation()!;
+    h.renderer.render.mockImplementationOnce(() => { throw new Error("draw failed"); });
+    const failed = Promise.allSettled([acquireFxTextures(h.ctx), acquireFxTextures(h.ctx)]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await failed).map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(h.ctx.services.has(KEY)).toBe(false);
+    h.renderer.render.mockImplementation(render);
+    const retry = acquireFxTextures(h.ctx);
+    await vi.advanceTimersByTimeAsync(100);
+    (await retry).release();
+    expect(h.ctx.services.has(KEY)).toBe(false);
     h.preparation.dispose();
   });
 });

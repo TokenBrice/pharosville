@@ -1,19 +1,19 @@
 import type { Services } from "./services";
 import * as THREE from "three";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ProgramPreparation, preparationDepth, preparationMaterial, SignatureStore } from "./prepare";
+import { ProgramPreparation, preparationDepth, preparationMaterial, prepareDetached, SignatureStore } from "./prepare";
 import { PREPARATION_DEFINES } from "./types";
 import { createWorldUniforms } from "./uniforms";
 import type { EngineContext } from "./types";
 import { EffectMaterial, LuminanceMaterial } from "postprocessing";
 import { GraphicsValidity } from "./graphics";
+import { assertShaderReady } from "./shader-failure";
 import { getHarbourMaterials } from "../world/materials";
 import { WoodblockMaterials } from "../world/woodblock-materials";
 import { chainedKitMaterial } from "../life/figure-kit";
 import { Workers } from "../civic/workers";
 import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
 import { FleetSystem } from "../fleet/fleet-system";
-import { onShaderFailure } from "./shader-failure";
 
 function harness(parallel: boolean) {
   const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
@@ -433,7 +433,7 @@ describe("owned program preparation", () => {
     owned.dispose(); depth.dispose(); source.dispose(); mesh.geometry.dispose();
   });
 
-  it("prepares kit/fleet/life/workers/predepth/shadow variants in both directions without changing live versions", async () => {
+  it("prepares kit/fleet/life/workers/shadow variants in both directions without changing live versions", async () => {
     const h = harness(false), mats = getHarbourMaterials(h.ctx);
     const kit = mats.kit(), life = chainedKitMaterial(mats, "test", { vertexHead: "", vertexPose: "", uniforms: {} });
     const fleetUniforms = (new FleetSystem() as unknown as { uniforms: FleetUniforms }).uniforms;
@@ -442,8 +442,6 @@ describe("owned program preparation", () => {
     const geometry = new THREE.BoxGeometry();
     const land = new THREE.Mesh(geometry, kit); land.castShadow = true;
     h.scene.add(land, new THREE.Mesh(geometry, life), new THREE.Mesh(geometry, fleet.material), workers.mesh);
-    mats.staticDepth.add(land);
-    h.preparation.register({ root: mats.staticDepth.scene, camera: h.camera, target: () => h.input });
     const versions = [kit, life, fleet.material, workers.mesh.material as THREE.Material].map((m) => m.version);
     const records: { key: string; defines: Record<string, string | number | boolean>; target: THREE.WebGLRenderTarget | null }[] = [];
     h.renderer.compile.mockImplementation((object) => {
@@ -458,7 +456,7 @@ describe("owned program preparation", () => {
       await vi.advanceTimersByTimeAsync(500);
       const batch = await pending;
       expect(batch.status).toBe("complete");
-      for (const prefix of ["hb_kit_0", "hb_fleet_", "hb_life_test", "hb_life_civic_worker", "hb_kit_predepth", "hb_kit_depth"]) {
+      for (const prefix of ["hb_kit_0", "hb_fleet_", "hb_life_test", "hb_life_civic_worker", "hb_kit_depth"]) {
         const record = records.find((r) => r.key.startsWith(prefix));
         expect(record, prefix).toBeDefined();
         if (prefix !== "hb_kit_depth") expect("HB_LITE" in record!.defines).toBe(lite);
@@ -577,15 +575,107 @@ describe("owned program preparation", () => {
     material.dispose();
   });
 
-  it("rejects failed shader links and delivers one bounded failure hook", async () => {
-    const h = harness(false), failed = vi.fn();
-    const off = onShaderFailure(h.ctx.renderer, failed);
+  it("keeps a rejected candidate out of the live engine's validity with the production hook installed", async () => {
+    const h = harness(false), graphics = new GraphicsValidity();
+    // production order: the engine owns the renderer's hook before the preparation service exists
+    const uninstall = graphics.install(h.ctx.renderer);
+    h.ctx.services.set("graphics-validity", graphics);
+    const fail = () => h.renderer.debug.onShaderError?.({} as WebGLRenderingContext, {} as Parameters<NonNullable<THREE.WebGLRenderer["debug"]["onShaderError"]>>[1], {} as WebGLShader, {} as WebGLShader);
     h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
-    h.reflected.mockImplementation(() => h.renderer.debug.onShaderError?.({} as WebGLRenderingContext, {} as Parameters<NonNullable<THREE.WebGLRenderer["debug"]["onShaderError"]>>[1], {} as WebGLShader, {} as WebGLShader));
-    const pending = h.preparation.prepareWorld(), failure = expect(pending).rejects.toThrow("could not link");
-    await vi.advanceTimersByTimeAsync(100); await failure;
-    expect(failed).toHaveBeenCalledOnce();
-    const late = vi.fn(); onShaderFailure(h.ctx.renderer, late)(); expect(late).toHaveBeenCalledOnce();
-    off(); h.preparation.dispose();
+    h.reflected.mockImplementationOnce(fail);
+    const rejected = expect(h.preparation.prepareWorld()).rejects.toMatchObject({ code: "shader" });
+    await vi.advanceTimersByTimeAsync(100); await rejected;
+    expect(() => graphics.assertValid()).not.toThrow();
+    expect(() => assertShaderReady(h.ctx.renderer)).not.toThrow();
+    // the healthy engine keeps preparing
+    const next = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(100);
+    (await next).dispose();
+    // a live draw or bake that fails to link is still fatal
+    fail();
+    expect(() => assertShaderReady(h.ctx.renderer)).toThrowError("shader");
+    await expect(Promise.all([h.preparation.prepareWorld(), vi.advanceTimersByTimeAsync(100)])).rejects.toMatchObject({ code: "shader" });
+    uninstall(); expect(h.renderer.debug.onShaderError).toBeNull();
+    h.preparation.dispose();
+  });
+
+  it("runs staggered detached groups beside a world batch without mutual aborts", async () => {
+    const h = harness(true), order: string[] = [];
+    const group = () => { const g = new THREE.Group(); g.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial())); return g; };
+    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide })));
+    const generation = h.preparation.generation;
+    const world = h.preparation.prepareWorld().then((batch) => { order.push("world"); batch.dispose(); });
+    const pending = [world];
+    for (let i = 0; i < 4; i++) {
+      pending.push(h.preparation.prepareGroup(group()).then(() => { order.push(`group ${i}`); }));
+      await vi.advanceTimersByTimeAsync(20);
+    }
+    const compiled = h.renderer.compile.mock.calls.length;
+    h.ready.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all(pending);
+    expect(order).toHaveLength(5);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(compiled); // nothing was thrown away and compiled again
+    expect(h.preparation.generation).toBe(generation + 4); // tier batches still learn of each published root
+    h.preparation.dispose();
+  });
+
+  it("supersedes detached groups only when shared state changes", async () => {
+    const h = harness(true), root = new THREE.Group();
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    const pending = h.preparation.prepareGroup(root);
+    await vi.advanceTimersByTimeAsync(40);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(1);
+    h.preparation.invalidateWorld(); await vi.advanceTimersByTimeAsync(40);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(1);
+    h.preparation.invalidate(); await vi.advanceTimersByTimeAsync(40);
+    expect(h.renderer.compile).toHaveBeenCalledTimes(2);
+    h.ready.mockReturnValue(true); await vi.advanceTimersByTimeAsync(100);
+    await pending; h.preparation.dispose();
+  });
+
+  it("pauses the preparation deadline while the tab is hidden", async () => {
+    const page = Object.assign(new EventTarget(), { hidden: true });
+    vi.stubGlobal("document", page);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = harness(true);
+    for (const side of [THREE.FrontSide, THREE.BackSide, THREE.DoubleSide]) h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial({ side })));
+    const pending = h.preparation.prepareWorld();
+    await vi.advanceTimersByTimeAsync(40_000);
+    page.hidden = false; page.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    page.hidden = true; page.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(warn).not.toHaveBeenCalled();
+    page.hidden = false; page.dispatchEvent(new Event("visibilitychange"));
+    h.ready.mockReturnValue(true); await vi.advanceTimersByTimeAsync(100);
+    const batch = await pending;
+    expect(batch.status).toBe("complete"); expect(h.renderer.compile).toHaveBeenCalledTimes(3);
+    batch.dispose(); h.preparation.dispose();
+  });
+
+  it("still times out after 30 s of visible time across a hidden interval", async () => {
+    const page = Object.assign(new EventTarget(), { hidden: false });
+    vi.stubGlobal("document", page);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const h = harness(true);
+    h.scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshBasicMaterial()));
+    const settled = vi.fn(), pending = h.preparation.prepareWorld().then((batch) => { settled(batch.status); return batch; });
+    await vi.advanceTimersByTimeAsync(20_000);
+    page.hidden = true; page.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(60_000);
+    page.hidden = false; page.dispatchEvent(new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(9_000);
+    expect(settled).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(settled).toHaveBeenCalledWith("timed-out");
+    (await pending).dispose(); h.preparation.dispose();
+  });
+
+  it("retries detached roots, then shows them, and rethrows real failures", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {}), root = new THREE.Group();
+    const abort = new DOMException("superseded", "AbortError"), prepareGroup = vi.fn(async () => { throw abort; });
+    await expect(prepareDetached({ prepareGroup }, root, "flora", () => false)).resolves.toBe(true);
+    expect(prepareGroup).toHaveBeenCalledTimes(3); expect(warn).toHaveBeenCalledOnce();
+    await expect(prepareDetached({ prepareGroup }, root, "flora", () => true)).resolves.toBe(false);
+    await expect(prepareDetached({ prepareGroup: async () => { throw new Error("no memory"); } }, root, "flora", () => false)).rejects.toThrow("no memory");
   });
 });

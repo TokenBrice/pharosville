@@ -1,3 +1,5 @@
+import { validObservationDate } from "@shared/lib/dated-observations";
+import { formatUtcMs } from "../format";
 import { useId } from "react";
 import { useReadingNow } from "../source-state";
 import type { PanelPayload } from "@shared/types/pharosville-panels";
@@ -5,8 +7,7 @@ import type { PanelPayload } from "@shared/types/pharosville-panels";
 function EventTime({ seconds }: { seconds: number }) {
   const date = new Date(seconds * 1000);
   if (Number.isNaN(date.getTime())) return <>(date unavailable)</>;
-  const iso = date.toISOString();
-  return <time dateTime={iso}>{iso.replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}</time>;
+  return <time dateTime={date.toISOString()}>{formatUtcMs(date.getTime())}</time>;
 }
 
 function duration(start: number, end: number) {
@@ -51,8 +52,9 @@ function SeverityStrip({ events, active }: { events: DepegEvent[]; active: boole
 
 export function DepegHistory({ data, active = false }: { data: PanelPayload<"depegEvents">; active?: boolean }) {
   const events = [...data.events].sort((a, b) => b.startedAt - a.startedAt).slice(0, 30);
+  const plottable = events.filter((e) => validObservationDate(e.startedAt) && (e.endedAt == null || validObservationDate(e.endedAt)));
   return <>
-    {events.length > 0 && <SeverityStrip events={events} active={active} />}
+    {plottable.length > 0 && <SeverityStrip events={plottable} active={active} />}
     {events.length ? <ol className="hb-list hb-events" aria-label="Depeg events, newest first">
       {events.map((event, index) => <li key={index}>
         <p>Started <EventTime seconds={event.startedAt} />.</p>

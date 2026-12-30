@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
-import { CYCLE_S, SEG_DOCK, SPEED } from "./plan";
+import { CYCLE_S, SEG_DOCK, SPEED } from "./plan-core";
 import { HarbourSim, PH_ANCHORED, PH_APPROACHING, PH_CASTING_OFF, PH_DOCKED, PH_MOORED, PH_SAILING, type PoseBuffer } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 import { memoPlanner } from "./test-planner";
@@ -110,7 +110,7 @@ beforeAll(() => {
   const px = new Float32Array(n), pz = new Float32Array(n), ph = new Float32Array(n);
   const spx = new Float32Array(n), spz = new Float32Array(n), sph = new Float32Array(n);
   const prevV = new Float32Array(n);
-  const s = msim as unknown as { pushX: Float32Array; pushZ: Float32Array };
+  const { separation: s } = msim as unknown as { separation: { pushX: Float32Array; pushZ: Float32Array } };
   let maxJump = 0, maxTurn = 0, shoved = 0, smoothSamples = 0;
   let spins = 0, spinChecked = 0, maxV = 0, maxA = 0;
   for (let k = 0; k < 3600; k++) {
@@ -281,4 +281,23 @@ describe("HarbourSim", () => {
     expect(motion.speed.maxV).toBeLessThanOrEqual(1);
     expect(motion.speed.maxA).toBeLessThan(0.6); // m/s per second
   });
+});
+
+it("finds Titan bow and stern contacts across the former 36 m grid boundary", () => {
+  const pair = buildHarbourModel(makePayloads({ n: 2 }), T0_MS, opts);
+  pair.boats[0].id = "usdt-tether"; pair.boats[1].id = "usdc-circle";
+  const sim = new HarbourSim(pair, layout, T0_MS, null, memoPlanner("grid-titans"));
+  interface Second { x: Float32Array; z: Float32Array; sheer: Float32Array; detour: Float32Array }
+  const p = sim.pose, { separation: internal } = sim as unknown as { separation: {
+    secondAt(k: number, mid: number): Second; shoveSecond(at: Second): void; laneW: Float32Array; sepW: Float32Array; sepZ: Float32Array;
+  } };
+  // one solved second of the give-way pass, the pair put where the old grid lost them and neither on a detour
+  const at = internal.secondAt(T0_MS / 1000, T0_MS / 1000);
+  for (const field of [at.x, at.z, at.sheer, at.detour, internal.laneW]) field.fill(0);
+  p.phase.fill(PH_SAILING);
+  p.heading.fill(Math.PI / 2);
+  p.position.set([7.95, 0, 0, 44.05, 0, 0]);
+  internal.sepW.fill(1);
+  internal.shoveSecond(at);
+  expect(Math.abs(internal.sepZ[0]) + Math.abs(internal.sepZ[1])).toBeGreaterThan(0);
 });

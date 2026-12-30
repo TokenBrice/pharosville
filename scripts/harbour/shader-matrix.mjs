@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { captureLock, connectShared } from "./shared-browser.mjs";
+import { captureLock, closeStaleTabs, connectShared } from "./shared-browser.mjs";
 import { classifyGpu } from "./capture-provenance.mjs";
 import { formatShaderVerdicts, matrixExitCode } from "./shader-matrix-core.mts";
 
@@ -10,13 +10,17 @@ if (values.help) {
 } else {
   const url = new URL(values.url ?? "http://localhost:5173/");
   url.hash = "";
-  let release, browser, page;
+  let release, browser, page, watchdog;
   try {
     release = await captureLock();
     try { browser = await connectShared(); }
     catch (error) { console.error(`SKIP: shared real-GPU browser unavailable: ${error.message}`); process.exitCode = 78; }
     if (browser) {
-      page = await browser.contexts()[0].newPage();
+      const context = browser.contexts()[0] ?? await browser.newContext();
+      await closeStaleTabs(context);
+      page = await context.newPage();
+      // a wedged shader compile must not hold the capture lock: closing the tab rejects whatever is waiting on it
+      watchdog = setTimeout(() => { console.error("shader-matrix: timed out, closing the tab"); void page.close().catch(() => {}); }, 10 * 60_000);
       const diagnostics = [];
       page.on("pageerror", (error) => diagnostics.push(error.stack ?? error.message));
       page.on("console", (message) => { if (["error", "warning"].includes(message.type())) diagnostics.push(`${message.type()}: ${message.text()}`); });
@@ -45,5 +49,8 @@ if (values.help) {
       }
     }
   } catch (error) { console.error(error.stack ?? error.message); process.exitCode = 1; }
-  finally { await page?.close(); await browser?.close(); await release?.(); }
+  finally {
+    clearTimeout(watchdog);
+    try { await page?.close().catch(() => {}); await browser?.close().catch(() => {}); } finally { await release?.(); }
+  }
 }

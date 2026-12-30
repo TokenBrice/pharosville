@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext } from "../engine/types";
 import { TIERS, type QualityService, type QualitySettings } from "../engine/quality";
-import { BEAM_FRAG, BeamSystem, beamPassActive, HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, heliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
+import { BEAM_FRAG, BeamSystem, beamPassActive, BEAM_HELIO_BRONZE, HELIO_FRAG_WOODBLOCK, beamHeliographPulse, SHIMMER_RANGE_M, shimmerAmount } from "./beam-system";
 import { BEAM_FRAG_WOODBLOCK, SHAFT_BOUND_FADE, SHAFT_RUNG, SHAFT_SKY_BLEND } from "./shaders/shaft";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { woodblockSoftclipRgb } from "../engine/woodblock-post";
@@ -19,7 +19,7 @@ import {
   ribbonCap,
 } from "./shaders/ink-ribbon";
 import { FLAME_FRAG, FLAME_FRAG_WOODBLOCK, FLAME_VERT } from "./shaders/flame";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslProgram, GLSLANG } from "../test-support/glslang";
 
 interface BeamHarness { SH: { uShAmt: THREE.Uniform<number> }; U: { uIntensity: THREE.Uniform<number> }; pass: { enabled: boolean } }
 
@@ -67,6 +67,29 @@ beforeEach(() => vi.stubGlobal("location", { search: "" }));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("E07 heat shimmer over the beacon", () => {
+
+  it("releases late FX without attaching a pass after disposal", async () => {
+    const fx = { refs: 0, release: vi.fn() };
+    const ctx = { services: new Map([["fx:textures", Promise.resolve(fx)]]), scene: new THREE.Scene() } as unknown as EngineContext;
+    const beam = new BeamSystem();
+    const init = beam.init(ctx);
+    beam.dispose(ctx);
+    await init;
+    expect(fx.release).toHaveBeenCalledOnce();
+    expect(ctx.scene.children).toHaveLength(0);
+    expect(ctx.services.has("beam")).toBe(false);
+  });
+
+  it("keeps the initial lighthouse bake and finite shimmer uniforms on the camera plane", async () => {
+    const { ctx, beam, look } = await beamWorld({ v3: true });
+    const spokes = beam["spokeTex"];
+    expect(spokes).not.toBeNull();
+    look(at(100));
+    expect(beam["spokeTex"]).toBe(spokes);
+    expect(look([0, 90, 0]).shimmer).toBe(0);
+    for (const u of [beam["SH"].uShC, beam["SH"].uShR]) expect(u.value.toArray().every(Number.isFinite)).toBe(true);
+    beam.dispose(ctx);
+  });
 
   it("is a close-range read: full near (<= 120 m), easing out by 290 m, gone at Heart distance (PB-09 / P0-04)", () => {
     expect(SHIMMER_RANGE_M).toEqual({ full: 120, gone: 290 });
@@ -205,15 +228,15 @@ it("wires uPrecip rain/snow moisture scatter into the Pharos beam shaft while pr
 describe("v3 bronze-mirror heliograph", () => {
 
   it("pulses only by day, facing the viewer, and is dark whenever the PSI lamp is unlit", () => {
-    expect(heliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
-    expect(heliographPulse(0.9, 1, true, 0)).toBeLessThan(0.1);         // a crisp pulse, not a lingering glow
-    expect(heliographPulse(0.8, 1, true, 0)).toBeLessThan(0.01);
-    expect(heliographPulse(0.97, 1, true, 0)).toBeGreaterThan(0.45);     // a lobe wide enough to catch on a live sweep
-    expect(heliographPulse(-1, 1, true, 0)).toBe(0);
-    expect(heliographPulse(1, 0, true, 0)).toBe(0);                     // night: the shaft carries the rhythm
-    expect(heliographPulse(1, 1, false, 0)).toBe(0);                    // banked / unknown PSI: dark
-    expect(heliographPulse(1, 1, true, 1)).toBeGreaterThan(0.3);        // overcast dims, never erases the reading
-    expect(isAlarmScarlet(HELIO_BRONZE)).toBe(false);
+    expect(beamHeliographPulse(1, 1, true, 0)).toBeCloseTo(1, 6);
+    expect(beamHeliographPulse(0.9, 1, true, 0)).toBeLessThan(0.1);         // a crisp pulse, not a lingering glow
+    expect(beamHeliographPulse(0.8, 1, true, 0)).toBeLessThan(0.01);
+    expect(beamHeliographPulse(0.97, 1, true, 0)).toBeGreaterThan(0.45);     // a lobe wide enough to catch on a live sweep
+    expect(beamHeliographPulse(-1, 1, true, 0)).toBe(0);
+    expect(beamHeliographPulse(1, 0, true, 0)).toBe(0);                     // night: the shaft carries the rhythm
+    expect(beamHeliographPulse(1, 1, false, 0)).toBe(0);                    // banked / unknown PSI: dark
+    expect(beamHeliographPulse(1, 1, true, 1)).toBeGreaterThan(0.3);        // overcast dims, never erases the reading
+    expect(isAlarmScarlet(BEAM_HELIO_BRONZE)).toBe(false);
     expect(HELIO_FRAG_WOODBLOCK).toContain("fwidth");
   });
 
@@ -499,12 +522,10 @@ describe.skipIf(!GLSLANG)("the v3 smoke ribbon and hono flame compile under glsl
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n#define texture2D texture\n"
     + "precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix;\nuniform vec3 cameraPosition;\nuniform bool isOrthographic;\n";
   it("INK_RIBBON_VERT / INK_RIBBON_FRAG", () => {
-    expect(compileGlsl("ribbon.vert", VERT + INK_RIBBON_VERT)).toBe("");
-    expect(compileGlsl("ribbon.frag", FRAG + INK_RIBBON_FRAG)).toBe("");
+    expect(compileGlslProgram(VERT + INK_RIBBON_VERT, FRAG + INK_RIBBON_FRAG, { link: true })).toBe("");
   });
   it("FLAME_VERT + FLAME_FRAG_WOODBLOCK", () => {
-    expect(compileGlsl("flame.vert", VERT + FLAME_VERT)).toBe("");
-    expect(compileGlsl("flame.frag", FRAG + FLAME_FRAG_WOODBLOCK)).toBe("");
+    expect(compileGlslProgram(VERT + FLAME_VERT, FRAG + FLAME_FRAG_WOODBLOCK, { link: true })).toBe("");
   });
 });
 

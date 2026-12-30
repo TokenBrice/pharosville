@@ -6,7 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import { TIERS } from "../engine/quality";
-import { SEA_SHADOW_MASK_MAX, SeaShadowMask, seaShadowMaskSize, sunShadowUniforms } from "./sun-shadow";
+import { woodblockGlobals } from "./shaders/woodblock";
+import { NO_SHADOW, releaseWorldPlaceholderTextures, SEA_SHADOW_MASK_MAX, SeaShadowMask, seaShadowMaskSize, sunShadowUniforms } from "./sun-shadow";
 import { castFadeUniforms } from "./shadow-casters";
 import { createShadowTarget, SHADOW_DISTANCE, shadowDistance, SunRig } from "./sun";
 import { IslandSystem } from "./island-system";
@@ -432,5 +433,26 @@ describe("D3-03 shadow distance cap + fade (Decision #6)", () => {
     expect(s.rig.shadowFade.end).toBeLessThan(maxDist);
     expect(s.rig.stats.reason).toBe("fit");
     s.rig.dispose();
+  });
+});
+
+describe("world placeholders outlive an engine without holding its renderer", () => {
+  it("fires dispose on each placeholder and leaves it ready for the next renderer", () => {
+    const noShadow = NO_SHADOW;
+    const placeholders = [noShadow, sunShadowUniforms.uSeaShadow.value, woodblockGlobals.uWbArchPool.value as THREE.Texture];
+    const compare = noShadow.compareFunction, freed = vi.fn(), versions = placeholders.map((t) => t.version);
+    for (const t of placeholders) t.addEventListener("dispose", freed);
+    releaseWorldPlaceholderTextures();
+    expect(freed).toHaveBeenCalledTimes(3);
+    expect(noShadow.compareFunction).toBe(compare); expect(compare).not.toBeNull();
+    placeholders.forEach((t, i) => { expect(t.version).toBeGreaterThan(versions[i]); t.removeEventListener("dispose", freed); });
+  });
+
+  it("reads a view height without a window", () => {
+    vi.stubGlobal("innerHeight", undefined);
+    const rig = new SunRig(1024);
+    const ctx = { camera: new THREE.PerspectiveCamera(), renderer: { domElement: {} } } as unknown as EngineContext;
+    expect((rig as unknown as { view(ctx: EngineContext): { viewHeight: number } }).view(ctx).viewHeight).toBe(1);
+    rig.dispose(); vi.unstubAllGlobals();
   });
 });

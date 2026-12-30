@@ -8,8 +8,9 @@ import { VOICE_CAP } from "./mix";
 
 export type CueTier = "ceremonial" | "world" | "scenery" | "ui";
 export const CUE_PRIORITY: Readonly<Record<CueTier, number>> = { ceremonial: 3, world: 2, scenery: 1, ui: 0 };
+/** Seconds between two cues of a kind: the one table. The foghorn's is just under its own 26–32 s period; an audition outlasts its 2 s sample, so two never overlap. */
 export const CUE_COOLDOWN_SEC: Readonly<Record<string, number>> = {
-  foghorn: 45, bonsho: 90, hull: 12, mint: 3, burn: 3, gull: 6, hover: 0.15,
+  foghorn: 25, hull: 12, mint: 3, burn: 3, gull: 6, audition: 2.25,
 };
 export const CUE_COALESCE_SEC = 0.18;
 export const CUE_TTL_SEC: Readonly<Record<CueTier, number>> = { ui: 0.15, world: 1.5, scenery: 1.5, ceremonial: 4.0 };
@@ -43,14 +44,12 @@ export interface CueGovernorOptions {
   readonly reduced?: boolean;
   readonly voiceCap?: number;
   readonly densityCap?: number;
-  readonly cooldowns?: Readonly<Record<string, number>>;
 }
 
 export class CueGovernor {
   reduced: boolean;
   readonly voiceCap: number;
   private readonly densityCap: number;
-  private readonly cooldowns: Readonly<Record<string, number>>;
   private readonly groups = new Map<string, Group>();
   private readonly lastPlayed = new Map<string, number>();
   private floor = -Infinity;
@@ -59,14 +58,13 @@ export class CueGovernor {
     this.reduced = options.reduced === true;
     this.voiceCap = Math.min(VOICE_CAP, options.voiceCap ?? VOICE_CAP);
     this.densityCap = options.densityCap ?? 1;
-    this.cooldowns = { ...CUE_COOLDOWN_SEC, ...options.cooldowns };
   }
 
   get pending(): number { return this.groups.size; }
 
   private coolingAt(kind: string, t: number): boolean {
     const last = this.lastPlayed.get(kind);
-    return last !== undefined && t < last + (this.cooldowns[kind] ?? 0);
+    return last !== undefined && t < last + (CUE_COOLDOWN_SEC[kind] ?? 0);
   }
 
   /** Queues a cue. Returns false when it is rejected at intake. */
@@ -112,6 +110,12 @@ export class CueGovernor {
     let n = 0;
     for (const [k, g] of this.groups) if (g.at < resumeAt) { this.groups.delete(k); n++; }
     return n;
+  }
+
+  /** Forgets cues still coalescing (one kind, or all) without spending or clearing any cooldown. */
+  discardPending(kind?: string): void {
+    if (kind === undefined) this.groups.clear();
+    else this.groups.delete(kind);
   }
 
   /** Reduced motion from now on also discards every motion-derived cue still pending (a sweep queued before the toggle). */

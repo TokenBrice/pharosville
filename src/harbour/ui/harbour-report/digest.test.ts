@@ -78,8 +78,10 @@ describe("one bounded browser observation", () => {
     for (const mutate of bad) { const record = observation(); mutate(record); expect(parseObservation(serializeObservation(record), now)).toBeNull(); }
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     const disk = storage(), session = createReadingSession(() => disk, now);
-    expect(session.save(observation(now + 1))).toBe(false);
-    expect(disk.setItem).not.toHaveBeenCalled();
+    expect(session.save({ ...observation(), supply: [] })).toBe(false);
+    expect(session.canSave()).toBe(true);
+    expect(session.save(observation(now + 1))).toBe(true);
+    expect(disk.setItem).toHaveBeenCalledOnce();
     clock.mockRestore();
   });
 
@@ -226,6 +228,28 @@ describe("the harbour remembers (pharosville.reading.v2)", () => {
     const disk = new Map(Object.entries(entries));
     return { disk, store: { getItem: vi.fn((k: string) => disk.get(k) ?? null), setItem: vi.fn((k: string, v: string) => { disk.set(k, v); }), removeItem: vi.fn((k: string) => { disk.delete(k); }) } };
   }
+
+  it("salvages valid marks and last from a damaged ring", () => {
+    const last = observation(), early = visitMark(observation(now - 60000));
+    const wire = JSON.parse(serializeRing({ last, marks: [early, visitMark(last)] })!);
+    wire.marks.splice(1, 0, ["broken"]);
+    wire.marks[2][1][3] = now + 1;
+    expect(parseRing(JSON.stringify(wire), now)).toEqual({ last, marks: [early, visitMark(last)] });
+  });
+
+  it("respects deletion before a queued save and appends to the latest disk marks", () => {
+    const first = observation(now - 60000), second = observation(now - 30000), last = observation();
+    const { disk, store } = keyed({ [READING_KEY]: serializeObservation(first) });
+    const session = createReadingSession(() => store, now);
+    disk.set(READING_KEY, serializeRing({ last: second, marks: [visitMark(first), visitMark(second)] })!);
+    expect(session.save(last)).toBe(true);
+    expect(parseRing(disk.get(READING_KEY)!, now)?.marks).toHaveLength(3);
+    const pending = createReadingSession(() => store, now);
+    disk.clear();
+    expect(pending.save(last)).toBe(false);
+    expect(pending.getSnapshot().prior).toBeNull();
+    expect(disk.size).toBe(0);
+  });
 
   it("migrates a v1 snapshot losslessly into the v2 ring and retires the v1 key only after v2 is written", () => {
     const prior = observation(now - 86400e3), current = observation();

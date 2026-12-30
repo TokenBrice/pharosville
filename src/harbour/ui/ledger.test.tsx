@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
+import { compareTable } from "./panel-actions/compare";
+import { officeChain } from "./places";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
 import { panelFixture } from "./__fixtures__/store";
@@ -20,6 +22,17 @@ afterEach(() => { cleanup(); f.dispose(); vi.useRealTimers(); vi.restoreAllMocks
 const mount = () => render(<StoreContext.Provider value={f.store}><Ledger onClose={() => f.store.set({ ledgerOpen: false })} /><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
 
 describe("ledger research context", () => {
+  it("links each tab to the live panel and re-focuses the title on a rapid reopen", () => {
+    mount();
+    for (const tab of screen.getAllByRole("tab")) {
+      expect(document.getElementById(tab.getAttribute("aria-controls")!)).toBe(screen.getByRole("tabpanel"));
+    }
+    screen.getAllByRole("tab")[0].focus();
+    act(() => f.store.set({ ledgerOpen: false }));
+    act(() => f.store.set({ ledgerOpen: true }));
+    expect(document.activeElement?.id).toBe("hb-ledger-title");
+  });
+
   it("keeps query, sort, scroll and row across Read, Locate, Return, tab switches and unmount", () => {
     const ui = mount(), fly = vi.spyOn(f.store, "flyTo");
     fireEvent.click(screen.getByRole("tab", { name: /Coins/ }));
@@ -197,6 +210,37 @@ describe("two-way dependence and the Mortality Atlas (P1-D)", () => {
 });
 
 describe("coin ↔ chain dependence in the folio (P1-D)", () => {
+  it("matches padded pier names to the movers board and harbour office by slug", () => {
+    const chain = "  Hyperliquid L1 ";
+    f.model.harbours[0].chain = chain;
+    const rows = f.ctx.services.get("feed")!.payloads.chains!.data!.chains;
+    rows[0] = { ...rows[0], id: "hyperliquid-l1", name: chain.trim(), change24hPct: 0.2 };
+    const layout = f.ctx.services.get("layout")!;
+    const pier = { ...layout.piers[0], id: "unrelated-id", chain };
+    expect(officeChain({ ...layout, piers: [pier] }, "harbour-office:hyperliquid-l1")).toBe(chain);
+    render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
+    act(() => f.store.select({ kind: "landmark", id: "harbourmaster" }));
+    expect(screen.getByText("Largest 24 h gain · Hyperliquid L1 +20.0%")).toBeTruthy();
+  });
+
+  it("uses only live core coins for the leader, composition and comparison HHI", () => {
+    const b = f.model.boats[0];
+    f.model.harbours[0].supplyUsd = 4e9;
+    f.model.boats.push(
+      { ...b, id: "another", symbol: "LIVE", supply: 3e9, chainShares: [{ chain: "Ethereum", usd: 3e9, share: 1 }] },
+      { ...b, id: "wreck", symbol: "DEAD", state: "wrecked", supply: 10e9, chainShares: [{ chain: "Ethereum", usd: 10e9, share: 1 }] },
+      { ...b, id: "fund", listingClass: "tokenized-fund" },
+    );
+    render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
+    act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
+    expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe("LIVE 75%");
+    expect(screen.getByRole("img", { name: "Fleet composition: LIVE 75%, USDC 25%" })).toBeTruthy();
+    const index = screen.getByText("Herfindahl index").nextSibling?.textContent;
+    expect(index).toBe("6250 / 10,000");
+    const [chain] = compareTable(f.model, [{ kind: "chain", id: "ethereum" }], TRUTH_NOW).columns;
+    expect(chain.cells.spread.text).toBe(`2 coins · HHI ${index}`);
+  });
+
   it("reads each chain both ways on the vessel and the chain's concentration on its harbour, naming the denominator", () => {
     const b = f.model.boats[0];
     f.model.harbours = [{ ...f.model.harbours[0], supplyUsd: 4e9 }];
@@ -206,8 +250,8 @@ describe("coin ↔ chain dependence in the folio (P1-D)", () => {
     expect(within(both).getByRole("rowheader", { name: "Ethereum" }).closest("tr")!.textContent).toBe("Ethereum100%25%");
     act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
     expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe(`${b.symbol} 25%`);
-    expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("625 / 10,000");
-    expect(screen.getByText(/the sum of core stablecoins reported on Ethereum, not its whole economy/)).toBeTruthy();
+    expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("10000 / 10,000");
+    expect(screen.getByText("Concentration covers only live core stablecoins reported on Ethereum.")).toBeTruthy();
     const peek = screen.getByRole("button", { name: "Peek harbour" });
     expect(peek.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(peek);

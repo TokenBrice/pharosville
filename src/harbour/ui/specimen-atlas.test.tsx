@@ -46,6 +46,7 @@ describe("the Vessel Specimen", () => {
     expect(screen.getByRole("img").getAttribute("aria-label")).toContain("Reefed canvas, Reefed: DEWS Warning");
     const legend = screen.getByRole("list", { name: "USDC: the signs on this specimen" });
     const reef = within(legend).getByRole("button", { name: /Reefed canvas/ });
+    reef.focus();
     fireEvent.click(reef);
     expect(reef.getAttribute("aria-pressed")).toBe("true");
     expect(within(legend).getByText("Reefed sails mean a current DEWS Alert, Warning or Danger, and nothing else.")).toBeTruthy();
@@ -70,6 +71,15 @@ describe("the Transparent Atlas", () => {
     ]);
   });
 
+  it("keeps Far Ports on the graphic and every smaller chain in the table", () => {
+    const b = boat({ chainShares: Array.from({ length: 12 }, (_, i) => ({ chain: "Port " + i, share: 1 / 12, usd: 1 })),
+      circuit: [{ chain: null, where: "far", share: 1, rawShare: 1 }] });
+    render(<TransparentAtlas b={b} />);
+    expect(screen.getByRole("img").textContent).toContain("Far Ports");
+    expect(screen.getByText(/Showing 10 of 13/)).toBeTruthy();
+    expect(within(screen.getByRole("table")).getAllByRole("rowheader")).toHaveLength(13);
+  });
+
   it("toggles each tracing sheet by keyboard-reachable checkbox and keeps the table twin whole", () => {
     const b = boat({ chainShares: [{ chain: "Ethereum", share: 1, usd: 9 }], circuit: [{ chain: null, where: "far", share: 1, rawShare: 1 }] });
     const ui = render(<TransparentAtlas b={b} />);
@@ -89,7 +99,9 @@ describe("the Transparent Atlas", () => {
 
 describe("Wreck Cove's Unplayed Names", () => {
   it("is offered in the cove and plays only on click, captioned from the recorded wrecks", async () => {
-    const { SidePanel } = await import("./Panel");
+    // The click loads the player and the memorial score lazily. Load both now: from a cold transform cache under parallel
+    // workers they outlast findByText's one second.
+    const [{ SidePanel }] = await Promise.all([import("./Panel"), import("./harbour-report/AudioRitePlayer"), import("../audio/unplayed-names")]);
     const [{ installDeadRecords }, { default: dead }] = await Promise.all([import("../model/obituary"), import("@shared/data/dead-stablecoins.json")]);
     installDeadRecords(dead as never);
     const { act } = await import("@testing-library/react");

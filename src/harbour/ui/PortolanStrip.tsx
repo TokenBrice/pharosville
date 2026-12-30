@@ -1,31 +1,26 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import type { Freshness, HarbourModel } from "../model/types";
 import { mineralPigment, scarletSafe } from "../fleet/livery";
+import { ARC_ORDER } from "./place-index";
 import { money } from "./format";
 import { useStore, useUISlice } from "./hooks";
 import { archipelagoIslands, CHAIN_COLOR, islandChainAt, placeName } from "./places";
 import { getLayout, isArchipelago, type PickHit } from "./services";
 import type { HarbourUIStore } from "./store";
 
-/**
- * The eight chain islands in their true geographic arc, west → south → east → north → north-west round the civic core
- * (Polygon · Arbitrum · Base · Ethereum · Solana · BSC · Tron · Hyperliquid). Any other piered harbour follows.
- */
-export const PORTOLAN_ORDER = ["Polygon", "Arbitrum", "Base", "Ethereum", "Solana", "BSC", "Tron", "Hyperliquid L1"] as const;
-
 /** The civic set-pieces and sea zones after the divider: each a panel id and its chart name. */
-export const PORTOLAN_PLACES = [
+const PORTOLAN_PLACES = [
   { id: "pharos", name: "The Pharos" },
   { id: "shoals", name: "The Shoals" },
   { id: "wreck-cove", name: "Wreck Cove" },
 ] as const;
 
-export interface Port { chain: string; supplyUsd: number; share: number; visitors: number }
+interface Port { chain: string; supplyUsd: number; share: number; visitors: number }
 
 /** The piered harbours in portolan order (only those the model carries: no invented port). */
 export function portolanPorts(model: HarbourModel | null): Port[] {
   const piered = (model?.harbours ?? []).filter((h) => h.piered);
-  const rank = (c: string) => { const i = (PORTOLAN_ORDER as readonly string[]).indexOf(c); return i < 0 ? 99 : i; };
+  const rank = (c: string) => { const i = (ARC_ORDER as readonly string[]).indexOf(c); return i < 0 ? 99 : i; };
   return piered.slice().sort((a, b) => rank(a.chain) - rank(b.chain) || b.supplyUsd - a.supplyUsd)
     .map((h) => ({ chain: h.chain, supplyUsd: h.supplyUsd, share: h.share, visitors: h.visitors }));
 }
@@ -57,7 +52,7 @@ export const crestInk = (chain: string): string => {
 export const shortPort = (chain: string): string => chain.replace(/ L1$/, "");
 
 /** The register's three-letter port codes, in portolan order (an unknown harbour takes its first three letters). */
-export const PORT_CODES: Readonly<Record<string, string>> = {
+const PORT_CODES: Readonly<Record<string, string>> = {
   Polygon: "POL", Arbitrum: "ARB", Base: "BAS", Ethereum: "ETH", Solana: "SOL", BSC: "BSC", Tron: "TRX", "Hyperliquid L1": "HPL",
 };
 export const portCode = (chain: string): string => PORT_CODES[chain] ?? shortPort(chain).replace(/[^a-z0-9]/gi, "").slice(0, 3).toUpperCase();

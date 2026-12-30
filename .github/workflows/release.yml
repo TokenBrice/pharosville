@@ -43,6 +43,7 @@ jobs:
        github.event.workflow_run.head_branch == 'main') ||
       (github.event_name == 'workflow_dispatch' && inputs.operation != 'audit')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       actions: read
       contents: write
@@ -52,6 +53,9 @@ jobs:
           fetch-depth: 0
           ref: main
           ssh-key: ${{ secrets.RELEASE_TAG_SSH_KEY }}
+      - uses: ./.github/actions/setup-workspace
+        with:
+          install-deps: "false"
       - name: Resolve and validate release declaration
         id: release
         env:
@@ -90,12 +94,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.release.outputs.title }}
+          TAG_EXISTS: ${{ steps.release.outputs.tag_exists }}
           TAG_MATCHES_TARGET: ${{ steps.release.outputs.tag_matches_target }}
         run: |
-          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # The releases list includes drafts, which the by-tag endpoint reports as 404. An API error stops the step here.
+          found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.RELEASE_TAG) | "draft=\(.draft) name=\(.name)"')"
+          if [ "$found" = "draft=false name=$RELEASE_TITLE" ]; then
+            # An unchanged version is a no-op even when its tag points at an earlier commit, but the tag must exist.
+            if [ "$TAG_EXISTS" != "true" ]; then
+              echo "GitHub Release $RELEASE_TAG is published, but Git tag $RELEASE_TAG is missing." >&2
+              echo "Restore the tag on the commit that was released, then rerun this workflow." >&2
+              exit 1
+            fi
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "GitHub Release $RELEASE_TAG already exists; publication is a no-op."
             exit 0
+          fi
+          if [ -n "$found" ]; then
+            echo "GitHub Release $RELEASE_TAG exists but is not the published \"$RELEASE_TITLE\":" >&2
+            echo "$found" >&2
+            exit 1
           fi
           echo "exists=false" >> "$GITHUB_OUTPUT"
           if [ "$TAG_MATCHES_TARGET" != "true" ]; then
@@ -130,15 +150,15 @@ jobs:
         if: steps.published.outputs.exists != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          HISTORICAL: ${{ steps.release.outputs.historical }}
+          IS_LATEST: ${{ steps.release.outputs.is_latest }}
           RELEASE_TAG: ${{ steps.release.outputs.tag }}
           RELEASE_TITLE: ${{ steps.release.outputs.title }}
           TAG_EXISTS: ${{ steps.release.outputs.tag_exists }}
           TARGET_SHA: ${{ steps.release.outputs.target_sha }}
         run: |
-          latest_flag="--latest"
-          if [ "$HISTORICAL" = "true" ]; then
-            latest_flag="--latest=false"
+          latest_flag="--latest=false"
+          if [ "$IS_LATEST" = "true" ]; then
+            latest_flag="--latest"
           fi
           if [ "$TAG_EXISTS" != "true" ]; then
             git config user.name "github-actions[bot]"
@@ -157,6 +177,7 @@ jobs:
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.operation == 'audit')
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -164,6 +185,10 @@ jobs:
         with:
           fetch-depth: 0
           ref: main
+          persist-credentials: false
+      - uses: ./.github/actions/setup-workspace
+        with:
+          install-deps: "false"
       - name: Audit changelog, tags, and GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}

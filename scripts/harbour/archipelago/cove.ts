@@ -3,8 +3,8 @@ import { buildOcclusionBVH, raycastOcclusionBVH, type OcclusionBVH } from "../..
 import {
   CAUSE_FAMILIES, formsPlan, HERO_SPREAD, ITEM_LOA, KIT_PLAN, planCorners, slotForms, TIER_SPREAD,
 } from "../../../src/harbour/fleet/wreck-forms";
-import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
-import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../../src/harbour/ui/static-data";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
+import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../../src/harbour/model/static-data";
 import deadStablecoinAsset from "../../../shared/data/dead-stablecoins.json";
 import runtimeSlimAsset from "../../../shared/data/stablecoins/runtime-slim.json";
 import type { DeadStablecoin } from "../../../shared/types/market";
@@ -463,8 +463,10 @@ export const COVE_RANKED = [...COVE_REGISTER].sort((a, b) =>
 /** Ranks whose dead coin died by decree (regulatory): [1, 13, 45, 52, 56, 79] in today's merged register. */
 export const DECREE_RANKS: ReadonlySet<number> = new Set(
   COVE_RANKED.flatMap((d, i) => causeFamily(d) === "decree" ? [i + 1] : []));
-/** Slots the cove authors: every merged-register coin (135 today). */
-export const COVE_SLOTS = 135;
+/** Least slots the cove authors, however short the register. */
+export const COVE_SLOTS_MIN = 135;
+/** Slots the cove authors: every merged-register coin, so a weekly data sync that adds a dead coin gets her a berth. */
+export const COVE_SLOTS = Math.max(COVE_SLOTS_MIN, COVE_REGISTER.length);
 export const COVE_POSTS = 20;
 const POST_GAP = 5.2, POST_D = 25, POST_SCALE = 2.2;
 /** Least gap (m) between two slots' footprints (every form either may take, at its largest spread). */
@@ -631,7 +633,8 @@ export function slotPostMargin(g: (x: number, z: number) => number, s: Pick<Cove
 const RING_C = coveAt(0, -60), RING_R = 19;
 interface Region { psi: [number, number]; d: [number, number]; sits: "sand" | "water"; seed: Vec2; ring?: { c: Vec2; r: number } }
 
-export function composeCove(ground = new CoveGround()) {
+/** Compose the cove with `count` wreck slots (`missing` lists the ranks no region could take). */
+export function composeCove(ground = new CoveGround(), count = COVE_SLOTS) {
   const g = (x: number, z: number) => { const y = ground.at(x, z); return y === -Infinity ? -8 : y; };
   const taken: TakenPoly[] = [];
   const take = (poly: Poly) => {
@@ -744,6 +747,9 @@ export function composeCove(ground = new CoveGround()) {
     // overflow: anywhere on the shelf, out to the jaws
     shelf: { psi: [-2.3, 2.3], d: [-90, -4], sits: "water", seed: coveAt(0.9, -30) },
     ring: { psi: [-0.6, 0.6], d: [-76, -34], sits: "water", seed: RING_C, ring: { c: RING_C, r: RING_R } },
+    // last resort, unused today: a longer register outgrows the shelf (it holds 136, fewer when the newly dead outrank
+    // the small wrecks), so any later rank may take the open water between the horns, from the bay's middle outward
+    mouth: { psi: [2.3, 2 * Math.PI - 2.3], d: [-96, -14], sits: "water", seed: coveAt(Math.PI, -96) },
   };
   /** Ring members: the first RING_N of every third tail rank. */
   const RING_N = 6;
@@ -751,10 +757,10 @@ export function composeCove(ground = new CoveGround()) {
     if (rank <= 2) return ["heroSand"];
     if (rank <= 4) return ["heroWater"];
     if (rank === HERO_SLOTS) return ["heroWater", "midWater"];
-    if (rank <= TAIL_RANK) return rank % 3 === 1 ? ["midWater", "midSand", "shelf"] : ["midSand", "midWater", "shelf"];
+    if (rank <= TAIL_RANK) return rank % 3 === 1 ? ["midWater", "midSand", "shelf", "mouth"] : ["midSand", "midWater", "shelf", "mouth"];
     const k = rank - TAIL_RANK - 1;
-    if (k < 3 * RING_N && k % 3 === 2) return ["ring", "bar", "north", "south"];
-    return [["north", "south", "bar"][k % 3], "south", "north", "bar", "shelf"];
+    if (k < 3 * RING_N && k % 3 === 2) return ["ring", "bar", "north", "south", "mouth"];
+    return [["north", "south", "bar"][k % 3], "south", "north", "bar", "shelf", "mouth"];
   };
   const slots: CoveSlotSpec[] = [], missing: number[] = [];
   const fits = (s: CoveSlotSpec, poly: Poly, lengths: number[]) => {
@@ -799,7 +805,7 @@ export function composeCove(ground = new CoveGround()) {
     const dx = px - rcx, dz = pz - rcz;
     return dx * dx + dz * dz <= ringLim2 && Math.hypot(dx, dz) < ringClear;
   };
-  for (let rank = 1; rank <= COVE_SLOTS; rank++) {
+  for (let rank = 1; rank <= count; rank++) {
     let placed: CoveSlotSpec | null = null;
     for (const key of order(rank)) {
       const [kit, scale]: [string, number] = key === "ring" ? ["wreck_rib_cage", 0.42] : kitPlan(rank);

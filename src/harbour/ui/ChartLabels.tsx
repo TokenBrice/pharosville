@@ -1,4 +1,5 @@
 import { useMemo, useRef, type RefObject } from "react";
+import { chainSlug } from "../model/classify";
 import { isCoreBoat } from "../model/types";
 import { cullLabels, type LabelBox } from "./cull";
 import { useFrame, useFrameWrite, usePresence, useStore, useUISlice } from "./hooks";
@@ -316,7 +317,6 @@ export function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUISt
 
   if (L?.version === 3) {
     const harbourAnchor = new Map(raw.filter((l) => l.kind === "harbour").map((l) => [l.id, l.anchor]));
-    const slug = (c: string) => c.toLowerCase().replace(/\s+/g, "-");
     // the islands' supply is the stablecoin register's: its freshness is spoken in every cartouche's name (never read
     // as current when it is not), as the Portolan Strip's ports say it
     const supply = model?.truth.stablecoins?.state ?? "unavailable";
@@ -327,7 +327,7 @@ export function buildLabels(store: HarbourUIStore, model: ReturnType<HarbourUISt
       if (isl.id === "civic-acropolis") {
         // the civic island is Ethereum's: its name pins to the marina's quay (where the piers leave the shore), leaving
         // the acropolis its own and never floating in the open water beyond the pierheads
-        const water = harbourAnchor.get(`harbour-${slug(chain)}`);
+        const water = harbourAnchor.get(`harbour-${chainSlug(chain)}`);
         at = marinaShore(L, chain) ?? (water ? [water[0], 10, water[2]] : centre);
       } else {
         // an outer island's name hangs beyond its coast, pinned to the rim, never on its piers or pines

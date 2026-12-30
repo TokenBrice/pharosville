@@ -2,11 +2,13 @@
  * Pure fleet logic (no three.js): which kit hull a boat sails, and the rig pose from heading + wind.
  */
 import type { HullClass } from "../layout/types";
+import { CLASS_ORDER } from "../model/classify";
 import { isTokenizedFund, type Boat } from "../model/types";
 
 export type Family = "usd" | "eur" | "gold" | "fiat" | "other";
 
-const CLASS_ORDER: readonly HullClass[] = ["skiff", "boat", "small", "medium", "large", "flagship"];
+/** Smallest first: at equal distance a family's smaller hull is preferred to its larger. */
+const ASCENDING: readonly HullClass[] = [...CLASS_ORDER].reverse();
 
 /**
  * Kit variants available per family, by class (public/harbour/kit/manifest.json), in manifest order: a bucket can hold
@@ -39,11 +41,11 @@ export function pickVariant(index: VariantIndex, family: string, cls: HullClass,
   const fam = index[family] ?? index.other ?? index.usd;
   const own = fam?.[cls];
   if (own?.length) return pickInBucket(own, id);
-  const ci = CLASS_ORDER.indexOf(cls);
+  const ci = ASCENDING.indexOf(cls);
   if (fam) {
-    for (let d = 1; d < CLASS_ORDER.length; d++) {
+    for (let d = 1; d < ASCENDING.length; d++) {
       for (const j of [ci - d, ci + d]) {
-        const c = CLASS_ORDER[j];
+        const c = ASCENDING[j];
         const b = c ? fam[c] : undefined;
         if (b?.length) return pickInBucket(b, id);
       }

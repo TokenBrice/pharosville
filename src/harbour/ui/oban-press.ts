@@ -3,7 +3,7 @@
  * capture, the PNG `iTXt` provenance chunk, and the receipt verso / diptych. Pure JS, no dependency.
  */
 import type { PostcardFrame } from "./postcard";
-import { PRINT_INKS, type postcardCaption } from "./postcard";
+import { OBAN_MAX_PX, wrap, PRINT_INKS, type postcardCaption } from "./postcard";
 
 // ------------------------------------------------------------------ PNG iTXt provenance
 
@@ -60,7 +60,8 @@ export function readItxt(png: Uint8Array): Array<{ keyword: string; text: string
     if (type === "iTXt") {
       const data = png.subarray(at + 8, at + 8 + len), nul = data.indexOf(0);
       const lang = data.indexOf(0, nul + 3), tkey = data.indexOf(0, lang + 1);
-      out.push({ keyword: dec.decode(data.subarray(0, nul)), text: dec.decode(data.subarray(tkey + 1)), crcOk: crc32(png.subarray(at + 4, at + 8 + len)) === view.getUint32(at + 8 + len) });
+      if (nul > 0 && nul <= 79 && nul + 2 < data.length && data[nul + 1] === 0 && data[nul + 2] === 0 && lang >= 0 && tkey >= 0)
+        out.push({ keyword: dec.decode(data.subarray(0, nul)), text: dec.decode(data.subarray(tkey + 1)), crcOk: crc32(png.subarray(at + 4, at + 8 + len)) === view.getUint32(at + 8 + len) });
     }
     if (type === "IEND") break;
     at += 12 + len;
@@ -79,7 +80,7 @@ export async function withProvenance(blob: Blob, receiptJson: string): Promise<B
 
 // ------------------------------------------------------------------ the tiled Ōban capture
 
-export type PrintTile = (ox: number, oy: number, scale: number) => void;
+type PrintTile = (ox: number, oy: number, scale: number) => void;
 /** Each tile overlaps its neighbours by this share of a tile, then is cropped back, so seams never show the edge. */
 export const TILE_OVERLAP = 0.04;
 
@@ -94,35 +95,46 @@ export function tileWindow(i: number, j: number, n: number, overlap = TILE_OVERL
  * revision and model (otherwise the harbour changed mid-print and the caller falls back to a single frame).
  */
 export async function pullTiles(capture: (signal?: AbortSignal, tileIndex?: number) => Promise<PostcardFrame>, setTile: PrintTile, n: 2 | 3, signal?: AbortSignal): Promise<PostcardFrame> {
-  const tiles: Array<{ i: number; j: number; shot: PostcardFrame }> = [];
+  let receipt: PostcardFrame["receipt"] | undefined;
+  let fw = 0, fh = 0;
+  const out = document.createElement("canvas");
+  const c = out.getContext("2d");
+  if (!c) throw new Error("Tile canvas unavailable");
   try {
-    let idx = 0;
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
       signal?.throwIfAborted();
       const win = tileWindow(i, j, n);
       setTile(win.ox, win.oy, win.scale);
-      tiles.push({ i, j, shot: await capture(signal, idx++) });
+      const shot = await capture(signal, j * n + i);
+      const { frame } = shot;
+      try {
+        signal?.throwIfAborted();
+        const cw = Math.round(frame.width * win.keep), ch = Math.round(frame.height * win.keep);
+        if (!receipt) {
+          receipt = shot.receipt;
+          fw = frame.width; fh = frame.height;
+          const scale = Math.min(1, OBAN_MAX_PX / (n * Math.max(cw, ch)));
+          out.width = Math.round(cw * n * scale);
+          out.height = Math.round(ch * n * scale);
+        } else if (shot.receipt.fleetRevision !== receipt.fleetRevision || shot.receipt.modelBuiltAtMs !== receipt.modelBuiltAtMs || frame.width !== fw || frame.height !== fh) {
+          throw new Error("The harbour changed between tiles");
+        }
+        // Round shared boundaries once, including the final partial pixel.
+        const x = Math.round(i * out.width / n), y = Math.round(j * out.height / n);
+        c.drawImage(frame, Math.round(fw * win.crop), Math.round(fh * win.crop), cw, ch, x, y,
+          Math.round((i + 1) * out.width / n) - x, Math.round((j + 1) * out.height / n) - y);
+      } finally { frame.width = 0; }
     }
+    return { frame: out, receipt: receipt! };
   } finally { setTile(0, 0, 1); }
-  const first = tiles[0].shot;
-  const fw = first.frame.width, fh = first.frame.height;
-  if (tiles.some((t) => t.shot.receipt.fleetRevision !== first.receipt.fleetRevision || t.shot.receipt.modelBuiltAtMs !== first.receipt.modelBuiltAtMs || t.shot.frame.width !== fw || t.shot.frame.height !== fh)) {
-    throw new Error("The harbour changed between tiles");
-  }
-  const win = tileWindow(0, 0, n);
-  const cw = Math.round(fw * win.keep), ch = Math.round(fh * win.keep);
-  const out = document.createElement("canvas");
-  out.width = cw * n; out.height = ch * n;
-  const c = out.getContext("2d")!;
-  for (const t of tiles) c.drawImage(t.shot.frame, Math.round(fw * win.crop), Math.round(fh * win.crop), cw, ch, t.i * cw, t.j * ch, cw, ch);
-  return { frame: out, receipt: first.receipt };
 }
 
 // ------------------------------------------------------------------ the receipt verso and the diptych
 
 /** The verso: the immutable reading receipt typeset on the same paper, the height of the recto. */
 export function verso(cap: ReturnType<typeof postcardCaption>, height: number, width = Math.round(height * 0.62)): HTMLCanvasElement {
-  const out = document.createElement("canvas"), c = out.getContext("2d")!, ink = PRINT_INKS[cap.palette];
+  const out = document.createElement("canvas"), c = out.getContext("2d"), ink = PRINT_INKS[cap.palette];
+  if (!c) throw new Error("Verso canvas unavailable");
   out.width = width; out.height = height;
   c.fillStyle = ink.paper; c.fillRect(0, 0, width, height);
   const m = Math.round(width * 0.08), px = Math.max(12, Math.round(width / 46));
@@ -133,12 +145,12 @@ export function verso(cap: ReturnType<typeof postcardCaption>, height: number, w
   let y = m + px * 3;
   cap.lines.forEach((line, i) => {
     c.fillStyle = cap.gaps[i] ? ink.stale : ink.note;
-    let row = "";
-    for (const word of line.split(/\s+/)) {
-      const next = row ? `${row} ${word}` : word;
-      if (row && c.measureText(next).width > width - 2 * m) { c.fillText(row, m, y); y += px * 1.45; row = word; } else row = next;
+    for (const row of wrap(c, line, width - 2 * m)) {
+      if (y + px > height - m) return;
+      c.fillText(row, m, y);
+      y += px * 1.45;
     }
-    if (row) { c.fillText(row, m, y); y += px * 1.9; }
+    y += px * 0.45;
   });
   return out;
 }
@@ -146,9 +158,13 @@ export function verso(cap: ReturnType<typeof postcardCaption>, height: number, w
 /** Recto and verso side by side on one sheet, with a fold gutter. */
 export function diptych(recto: HTMLCanvasElement, back: HTMLCanvasElement): HTMLCanvasElement {
   const gutter = Math.round(recto.height * 0.02), out = document.createElement("canvas");
-  out.width = recto.width + gutter + back.width; out.height = Math.max(recto.height, back.height);
-  const c = out.getContext("2d")!;
-  c.drawImage(recto, 0, 0); c.drawImage(back, recto.width + gutter, 0);
+  const width = recto.width + gutter + back.width, height = Math.max(recto.height, back.height);
+  const scale = Math.min(1, 8192 / Math.max(width, height));
+  out.width = Math.round(width * scale); out.height = Math.round(height * scale);
+  const c = out.getContext("2d");
+  if (!c) throw new Error("Diptych canvas unavailable");
+  c.drawImage(recto, 0, 0, recto.width * scale, recto.height * scale);
+  c.drawImage(back, (recto.width + gutter) * scale, 0, back.width * scale, back.height * scale);
   return out;
 }
 

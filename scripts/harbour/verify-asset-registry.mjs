@@ -15,6 +15,7 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
 import { glbCapacity, readGlbJson } from "./glb-json.mjs";
+import { PACK_COUNTS } from "./build-asset-registry.mjs";
 import { retainAssets } from "./retain-assets.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url)), dist = resolve(process.argv[2] ?? "dist");
@@ -32,10 +33,13 @@ for (const file of registry.files) {
     assert.throws(() => readAssetPack(invalid), /directory/);
   }
 }
-assert.deepEqual([...packs.values()].map((p) => Object.keys(p.entries).length).sort((a, b) => a - b), [17, 34, 38]);
 const packFile = (name) => registry.files.find((file) => file.url.endsWith(`/${name}.br`));
 const kitLodPack = packFile("kit-lod.pack"), kitFullPack = packFile("kit-full.pack"), civicPack = packFile("civic.pack");
 assert.ok(kitLodPack && kitFullPack && civicPack, "three hashed packs");
+assert.equal(packs.size, 3, "no other pack ships");
+const packCounts = Object.fromEntries([["kit-lod", kitLodPack], ["kit-full", kitFullPack], ["civic", civicPack]]
+  .map(([name, pack]) => [name, Object.keys(packs.get(pack.url).entries).length]));
+assert.deepEqual(packCounts, PACK_COUNTS, "pack membership counts");
 const kitManifest = JSON.parse(await readFile(resolve(root, "public/harbour/kit/manifest.json"), "utf8"));
 const expectedLod = [
   ...kitManifest.hulls.map((h) => `/harbour/kit/${h.lod}`),
@@ -63,7 +67,7 @@ for (const h of emittedKit.hulls) {
 assert.ok(registry.preloads.some((entry) => entry.url === kitLodPack.url), "kit-lod preload");
 assert.ok(registry.preloads.some((entry) => entry.url === civicPack.url), "civic preload");
 assert.ok(!registry.preloads.some((entry) => entry.url === kitFullPack.url), "kit-full deferred");
-// Every GLB shipped under public/harbour (kit, civic, v2 legacy and the v3 archipelago cells) has exactly one transport.
+// Every GLB shipped under public/harbour (kit, civic and archipelago cells) has exactly one transport.
 const walk = async (dir) => (await Promise.all((await readdir(dir, { withFileTypes: true }))
   .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
 const shippedGlbs = (await walk(resolve(root, "public/harbour"))).filter((file) => file.endsWith(".glb"))
@@ -158,11 +162,11 @@ for (const file of (await walk(resolve(dist))).filter((path) => /\.(?:html|js|cs
 // Two-release deploy, cold old-tab lazy request, bounded third release, and rollback republish.
 const fixture = await mkdtemp(resolve(tmpdir(), "pv-retention-"));
 const bodies = new Map(); let live;
-const makeRelease = async (letter) => {
+const makeRelease = async (letter, name = letter) => {
   const stored = brotliCompressSync(Buffer.from(`never-fetched lazy model ${letter}`)), digest = hash(stored);
   const file = { url: `/harbour/_immutable/${digest.slice(0, 24)}/lazy.glb.br`, sha256: digest, bytes: stored.length, encoding: "br", type: "model/gltf-binary" };
   bodies.set(file.url, stored);
-  const value = { version: 1, release: letter.repeat(24), files: [file] }, dir = resolve(fixture, letter);
+  const value = { version: 1, release: letter.repeat(24), files: [file] }, dir = resolve(fixture, name);
   await mkdir(dirname(resolve(dir, `.${file.url}`)), { recursive: true });
   await writeFile(resolve(dir, `.${file.url}`), stored); await writeFile(resolve(dir, "asset-registry.json"), JSON.stringify(value));
   return { dir, registry: value };
@@ -181,7 +185,8 @@ try {
   assert.ok((await readFile(resolve(b.dir, `.${a.registry.files[0].url}`))).equals(bodies.get(a.registry.files[0].url)));
   live = JSON.parse(await readFile(resolve(b.dir, "asset-registry.json"), "utf8"));
   // Fresh artifact of B redeployed over live B (A→B→B): A stays retained and A-only lazy assets stay served.
-  const b2 = await makeRelease("b");
+  const b2 = await makeRelease("b", "b2");
+  assert.ok(!existsSync(resolve(b2.dir, `.${a.registry.files[0].url}`)), "a fresh artifact carries no earlier release");
   await retainAssets(b2.dir, origin);
   const redeployed = JSON.parse(await readFile(resolve(b2.dir, "asset-registry.json"), "utf8"));
   assert.equal(redeployed.previous.release, a.registry.release); assert.equal(redeployed.previous.previous, undefined);
@@ -195,4 +200,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 32 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, ${Object.values(packCounts).join("/")} ${Object.keys(packCounts).join("/")} pack bounds, exact RGBA/coast, 20 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);

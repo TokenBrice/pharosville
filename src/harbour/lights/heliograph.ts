@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { chainSlug } from "../model/classify";
 import type { Freshness, HarbourModel } from "../model/types";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { LANTERN_HONEY } from "./lights-service";
@@ -62,9 +63,6 @@ const HONEY_LUMA = (() => { const c = new THREE.Color(HELIO_HONEY); return 0.212
 export function heliographNightGain(exposure = 1, ladderRef = 1): number {
   return (HELIO_RUNG * ladderRef) / (Math.max(exposure, 1e-3) * HONEY_LUMA);
 }
-
-/** "Hyperliquid L1" → "hyperliquid-l1" (the office plots' and the crest atlas's slugs). */
-export const chainSlug = (name: string): string => name.trim().toLowerCase().replace(/\s+/g, "-");
 
 export interface HeliographStore {
   /** Harbour-office plots (slug, x, z), from layout.civic: a flag site's chain is the nearest office. */

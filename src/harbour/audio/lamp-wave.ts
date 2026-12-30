@@ -4,6 +4,8 @@
  * one gentle D–G–A punctuation per wall-clock step and an arrival cascade from Pharos out to the edge
  * (or inward from the edge when the Pharos is dark). Reduced motion collapses both to a single D–A dyad.
  */
+import { clamp01 } from "./engine/mix";
+
 export interface LampWaveParams {
   x: number; z: number; footY: number; rMin: number; rMax: number; hTop: number; spread: number; fromEdge: number;
 }
@@ -24,7 +26,6 @@ export const LAMP_WAVE_HZ = [293.66, 293.66 * 4 / 3, 293.66 * 3 / 2, 587.32, 587
 export const MIN_WALL_GAP_SEC = 2.5;
 export const MIN_ARRIVE_GAP_SEC = 0.18;
 const WALL_HZ = [LAMP_WAVE_HZ[0], LAMP_WAVE_HZ[1], LAMP_WAVE_HZ[2]] as const;
-const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const fract = (v: number) => v - Math.floor(v);
 
 /** CPU mirror of lights/lamp-wave.ts's hbLampJitter. */
@@ -71,6 +72,8 @@ export function buildLampAnchors(layout: LampLayout, wave: LampWaveParams): Lamp
 export interface LampTrackState {
   nowSec: number; windowGlow: number; lampArrive: number; wave: LampWaveParams; reduced: boolean;
   anchors: readonly LampAnchor[]; panOf: (x: number, z: number) => number;
+  /** The Kindling (uLampSweep): the live rank delay of a point's bearing until the beam's next pass; none by default. */
+  sweepDelay?: (x: number, z: number) => number;
 }
 
 /** Tracks glow/arrival crossings and returns the chimes to dispatch (offset on the audio clock). */
@@ -96,7 +99,9 @@ export class LampWaveTracker {
     this.prevGlow = s.windowGlow; this.prevArrive = s.lampArrive;
     const out: LampEvent[] = [];
     const pan = (x: number, z: number) => Math.max(-1, Math.min(1, s.panOf(x, z)));
-    const rankOf = (a: LampAnchor) => a.rank ?? computeLampRank(a.x, a.y, a.z, computeLampJitter(a.x, a.z), s.wave);
+    // the anchors' own ranks are cached per layout; the sweep moves every frame (never inside the tower's bracket)
+    const rankOf = (a: LampAnchor) => (a.rank ?? computeLampRank(a.x, a.y, a.z, computeLampJitter(a.x, a.z), s.wave))
+      + (s.sweepDelay && Math.hypot(a.x - s.wave.x, a.z - s.wave.z) >= s.wave.rMin ? s.sweepDelay(a.x, a.z) : 0);
 
     // Wall-clock punctuation: one gentle D–G–A note per crossing, at least MIN_WALL_GAP_SEC apart.
     if (s.reduced) {

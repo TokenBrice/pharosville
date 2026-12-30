@@ -12,8 +12,8 @@ import type { DeadStablecoin } from "@shared/types/market";
 import { logosById, runtimeLogoPath } from "../../lib/logos";
 import cemeteryLogos from "./cemetery-logos.json";
 
-import { bornOf, causeFamily } from "../ui/cemetery-classify";
-import type { CauseFamily } from "../ui/cemetery-classify";
+import { bornOf, causeFamily } from "./cemetery-classify";
+import type { CauseFamily } from "./cemetery-classify";
 export { bornOf, causeFamily };
 export type { CauseFamily };
 

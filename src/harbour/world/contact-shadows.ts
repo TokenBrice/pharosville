@@ -135,7 +135,11 @@ export class ContactShadows {
   private grow(capacity: number): void {
     const a = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(THREE.DynamicDrawUsage);
     const b = new THREE.InstancedBufferAttribute(new Float32Array(capacity * 4), 4).setUsage(THREE.DynamicDrawUsage);
-    if (this.a) { a.array.set(this.a.array); b.array.set(this.b.array); }
+    if (this.a) {
+      a.array.set(this.a.array); b.array.set(this.b.array);
+      // three caches an instanced geometry's draw limit on its first bind and clears it only on dispose
+      this.geometry.dispose();
+    }
     this.a = a; this.b = b; this.capacity = capacity;
     this.geometry.setAttribute("iA", a);
     this.geometry.setAttribute("iB", b);

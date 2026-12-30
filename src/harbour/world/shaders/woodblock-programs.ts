@@ -10,16 +10,14 @@ import { BEAM_LIGHT_GLSL } from "../../beam/beam-light-glsl";
 import { SWAY_VERTEX_DECL } from "../sway";
 import { runupUniforms, WB_SWASH_GLSL } from "../runup";
 import { DRY_SEASON_GLSL, SPRING_TURF_GLSL, STRAW, STRAW_GLSL } from "../ground-year";
+import { GROUNDCOVER_ARCHETYPES as GC_ORDER } from "../hbgc-codec";
 import {
   WOODBLOCK_BANDS, WB_RAMP, WB_SHADOW_WASH, WB_ARCH_WRAP, WB_BERO_AI, WB_AERIAL, WB_DUSK_PARCHMENT, WB_DUSK_PARCHMENT_MIX, WB_DUSK_PARCHMENT_LIFT, WB_DUSK_TOP_BOUNCE, WB_LANTERN_HONEY, WB_LANTERN_HONEY_PULL, WB_CARVE, WB_CAUSTIC, WB_MIZU_AKARI, WB_PROXIMITY, WB_INK_IN, WB_PAVING, WB_CLIFF, WB_SNOW, WB_SOFFIT_LANTERN, KIT_PATTERNS, WB_KIRA, WB_BEAM_PRINT, WOODBLOCK_PROGRAMS, WOODBLOCK_OBJECT_IDS, OBJECT_ID_FIRST, OBJECT_ID_LAST, WOODBLOCK_KIND_FLAGS, WB_DECOR_RUNG, WB_WINDOW_TINT, WB_WINDOW_TINT_FLOOR, WB_WINDOW_PANE, EMISSIVE_ROLES, EMISSIVE_CAPS, WB_DUSK_BLOSSOM_SAT, WB_PASTEL_HUE, woodblockGlobals, WB_LIGHTNING, linearOf, WB_INK_GLSL, WB_TONE_GLSL, WB_SURFACE_PARS_GLSL, WB_CARVE_GLSL, WB_SCARLET_GUARD_GLSL, WB_ALARM_LIGHT_GLSL, WB_METAL_GLSL, WB_FOLIAGE_LIGHT_CAP, WB_VEG_LEAF, WB_VEG_SEASON, WB_VEG_PROTO, WB_EVERGREEN_SEASON, WB_PINE_TIERS, WB_TERRAIN_CRAFT, WB_LAWN_YEAR, WB_NIGHT_PALE, WB_GC_PIGMENTS, WB_GC_SEASON, WB_GC_GROUND, WB_GC_STIFFNESS, WB_GC_FADE, WB_GC_EVERGREEN, WB_GC_INK, WB_GC_ROOT_AO, WB_GC_NIGHT_Y, WB_GC_PROGRAM, WB_GC_POSE_GLSL,
+  f, LUMA, v3,
   type WoodblockKind, type EmissiveRole, type WoodblockProgramOptions,
 } from "./woodblock";
 
-const LUMA: readonly [number, number, number] = [0.2126, 0.7152, 0.0722];
-const f = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : v.toPrecision(6).replace(/0+$/, "").replace(/\.$/, ".0"));
-const GC_ORDER = ["grass", "understory", "maquis", "flowers", "rocks", "coastal", "urban"] as const;
 const gcVec3s = (keyOf: (i: number) => string) => GC_ORDER.map((_, i) => v3(linearOf(keyOf(i)))).join(", ");
-const v3 = (c: readonly number[]) => `vec3(${f(c[0])}, ${f(c[1])}, ${f(c[2])})`;
 
 /** WB_GC vertex declarations: instance attributes, pigments, seasons, fade and the flower scale. */
 const WB_GC_VERT_DECL = /* glsl */ `
@@ -467,7 +465,7 @@ void main() {
   if (uWbDetail > 0.75) {
     float padY = wp.y / ${f(WB_PINE_TIERS.padM)} + 0.3 * sin(wp.x * 0.55 + 1.3 * sin(wp.z * 0.43));
     float under = (1.0 - smoothstep(0.0, 0.28, fract(padY))) * wbCarveFade(fwidth(padY)) * evg;
-    float rimK = pow(1.0 - abs(dot(n, V)), 3.0) * smoothstep(0.1, 0.6, dot(-V, L)) * smoothstep(-0.1, 0.4, n.y)
+    float rimK = pow(max(1.0 - abs(dot(n, V)), 0.0), 3.0) * smoothstep(0.1, 0.6, dot(-V, L)) * smoothstep(-0.1, 0.4, n.y)
       * smoothstep(0.02, 0.15, L.y) * (1.0 - uNight) * smoothstep(0.5, 0.92, uAizuriSat) * shadowWash * evg;
     light = clamp(light - ${f(WB_PINE_TIERS.shade)} * under + ${f(WB_PINE_TIERS.rim)} * rimK, 0.0, fCap);
     albedo *= mix(vec3(1.0), wbHue(uWbSunTint, 0.6) * 1.04, rimK * ${f(WB_PINE_TIERS.rimTint)});

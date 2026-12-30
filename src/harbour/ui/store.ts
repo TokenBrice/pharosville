@@ -14,30 +14,33 @@ import type { Engine } from "../engine/engine";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { isCoreBoat, isTokenizedFund, type Boat, type HarbourModel, type PsiComponentsReading } from "../model/types";
 import { PANEL_LANDMARKS, whereabouts, type Whereabouts } from "./facts";
-import { terrainOccludes } from "./pick-visibility";
+import { inPoly, seaZones, terrainOccludes } from "../layout/geometry";
 import { UIPicking } from "./picking";
-import { civicTop, inPoly, INSPECTABLE_PLACES, islandAt, placeName, plotFor, seaZones, zoneFor } from "./places";
+import { civicTop, INSPECTABLE_PLACES, islandAt, placeName, plotFor, zoneFor } from "./places";
 import { boundsCenter, buildPlaceIndex, cycleEntry, HARBOUR_FOCUS_RANGE, inBounds, parseSubjectAliases, placeFor, SUBJECT_ALIAS_PARAMS, type PlaceEntry } from "./place-index";
 import { arrivalAnchors, eightViews, hakkeiFrame, hakkeiPoseFor, idleBreath, incidentPoseFor, LONG_WATCH_DWELL_S, watchBreath, watchSources, WATCH_DWELL_S, type WatchStop } from "./watch";
 import { CHART_LENSES, type ChartLens } from "./picking";
 import type { ProofLens, ProofLensInput } from "../engine/woodblock-post";
-import { money } from "./format";
-import { PLACE_NAME } from "./places";
 import { truthCopy } from "./truth-copy";
 import { postcardReceipt, type PostcardFrame } from "./postcard";
 import { renderedPresentation } from "./presentation";
 import { duskWeight, nextPalette, registerPaletteTokens, type Palette } from "./palette";
 import { ElementMeasurements } from "./measurements";
-import { footprintBounds, moveToView, onCurvePose, releaseKeyOrbit, shortestYaw, stepKeyOrbit, usableSpace, type CameraView, type ScreenRect, type SubjectBounds } from "./camera-moves";
-import { readShortcuts } from "./shortcuts";
+import { footprintBounds, moveToView, onCurvePose, shortestYaw, usableSpace, type CameraView, type ScreenRect, type SubjectBounds } from "./camera-moves";
+import { readShortcuts, releaseKeyOrbit, stepKeyOrbit } from "../engine/key-orbit";
 import { LEDGER_PANES_MIN_PX, newLedgerContext, type LedgerContext, type LedgerTab, type LedgerView } from "./ledger-state";
 import { deadSummaries } from "../model/obituary";
 import { yardCoins } from "./yard";
-import { RouteLine, type Itinerary } from "../fleet/route-line";
+import { backingItinerary, RouteLine, type Itinerary } from "../fleet/route-line";
+import { ReadersLoupe, type LoupeGeometry, type LoupeNote } from "./store-loupe";
 import { landmarkHover } from "../world/landmark-hover";
+import { guideStopFor } from "./guide-stop";
 import { preloadDetails } from "./details";
 import { PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "../sim/sim";
-import { ensureMotionService, getCove, getLayout, getModel, getSim, sameHit, type MotionService, type PickHit, type PickingService } from "./services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
+import { getCove, getLayout, getModel, getSim, sameHit, type PickHit, type PickingService } from "./services";
+
+export type { LoupeNote };
 
 export interface UIState {
   model: HarbourModel | null;
@@ -60,7 +63,7 @@ export interface UIState {
   /** A postcard frame is being taken: the overlay UI steps aside. */
   capturing: boolean;
   /** The harbourmaster's watch (W): the current stop's coin and why it is shown, or null. */
-  watch: { symbol: string; line: string } | null;
+  watch: { symbol: string; line: string; inspectable?: boolean } | null;
   /** The current watch stop's Eight Views print title (watch.ts HAKKEI_TITLE), only while that stop's reading holds. */
   watchTitle?: string | null;
   /** The overlay palette (palette.ts): the night bridge after dusk, from the clock's night factor. Absent reads as day. */
@@ -89,12 +92,6 @@ export interface UIState {
   prismOff?: boolean;
 }
 
-/** P2-C one subject inside the Reader's Loupe: its name and the reading it carries (empty when none is current). */
-export interface LoupeNote { key: string; hit: PickHit; label: string; detail: string }
-/** P2-C the loupe's radius (CSS px) and how many subjects it letters at most; notes refresh at this period (ms). */
-export const LOUPE_RADIUS_PX = 110;
-export const LOUPE_NOTES_MAX = 4;
-export const LOUPE_NOTES_MS = 250;
 /** P2-C how long the "Resume following" slip waits before it leaves by itself (ms). */
 export const RESUME_FOLLOW_MS = 12000;
 /** P2-C wake.ts ARRIVAL_EVENT, repeated so the overlay never imports the arrival chunk (tested equal). */
@@ -102,24 +99,15 @@ export const ARRIVAL_EVENT_NAME = "pv:arrival-anchor";
 /** P2-C proof lens names (the polite line). */
 const PROOF_LABEL: Readonly<Record<ProofLens, string>> = { full: "Full colour", sumi: "Sumi-zuri", aizuri: "Aizuri-e" };
 
-export type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
+type FocusLevel = "archipelago" | "island" | "harbour" | "ship" | "place";
 /** One level of the focus stack: what it is called and what selecting it opens (null: the whole archipelago). */
-export interface FocusCrumb { level: FocusLevel; label: string; subject: PickHit | null }
+interface FocusCrumb { level: FocusLevel; label: string; subject: PickHit | null }
 const ARCHIPELAGO: FocusCrumb = { level: "archipelago", label: "Archipelago", subject: null };
 
 /** Guide stop (0…4) → where its glide lands: the Pharos, Ethereum Harbour, the Shoals, the Storm Station, the Atlas. */
-export const GUIDE_FLIGHTS: ReadonlyArray<PickHit | "atlas"> = [
+const GUIDE_FLIGHTS: ReadonlyArray<PickHit | "atlas"> = [
   { kind: "landmark", id: "pharos" }, { kind: "harbour", id: "Ethereum" }, { kind: "landmark", id: "shoals" }, { kind: "landmark", id: "storm-mast" }, "atlas",
 ];
-
-/** The guide stop that explains a selection (the panel's "How to read this"), or null. */
-export function guideStopFor(hit: PickHit): number | null {
-  if (hit.kind === "boat" || hit.kind === "harbour") return 1;
-  if (hit.kind !== "landmark") return null;
-  return hit.id === "pharos" || hit.id === "chartroom" ? 0
-    : hit.id === "far-ports" || hit.id === "the-roads" || hit.id === "registry" || hit.id === "warehouse" || hit.id === "reserve-anchorage" ? 1
-      : hit.id === "shoals" ? 2 : hit.id === "storm-mast" ? 3 : hit.id === "keeperslog" ? 4 : null;
-}
 
 /**
  * Close framing for a vessel (m) by hull class: the sail stands tall beside the panel, bigger hulls a little further
@@ -142,11 +130,8 @@ const TAP_SLOP_PX = TOUCH_COMMIT_PX;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_SLOP_PX = 40;
 
-/** Right-hand panel footprint (width + margins) the camera keeps clear when it flies to a selection. */
-export const PANEL_CLEARANCE_PX = 392;
-/** Below this viewport width the panel is a bottom sheet (harbour-ui.css) of at most this share of the height. */
-export const SHEET_BELOW_PX = 900;
-export const SHEET_FRACTION = 0.5;
+/** Below this viewport width the panel is a bottom sheet (harbour-ui.css). */
+const SHEET_BELOW_PX = 900;
 
 /** Arrow / WASD pan speed (screen px/s) and the +/− zoom step. */
 const KEY_PAN_PX_S = 520;
@@ -157,12 +142,12 @@ const KEY_ZOOM = 1.25;
  */
 export const FOLLOW_OMEGA = 1.7;
 /** A chain harbour lands with this soft tilt δ above the altitude curve (degrees): a heroic look down into the basin. */
-export const HARBOUR_TILT_DEG = 4;
+const HARBOUR_TILT_DEG = 4;
 /** The watch frames each subject from this far (m). */
 const WATCH_DIST = 260;
 
 /** One place, one id: a landmark pick under an alias id (the Red Passage's "passage") answers as its canonical place. */
-export const canonicalHit = <T extends PickHit | null>(hit: T): T =>
+const canonicalHit = <T extends PickHit | null>(hit: T): T =>
   hit?.kind === "landmark" && canonicalPlaceId(hit.id) !== hit.id ? { ...hit, id: canonicalPlaceId(hit.id) } : hit;
 
 /** The pick a watch stop frames and pins: its ship, landmark or harbour (a view of the whole archipelago pins none). */
@@ -177,49 +162,13 @@ export function springStep(p: { x: number; z: number; vx: number; vz: number }, 
   p.vx = (p.vx - omega * bx * dt) * k; p.vz = (p.vz - omega * bz * dt) * k;
 }
 
-const BACKING_ARC_STEPS = 15;
-
-/** Gentle curved backing arcs on the water from a selected tokenized fund to each live backed core stablecoin. */
-export function backingItinerary(
-  fund: Boat,
-  pose: { ids: readonly string[]; position: ArrayLike<number> },
-  allowId?: (id: string) => boolean,
-): Itinerary | null {
-  const backedIds = fund.fundMeta?.backedIds;
-  if (!backedIds?.length) return null;
-  const fi = pose.ids.indexOf(fund.id);
-  if (fi < 0) return null;
-  const fx = pose.position[fi * 3], fz = pose.position[fi * 3 + 2];
-  const legs: Itinerary["legs"] = [];
-  const ports: Itinerary["ports"] = [];
-  for (const id of backedIds) {
-    if (allowId && !allowId(id)) continue;
-    const bi = pose.ids.indexOf(id);
-    if (bi < 0) continue;
-    const bx = pose.position[bi * 3], bz = pose.position[bi * 3 + 2];
-    const dx = bx - fx, dz = bz - fz, dist = Math.hypot(dx, dz);
-    if (dist < 0.5) continue;
-    const bow = Math.min(24, dist * 0.12) * (legs.length % 2 === 0 ? 1 : -1);
-    const cx = (fx + bx) * 0.5 - (dz / dist) * bow;
-    const cz = (fz + bz) * 0.5 + (dx / dist) * bow;
-    const pts = new Float32Array((BACKING_ARC_STEPS + 1) * 2);
-    for (let k = 0; k <= BACKING_ARC_STEPS; k++) {
-      const t = k / BACKING_ARC_STEPS, u = 1 - t;
-      pts[k * 2] = u * u * fx + 2 * u * t * cx + t * t * bx;
-      pts[k * 2 + 1] = u * u * fz + 2 * u * t * cz + t * t * bz;
-    }
-    legs.push({ pts, current: true });
-    ports.push([bx, bz]);
-  }
-  return legs.length ? { legs, ports, backing: true } : null;
-}
-
 export class HarbourUIStore {
   private state: UIState;
   private readonly listeners = new Set<() => void>();
   private readonly frameFns = new Set<FrameFn>();
   private readonly frameWrites = new Set<FrameFn>();
-  readonly picking: PickingService;
+  private readonly picker: UIPicking;
+  get picking(): PickingService { return this.picker; }
   readonly motion: MotionService;
   private pointer: { x: number; y: number; dirty: boolean; inside: boolean } = { x: 0, y: 0, dirty: false, inside: false };
   private lastPickAt = 0;
@@ -236,6 +185,7 @@ export class HarbourUIStore {
   private seen: { x: number; y: number } | null = null;
   private readonly cleanups: Array<() => void> = [];
   private readonly route: RouteLine;
+  private readonly readersLoupe: ReadersLoupe;
   private backingCache: { id: string; coords: number[]; it: Itinerary | null } | null = null;
   /** The framing the visitor landed on: Home / double-click on open water flies back to it. */
   private readonly home: CameraPreset;
@@ -245,13 +195,17 @@ export class HarbourUIStore {
   private pendingSubject: SubjectLink | null = parseSubjectAliases(location);
   private detailsReady = false;
   private detailsStarted = false;
+  private detailsFailed = false;
+  private detailsGen = 0;
+  private pendingEpoch: number;
+  private pendingLedger = false;
   private disposed = false;
   private normalizeSubject = true;
   private linkNoticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly engine: Engine) {
     const ctx = engine.ctx;
-    this.picking = new UIPicking(ctx);
+    this.picker = new UIPicking(ctx);
     this.motion = ensureMotionService(ctx);
     const { rig, camera } = ctx;
     this.home = {
@@ -259,6 +213,8 @@ export class HarbourUIStore {
       pitchDeg: THREE.MathUtils.radToDeg(rig.pitch), yawDeg: THREE.MathUtils.radToDeg(rig.yaw),
     };
     registerPaletteTokens();
+    if (readingSession?.url !== location.href) readingSession = null;
+    this.pendingEpoch = rig.inputEpoch;
     this.state = {
       model: this.readModel(), hover: null, shipChoices: [], selected: null, searchOpen: false, ledgerOpen: false, chartMode: this.pendingSubject!.chart,
       ledger: readingSession?.ledger ?? newLedgerContext(), ledgerOrigin: false, guideStop: null,
@@ -267,17 +223,18 @@ export class HarbourUIStore {
       loupe: false, loupeNotes: [], chartLens: "off", proofLens: "full", vigil: !!(engine as { vigilMode?: boolean }).vigilMode, longWatch: false, watchPaused: false,
       resumeFollow: null,
     };
-    if (readingSession?.url !== location.href) readingSession = null;
     if (readingSession) this.pendingSubject = readingSession.pending;
-    this.writeSubject(this.pendingSubject?.subject ? subjectToPick(this.pendingSubject.subject) : readingSession?.selected ?? null, "replace");
+    if (!this.pendingSubject?.alias) this.writeSubject(this.pendingSubject?.subject ? subjectToPick(this.pendingSubject.subject) : readingSession?.selected ?? null, "replace");
     const pop = () => {
       readingSession = null;
       const intent = parseSubjectAliases(location);
-      this.set({ chartMode: intent.chart, linkNotice: null });
+      this.set({ chartMode: intent.chart, linkNotice: null }, false);
       // Back / Forward supersede a flight still under way: the camera rests where it stands until the subject resolves
       if (this.ctx.rig.gliding) this.ctx.rig.stop();
       this.select(null, { history: "none" });
       this.pendingSubject = intent;
+      this.pendingEpoch = this.ctx.rig.inputEpoch;
+      this.pendingLedger = this.state.ledgerOpen;
       this.normalizeSubject = false;
       this.restoreReadingSession();
     };
@@ -286,7 +243,11 @@ export class HarbourUIStore {
     this.cleanups.push(this.motion.subscribe((reduced) => { this.set({ reducedMotion: reduced, still: this.motion.still }); if (reduced) { this.setFollow(null); this.ctx.rig.stop(); this.keyVel.x = this.keyVel.y = 0; } }));
     this.attachPointer(ctx.renderer.domElement);
     this.attachKeys(ctx.renderer.domElement);
-    this.attachLoupeKeys();
+    this.readersLoupe = new ReadersLoupe({
+      engine, picker: this.picker, state: () => this.state, set: (patch) => this.set(patch),
+      pointer: () => this.pointer.inside && this.lastPointerType !== "touch" ? this.pointer : null,
+    });
+    this.cleanups.push(this.readersLoupe.attachKeys());
     const arrival = (e: Event) => this.arrivalCue((e as CustomEvent<{ step?: number }>).detail?.step ?? -1);
     addEventListener(ARRIVAL_EVENT_NAME, arrival);
     this.cleanups.push(() => { removeEventListener(ARRIVAL_EVENT_NAME, arrival); clearTimeout(this.resumeTimer); });
@@ -311,8 +272,12 @@ export class HarbourUIStore {
 
   getSnapshot = (): UIState => this.state;
   subscribe = (fn: () => void): (() => void) => { this.listeners.add(fn); return () => this.listeners.delete(fn); };
-  set(patch: Partial<UIState>): void {
+  set(patch: Partial<UIState>, syncUrl = true): void {
+    if (syncUrl && patch.chartMode != null && patch.chartMode !== this.state.chartMode) {
+      this.commitUrl(new URL(location.href), "replace", patch.chartMode);
+    }
     // Opening research takes camera intent; the ledger must never trigger an unsolicited flight.
+    if (patch.ledgerOpen && (this.pendingSubject || readingSession)) this.pendingLedger = true;
     if (patch.ledgerOpen && this.state.selected) this.selectionEpoch = null;
     let changed = false;
     for (const k in patch) if ((patch as Record<string, unknown>)[k] !== (this.state as unknown as Record<string, unknown>)[k]) { changed = true; break; }
@@ -335,7 +300,7 @@ export class HarbourUIStore {
   }
 
   private frame(frame: FrameState): void {
-    if (this.printing) return; // Never project labels or steer selections from the print rig.
+    if (this.disposed || this.printing) return; // Never project labels or steer selections from the print rig.
     this.picking.beginFrame();
     this.syncKeylines();
     const model = this.readModel();
@@ -362,7 +327,7 @@ export class HarbourUIStore {
       this.watchFrame(frame.delta);
       this.breathFrame(frame.delta);
       (this.picking as Partial<UIPicking>).stepHover?.(frame.delta, this.state.reducedMotion);
-      this.loupeFrame(frame.nowMs);
+      this.readersLoupe.frame(frame.nowMs);
       this.routeFrame(frame.delta);
       this.keyPanFrame(frame.delta);
       stepKeyOrbit(this.ctx.rig, frame.delta, this.state.reducedMotion);
@@ -400,14 +365,14 @@ export class HarbourUIStore {
     this.hoverHeld = held;
     if (!held && !this.pointer.inside && this.state.hover) this.setHover(null);
   }
-  private ledgerHover = false;
+  private ledgerHover: "ledger" | "keyboard" | null = null;
 
   private setHover(hit: PickHit | null): void {
     if (this.suppressedHover) {
       if (sameHit(hit, this.suppressedHover)) return;
       this.suppressedHover = null;
     }
-    if (sameHit(hit, this.state.hover)) return;
+    if (sameHit(hit, this.state.hover) && (!hit?.at || hit.at.every((v, i) => v === this.state.hover?.at?.[i]))) return;
     this.picking.setHover(hit);
     this.ctx.renderer.domElement.style.cursor = hit && this.isOpenable(hit) ? "pointer" : "";
     this.set({ hover: hit });
@@ -433,7 +398,7 @@ export class HarbourUIStore {
     };
     const down = (e: PointerEvent) => {
       if (isAwaitingReveal()) return;
-      // the canvas now owns the keyboard's place keys (Tab cycles places, Backspace climbs the focus stack)
+      // the canvas now owns the keyboard's place keys (Backspace climbs the focus stack)
       this.canvasFocused = true;
       if (!primaryPointer(e)) return;
       this.lastPointerType = e.pointerType;
@@ -464,7 +429,10 @@ export class HarbourUIStore {
     };
     const blur = () => {
       this.touch.ids.clear(); this.touch.multi = true; clearTimeout(this.touch.timer);
-      this.down = null; this.dragging = false; this.keyDirs.clear(); this.stopAutomation();
+      this.down = null; this.dragging = false; this.keyDirs.clear();
+      this.keyVel.x = this.keyVel.y = 0;
+      releaseKeyOrbit(this.ctx.rig);
+      this.pointer.inside = false;
     };
     window.addEventListener("blur", blur);
     el.addEventListener("lostpointercapture", cancel);
@@ -508,8 +476,7 @@ export class HarbourUIStore {
   private canvasFocused = false;
 
   /**
-   * Keys the world owns (App.tsx keeps the strip's inventory): once the visitor has pressed on the canvas, Tab /
-   * Shift+Tab cycle the archipelago's places, Backspace (and Escape with a subject open and no sheet or dialog
+   * Backspace (and Escape with a subject open and no sheet or dialog
    * above it) climbs the focus stack. N faces north and 0 rises to the archipelago (character shortcuts: they honour
    * the visitor's shortcut setting). Typing, dialogs and consumed events are left alone.
    */
@@ -522,8 +489,8 @@ export class HarbourUIStore {
       // a modal, the help sheet or the guide keeps its own keys
       if (document.querySelector("dialog[open], .hb-help, .hb-guide")) return;
       const s = this.state;
-      if ((e.key === "Tab" || e.key === "Backspace" || e.key === "Escape") && !worldFocus()) return;
-      if (e.key === "Tab") { e.preventDefault(); this.noteInput(); this.cyclePlace(e.shiftKey ? -1 : 1); return; }
+      if (e.key === "Backspace" && !worldFocus() && document.activeElement?.id !== "hb-panel-title") return;
+      if (e.key === "Escape" && (!worldFocus() || document.querySelector(".hb-compare"))) return;
       if (e.key === "Backspace") { e.preventDefault(); this.noteInput(); this.focusUp(); return; }
       if (e.key === "Escape") {
         if (!s.selected || s.searchOpen || s.ledgerOpen || s.shipChoices.length || s.watch || s.guideStop != null) return;
@@ -605,9 +572,12 @@ export class HarbourUIStore {
     return hit.kind !== "landmark" || PANEL_LANDMARKS.has(id) || INSPECTABLE_PLACES.has(id);
   }
 
-  select(target: PickHit | null, opts: { fly?: boolean; history?: "push" | "replace" | "none" } = {}): void {
+  select(target: PickHit | null, opts: { fly?: boolean; fromLedger?: boolean; history?: "push" | "replace" | "none" } = {}): void {
     const hit = canonicalHit(target);
     this.pendingSubject = null;
+    this.detailsGen++;
+    this.detailsStarted = this.detailsFailed = false;
+    if (!sameHit(hit, this.state.selected)) this.offerResume(null);
     if (opts.history !== "none") readingSession = null;
     this.writeSubject(hit, opts.history ?? "push");
     if (this.state.watch) this.stopWatch();
@@ -615,7 +585,7 @@ export class HarbourUIStore {
     this.picking.setSelected(hit);
     if (hit?.kind !== "boat" || hit.id !== this.backingCache?.id) this.backingCache = null;
     this.route.show(hit?.kind === "boat" ? hit.id : null);
-    this.set({ selected: hit, searchOpen: false, guideStop: null, shipChoices: [], linkNotice: null, focusTrail: this.trailFor(hit), voyage: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
+    this.set({ selected: hit, ledgerOrigin: !!opts.fromLedger, searchOpen: false, guideStop: null, shipChoices: [], linkNotice: null, focusTrail: this.trailFor(hit), voyage: null, ...(hit && opts.fly !== false ? { ledgerOpen: false } : {}) });
     this.selectionEpoch = hit && opts.fly !== false ? this.ctx.rig.inputEpoch : null;
     // the director's FOCUS follows the selection: the old subject is let go, a flown-to one is taken up (flyTo)
     this.ctx.rig.focusOn(null);
@@ -630,9 +600,20 @@ export class HarbourUIStore {
     if (raw) url.searchParams.set("sel", raw); else url.searchParams.delete("sel");
     // a friendly alias (?coin=, ?chain=, …) is canonicalized once into sel; unrelated parameters stay
     for (const alias of SUBJECT_ALIAS_PARAMS) url.searchParams.delete(alias);
-    if (this.state.chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
-    if (new URLSearchParams(url.hash.slice(1)).has("sel")) url.hash = "";
-    if (url.href !== location.href) history[mode === "push" ? "pushState" : "replaceState"](null, "", url);
+    this.commitUrl(url, mode, this.state.chartMode, true);
+  }
+
+  private commitUrl(url: URL, mode: "push" | "replace", chartMode: boolean, consumeSubject = false): void {
+    if (chartMode) url.searchParams.set("chart", "1"); else url.searchParams.delete("chart");
+    const hash = new URLSearchParams(url.hash.slice(1));
+    if (hash.has("chart") || (consumeSubject && hash.has("sel"))) {
+      hash.delete("chart");
+      if (consumeSubject) hash.delete("sel");
+      url.hash = hash.toString();
+    }
+    if (url.href === location.href) return;
+    try { history[mode === "push" ? "pushState" : "replaceState"](history.state, "", url); }
+    catch { /* Keep local navigation usable if history is restricted. */ }
   }
 
   private subjectNotice(line: string): void {
@@ -859,8 +840,8 @@ export class HarbourUIStore {
     this.hoverLedger(null);
     if (!locate) this.stopAutomation();
     this.updateLedgerView(this.state.ledger!.tab, { row: hit.id });
-    this.set({ ledgerOrigin: true, ledgerOpen: !locate });
-    this.select(hit, { fly: locate });
+    this.set({ ledgerOpen: !locate });
+    this.select(hit, { fly: locate, fromLedger: true });
   }
   returnToLedger(): void {
     this.select(null, { fly: false });
@@ -873,7 +854,11 @@ export class HarbourUIStore {
     this.select(null, { fly: false });
     this.set({ ledgerOpen: true, ledgerOrigin: false });
   }
-  hoverLedger(hit: PickHit | null): void { this.ledgerHover = !!hit; this.setHover(hit); }
+  hoverLedger(hit: PickHit | null, owner: "ledger" | "keyboard" = "ledger"): void {
+    if (!hit && this.ledgerHover && this.ledgerHover !== owner) return;
+    this.ledgerHover = hit ? owner : null;
+    this.setHover(hit);
+  }
   /**
    * The five-stop guide, on request only. Each stop glides the camera to its subject (the Pharos, Ethereum Harbour,
    * the Shoals, the Storm-signal Station, then the Atlas; a cut under reduced motion); a subject the visitor is
@@ -942,7 +927,7 @@ export class HarbourUIStore {
   }
 
   private cycled: PlaceEntry | null = null;
-  /** Tab / Shift+Tab on the world: the next / previous place round the arc, selected and swooped to. */
+  /** Programmatic navigation: the next / previous place round the arc, selected and swooped to. */
   cyclePlace(dir: 1 | -1): void {
     const index = buildPlaceIndex(getLayout(this.ctx));
     const current = placeFor(index, this.state.selected) ?? (this.cycled && index.includes(this.cycled) ? this.cycled : null);
@@ -1001,10 +986,16 @@ export class HarbourUIStore {
     const hit = !intent?.subject && candidate?.kind === "harbour" ? { ...candidate, id: resolveChainId(candidate.id) ?? candidate.id } : candidate;
     if (hit || intent?.obsolete) {
       if (!getLayout(this.ctx)) return;
-      if (!this.detailsStarted) {
+      if (!this.detailsReady && !this.detailsStarted && !this.detailsFailed) {
         this.detailsStarted = true;
-        void preloadDetails().then(() => { this.detailsReady = true; }, () => {
-          if (!this.disposed) this.subjectNotice("The subject details could not load. Reload to try again.");
+        const gen = ++this.detailsGen;
+        void preloadDetails().then(() => {
+          if (!this.disposed && gen === this.detailsGen) this.detailsReady = true;
+        }, () => {
+          if (this.disposed || gen !== this.detailsGen) return;
+          this.detailsStarted = false;
+          this.detailsFailed = true;
+          if (this.pendingSubject || saved) this.subjectNotice("The subject details could not load. Reload to try again.");
         });
       }
       if (!this.detailsReady) return;
@@ -1020,18 +1011,26 @@ export class HarbourUIStore {
         }
       }
     }
+    if (hit?.kind === "boat" && target === hit && (intent?.alias === "coin" || intent?.alias === "ship") && !model.boats.some((b) => b.id === hit.id)) {
+      const matches = model.boats.filter((b) => b.symbol.toLowerCase() === hit.id.toLowerCase());
+      if (matches.length === 1) target = { kind: "boat", id: matches[0].id };
+    }
     const valid = !target ? false : target.kind === "boat" ? model.boats.some((b) => b.id === target.id)
       : target.kind === "wreck" ? deadSummaries().has(target.id) || model.readings.wrecks.some((w) => w.id === target.id)
         : target.kind === "yard" ? yardCoins(this.ctx).some((c) => c.id === target.id)
           : target.kind === "harbour" ? Object.hasOwn(CHAIN_META, target.id) && model.harbours.some((h) => resolveChainId(h.chain) === target.id)
             : PANEL_LANDMARKS.has(target.id) || INSPECTABLE_PLACES.has(target.id);
-    if (saved) this.set({ ledgerOpen: saved.ledgerOpen, ledgerOrigin: valid && saved.origin });
+    if (saved && !this.pendingLedger) this.set({ ledgerOpen: saved.ledgerOpen });
     const resolved = target?.kind === "harbour" && valid ? { ...target, id: model.harbours.find((h) => resolveChainId(h.chain) === target.id)!.chain } : target;
     const restrikeOwnsCamera = typeof location !== "undefined" && !!parseRestrikeSearch(location.search);
-    if (valid) this.select(resolved, { fly: restrikeOwnsCamera ? false : (saved?.fly ?? true), history: (target !== hit || intent?.alias) && this.normalizeSubject ? "replace" : "none" });
+    if (valid) this.select(resolved, {
+      fly: !restrikeOwnsCamera && !this.pendingLedger && this.pendingEpoch === this.ctx.rig.inputEpoch && (saved?.fly ?? true),
+      fromLedger: !!saved?.origin,
+      history: (target !== hit || intent?.alias) && this.normalizeSubject ? "replace" : "none",
+    });
     else if (hit || intent?.obsolete || intent?.invalid) {
       this.select(null, { history: "none" });
-      if (this.normalizeSubject) history.replaceState(null, "", "/");
+      if (this.normalizeSubject) this.writeSubject(null, "replace");
       this.subjectNotice(intent?.obsolete ? "This place is no longer in the harbour." : "This subject is unavailable in the current harbour.");
     }
   }
@@ -1156,6 +1155,7 @@ export class HarbourUIStore {
    */
   private breathFrame(dt: number): void {
     const s = this.state, rig = this.ctx.rig;
+    if (s.watchPaused) return;
     const active = !s.reducedMotion && !s.selected && !s.follow && !s.watch && !s.searchOpen && !s.ledgerOpen && !rig.gliding;
     const g = this.breathGoal, w = this.watchRun, stop = w?.stops[w.i];
     // P2-C the watch's dwell drift: resting on a place (a ship is kept in view by the spring instead), never in a flight
@@ -1338,7 +1338,7 @@ export class HarbourUIStore {
       this.moveTo(pose);
     }
     this.picking.setHover(hit);
-    this.set({ hover: hit, watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null, announce: `Watch: ${name}, ${stop.line}.` });
+    this.set({ hover: hit, watch: { symbol: name, line: stop.line, ...(stop.kind === "view" ? { inspectable: false } : {}) }, watchTitle: stop.hakkeiTitle ?? null, announce: `Watch: ${name}, ${stop.line}.` });
     return true;
   }
 
@@ -1354,20 +1354,20 @@ export class HarbourUIStore {
     }
     w.stops = stops;
     if (supported < 0) {
-      if (this.state.reducedMotion) { this.stopWatch(); return; }
+      if (this.state.reducedMotion || this.state.watchPaused) { this.stopWatch(); return; }
       w.i = -1; this.watchNext(); return;
     }
     w.i = supported;
     const stop = stops[supported], name = this.watchName(stop);
     if (name && (this.state.watch?.line !== stop.line || this.state.watch?.symbol !== name || (this.state.watchTitle ?? null) !== (stop.hakkeiTitle ?? null))) {
-      this.set({ watch: { symbol: name, line: stop.line }, watchTitle: stop.hakkeiTitle ?? null });
+      this.set({ watch: { symbol: name, line: stop.line, ...(stop.kind === "view" ? { inspectable: false } : {}) }, watchTitle: stop.hakkeiTitle ?? null });
     }
     if (rig.gliding) { Object.assign(w.spring, { x: rig.target.x - (w.off?.x ?? 0), z: rig.target.z - (w.off?.z ?? 0), vx: 0, vz: 0 }); return; }
-    if (this.state.reducedMotion) return;
-    if (!this.state.watchPaused) w.dwell += dt;
+    if (this.state.reducedMotion || this.state.watchPaused) return;
+    w.dwell += dt;
     if (w.dwell >= (this.state.longWatch ? LONG_WATCH_DWELL_S : WATCH_DWELL_S)) { this.watchNext(); return; }
     // keep her in view while she sails (the follow spring, no panel to clear); a landmark stays where it was framed
-    if (this.state.reducedMotion || stop.kind !== "boat") return;
+    if (stop.kind !== "boat") return;
     const p = this.picking.worldPosition({ kind: "boat", id: w.stops[w.i].id });
     if (!p) return;
     springStep(w.spring, p[0], p[2], FOLLOW_OMEGA, dt);
@@ -1377,6 +1377,8 @@ export class HarbourUIStore {
   // ------------------------------------------------------------------ postcard (P)
 
   private printing = false;
+  private captureCount = 0;
+  private readonly captures = new AbortController();
   private readonly postcardFns = new Set<() => void>();
   onPostcard(fn: () => void): () => void { this.postcardFns.add(fn); return () => this.postcardFns.delete(fn); }
   requestPostcard(): void { for (const fn of this.postcardFns) fn(); }
@@ -1393,11 +1395,15 @@ export class HarbourUIStore {
 
   /** Copy pixels and provenance inside the same successful composer render, at display resolution. */
   async captureFrame(low = false, cancel?: AbortSignal, opts?: { skipDelay?: boolean }): Promise<PostcardFrame> {
+    const lifetime = this.captures.signal;
+    lifetime.throwIfAborted();
+    this.captureCount++;
     this.setHover(null);
     this.set({ capturing: true });
     try {
       // let the hover lift fade from the hulls (~250 ms) before the first shutter (skipped on subsequent Ōban tiles)
       if (!low && !opts?.skipDelay) await new Promise((r) => setTimeout(r, 320));
+      lifetime.throwIfAborted();
       const signal = this.ctx.signal;
       signal?.throwIfAborted(); cancel?.throwIfAborted();
       return await new Promise<PostcardFrame>((resolve, reject) => {
@@ -1406,6 +1412,7 @@ export class HarbourUIStore {
         let cover: HTMLCanvasElement | undefined, restore: (() => void) | undefined;
         const finish = () => {
           unsubscribe(); clearTimeout(timeout);
+          lifetime.removeEventListener("abort", abort);
           signal?.removeEventListener("abort", abort); cancel?.removeEventListener("abort", abort);
           restore?.(); this.printing = false;
           // The engine has already queued the next live render before this callback.
@@ -1447,10 +1454,11 @@ export class HarbourUIStore {
           } catch (error) { reject(error); }
           finish();
         });
+        lifetime.addEventListener("abort", abort, { once: true });
         signal?.addEventListener("abort", abort, { once: true });
         cancel?.addEventListener("abort", abort, { once: true });
       });
-    } finally { this.set({ capturing: false }); }
+    } finally { if (--this.captureCount === 0 && !this.disposed) this.set({ capturing: false }); }
   }
 
   // ------------------------------------------------------------------ keyboard camera
@@ -1501,7 +1509,7 @@ export class HarbourUIStore {
     if (!this.stepList.length || now - this.stepAt > 15000 || rig.inputEpoch !== this.stepEpoch) this.stepList = this.hullsInView();
     this.stepAt = now;
     this.stepEpoch = rig.inputEpoch;
-    const list = this.stepList;
+    const list = this.stepList.filter((id) => this.boat(id));
     if (!list.length) { this.set({ announce: "No ships in view." }); return; }
     const cur = this.state.selected?.kind === "boat" ? list.indexOf(this.state.selected.id) : -1;
     const i = cur < 0 ? (dir > 0 ? 0 : list.length - 1) : (cur + dir + list.length) % list.length;
@@ -1668,109 +1676,14 @@ export class HarbourUIStore {
     this.set({ vigil: on, announce: on ? "Vigil: the harbour rests at 30 frames a second while idle." : "Vigil off: full frame rate." });
   }
 
-  // ------------------------------------------------------------------ P2-C the Reader's Loupe
-
-  /** Alt held with the pointer over the canvas (a desktop pointer only). */
-  private loupeHeld = false;
-  private loupeOn = false;
-  private loupeNotesAt = 0;
+  // ------------------------------------------------------------------ P2-C the Reader's Loupe (store-loupe.ts)
 
   toggleLoupe(on = !this.state.loupe): void {
     this.set({ loupe: on, announce: on ? "Reader's loupe on: subjects inside it are listed." : "Reader's loupe off." });
   }
 
-  /** Alt over the canvas holds the loupe (keyboard and touch use the brass button). */
-  private attachLoupeKeys(): void {
-    const typing = (t: EventTarget | null) => t instanceof Element && !!t.closest("input,textarea,select,[contenteditable]");
-    const down = (e: KeyboardEvent) => {
-      if (e.key !== "Alt" || e.repeat || typing(e.target) || !this.pointer.inside || this.lastPointerType === "touch") return;
-      if (typeof document !== "undefined" && document.querySelector("dialog[open]")) return;
-      e.preventDefault();
-      this.loupeHeld = true;
-    };
-    const up = (e: KeyboardEvent) => { if (e.key !== "Alt" || !this.loupeHeld) return; e.preventDefault(); this.loupeHeld = false; };
-    const release = () => { this.loupeHeld = false; };
-    const onVis = () => { if (typeof document !== "undefined" && document.hidden) this.loupeHeld = false; };
-    addEventListener("keydown", down, true);
-    addEventListener("keyup", up, true);
-    addEventListener("blur", release);
-    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVis);
-    this.cleanups.push(() => {
-      removeEventListener("keydown", down, true);
-      removeEventListener("keyup", up, true);
-      removeEventListener("blur", release);
-      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVis);
-    });
-  }
-
   /** The loupe's centre (client px) and radius: the pointer over the canvas, else the canvas' centre; null when off. */
-  loupeGeometry(): { x: number; y: number; r: number } | null {
-    if (!((this.state.loupe || this.loupeHeld) && !this.state.capturing)) return null;
-    const el = this.ctx.renderer.domElement, rect = el.getBoundingClientRect();
-    const w = rect.width || el.clientWidth || innerWidth, h = rect.height || el.clientHeight || innerHeight;
-    const pointer = this.pointer.inside && this.lastPointerType !== "touch";
-    return { x: pointer ? this.pointer.x : rect.left + w / 2, y: pointer ? this.pointer.y : rect.top + h / 2, r: LOUPE_RADIUS_PX };
-  }
-
-  private loupeFrame(nowMs: number): void {
-    const g = this.loupeGeometry();
-    const wb = (this.engine as { post?: { woodblock?: { setLoupe?: (x: number, y: number, r: number, k: number) => void } | null } }).post?.woodblock;
-    if (!g) {
-      if (this.loupeOn) { this.loupeOn = false; wb?.setLoupe?.(0, 0, 0, 0); if (this.state.loupeNotes?.length) this.set({ loupeNotes: [] }); }
-      return;
-    }
-    const rect = this.ctx.renderer.domElement.getBoundingClientRect();
-    wb?.setLoupe?.(g.x - rect.left, g.y - rect.top, g.r, 1);
-    this.loupeOn = true;
-    if (nowMs - this.loupeNotesAt < LOUPE_NOTES_MS) return;
-    this.loupeNotesAt = nowMs;
-    const notes = this.loupeSubjects(g);
-    const prev = this.state.loupeNotes ?? [];
-    if (notes.length !== prev.length || notes.some((n, i) => n.key !== prev[i]!.key || n.detail !== prev[i]!.detail)) this.set({ loupeNotes: notes });
-  }
-
-  /**
-   * The subjects inside the loupe, nearest its centre first (at most LOUPE_NOTES_MAX): ships (symbol and supply, from
-   * current fleet readings only), harbours and districts (hoverInfo: vessels inside now and the chain's reported share)
-   * and named landmarks. A reading that is not current is said to be so, never filled in.
-   */
-  private loupeSubjects(g: { x: number; y: number; r: number }): LoupeNote[] {
-    const model = this.state.model;
-    if (!model) return [];
-    const fleetCurrent = model.truth.stablecoins.state === "current";
-    const found: Array<LoupeNote & { d: number }> = [];
-    const pt = { x: 0, y: 0, visible: false };
-    const consider = (hit: PickHit, label: string, detail: () => string) => {
-      const p = this.picking.screenPosition(hit, pt);
-      if (!p?.visible) return;
-      const d = Math.hypot(p.x - g.x, p.y - g.y);
-      if (d <= g.r) found.push({ key: `${hit.kind}:${hit.id}`, hit, label, detail: detail(), d });
-    };
-    for (const b of model.boats) {
-      if (b.state === "wrecked" || !isCoreBoat(b)) continue;
-      consider({ kind: "boat", id: b.id }, b.symbol, () => (!fleetCurrent ? "fleet readings not current"
-        : typeof b.supply === "number" ? `${money(b.supply)} supply` : ""));
-    }
-    for (const h of model.harbours) {
-      const hit: PickHit = { kind: "harbour", id: h.chain };
-      consider(hit, `${h.chain} Harbour`, () => {
-        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
-        const parts = [info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "",
-          !fleetCurrent ? "supply readings not current"
-            : info?.supplyShare != null ? `${(info.supplyShare * 100).toFixed(1)} % of attributed supply` : ""];
-        return parts.filter(Boolean).join(" · ");
-      });
-    }
-    for (const id of Object.keys(PLACE_NAME)) {
-      const hit: PickHit = { kind: "landmark", id };
-      consider(hit, PLACE_NAME[id]!, () => {
-        const info = (this.picking as Partial<UIPicking>).hoverInfo?.(hit);
-        return info?.vessels != null ? `${info.vessels} ${info.vessels === 1 ? "vessel" : "vessels"} here` : "";
-      });
-    }
-    found.sort((a, b) => a.d - b.d);
-    return found.slice(0, LOUPE_NOTES_MAX).map(({ key, hit, label, detail }) => ({ key, hit, label, detail }));
-  }
+  loupeGeometry(cached = false): LoupeGeometry | null { return this.readersLoupe.geometry(cached); }
 
   // ------------------------------------------------------------------ reads
 
@@ -1810,8 +1723,12 @@ export class HarbourUIStore {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
-    readingSession = { selected: this.state.selected, ledger: this.state.ledger!, ledgerOpen: this.state.ledgerOpen,
+    this.captures.abort();
+    releaseKeyOrbit(this.ctx.rig);
+    clearTimeout(this.resumeTimer);
+    if (!readingSession) readingSession = { selected: this.state.selected, ledger: this.state.ledger!, ledgerOpen: this.state.ledgerOpen,
       origin: !!this.state.ledgerOrigin, fly: this.selectionEpoch === this.ctx.rig.inputEpoch, url: location.href, pending: this.pendingSubject };
     this.measurements.dispose();
     for (const c of this.cleanups) c();

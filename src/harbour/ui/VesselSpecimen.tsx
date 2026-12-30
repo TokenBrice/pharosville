@@ -1,28 +1,30 @@
+import { isAlertBand } from "./source-state";
 import { useState, type ReactElement } from "react";
 import type { Boat, HarbourModel } from "../model/types";
 import { scarletSafe } from "../fleet/livery";
 import { HULL_RULE, REEF_FLARE_LINE } from "./facts";
-import { pctChange, titleCase, vesselKind } from "./format";
+import { change7d, pctChange, titleCase, vesselKind } from "./format";
 import { useStore } from "./hooks";
 
 /** Hull length on the specimen plate (px of a 320-wide sheet), by supply class. */
 const HULL_LEN: Record<string, number> = { flagship: 250, large: 214, medium: 180, small: 150, boat: 128, skiff: 104 };
 const MASTS: Record<string, number> = { flagship: 3, large: 3, medium: 2, small: 1, boat: 1, skiff: 1 };
 /** ±10 % week-on-week moves the waterline its full ±9 px; beyond that the mark rests at its stop. */
-export const PLIMSOLL_FULL = 0.1, PLIMSOLL_PX = 9;
+const PLIMSOLL_FULL = 0.1;
+export const PLIMSOLL_PX = 9;
 
-export type SignId = "hull" | "rig" | "reef" | "plimsoll" | "crest" | "peg";
-export interface SpecimenSign { id: SignId; title: string; reading: string; rule: string; source: string; observed: boolean }
-export interface Specimen { hullLen: number; masts: number; rig: Boat["rig"]; reefed: boolean; storm: boolean; draft: number | null; change: number | null; crest: string; listing: boolean; signs: SpecimenSign[] }
+type SignId = "hull" | "rig" | "reef" | "plimsoll" | "crest" | "peg";
+interface SpecimenSign { id: SignId; title: string; reading: string; rule: string; source: string; observed: boolean }
+interface Specimen { hullLen: number; masts: number; rig: Boat["rig"]; reefed: boolean; storm: boolean; draft: number | null; change: number | null; crest: string; listing: boolean; signs: SpecimenSign[] }
 
 /** The specimen's signs, each read from the vessel's own reading and fleet / stress / peg freshness (never a calm default). */
 export function specimen(b: Boat, model: HarbourModel | null): Specimen {
   const fleet = model?.truth.stablecoins?.state === "current";
   const stress = fleet && model?.truth.stress?.state === "current";
   const peg = fleet && model?.truth.pegSummary?.state === "current";
-  const change = fleet && b.supply != null && b.supply > 0 && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
+  const change = fleet && b.supply != null && b.supply > 0 ? change7d(b) : null;
   const ok = change != null && Number.isFinite(change);
-  const reefed = stress && (b.dews === "ALERT" || b.dews === "WARNING" || b.dews === "DANGER");
+  const reefed = stress && isAlertBand(b.dews);
   const crest = scarletSafe(/^#[0-9a-f]{6}$/i.test(b.brandColor) ? b.brandColor : "#5a6470");
   const signs: SpecimenSign[] = [
     { id: "hull", title: "Hull", reading: `${titleCase(b.hullClass)} class · ${vesselKind(b.rig, b.hullClass)}`, rule: HULL_RULE, source: "stablecoins", observed: fleet && b.supply != null },
@@ -90,7 +92,7 @@ export default function VesselSpecimen({ b, model }: { b: Boat; model: HarbourMo
     <figcaption>
       <ul className="hb-list" aria-label={`${b.symbol}: the signs on this specimen`}>
         {s.signs.map((g) => <li key={g.id}>
-          <button type="button" className="hb-row" aria-pressed={hot === g.id} onClick={() => setHot(hot === g.id ? null : g.id)} onFocus={() => setHot(g.id)}>
+          <button type="button" className="hb-row" aria-pressed={hot === g.id} onClick={() => setHot(hot === g.id ? null : g.id)}>
             <span><b>{g.title}</b> <em>{g.reading}</em></span><span className="hb-sc">{g.observed ? g.source : "not observed"}</span>
           </button>
           {hot === g.id && <p className="hb-caption">{g.rule}</p>}

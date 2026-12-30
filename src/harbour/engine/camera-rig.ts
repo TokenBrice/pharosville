@@ -3,10 +3,14 @@ import type { CameraAltitudeKnot, LayoutCamera } from "../layout/types";
 import {
   pointInsideOcclusionBVH, raycastOcclusionBVH, sphereIntersectsOcclusionBVH, sweepSphereOcclusionBVH, type OcclusionBVH,
 } from "./bvh";
+import {
+  altitudeAt, catmullRom, craneLift, criticalSpring, flightSeconds, flightYawShare, glidePose, glideSeconds, glideTravel,
+  minJerk, screenGroundOffset, shortestArc, vanWijkPath, VWN_RHO, wrapAngle, type FlyOptions, type GlideOptions, type ZoomPanPath,
+} from "./camera-math";
+export * from "./camera-math";
 
 const rad = THREE.MathUtils.degToRad;
 const clamp = THREE.MathUtils.clamp;
-const TAU = 2 * Math.PI;
 
 export interface CameraPreset {
   composition?: { camera: LayoutCamera; seaLevel: number; semanticDistance: number; pitchOffsetDeg: number };
@@ -42,14 +46,14 @@ const LIFT_STEP = rad(2.5);
 const EYE_CLEARANCE_RADIUS = 3.5;
 /** Soft anticipatory radius (m) that starts smooth pitch lift before the eye touches stone. */
 const EYE_LIFT_CUSHION = 7.0;
+/** The soft stone cushion about an eye on a `dist` boom, inside which the collision lift starts (metres). */
+const liftCushion = (dist: number): number => Math.min(EYE_LIFT_CUSHION, Math.max(EYE_CLEARANCE_RADIUS, dist * 0.12));
 /** Extra cushion (m) required before lowering collision pitch lift, preventing boundary chatter. */
 const EYE_HYSTERESIS_RADIUS = 8.5;
 /** Metres the retracting boom may lag its swept-safe length (inside the eye clearance radius) while it eases in. */
 const RETRACT_SLACK = 2.5;
 /** The drawn eye never sinks lower than this above the sea (m): a render-only pitch floor, like the collision lift. */
 export const EYE_ABOVE_SEA = 2.5;
-/** Van Wijk–Nuij zoom/pan trade-off (≈ √2 is the paper's user-study optimum; 1.3 rises a little less). */
-export const VWN_RHO = 1.3;
 /** Spring-damped chase: pivot ω (1/s), heading ω (1/s), look-ahead (s), three-quarter stern bearing, idle orbit. */
 export const CHASE_OMEGA = 3;
 export const CHASE_HEADING_OMEGA = 0.8;
@@ -76,19 +80,6 @@ export const CHASE_PHASE_FRAME: Readonly<Record<ChasePhase, { bearing: number; a
 export const CHASE_SHOULDER = rad(14);
 export const CHASE_SHOULDER_OMEGA = 1.2;
 export const CHASE_SHOULDER_CHECK_S = 0.25;
-/**
- * P2-C Pharos-sightline flights: a long flight (past FLIGHT_SWING_M[0] of ground travel, fully by [1]) spends up to
- * FLIGHT_SWING_K of its turn along the swoop itself instead of spinning in its first 40 %, so it swings round past the
- * Pharos at altitude rather than turning early toward empty water.
- */
-export const FLIGHT_SWING_M: readonly [number, number] = [250, 700];
-export const FLIGHT_SWING_K = 0.6;
-/** The share of a flight's turn done at time share tau (e: the eased path progress) for a flight `sep` m long. */
-export function flightYawShare(tau: number, e: number, sep: number): number {
-  const early = 0.8 * minJerk(tau / 0.4) + 0.2 * e;
-  const w = FLIGHT_SWING_K * THREE.MathUtils.smoothstep(sep, FLIGHT_SWING_M[0], FLIGHT_SWING_M[1]);
-  return early + (minJerk(e) - early) * w;
-}
 /** Waterline rail look-around limits (yaw about the rail heading; pitch, rig convention: negative looks up). */
 export const RAIL_LOOK_YAW = rad(60);
 export const RAIL_PITCH_MIN = rad(-25);
@@ -98,169 +89,6 @@ export const RAIL_ZOOM_GAIN = 0.8;
 /** Rail exit: the free pivot stands at least this far down the look (m), and this far short of the stone it meets. */
 const RAIL_PIVOT_MIN = 12;
 const RAIL_PIVOT_STANDOFF = 4;
-
-/** Wrap an angle into [−π, π). */
-export const wrapAngle = (a: number): number => a - TAU * Math.floor((a + Math.PI) / TAU);
-/** Signed shortest turn from `from` to `to` (radians, within ±π). */
-export const shortestArc = (from: number, to: number): number => wrapAngle(to - from);
-
-/** Minimum-jerk (quintic) ease: zero velocity and acceleration at both ends. */
-export const minJerk = (u: number): number => {
-  const t = Math.min(1, Math.max(0, u));
-  return t * t * t * (10 + t * (6 * t - 15));
-};
-
-/** Glide time (s) for a hop of `travel` metres: short moves stay brisk, long ones take their time. */
-export const glideSeconds = (travel: number): number => Math.min(2.4, Math.max(0.9, 0.9 + 0.0018 * travel));
-
-/** Crane lift for a hop: none up to ~250 m, rising to a 12 % stand-off on the longest flights. */
-export const craneLift = (travel: number): number => 0.12 * THREE.MathUtils.smoothstep(travel, 250, 700);
-
-/** Ground travel plus zoom change (m): how far a glide "feels". */
-export const glideTravel = (ax: number, az: number, ad: number, bx: number, bz: number, bd: number): number =>
-  Math.hypot(bx - ax, bz - az, bd - ad);
-
-/** Flight time (s) for a Van Wijk–Nuij path of length S: T = clamp(0.8 + 0.45·S, 1.1, 2.6). */
-export const flightSeconds = (S: number): number => Math.min(2.6, Math.max(1.1, 0.8 + 0.45 * S));
-
-export interface GlideOptions {
-  /** Duration override (ms); default grows with travel (glideSeconds). */
-  ms?: number;
-  /** Mid-flight distance bump as a share (0.12 = 12 % further out); default craneLift(travel). Negative pushes in. */
-  lift?: number;
-  reducedMotion?: boolean;
-  /** World-space quadratic Bézier control point for the shoulder sweep. */
-  arc?: [number, number, number];
-}
-
-export interface FlyOptions {
-  /** Duration override (ms); default flightSeconds(S). */
-  ms?: number;
-  reducedMotion?: boolean;
-  /** Zoom/pan trade-off; default VWN_RHO. */
-  rho?: number;
-}
-
-/**
- * The glide pose at time share u ∈ [0, 1]: the ground target eases on the minimum-jerk curve, the
- * distance eases in log space (a zoom reads evenly) and is lifted by `lift`·sin²(πu), which is itself
- * zero-velocity at both ends, so the crane rises and settles without a kink.
- */
-export function glidePose(
-  from: { x: number; y: number; z: number; d: number }, to: { x: number; y: number; z: number; d: number },
-  u: number, lift: number, out: { x: number; y: number; z: number; d: number },
-): typeof out {
-  const s = minJerk(u);
-  out.x = from.x + (to.x - from.x) * s;
-  out.y = from.y + (to.y - from.y) * s;
-  out.z = from.z + (to.z - from.z) * s;
-  const bump = Math.sin(Math.PI * Math.min(1, Math.max(0, u))) ** 2;
-  out.d = Math.exp(Math.log(from.d) + (Math.log(to.d) - Math.log(from.d)) * s) * (1 + lift * bump);
-  return out;
-}
-
-/** A Van Wijk–Nuij optimal zoom-and-pan path: ground travel u(s) and visible width w(s) for s ∈ [0, S]. */
-export interface ZoomPanPath {
-  readonly S: number;
-  /** `frac` (default s / S) carries the eased share for a degenerate (S = 0) path. */
-  at(s: number, out: { u: number; w: number }, frac?: number): { u: number; w: number };
-}
-
-/**
- * Van Wijk & Nuij (2003), "Smooth and efficient zooming and panning": from visible width w0 to w1 over a ground
- * separation u1, the path that minimises perceived travel. Long hops rise (w grows) to show where they are going,
- * then descend; a short or pure zoom is the exponential zoom.
- */
-export function vanWijkPath(w0: number, w1: number, u1: number, rho = VWN_RHO): ZoomPanPath {
-  const r2 = rho * rho;
-  if (!(u1 > 1e-3 * Math.max(w0, w1))) {
-    const k = Math.log(w1 / w0), S = Math.abs(k) / rho;
-    return {
-      S,
-      at: (s, out, frac) => {
-        const f = Math.min(1, Math.max(0, frac ?? (S > 0 ? s / S : 1)));
-        out.u = u1 * f; out.w = w0 * Math.exp(k * f);
-        return out;
-      },
-    };
-  }
-  const b0 = (w1 * w1 - w0 * w0 + r2 * r2 * u1 * u1) / (2 * w0 * r2 * u1);
-  const b1 = (w1 * w1 - w0 * w0 - r2 * r2 * u1 * u1) / (2 * w1 * r2 * u1);
-  // r = ln(−b + √(b² + 1)) = asinh(−b), stable for large |b|
-  const r0 = Math.asinh(-b0), r1 = Math.asinh(-b1);
-  const S = (r1 - r0) / rho, c0 = Math.cosh(r0), s0 = Math.sinh(r0);
-  return {
-    S,
-    at: (s, out) => {
-      const r = rho * s + r0;
-      out.u = (w0 / r2) * (c0 * Math.tanh(r) - s0);
-      out.w = (w0 * c0) / Math.cosh(r);
-      return out;
-    },
-  };
-}
-
-/** Critically damped spring step (exact for any dt): x chases `goal` with angular frequency ω, no overshoot. */
-export function criticalSpring(state: { x: number; v: number }, goal: number, omega: number, dt: number): void {
-  const e = state.x - goal, temp = (state.v + omega * e) * dt, ex = Math.exp(-omega * dt);
-  state.v = (state.v - omega * temp) * ex;
-  state.x = goal + (e + temp) * ex;
-}
-
-/** Uniform Catmull–Rom through `points` at s ∈ [0, 1] (equal parameter per segment). */
-export function catmullRom(points: ReadonlyArray<readonly [number, number, number]>, s: number, out = new THREE.Vector3()): THREE.Vector3 {
-  const n = points.length - 1;
-  if (n < 1) { const p = points[0]; return p ? out.set(p[0], p[1], p[2]) : out.set(0, 0, 0); }
-  const f = clamp(s, 0, 1) * n, i = Math.min(n - 1, Math.floor(f)), t = f - i;
-  const p0 = points[Math.max(0, i - 1)], p1 = points[i], p2 = points[i + 1], p3 = points[Math.min(n, i + 2)];
-  const c = (k: 0 | 1 | 2) => 0.5 * (2 * p1[k] + (p2[k] - p0[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t * t
-    + (3 * p1[k] - p0[k] - 3 * p2[k] + p3[k]) * t * t * t);
-  return out.set(c(0), c(1), c(2));
-}
-
-/** Shape-preserving cubic Hermite interpolation. Harmonic tangents vanish at extrema. */
-export function altitudeAt(knots: readonly CameraAltitudeKnot[], distance: number) {
-  if (!knots.length) throw new RangeError("Missing altitude knots");
-  const last = knots.length - 1;
-  let i = 0;
-  while (i < last && distance > knots[i + 1].distance) i++;
-  if (i === last || distance <= knots[0].distance) return { ...knots[i] };
-  const width = (j: number) => Math.log(knots[j + 1].distance / knots[j].distance);
-  const h = width(i), t = Math.log(distance / knots[i].distance) / h;
-  function sample(key: "pitchDeg" | "fovDeg") {
-    const slope = (j: number) => (knots[j + 1][key] - knots[j][key]) / width(j);
-    const tangent = (j: number) => {
-      if (j === 0 || j === last) return slope(j === 0 ? 0 : j - 1);
-      const a = slope(j - 1), b = slope(j);
-      return a * b <= 0 ? 0 : 2 * a * b / (a + b);
-    };
-    return THREE.MathUtils.lerp(knots[i][key], knots[i + 1][key], t * t * (3 - 2 * t))
-      + h * t * (1 - t) * ((1 - t) * tangent(i) - t * tangent(i + 1));
-  }
-  return { distance, pitchDeg: sample("pitchDeg"), fovDeg: sample("fovDeg") };
-}
-
-/**
- * The sea-plane point under a viewport pixel (px from the centre, `height` px tall), as an x/z offset from the pose's
- * own target, for a camera at (pitch, yaw, distance, lens) looking at a target `targetY` high; null toward the sky (or
- * under 4° of pitch, where the ground ray grazes the horizon).
- */
-export function screenGroundOffset(
-  x: number, y: number, height: number, pitch: number, yaw: number, d: number, targetY: number, fovDeg: number, seaLevel: number,
-  out: { x: number; z: number } = { x: 0, z: 0 },
-): { x: number; z: number } | null {
-  const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const sy = Math.sin(yaw), cy = Math.cos(yaw);
-  const scale = 2 * Math.tan(rad(fovDeg) / 2) / (height > 0 ? height : 1);
-  const down = sp + y * scale * cp;
-  if (pitch < rad(4) || down < 0.01) return null;
-  const t = (targetY - seaLevel + d * sp) / down;
-  if (!Number.isFinite(t) || t <= 0) return null;
-  const right = x * scale * t, back = d * cp - t * (cp - y * scale * sp);
-  out.x = cy * right + sy * back;
-  out.z = cy * back - sy * right;
-  return out;
-}
 
 /** One sample of the chased subject (world metres, m/s; heading: bow along (sin h, 0, cos h)). */
 export interface ChaseSample {
@@ -313,7 +141,15 @@ interface ChaseState {
   /** P2-C phase framing (bearing offset, look-ahead share) and the occlusion shoulder, each eased. */
   bearing: Spring; ahead: number; shoulder: Spring; shoulderGoal: number; check: number;
 }
-interface RailBlend { ex: number; ey: number; ez: number; yaw: number; pitch: number; fov: number; t: number; dur: number }
+/** The entry from the drawn eye (ex, ey, ez) to s = 0, bowed by `arc` (metres at mid-path) round any stone between them. */
+interface RailBlend { ex: number; ey: number; ez: number; yaw: number; pitch: number; fov: number; t: number; dur: number; arc: readonly [number, number, number] }
+/** Furthest ground a cursor may hold or orbit about, in boom lengths from the target. */
+const GROUND_ANCHOR_REACH = 1.5;
+/** Rail entry arcs tried, straight first: how far the path rises, then swings to either side (metres). */
+const RAIL_ENTRY_RISES = [0, 12, 25, 45, 75, 120] as const;
+const RAIL_ENTRY_SWINGS = [0, 30, -30, 70, -70] as const;
+/** Collision samples along an entry path (metres); under the eye's clearance radius, so no wall fits between two. */
+const RAIL_ENTRY_STEP = 2;
 interface RailState {
   spec: WaterlineRailSpec;
   s: number; sGoal: number;
@@ -401,6 +237,8 @@ export class CameraRig {
   /** Bumped by every user pan or zoom (not by glides): follow / watch / idle read it to let go. */
   inputEpoch = 0;
   stopEpoch = 0;
+  /** Bumped when a director move takes the camera (a preset, glide, flight, rail or chase): a coasting fling lets go. */
+  directorEpoch = 0;
   /** Bumped when a pan detaches the chase (the HUD offers "Resume"). */
   chaseDetachEpoch = 0;
   private pans = 0;
@@ -426,9 +264,14 @@ export class CameraRig {
   /** The current focus subject, if any. */
   get focus(): FocusSubject | null { return this.focusState; }
 
-  /** Stop both scripted motion and the damped chase at the rendered pose. */
+  /** Stop scripted motion, the damped chase and any rail travel at the rendered pose. */
   stop(): void {
-    this.holdPose();
+    const r = this.rail;
+    if (r?.blend) { this.exitRail(); this.settlePivot(); }
+    else if (r) { r.sGoal = r.s; r.goalLookYaw = r.lookYaw; r.goalLookPitch = r.lookPitch; }
+    this.chase = null;
+    this.chaseSubjectId = null;
+    if (!this.rail) this.holdPose();
     this.anchor = null;
     this.pivot = null;
     this.breath.k = this.breath.dx = this.breath.dz = 0;
@@ -526,7 +369,7 @@ export class CameraRig {
    */
   setOrbitPivot(x: number, y: number, height: number): boolean {
     const hit = this.pickPoint(x, y, height);
-    this.pivot = hit && Math.hypot(hit.x - this.target.x, hit.z - this.target.z) <= 1.5 * this.distance ? { x: hit.x, z: hit.z } : null;
+    this.pivot = hit && Math.hypot(hit.x - this.target.x, hit.z - this.target.z) <= GROUND_ANCHOR_REACH * this.distance ? { x: hit.x, z: hit.z } : null;
     return this.pivot !== null;
   }
   clearOrbitPivot(): void { this.pivot = null; }
@@ -624,6 +467,7 @@ export class CameraRig {
   }
 
   applyPreset(p: CameraPreset, immediate = false): void {
+    this.directorEpoch++;
     if (p.composition) {
       this.configure(p.composition.camera);
       this.seaLevel = p.composition.seaLevel;
@@ -891,12 +735,13 @@ export class CameraRig {
     let a = this.anchor;
     if (!a || Math.abs(a.x - x) > 0.5 || Math.abs(a.y - y) > 0.5 || a.h !== height) {
       const off = this.renderedGroundOffset(x, y, height, this.camera.fov, this.ga);
-      a = off ? { ax: this.target.x + this.breath.dx + off.x, az: this.target.z + this.breath.dz + off.z, x, y, h: height } : null;
+      // near the horizon the ray meets the sea kilometres off: holding that point would throw the target across the chart
+      a = off && Math.hypot(off.x, off.z) <= GROUND_ANCHOR_REACH * this.distance ? { ax: this.target.x + this.breath.dx + off.x, az: this.target.z + this.breath.dz + off.z, x, y, h: height } : null;
     }
     const width = this.goalDistance * Math.tan(rad(this.goalFov) / 2);
     this.zoom(factor, 6, this.grabbing);
     const after = a && this.groundOffset(x, y, height, false, this.gb);
-    if (a && after) {
+    if (a && after && Math.hypot(after.x, after.z) <= GROUND_ANCHOR_REACH * this.goalDistance) {
       this.goalTarget.x = clamp(a.ax - after.x, this.bounds.min.x, this.bounds.max.x);
       this.goalTarget.z = clamp(a.az - after.z, this.bounds.min.y, this.bounds.max.y);
       this.anchor = this.grabbing ? null : a;
@@ -904,7 +749,7 @@ export class CameraRig {
       // Looking into sky, keep the horizontal anchor on the focal plane.
       this.anchor = null;
       const change = width - this.goalDistance * Math.tan(rad(this.goalFov) / 2);
-      const shift = change * THREE.MathUtils.clamp(2 * x / height, -1, 1);
+      const shift = change * THREE.MathUtils.clamp(2 * x / (height > 0 ? height : 1), -1, 1);
       this.goalTarget.x = clamp(this.goalTarget.x + shift * Math.cos(this.goalYaw), this.bounds.min.x, this.bounds.max.x);
       this.goalTarget.z = clamp(this.goalTarget.z - shift * Math.sin(this.goalYaw), this.bounds.min.y, this.bounds.max.y);
     }
@@ -940,9 +785,9 @@ export class CameraRig {
     const a = this.groundOffset(x, y, height, drawn, this.ga), b = a && this.groundOffset(x + dx, y + dy, height, drawn, this.gb);
     if (a && b) return [a.x - b.x, a.z - b.z];
     const d = drawn ? this.distance : this.goalDistance, fov = drawn ? this.camera.fov : this.goalFov, yaw = drawn ? this.yaw : this.goalYaw;
-    const half = d * Math.tan(rad(fov) / 2);
-    const shift = THREE.MathUtils.clamp(-2 * dx / height, -1, 1) * half;
-    const ahead = THREE.MathUtils.clamp(2 * dy / height, -1, 1) * half;
+    const half = d * Math.tan(rad(fov) / 2), h = height > 0 ? height : 1;
+    const shift = THREE.MathUtils.clamp(-2 * dx / h, -1, 1) * half;
+    const ahead = THREE.MathUtils.clamp(2 * dy / h, -1, 1) * half;
     return [shift * Math.cos(yaw) - ahead * Math.sin(yaw), -shift * Math.sin(yaw) - ahead * Math.cos(yaw)];
   }
 
@@ -963,6 +808,7 @@ export class CameraRig {
   setChaseTarget(source: (() => ChaseSample | null) | null, id: string | null = null): void {
     if (!source) { this.chaseSubjectId = null; if (this.chase) { this.chase = null; this.holdPose(); } return; }
     this.chaseSubjectId = id;
+    this.directorEpoch++;
     this.cancelGlide();
     this.exitRail();
     this.anchor = null;
@@ -974,7 +820,9 @@ export class CameraRig {
       y: this.target.y, orbit: 0,
       bearing: { x: 0, v: 0 }, ahead: 1, shoulder: { x: 0, v: 0 }, shoulderGoal: 0, check: 0,
     };
-    this.goalDistance = clamp(this.goalDistance, CHASE_DISTANCE[0], CHASE_DISTANCE[1]);
+    const distance = clamp(this.goalDistance, CHASE_DISTANCE[0], CHASE_DISTANCE[1]);
+    // the held pitch and lens are now off the curve at the new distance: the next zoom eases them back, never snaps
+    if (distance !== this.goalDistance) { this.goalDistance = distance; this.resolveBias(); }
   }
 
   /** One chase step (update() runs it; exposed for tests and for a caller that owns the clock). */
@@ -1048,15 +896,41 @@ export class CameraRig {
     const lookYaw = spec.lookYawDeg === undefined ? 0 : clamp(shortestArc(base, rad(spec.lookYawDeg)), -RAIL_LOOK_YAW, RAIL_LOOK_YAW);
     const lookPitch = clamp(rad(spec.lookPitchDeg ?? 0), RAIL_PITCH_MIN, RAIL_PITCH_MAX);
     const reduced = opts.reducedMotion ?? this.reducedMotion;
-    const cp = Math.cos(this.pitch), d = this.distance;
+    // The entry starts from what is on screen: the semantic boom ignores the collision lift, the retraction and the breath.
+    if (Number.isNaN(this.syncedTarget.x)) this.sync();
+    const b = this.breath, drawn = this.distance * (1 + b.k), pitch = this.drawnPitch(this.target.y, Math.min(this.clearance, drawn));
+    // (sync adds the breath to the rail's pose too)
+    const cp = Math.cos(pitch), swell = spec.handoffDistance * b.k, eye = this.camera.position;
+    const from = {
+      ex: eye.x - b.dx - Math.sin(this.yaw) * cp * swell, ey: eye.y - Math.sin(pitch) * swell, ez: eye.z - b.dz - Math.cos(this.yaw) * cp * swell,
+      yaw: this.yaw, pitch, fov: this.camera.fov, t: 0, dur: 1.2,
+    };
+    const arc = reduced ? null : this.railEntryArc(from.ex, from.ey, from.ez, spec);
+    this.directorEpoch++;
     this.rail = {
       spec, s: 0, sGoal: 0, lookYaw, lookPitch, goalLookYaw: lookYaw, goalLookPitch: lookPitch,
-      blend: reduced ? null : {
-        ex: this.target.x + Math.sin(this.yaw) * cp * d, ey: this.target.y + Math.sin(this.pitch) * d, ez: this.target.z + Math.cos(this.yaw) * cp * d,
-        yaw: this.yaw, pitch: this.pitch, fov: this.camera.fov, t: 0, dur: 1.2,
-      },
+      blend: arc && { ...from, arc },
     };
     this.stepRail(0);
+  }
+
+  /** The first entry path clear of stone (its mid-path offset, zero when straight), or null: the entry is then a cut. */
+  private railEntryArc(ex: number, ey: number, ez: number, spec: WaterlineRailSpec): readonly [number, number, number] | null {
+    if (!this.bvh?.nodes.length) return [0, 0, 0];
+    const to = catmullRom(spec.points, 0, this.ra), dx = to.x - ex, dy = to.y - ey, dz = to.z - ez, flat = Math.hypot(dx, dz);
+    const rx = flat > 1e-6 ? -dz / flat : 1, rz = flat > 1e-6 ? dx / flat : 0;
+    for (const swing of RAIL_ENTRY_SWINGS) for (const rise of RAIL_ENTRY_RISES) {
+      const ax = rx * swing, az = rz * swing;
+      const length = Math.hypot(dx, dy, dz) + 2 * Math.hypot(rise, swing), n = Math.max(2, Math.ceil(length / RAIL_ENTRY_STEP));
+      let clear = true;
+      for (let i = 1; clear && i < n; i++) {
+        const u = i / n, w = 4 * u * (1 - u), away = Math.min(u, 1 - u) * length;
+        // both ends may stand closer to stone than the clearance (they are where they are): it opens up away from them
+        clear = this.eyeClearAt(ex + dx * u + ax * w, ey + dy * u + rise * w, ez + dz * u + az * w, Math.min(EYE_CLEARANCE_RADIUS, 0.5 + 0.5 * away));
+      }
+      if (clear) return [ax, rise, az];
+    }
+    return null;
   }
 
   /** The rail position share s ∈ [0, 1] (null off the rail). */
@@ -1094,6 +968,17 @@ export class CameraRig {
     this.resolveBias();
   }
 
+  /** Stopped beside stone: a shorter boom keeps the drawn eye outside its own collision cushion, so nothing lifts it on. */
+  private settlePivot(): void {
+    const eye = this.camera.position, d0 = this.distance;
+    let d = d0;
+    while (d > RAIL_PIVOT_MIN && !this.eyeClearAt(eye.x, eye.y, eye.z, liftCushion(d))) d = Math.max(RAIL_PIVOT_MIN, d * 0.7);
+    if (d === d0) return;
+    const cp = Math.cos(this.pitch), back = d0 - d;
+    this.target.x += Math.sin(this.yaw) * cp * back; this.target.y += Math.sin(this.pitch) * back; this.target.z += Math.cos(this.yaw) * cp * back;
+    this.distance = d;
+  }
+
   /** How far along the look from the eye the free pivot sits on rail exit: the water or the first solid, within `d`. */
   private railPivotDistance(ex: number, ey: number, ez: number, lx: number, ly: number, lz: number, d: number): number {
     let t = d;
@@ -1118,7 +1003,7 @@ export class CameraRig {
       return;
     }
     r.sGoal = clamp(next, 0, 1);
-    if (immediate) { r.s = r.sGoal; this.stepRail(0); }
+    if (immediate && !r.blend) { r.s = r.sGoal; this.stepRail(0); }
   }
 
   /** The rail heading (rig yaw convention: the camera sits behind its line of sight) at s. */
@@ -1131,7 +1016,9 @@ export class CameraRig {
   private stepRail(delta: number): void {
     const r = this.rail!;
     const k = this.grabbing ? 1 : 1 - Math.exp(-delta * 6), ks = 1 - Math.exp(-delta * 4);
-    r.s += (r.sGoal - r.s) * ks;
+    if (this.reducedMotion) r.blend = null;
+    // the entry path was checked against stone for s = 0: travel starts once it has landed
+    if (!r.blend) r.s += (r.sGoal - r.s) * ks;
     if (Math.abs(r.sGoal - r.s) < 1e-6) r.s = r.sGoal;
     r.lookYaw += (r.goalLookYaw - r.lookYaw) * k;
     r.lookPitch += (r.goalLookPitch - r.lookPitch) * k;
@@ -1141,7 +1028,8 @@ export class CameraRig {
     if (bl) {
       bl.t += delta;
       const u = minJerk(bl.dur > 0 ? bl.t / bl.dur : 1);
-      eye.set(bl.ex + (eye.x - bl.ex) * u, bl.ey + (eye.y - bl.ey) * u, bl.ez + (eye.z - bl.ez) * u);
+      const w = 4 * u * (1 - u);
+      eye.set(bl.ex + (eye.x - bl.ex) * u + bl.arc[0] * w, bl.ey + (eye.y - bl.ey) * u + bl.arc[1] * w, bl.ez + (eye.z - bl.ez) * u + bl.arc[2] * w);
       yaw = wrapAngle(bl.yaw + shortestArc(bl.yaw, yaw) * u);
       pitch = bl.pitch + (pitch - bl.pitch) * u;
       fov = bl.fov + (fov - bl.fov) * u;
@@ -1313,7 +1201,7 @@ export class CameraRig {
    */
   private updateLift(delta: number, x: number, y: number, z: number, dist: number): void {
     const clear = (l: number, r = EYE_CLEARANCE_RADIUS) => this.eyeClear(x, y, z, dist, this.yaw, Math.min(rad(89), this.pitch + l), r);
-    const cushion = Math.min(EYE_LIFT_CUSHION, Math.max(EYE_CLEARANCE_RADIUS, dist * 0.12));
+    const cushion = liftCushion(dist);
     const hyst = cushion + (EYE_HYSTERESIS_RADIUS - EYE_LIFT_CUSHION);
     if (!clear(this.liftGoal, cushion)) {
       let l = this.liftGoal;

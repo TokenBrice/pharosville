@@ -2,10 +2,8 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { altitudeAt, CameraRig } from "../engine/camera-rig";
 import type { HarbourLayout } from "../layout/types";
-import {
-  footprintBounds, frameSubject, KEY_ORBIT_NUDGE, KEY_ORBIT_RAD_S, moveToView,
-  onCurvePose, orbitKey, releaseKeyOrbit, shortestYaw, stepKeyOrbit, usableSpace,
-} from "./camera-moves";
+import { KEY_ORBIT_NUDGE, KEY_ORBIT_RAD_S, orbitKey, releaseKeyOrbit, stepKeyOrbit } from "../engine/key-orbit";
+import { footprintBounds, frameSubject, moveToView, onCurvePose, shortestYaw, usableSpace } from "./camera-moves";
 import { FOLLOW_OMEGA, springStep } from "./store";
 
 describe("follow spring", () => {

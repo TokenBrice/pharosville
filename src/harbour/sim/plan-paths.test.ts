@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { buildSimLayout } from "./layout-graph";
-import { buildPlan, CYCLE_S } from "./plan";
-import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
+import { buildPlan } from "./plan";
+import { CYCLE_S } from "./plan-core";
+import { clearance } from "./obstacles";
+import { buildPath } from "./path";
+import { makeArchipelagoLayout } from "./archipelago-fixture";
+import { buildPlanLegPath, pathBuffers, pathClear, pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
 import { HarbourSim } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 
@@ -32,7 +36,7 @@ describe("allocation-only worker parity", () => {
     const prepared: PreparedPlan = {
       plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base),
       paths: [...requests.now, ...requests.soon].map(([from, to, cls, loop, loa, beam]) => {
-        const { path, bad } = buildPlanLegPath(L, base, from, to, cls, loop, loa, beam);
+        const { path, bad } = buildPlanLegPath(L, from, to, cls, loop, loa, beam);
         return [pathKey(from, to, cls, loop, loa, beam), path, bad];
       }),
     };
@@ -41,7 +45,7 @@ describe("allocation-only worker parity", () => {
     expect(main.plan.boats).toStrictEqual(direct.plan.boats);
     for (const delta of [0, 1, 1000, 60_000, 240_000]) {
       const req = main.pathRequests(now + delta);
-      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, base, ...r); return [pathKey(...r), result.path, result.bad]; }));
+      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, ...r); return [pathKey(...r), result.path, result.bad]; }));
       expect(main.poseAt(now + delta)).toStrictEqual(direct.poseAt(now + delta));
     }
   }, 60_000);
@@ -50,7 +54,7 @@ describe("allocation-only worker parity", () => {
 it("transfers every route array once without cloning the live layout", () => {
   const L = buildSimLayout(makeLayout({ berthsPerClass: 1 }));
   const slots = [...L.pools.values()].map((p) => p.get("medium")![0]);
-  const result = buildPlanLegPath(L, L.slots.length, slots[0], slots[1], "medium", 0);
+  const result = buildPlanLegPath(L, slots[0], slots[1], "medium", 0);
   const bytes = result.path.pts.byteLength, entries: PreparedPlan["paths"] = [["route", result.path, result.bad]];
   const buffers = pathBuffers(entries), copy = structuredClone(entries, { transfer: [...buffers] as ArrayBuffer[] });
   expect(buffers.size).toBeGreaterThanOrEqual(5);
@@ -76,4 +80,14 @@ it("prefetches before the dock quarter-window can require a borrowed departure p
     segKind: Uint8Array.of(0, 1, 0, 1), segFrom: Int32Array.of(0, 0, 1, 1), segSlot: Int32Array.of(0, 1, 1, 0), segLoop: new Uint8Array(4),
   };
   expect(planPathRequests([plan], 1_450_000, () => false)).toEqual({ now: [], soon: [[0, 1, "medium", 0, 13, 4]] });
+});
+
+it("refuses a path past the navigable domain, where the coarse raster only reads open water", () => {
+  const L = buildSimLayout(makeArchipelagoLayout(), null), [, , maxX] = L.field!.domain!;
+  const out = buildPath([[maxX + 400, 0], [maxX + 400, 80]], 13);
+  expect(clearance(L.field!, maxX + 400, 40)).toBe(1e3);
+  expect(pathClear(L, out, 13, 4)).toBe(false);
+  // half in, half out is out too; the same run well inside is open sea
+  expect(pathClear(L, buildPath([[maxX - 60, 600], [maxX + 60, 600]], 13), 13, 4)).toBe(false);
+  expect(pathClear(L, buildPath([[maxX - 160, 600], [maxX - 60, 600]], 13), 13, 4)).toBe(true);
 });

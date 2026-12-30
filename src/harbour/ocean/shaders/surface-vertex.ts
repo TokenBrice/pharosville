@@ -27,7 +27,8 @@ vec2 hbGridXZ(vec2 uv) {
   return (nearXZ * a + farXZ * b) / max(a + b, 1e-4);
 }
 void main() {
-  vec3 p = uProjGridOn > 0.5 ? vec3(hbGridXZ(position.xy).x, 0.0, hbGridXZ(position.xy).y) : position;
+  vec2 gxz = hbGridXZ(position.xy);
+  vec3 p = uProjGridOn > 0.5 ? vec3(gxz.x, 0.0, gxz.y) : position;
   float coast, damp;
   float camD = length(p.xz - uCameraPos.xz);
   p.y += hbOceanDisp(p.xz, camD, coast, damp);

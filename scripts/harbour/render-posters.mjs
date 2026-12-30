@@ -12,7 +12,8 @@
  * captures both masters through scripts/harbour/shot.mjs (the one shared headless real-GPU Chrome; never a browser of
  * its own), encodes them, stops the server, and prints each file against its scripts/perf/budgets.json ceiling.
  * Then look at both masters (outputs/posters/) before committing, and adjust budgets.json for any file it flags
- * (measured + 5 %, with a dated note: the bytes checks never update budgets themselves).
+ * (measured + 5 %, with a dated note: the bytes checks never update budgets themselves). It exits 1 when a file is over
+ * the One Scarlet limit.
  *
  * `--snapshot FILE` replays a recorded API snapshot and pins the clock and RNG to its epoch (shot.mjs), so the fleet,
  * the boats' places, the moon and the readings are those of the recording and a re-render changes only what the
@@ -32,7 +33,7 @@
  * Both are illustrations, not readings: the readings are pinned (dev overrides), and no text is added.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, readFileSync, statSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -80,19 +81,31 @@ if (values.only && !Object.hasOwn(VARIANTS, values.only)) {
 const variants = Object.entries(VARIANTS).filter(([key]) => !values.only || values.only === key);
 let server = null;
 let base = values.base;
-if (!values["encode-only"] && !base) {
-  base = `http://localhost:${values.port}`;
+/** Start this checkout's dev server and wait until that server, not whatever else holds the port, answers. */
+async function serveCheckout() {
+  const origin = `http://localhost:${values.port}`;
+  let failure = null;
   server = spawn(process.execPath, [resolve(root, "node_modules/vite/bin/vite.js"), "--port", values.port, "--strictPort"], { cwd: root, stdio: "ignore" });
+  server.once("error", (error) => { failure = error; });
   const until = Date.now() + 60_000;
   for (;;) {
-    try { if ((await fetch(base)).ok) break; } catch { /* not up yet */ }
-    if (server.exitCode !== null || Date.now() > until) throw new Error(`the dev server on ${base} did not start (port taken? use --port or --base)`);
+    if (failure || server.exitCode !== null || server.signalCode !== null || Date.now() > until) {
+      throw new Error(`the dev server on ${origin} did not start (port taken? use --port or --base)`, { cause: failure });
+    }
+    const serving = await fetch(`${origin}/__pharosville/checkout`, { signal: AbortSignal.timeout(10_000) })
+      .then((r) => (r.ok ? r.json() : null)).catch(() => null); // not up yet
+    if (serving && server.exitCode === null) {
+      if (serving.root !== realpathSync(root)) throw new Error(`${origin} serves another checkout (${serving.root}): use --port`);
+      return origin;
+    }
     await new Promise((r) => setTimeout(r, 500));
   }
 }
 
 const budgets = JSON.parse(readFileSync(resolve(root, "scripts/perf/budgets.json"), "utf8")).media ?? {};
+for (const [signal, code] of [["SIGINT", 130], ["SIGTERM", 143]]) process.once(signal, () => { server?.kill(); process.exit(code); });
 try {
+  if (!values["encode-only"]) base ??= await serveCheckout();
   if (values["record-snapshot"] && !values["encode-only"]) {
     execFileSync(process.execPath, [resolve(root, "scripts/perf/golden.mjs"), "--record-snapshot", resolve(snapshot), "--origin", `${base.replace(/\/$/, "")}/`],
       { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
@@ -133,7 +146,9 @@ try {
     const parsed = JSON.parse(raw);
     for (const r of parsed.results ?? [parsed]) {
       const lim = Math.floor(r.totalPixels * (parsed.maxScarlet ?? 0.0001));
-      console.log(`scarlet ${r.path.slice(root.length + 1)}: ${r.scarletPixels}/${lim} (${r.scarletPixels <= lim ? "ok" : "OVER"})`);
+      const ok = r.scarletPixels <= lim;
+      console.log(`scarlet ${r.path.slice(root.length + 1)}: ${r.scarletPixels}/${lim} (${ok ? "ok" : "OVER"})`);
+      if (!ok) process.exitCode = 1; // One Scarlet is a gate: a poster over it is not to be committed
     }
   }
 } finally {

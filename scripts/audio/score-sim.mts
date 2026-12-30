@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { VOICE_CAP } from "../../src/harbour/audio/engine/mix";
 import { daySeed, directorInput, type MusicStateInput } from "../../src/harbour/audio/music";
@@ -832,24 +833,17 @@ export function runScoreSim(options: ScoreSimOptions = {}): ScoreSimReport {
 
 /** Parse the CLI arguments; returns null after printing a usage error. */
 function parseCliArgs(argv: readonly string[]): { fast: boolean; json: boolean; out: string } | null {
-  let fast = false;
-  let json = false;
-  let out = resolve("outputs/audio/score-sim.json");
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--fast") fast = true;
-    else if (arg === "--json") json = true;
-    else if (arg === "--out") {
-      const value = argv[i + 1];
-      if (!value || value.startsWith("--")) {
-        console.error("score-sim: --out requires a path");
-        return null;
-      }
-      out = resolve(value);
-      i += 1;
-    }
+  try {
+    const { values } = parseArgs({
+      args: [...argv],
+      options: { fast: { type: "boolean" }, json: { type: "boolean" }, out: { type: "string" } },
+    });
+    if (values.out !== undefined && !values.out.trim()) throw new Error("--out requires a path");
+    return { fast: values.fast ?? false, json: values.json ?? false, out: resolve(values.out ?? "outputs/audio/score-sim.json") };
+  } catch (error) {
+    console.error(`score-sim: ${error instanceof Error ? error.message : error}\nUsage: score-sim.mts [--fast] [--json] [--out path]`);
+    return null;
   }
-  return { fast, json, out };
 }
 
 async function main(): Promise<void> {

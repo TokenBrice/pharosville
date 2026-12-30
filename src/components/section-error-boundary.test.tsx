@@ -11,7 +11,7 @@ it("reports a caught component failure once and provides keyboard recovery", () 
   render(<SectionErrorBoundary name="World" supportingText="Try again."><Broken /></SectionErrorBoundary>);
   expect(reportClientError).toHaveBeenCalledTimes(1);
   expect(reportClientError).toHaveBeenCalledWith("render", { kind: "component-failure", section: "World", message: "chunk failed" }, "World:chunk failed");
-  const reload = screen.getByRole("button", { name: "Reload harbor" });
+  const reload = screen.getByRole("button", { name: "Reload harbour" });
   reload.focus();
   expect(document.activeElement).toBe(reload);
 });

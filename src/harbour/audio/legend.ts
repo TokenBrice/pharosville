@@ -12,8 +12,18 @@ export const SOUND_COVE = "A distant temple bell marks a coin newly towed to Wre
 export const SOUND_DECORATIVE = "Garden water, songbirds, crickets, passing ships, lamp waves, harbour ceremonies and the diurnal, seasonal score are decorative.";
 export const BY_EAR = [SOUND_SURF, SOUND_WEATHER, SOUND_FOG, SOUND_PHAROS, SOUND_FLOW, SOUND_SELECT, SOUND_COVE, SOUND_DECORATIVE].join(" ");
 
+/** Every data-coupled cue: the one id set the live statuses, the mode gate, the auditions and the sound menu share. */
+export type CueId =
+  | "surf" | "shoals" | "wind" | "rain" | "thunder" | "storm-weight" | "recovery-one-third" | "stale-veil" | "foghorn"
+  | "kento" | "pharos-breath" | "pharos-fire" | "pharos-cadence" | "mint" | "burn" | "ship-depeg-sawari" | "cove-death"
+  | "cove-anniversary";
+/** A cue in the live By ear field guide: sounding, resting (calm data), silent (stale or missing) or muted (mode, volume). */
+export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable" | "muted";
+export interface ActiveCue { readonly status: CueStatus; readonly ageSec: number | null }
+export type ActiveCues = Readonly<Partial<Record<CueId, ActiveCue>>>;
+
 /** Every data-coupled cue id mapped to the By ear clause that explains it. */
-export const DATA_CUE_CLAUSES: Readonly<Record<string, string>> = {
+export const DATA_CUE_CLAUSES: Readonly<Record<CueId, string>> = {
   surf: SOUND_SURF,
   shoals: SOUND_SURF,
   wind: SOUND_WEATHER,

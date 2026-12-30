@@ -7,7 +7,7 @@ import {
   AO_MIN, BOTANY_HEIGHT, BOTANY_PIGMENTS, buildHeroNiwaki, buildTree, GROVE_KEEP, HERO_TRIANGLES, PASSAGE_FRAMING_HERO_PINES,
   sculptedCloud, selectFukinseiGrove, TREE_TRIANGLES, type BotanyCanopy, type BotanyMesher, type BotanyTree, type GroveCandidate,
 } from "./botany";
-import { axis, GARDEN_LAMPS, heptaDeck, PHAROS, PHAROS_LANTERN, PHAROS_TOP, type World } from "./world";
+import { axis, GARDEN_LAMPS, heptaDeck, PHAROS, PHAROS_LANTERN, PHAROS_TOP, pointIn, type World } from "./world";
 
 interface Tri { p: Vec3[]; c: string[]; n: Vec3[] | undefined; s: number[] | undefined }
 
@@ -195,14 +195,6 @@ describe("Passage framing hero pines", () => {
     const t = Math.max(0, Math.min(1, ((c[0] - a[0]) * d[0] + (c[1] - a[1]) * d[1] + (c[2] - a[2]) * d[2]) / l2));
     return Math.hypot(a[0] + d[0] * t - c[0], a[1] + d[1] * t - c[1], a[2] + d[2] * t - c[2]);
   };
-  const inside = (poly: Vec2[], [x, z]: Vec2) => {
-    let c = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, zi] = poly[i], [xj, zj] = poly[j];
-      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-    }
-    return c;
-  };
   const coastGap = (poly: Vec2[], [x, z]: Vec2) => {
     let best = Infinity;
     for (let i = 0; i < poly.length; i++) {
@@ -220,7 +212,7 @@ describe("Passage framing hero pines", () => {
       expect(hero.framing).toBe(true);
       expect(hero.scale).toBeGreaterThanOrEqual(1.4);
       expect(hero.scale).toBeLessThanOrEqual(1.85);
-      const island = w.islands.find(i => i.land.some(l => inside(l.outer, [hero.x, hero.z]) && !l.holes.some(h => inside(h, [hero.x, hero.z]))));
+      const island = w.islands.find(i => i.land.some(l => pointIn(l.outer, [hero.x, hero.z]) && !l.holes.some(h => pointIn(h, [hero.x, hero.z]))));
       expect(island, `${hero.x},${hero.z}`).toBeDefined();
       homes.add(island!.id);
       expect(coastGap(island!.land[0].outer, [hero.x, hero.z])).toBeGreaterThan(4);
@@ -263,7 +255,7 @@ describe("Passage framing hero pines", () => {
       // the Red Passage channel (sea zone x -50..60) stays clear of every bough
       if (z > -138 && z < 135) expect(x < -50 - 4 || x > 60 + 4, `pine ${hero.seed} over the Passage at ${x.toFixed(1)}`).toBe(true);
     }
-    for (const pier of grand.piers) for (const { r } of built) for (const [x, , z] of r.verts) expect(inside(pier.outer, [x, z])).toBe(false);
+    for (const pier of grand.piers) for (const { r } of built) for (const [x, , z] of r.verts) expect(pointIn(pier.outer, [x, z])).toBe(false);
     expect(point(0)).toEqual(grand.a);
   });
 

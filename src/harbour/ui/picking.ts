@@ -11,13 +11,13 @@
 import * as THREE from "three";
 import { canonicalPlaceId } from "@shared/lib/selection-link";
 import { raycastOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
-import { isPointOccluded, occlusionSources, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
+import { inPoly, isPointOccluded, occlusionSources, seaZones, vesselSampleHeights, vesselVisibility, type GroundLike } from "../layout/geometry";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
-import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
+import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, zoneFor, ZONE_PANEL, type CivicPlot } from "./places";
 import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
-import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
+import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
 import { letteringHover } from "../identity/lettering";
 import { yardCoins, yardHullPosition } from "./yard";
@@ -35,15 +35,15 @@ const coveHits: Array<{ m: CoveMarkLike; score: number }> = [];
 /** A yard hull's tag height above its cradle (m): small keels, no rig yet. */
 const YARD_TOP = 7;
 /** 07-M6: the decorative harbour tug's hover id (places.ts names it, facts.ts says it carries no data). */
-export const HARBOUR_TUG = "harbour-tug";
+const HARBOUR_TUG = "harbour-tug";
 /**
  * Atlas altitude (camera distance, m) above which places (islands, harbours, set pieces, named waters) answer
  * before ships: up there a hull is a 3 px fleck and the visitor is pointing at geography. Below it ships win, as
  * they always have.
  */
-export const ATLAS_PICK_M = 400;
+const ATLAS_PICK_M = 400;
 /** Even at Atlas, a ship hit squarely on a hull at least this many px in radius still wins over the place under it. */
-export const SHIP_PRIORITY_PX = 6;
+const SHIP_PRIORITY_PX = 6;
 
 /**
  * P2-C the Chart Lens (P2-A draws it): which reading the chart foregrounds. "off" is the plain chart; the store hands the
@@ -59,10 +59,10 @@ export function worldChartLens(lens: ChartLens): "grade" | "tide" | "flow" | "ch
 }
 
 /** P2-C the water lettering's hover cue eases in and out at this rate (1/s); a cut under reduced motion. */
-export const LETTER_HOVER_RATE = 8;
+const LETTER_HOVER_RATE = 8;
 
 /** What the hover tag can say about a hovered island, harbour or district: its bounds, live vessels and reported share. */
-export interface PlaceHoverInfo {
+interface PlaceHoverInfo {
   label: string;
   bounds: PlaceBounds;
   /** Vessels inside the place's footprint right now (the sim pose); null without a sim. */
@@ -132,6 +132,8 @@ export class AnalyticPicking implements PickingService {
   setSelected(): void { /* idem */ }
 
   private get layout(): HarbourLayout | null { return getLayout(this.ctx); }
+
+  canvasRect() { this.begin(); return this.rect; }
 
   private begin(): void {
     if (this.inFrame && this.projectionReady) return;
@@ -210,7 +212,7 @@ export class AnalyticPicking implements PickingService {
         this.project(x, 0.4, z, a);
         if (!a.visible) continue;
         this.project(x, 4.5, z, b);
-        if (segDist(clientX, clientY, a.x, a.y, b.x, b.y) < Math.max(7, 2.2 * this.ppm(x, 0, z))) return { kind: "landmark", id: HARBOUR_TUG };
+        if (segDist(clientX, clientY, a.x, a.y, b.x, b.y) < Math.max(7, 2.2 * this.ppm(x, 0, z))) return { kind: "landmark", id: HARBOUR_TUG, at: [x, 0, z] };
       }
     }
 
@@ -409,8 +411,7 @@ export class AnalyticPicking implements PickingService {
   private surface(r: THREE.Ray, g: GroundLike, seaLevel: number, out: THREE.Vector3): boolean | null {
     const o = r.origin, d = r.direction;
     if (d.y > -1e-4) return null;
-    const horiz = Math.max(1e-4, Math.hypot(d.x, d.z));
-    const dt = 0.75 / horiz;
+    const dt = 0.75;
     const tSea = (seaLevel - o.y) / d.y;
     for (let t = Math.max(0, (SKY_TOP - o.y) / d.y); t < tSea; t += dt) {
       const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t;
@@ -624,7 +625,7 @@ export class AnalyticPicking implements PickingService {
       return this.worldPosition({ kind: "landmark", id: "wreck-cove" });
     }
     if (hit.kind === "landmark") {
-      if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? [T.x[0], 0, T.z[0]] : null; }
+      if (hit.id === HARBOUR_TUG) { if (hit.at) return hit.at; const T = getSim(this.ctx)?.tugs; return T?.count ? [T.x[0], 0, T.z[0]] : null; }
       const id = canonicalPlaceId(hit.id);
       const place = this.placeOf(id);
       if (place) return place.ground;
@@ -652,7 +653,7 @@ export class AnalyticPicking implements PickingService {
       return this.project(sim.pose.position[i * 3], this.mastTop(i) + 1.5, sim.pose.position[i * 3 + 2], out);
     }
     if (hit.kind === "landmark") {
-      if (hit.id === HARBOUR_TUG) { const T = getSim(this.ctx)?.tugs; return T?.count ? this.project(T.x[0], 6, T.z[0], out) : null; }
+      if (hit.id === HARBOUR_TUG) { if (hit.at) return this.project(hit.at[0], 6, hit.at[2], out); const T = getSim(this.ctx)?.tugs; return T?.count ? this.project(T.x[0], 6, T.z[0], out) : null; }
       const id = canonicalPlaceId(hit.id);
       const lantern = id === "pharos" ? this.ctx.services.get("lighthouse")?.lanternPosition : undefined;
       if (lantern) return this.project(lantern.x, lantern.y + 7, lantern.z, out);
@@ -695,7 +696,17 @@ export class UIPicking implements PickingService {
   constructor(private readonly ctx: EngineContext) { this.own = new AnalyticPicking(ctx); }
   beginFrame(): void { this.own.beginFrame(); }
   endFrame(): void { this.own.endFrame(); }
-  dispose(): void { letteringHover.uHoverK.value = 0; this.own.dispose(); }
+  canvasRect() { return this.own.canvasRect(); }
+  dispose(): void {
+    const world = getWorldPicking(this.ctx);
+    world?.setHover?.(null);
+    world?.setSelected?.(null);
+    if (this.ctx.uniforms) landmarkHover(this.ctx.uniforms).set(null);
+    getCove(this.ctx)?.focus?.(null, null);
+    this.setChartLens("off");
+    letteringHover.uHoverK.value = 0;
+    this.own.dispose();
+  }
 
   choices(clientX: number, clientY: number): PickHit[] {
     // The fleet's exact rendered-hull pick is already a direct hit: no chooser and no analytic all-boat scan.
@@ -765,7 +776,7 @@ export class UIPicking implements PickingService {
     const info = this.own.hoverInfo(hit);
     if (info) return [info.bounds.minX, info.bounds.minZ, info.bounds.maxX, info.bounds.maxZ];
     if (hit.kind !== "landmark") return null;
-    const zone = seaZones(getLayout(this.ctx)).find((z) => z.id === hit.id || z.id === AREA_ZONE[hit.id]);
+    const zone = zoneFor(getLayout(this.ctx), hit.id);
     if (!zone?.polygon.length) return null;
     let a = Infinity, b = Infinity, c = -Infinity, d = -Infinity;
     for (const [x, z] of zone.polygon) { a = Math.min(a, x); b = Math.min(b, z); c = Math.max(c, x); d = Math.max(d, z); }

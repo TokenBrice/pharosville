@@ -29,7 +29,7 @@ function captured(): PostcardFrame {
 }
 function setup() {
   f = accessFixture();
-  const capture = vi.spyOn(f.store, "captureFrame").mockResolvedValue(captured());
+  const capture = vi.spyOn(f.store, "captureFrame").mockImplementation(async () => captured());
   render(<StoreContext.Provider value={f.store}><button onClick={() => f.store.requestPostcard()}>Take postcard</button><Postcard /></StoreContext.Provider>);
   const opener = screen.getByRole("button", { name: "Take postcard" }); opener.focus();
   return { opener, capture };
@@ -194,7 +194,7 @@ it("ignores late clipboard and composition results after close or teardown", asy
 
 it.each(["touch", "keyboard"])("returns focus to the Help launcher after opening a postcard by %s", async (input) => {
   f = accessFixture();
-  vi.spyOn(f.store, "captureFrame").mockResolvedValue(captured());
+  vi.spyOn(f.store, "captureFrame").mockImplementation(async () => captured());
   render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
   fireEvent.click(screen.getByRole("button", { name: /Help and controls/ }));
   const sheet = screen.getByRole("dialog", { name: "Help and controls" });
@@ -295,7 +295,7 @@ it.each(["obstruction", "close"])("releases the low view on %s", async (why) => 
 
 it("pulls a print from the instrument pill's stamp, returning focus to it on close", async () => {
   f = accessFixture();
-  vi.spyOn(f.store, "captureFrame").mockResolvedValue(captured());
+  vi.spyOn(f.store, "captureFrame").mockImplementation(async () => captured());
   render(<StoreContext.Provider value={f.store}><HarbourUI /></StoreContext.Provider>);
   const instruments = screen.getByRole("group", { name: "Chart instruments" });
   const stamp = within(instruments).getByRole("button", { name: "Pull a print" });
@@ -340,6 +340,23 @@ describe("the proof press: Suri, lenses, Ōban tiles, PNG copy and restrike", ()
     vi.useRealTimers();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(press.setProofLens).toHaveBeenLastCalledWith("nishiki-e");
+  });
+
+  it("keeps the previous card after a failed re-pull and can pull back to Nishiki-e", async () => {
+    const { opener, capture } = pressSetup({ setProofLens: vi.fn() });
+    fireEvent.click(opener);
+    await screen.findByRole("link", { name: "Save" });
+    fireEvent.click(screen.getByRole("button", { name: "Sumi-zuri" }));
+    capture.mockRejectedValueOnce(new Error("lost frame"));
+    fireEvent.click(screen.getByText("Pull again with this lens"));
+    expect((await screen.findByRole("alert")).textContent).toContain("original postcard");
+    expect(screen.getByRole("link", { name: "Save" }).getAttribute("href")).toBe("blob:postcard");
+    fireEvent.click(screen.getByText("Pull again with this lens"));
+    await screen.findByRole("link", { name: "Save" });
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:postcard");
+    expect(screen.queryByText("Pull again with this lens")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Nishiki-e" }));
+    expect(screen.getByText("Pull again with this lens")).toBeTruthy();
   });
 
   it("inherits an active store proof lens, syncs changes through the store, and restores the opening lens on close", async () => {
@@ -389,14 +406,15 @@ describe("the proof press: Suri, lenses, Ōban tiles, PNG copy and restrike", ()
     expect(vi.mocked(composePostcard).mock.calls.at(-1)).toHaveLength(2);
   });
 
-  it("pulls a 2×2 Ōban through the press's print window at the wider print size", async () => {
+  it.each([2, 3])("pulls a %d-wide Ōban with the renderer’s chainable drawing buffer target", async (n) => {
     const press = { setPrintTile: vi.fn() };
     const { opener, capture } = pressSetup(press);
+    f.store.ctx.renderer.getDrawingBufferSize = (target) => target.set(1600, 1000).floor();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
     fireEvent.click(opener); await screen.findByRole("link", { name: "Save" });
-    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban2" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Postcard view" }), { target: { value: "oban" + n } });
     await waitFor(() => expect(vi.mocked(composePostcard).mock.calls.at(-1)?.[2]).toEqual({ maxPx: OBAN_MAX_PX }));
-    expect(capture).toHaveBeenCalledTimes(5);
+    expect(capture).toHaveBeenCalledTimes(1 + n * n);
     expect(press.setPrintTile).toHaveBeenLastCalledWith(0, 0, 1);
   });
 

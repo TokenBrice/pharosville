@@ -373,7 +373,10 @@ export function buildPath(points: readonly Vec2[], loa: number, tailKeep = 2, fi
   const pins = extras.pins?.length ? extras.pins : null;
   const isPin = pins ? (p: Vec2) => pins.some((q) => q[0] === p[0] && q[1] === p[1]) : undefined;
   pts = mergeClose(pts, headKeep, Math.min(tailKeep, pts.length - 1), R * 0.9, isPin);
-  if (field) pts = dedupe(clearSegments(pts, headKeep - 1, Math.max(0, tailKeep - 2), field, beam / 2 + 2, extras.keepOff ?? null, beam / 2 + 2.5, isPin));
+  if (field) pts = clearSegments(pts, headKeep - 1, Math.max(0, tailKeep - 2), field, beam / 2 + 2, extras.keepOff ?? null, beam / 2 + 2.5, isPin);
+  // (a merged vertex can land on its neighbour, with or without a field: a zero segment has no direction to fillet)
+  pts = dedupe(pts);
+  if (pts.length < 2) pts = [pts[0], [pts[0][0] + 0.5, pts[0][1]]];
 
   // fillet every interior vertex with a quadratic arc
   scratchX.length = 0; scratchZ.length = 0;
@@ -769,7 +772,10 @@ export function legTiming(p: PathRec, D: number, loa: number, out: LegTiming, st
   }
   if (!(v > 0)) { v = lf / Math.max(1, tf); acc = 2 * v / Math.max(1, tf); }
   const v0 = p.underway && !p.rev ? Math.max(0, startSpeed) / p.vrel[0] : 0;
-  if (v0 > 0) {
+  // too fast to stop in the water left at the usual rate: brake all the way, as hard as that takes
+  const overrun = v0 > 0 && (v0 * v0) / (2 * a) >= lf;
+  if (overrun) { v = 0; tf = Math.max(tf, (2 * lf) / v0); }
+  else if (v0 > 0) {
     // Integrate the inherited velocity into the same effort budget and arrival time.
     const ramp = (pace: number) => {
       const t1 = Math.abs(pace - v0) / a, t3 = pace / a;
@@ -784,7 +790,7 @@ export function legTiming(p: PathRec, D: number, loa: number, out: LegTiming, st
     for (let k = 0; k < 50; k++) { const m = (lo + hi) / 2; if (ramp(m).time > tf) lo = m; else hi = m; }
     v = (lo + hi) / 2;
   }
-  const tAcc = v0 > 0 ? Math.abs(v - v0) / a : v / acc;
+  const tAcc = overrun ? (2 * lf) / v0 : v0 > 0 ? Math.abs(v - v0) / a : v / acc;
   out.tHold = tHold; out.tHoldEnd = tHoldEnd; out.tW0 = tW0; out.tTurn = tTurn; out.tAstern = tAstern; out.tW1 = tW1;
   out.h0 = h0; out.turn = turn;
   const hEndT = p.w1 ? p.w1[2] : endHeading ?? p.hdg[p.n - 1];

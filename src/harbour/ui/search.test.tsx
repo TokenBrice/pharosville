@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { StoreContext } from "./hooks";
 import { Search } from "./Search";
@@ -62,6 +63,7 @@ it("reads structured filter tokens and leaves everything else as free text", () 
   expect(parseSearch("usdc").test).toBeNull();
   expect([ok("offpeg"), ok("alert"), ok("grade:b"), ok("peg:eur"), ok("chain:sol")]).toEqual([true, true, true, true, true]);
   expect([ok("grade:a"), ok("peg:usd"), ok("chain:eth"), ok("offpeg chain:eth")]).toEqual([false, false, false, false]);
+  expect(parseSearch("chain:hyperliquid-l1").test?.({ ...coin, chainShares: [{ chain: "Hyperliquid L1", usd: 1 }] })).toBe(true);
   expect(ok("peg:gold")).toBe(false);
   expect(parseSearch("peg:gold").test?.({ ...coin, pegType: "peggedGOLD", rig: "gold" })).toBe(true);
   expect(parseSearch("peg:gold").test?.({ ...coin, pegType: "peggedSILVER", rig: "gold" })).toBe(false);
@@ -82,4 +84,26 @@ it("narrows the live vessels by token and scrolls the active option into view", 
   fireEvent.keyDown(input, { key: "ArrowDown" });
   expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
   delete (Element.prototype as Partial<Element>).scrollIntoView;
+});
+
+it("leaves composition to the IME and ignores clicks during the closing fade", () => {
+  const { input, select, close } = setup();
+  const option = screen.getAllByRole("option")[0];
+  for (const key of ["Enter", "Escape", "ArrowDown"]) fireEvent.keyDown(input, { key, isComposing: true });
+  expect(select).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  expect(option.getAttribute("aria-selected")).toBe("true");
+  act(() => fixture.store.set({ searchOpen: false }));
+  expect(option.closest("[inert]")).toBeTruthy();
+  fireEvent.click(option);
+  expect(select).not.toHaveBeenCalled();
+});
+
+it("anchors to the corner on initial render at compact widths before effects run", () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(max-width: 960px)", addEventListener() {}, removeEventListener() {} }));
+  fixture = accessFixture();
+  fixture.store.set({ searchOpen: true, model: fixture.model });
+  const html = renderToStaticMarkup(<StoreContext.Provider value={fixture.store}><Search onClose={() => {}} /></StoreContext.Provider>);
+  expect(html).toContain('data-anchor="corner"');
+  expect(html).toContain("left:12px");
 });

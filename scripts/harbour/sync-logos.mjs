@@ -14,21 +14,40 @@
  *      its monogram).
  * An .svg that is mostly an embedded bitmap, or past the media validator's vector ceiling, is rasterised to a 256 px
  * .png (sharp, pinned by the lockfile, so CI and local runs agree); the source .svg hash is kept in the sync stamp so it
- * is only re-rasterised when the source changes. Files this run leaves unreferenced are deleted.
+ * is only re-rasterised when the source changes. Files this run leaves unreferenced are deleted; a top-level logo that
+ * a grave shares (src/harbour/model/cemetery-logos.json) counts as referenced.
+ * Every path read, written or deleted here is contained: the source book, the cemetery register and lossless.json are data.
  * Runtime-only lossless WebP alternates and logos/lossless.json are regenerated alongside the originals;
  * originals stay the emblem/brand-colour build sources, and only smaller, exact RGBA alternates are selected.
+ * A mark a grave shares is only ever replaced by an image with something to see: a blank or undecodable one is refused,
+ * because the cemetery shows whatever loads (it falls back to initials only on a load error).
  */
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
-import { basename, join } from "node:path";
-import { findMediaFileProblems, MAX_SVG_BYTES } from "../pharosville/validate-runtime-media.mjs";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, join, resolve, sep } from "node:path";
+import { findMediaFileProblems, MAX_SVG_BYTES } from "../pharosville/media-formats.mjs";
 
 const IMAGE = /\.(png|jpe?g|svg|webp)$/i;
 const exists = (p) => stat(p).then(() => true, () => false);
 const readJson = async (p) => JSON.parse(await readFile(p, "utf8"));
 const readOrNull = (p) => readFile(p).catch(() => null);
 export const sha12 = (buf) => createHash("sha256").update(buf).digest("hex").slice(0, 12);
-const topLevel = (p) => typeof p === "string" && p.startsWith("/logos/") && !p.slice("/logos/".length).includes("/") && IMAGE.test(p);
+const LOSSLESS_MAP = "/logos/lossless.json";
+const LOSSLESS_SUFFIX = ".lossless.webp";
+/** Workers for the lossless pass; sharp threads each decode itself. */
+const LOSSLESS_WORKERS = 4;
+
+/** The absolute path of root-relative `rel` inside `baseDir`, or null when it is not a plain path strictly inside it. */
+export function safeSubpath(baseDir, rel) {
+  if (typeof rel !== "string" || !rel || rel.includes("\0") || rel.split(/[\\/]/).includes("..")) return null;
+  const base = resolve(baseDir), file = resolve(base, `./${rel}`);
+  return file.startsWith(base + sep) ? file : null;
+}
+const topLevel = (p) => typeof p === "string" && /^\/logos\/[^/\\]+$/.test(p) && IMAGE.test(p) && !p.includes("\0");
+/** Where a sync may write or delete `p`: a top-level image in public/logos (or the lossless map); null for anything else. */
+export function logoTarget(root, p) {
+  return topLevel(p) || p === LOSSLESS_MAP ? safeSubpath(join(root, "public"), p) : null;
+}
 const norm = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
 /** An .svg the runtime-media validator would reject as vector art: mostly base64 raster, or past the size ceiling. */
@@ -46,6 +65,27 @@ async function rasterise(buf) {
   return sharp(buf, { density: 300 }).resize({ width: 256 }).png({ compressionLevel: 9 }).toBuffer();
 }
 
+/** Why `bytes` would show nothing, or null once they decode to at least one pixel with positive alpha. */
+export async function blankImageProblem(bytes) {
+  const { default: sharp } = await import("sharp");
+  try {
+    const { data, info } = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    for (let i = info.channels - 1; i < data.length; i += info.channels) if (data[i] > 0) return null;
+    return "has no visible pixels";
+  } catch (err) {
+    return `cannot be decoded (${String(err?.message ?? err).split("\n")[0].slice(0, 120)})`;
+  }
+}
+
+/** Whether `candidate` is a smaller, valid WebP that decodes to exactly the RGBA of `bytes`. */
+async function isExactAlternate(path, bytes, candidate) {
+  if (candidate.length >= bytes.length || findMediaFileProblems(path, candidate).length) return false;
+  const { default: sharp } = await import("sharp");
+  const [before, after] = await Promise.all([bytes, candidate].map((b) => sharp(b).ensureAlpha().raw().toBuffer({ resolveWithObject: true })));
+  return before.info.width === after.info.width && before.info.height === after.info.height
+    && before.info.channels === after.info.channels && before.data.equals(after.data);
+}
+
 /**
  * Runtime-only alternate; originals remain the emblem builder's source book.
  * Compare the complete decoded RGBA buffer (including alpha and hidden RGB),
@@ -57,12 +97,8 @@ export async function losslessLogo(logoPath, bytes) {
   const metadata = await sharp(bytes).metadata();
   if ((metadata.pages ?? 1) > 1) return null;
   const candidate = await sharp(bytes).keepMetadata().webp({ lossless: true, exact: true, effort: 6 }).toBuffer();
-  if (candidate.length >= bytes.length) return null;
-  if (findMediaFileProblems(`${logoPath}.lossless.webp`, candidate).length) return null;
-  const before = await sharp(bytes).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  const after = await sharp(candidate).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-  if (before.info.width !== after.info.width || before.info.height !== after.info.height || before.info.channels !== after.info.channels || !before.data.equals(after.data)) return null;
-  return { path: `${logoPath}.lossless.webp`, bytes: candidate };
+  const path = `${logoPath}${LOSSLESS_SUFFIX}`;
+  return await isExactAlternate(path, bytes, candidate) ? { path, bytes: candidate } : null;
 }
 
 /**
@@ -77,34 +113,66 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   const deadRaw = await readJson(join(source, "shared/data/dead-stablecoins.json")).catch(() => []);
   const deadRows = (Array.isArray(deadRaw) ? deadRaw : []).filter((r) => r && typeof r.logo === "string");
 
+  const graveMarks = new Set(Object.values(await readJson(join(root, "src/harbour/model/cemetery-logos.json"))).filter(topLevel));
+
   const merged = { ...own };
   const writes = new Map();
   const raster = { ...rasterHashes };
   const missingInSource = [];
   const rejected = [];
-  const srcPublic = (p) => join(source, "public", p);
+  const srcRoot = join(source, "public");
+  const srcPublic = (p) => safeSubpath(srcRoot, p);
   const ownPublic = (p) => join(root, "public", p);
+
+  /** Whether new `bytes` for `target`, taken from the source's `logoPath`, would blank a grave; records the refusal. */
+  async function blanksGrave(target, bytes, logoPath) {
+    const problem = graveMarks.has(target) ? await blankImageProblem(bytes) : null;
+    if (problem) rejected.push(`${logoPath}: ${problem}, and a grave shares ${target}`);
+    return problem !== null;
+  }
 
   /**
    * Materialise a source file as the local logo `logoPath`; returns the local path (`.png` when rasterised), or null.
-   * A source file the media validator rejects (truncated, mislabelled) is refused, so the entry keeps what it had.
+   * A source file the media validator rejects (truncated, mislabelled) is refused, so the entry keeps what it had; so is
+   * a blank or undecodable replacement for a mark a grave shares.
    */
   async function take(fromAbs, logoPath) {
-    const buf = await readOrNull(fromAbs);
+    if (!fromAbs) return null;
+    // a symlink in the source checkout must not lead out of its public/ either
+    const [real, base] = await Promise.all([fromAbs, srcRoot].map((p) => realpath(p).catch(() => null)));
+    if (!real || !real.startsWith(base + sep)) {
+      if (real) rejected.push(`${logoPath}: source file resolves outside public/`);
+      return null;
+    }
+    const buf = await readOrNull(real);
     if (!buf) return null;
     const broken = needsRaster(logoPath, buf) ? [] : findMediaFileProblems(logoPath, buf);
     if (broken.length) { rejected.push(`${logoPath}: ${broken[0]}`); return null; }
     if (needsRaster(logoPath, buf)) {
       const png = logoPath.replace(/\.svg$/i, ".png");
       const h = sha12(buf);
-      const have = await exists(ownPublic(png));
-      // first sight of an already rasterised file: adopt it (record the hash) rather than re-render it
-      if (!have || (raster[png] !== undefined && raster[png] !== h)) writes.set(png, await rasterise(buf));
+      const cur = writes.get(png) ?? await readOrNull(ownPublic(png));
+      // only a recorded hash proves the .png on disk came from this .svg; otherwise render it and compare
+      if (!cur || raster[png] !== h) {
+        let rendered;
+        try { rendered = await rasterise(buf); } catch (err) {
+          rejected.push(`${logoPath}: cannot be rasterised (${String(err?.message ?? err).split("\n")[0].slice(0, 120)})`);
+          return null;
+        }
+        if (!cur?.equals(rendered)) {
+          if (await blanksGrave(png, rendered, logoPath)) return null;
+          writes.set(png, rendered);
+        }
+      }
       raster[png] = h;
       return png;
     }
     const cur = writes.get(logoPath) ?? await readOrNull(ownPublic(logoPath));
-    if (!cur || !cur.equals(buf)) writes.set(logoPath, buf);
+    if (!cur?.equals(buf)) {
+      if (await blanksGrave(logoPath, buf, logoPath)) return null;
+      writes.set(logoPath, buf);
+    }
+    delete raster[logoPath]; // a source image of its own, no longer (or never) rasterised from an .svg
     return logoPath;
   }
 
@@ -128,7 +196,7 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
     const name = basename(p);
     if (srcFiles.includes(name)) { merged[id] = (await take(srcPublic(p), p)) ?? p; continue; }
     const m = name.match(/^(\d+)-(.+)$/);
-    if (m && m[1] === id) await take(srcPublic(`/logos/cemetery/${m[2]}`), p);
+    if (m && m[1] === id) merged[id] = (await take(srcPublic(`/logos/cemetery/${m[2]}`), p)) ?? p;
   }
 
   // 3. payload coins that have no logo yet
@@ -141,7 +209,10 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   function deadHit(d, id) {
     const rel = d.logo.startsWith("/") ? d.logo : `/logos/cemetery/${d.logo}`;
     if (!IMAGE.test(rel)) return null;
-    return { from: srcPublic(rel), logo: rel.startsWith("/logos/cemetery/") ? `/logos/${id}-${rel.split("/").pop()}` : rel };
+    const from = srcPublic(rel);
+    if (!from) { rejected.push(`${d.logo}: cemetery logo is outside the source's public/`); return null; }
+    const logo = rel.startsWith("/logos/cemetery/") ? `/logos/${id}-${basename(rel)}` : rel;
+    return topLevel(logo) ? { from, logo } : null;
   }
   const hit = (p) => (topLevel(p) ? { from: srcPublic(p), logo: p } : null);
   /**
@@ -204,27 +275,48 @@ export async function planLogos({ root, source, registry, redirects, payloadCoin
   }
 
   // files this run orphaned (an old .svg whose entries all moved to the source's .png)
-  const kept = new Set(Object.values(merged));
-  const deletes = [...new Set(Object.values(own))].filter((p) => !kept.has(p) && topLevel(p)).sort();
+  const kept = new Set([...Object.values(merged), ...graveMarks]);
+  const orphans = Object.values(own).filter((p) => topLevel(p) && !kept.has(p));
 
   // The URL map is a runtime projection, not a mutation of the synced source
   // book; build-emblems continues to read the exact original source files.
+  const previous = await readJson(ownPublic(LOSSLESS_MAP)).catch(() => null) ?? {};
+  const originals = [...kept].filter(topLevel).sort();
+  const alternates = new Array(originals.length).fill(null);
+  let next = 0;
+  await Promise.all(Array.from({ length: LOSSLESS_WORKERS }, async () => {
+    while (next < originals.length) {
+      const i = next++, p = originals[i];
+      const bytes = writes.get(p) ?? await readOrNull(ownPublic(p));
+      if (!bytes) continue;
+      const path = `${p}${LOSSLESS_SUFFIX}`;
+      const current = await readOrNull(ownPublic(path));
+      // an unchanged original keeps the alternate it has, once that still proves exact: encoding is the slow part
+      if (!writes.has(p) && previous[p] === path && current && await isExactAlternate(path, bytes, current).catch(() => false)) {
+        alternates[i] = { path, bytes: current, current };
+        continue;
+      }
+      const alternate = await losslessLogo(p, bytes);
+      if (alternate) alternates[i] = { ...alternate, current };
+    }
+  }));
   const optimized = {};
-  for (const p of [...kept].sort()) {
-    const bytes = writes.get(p) ?? await readOrNull(ownPublic(p));
-    if (!bytes) continue;
-    const alternate = await losslessLogo(p, bytes);
+  const alternateWrites = new Map();
+  for (const [i, alternate] of alternates.entries()) {
     if (!alternate) continue;
-    optimized[p] = alternate.path;
-    const current = await readOrNull(ownPublic(alternate.path));
-    if (!current?.equals(alternate.bytes)) writes.set(alternate.path, alternate.bytes);
+    optimized[originals[i]] = alternate.path;
+    if (!alternate.current?.equals(alternate.bytes)) alternateWrites.set(alternate.path, alternate.bytes);
   }
-  const mapPath = "/logos/lossless.json";
-  const previous = await readJson(ownPublic(mapPath)).catch(() => ({}));
-  for (const p of Object.values(previous)) if (!Object.values(optimized).includes(p)) deletes.push(p);
   const mapBytes = Buffer.from(`${JSON.stringify(optimized, null, 2)}\n`);
-  const currentMap = await readOrNull(ownPublic(mapPath));
-  if (!currentMap?.equals(mapBytes)) writes.set(mapPath, mapBytes);
+  const currentMap = await readOrNull(ownPublic(LOSSLESS_MAP));
+  if (!currentMap?.equals(mapBytes)) alternateWrites.set(LOSSLESS_MAP, mapBytes);
+  // Originals go last: a sync interrupted among the media still sees them as changed and redoes their alternates.
+  const orderedWrites = new Map([...alternateWrites, ...writes]);
 
-  return { before: own, logos: merged, writes, deletes, rasterHashes: raster, missingInSource, rejected, payloadMissing, payloadCovered };
+  // lossless.json may only retire alternates; whatever else it names (a live logo, a path outside public/logos) stays
+  const live = new Set([...kept, ...Object.values(optimized), ...orderedWrites.keys()]);
+  const retired = Object.values(previous).filter((p) => topLevel(p) && p.endsWith(LOSSLESS_SUFFIX));
+  const deletes = [...new Set([...orphans, ...retired])].filter((p) => !live.has(p)).sort();
+
+  return { before: own, logos: merged, writes: orderedWrites, deletes, rasterHashes: raster, missingInSource, rejected: [...new Set(rejected)], payloadMissing, payloadCovered };
 }

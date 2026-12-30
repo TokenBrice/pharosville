@@ -16,17 +16,14 @@
  * and never on stale or missing readings (P3-03: `stale` suppresses and clears it; missing data never reads as calm).
  */
 
-export const DEWS_LEVELS = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 } as const;
-export type WeatherBand = keyof typeof DEWS_LEVELS;
-export type Season = "spring" | "summer" | "autumn" | "winter";
-/** Season weights in contract order: spring, summer, autumn, winter (sum 1). */
-export type SeasonWeights = readonly [number, number, number, number];
+import { DEWS_LEVEL, weatherForLevel } from "../model/readings";
+import type { DewsBand } from "../model/types";
 
 /** What one level asks of the sky, wind, rain and lightning (before easing). */
 export interface WeatherTargets {
-  /** Cloud cover 0..1 (the sky's deck; same law as model/readings.ts weatherReading). */
+  /** Cloud cover 0..1 (the sky's deck; model/readings.ts weatherForLevel). */
   cloud: number;
-  /** Mean wind 0..1 (same law as the model). */
+  /** Mean wind 0..1 (weatherForLevel). */
   wind: number;
   /** Gust amplitude 0..1 added on top of the mean in gust cells. */
   gust: number;
@@ -48,6 +45,12 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
 export const smoothstep = (e0: number, e1: number, x: number) => { const t = clamp01((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
 
+/**
+ * The storm grade of a cloud cover (the deck, slate tint and dimming: DEWS ALERT and above), read by the sky, the rain,
+ * the woodblock moods and the life layer. The sea keeps its own ramp (ocean/shaders/surface.ts).
+ */
+export const stormOf = (cover: number): number => smoothstep(0.38, 0.75, cover);
+
 /** Piecewise-linear table over the integer levels 0..4. */
 function table(v: readonly number[], level: number): number {
   const l = Math.min(4, Math.max(0, level));
@@ -64,8 +67,7 @@ export function targetsForLevel(level: number, out: WeatherTargets = {
   cloud: 0, wind: 0, gust: 0, steady: 0, shower: 0, showerOn: 0, strikesPerMin: 0, strikeKm: [0, 0], gloom: 0,
 }): WeatherTargets {
   const l = Math.min(4, Math.max(0, level));
-  out.cloud = Math.min(1, 0.15 + l * 0.22);
-  out.wind = Math.min(1, 0.2 + l * 0.2);
+  weatherForLevel(l, out);
   out.gust = 0.04 + 0.11 * l;
   out.steady = table(STEADY, l);
   out.shower = table(SHOWER, l);
@@ -95,26 +97,11 @@ export function gustEnvelope(timeSec: number): number {
   return smoothstep(0.15, 0.85, g * 0.5 + 0.5);
 }
 
-/** Snow share of the precipitation from the season (winter snows; a late-autumn / early-spring edge mixes). */
-export function snowShare(weights: SeasonWeights): number {
-  return smoothstep(0.45, 0.8, weights[3]);
-}
-
-/** Calendar season fallback (when no 'season' service): month 1..12, southern hemisphere flips it. */
-export function seasonForMonth(month: number, southern: boolean): Season {
-  const m = ((((month - 1 + (southern ? 6 : 0)) % 12) + 12) % 12) + 1;
-  return m === 12 || m <= 2 ? "winter" : m <= 5 ? "spring" : m <= 8 ? "summer" : "autumn";
-}
-
-export function weightsForSeason(s: Season): SeasonWeights {
-  return s === "spring" ? [1, 0, 0, 0] : s === "summer" ? [0, 1, 0, 0] : s === "autumn" ? [0, 0, 1, 0] : [0, 0, 0, 1];
-}
-
 /** The eased state the world reads every frame. */
 export interface WeatherState {
   /** Continuous DEWS level being shown (eased), or null before any reading. */
   level: number | null;
-  band: WeatherBand | null;
+  band: DewsBand | null;
   cloud: number;
   wind: number;
   /** Wind incl. gusts now (what flags, smoke and spray feel). */
@@ -148,7 +135,7 @@ export interface WeatherState {
    */
   squall: { pos: number; k: number };
   /** The last recovery seen during the visit (≥ Alert → ≤ Watch), or null. */
-  recovery: { fromBand: WeatherBand; atSec: number } | null;
+  recovery: { fromBand: DewsBand; atSec: number } | null;
 }
 
 export interface FrontState { readonly from: number; readonly to: number; readonly progress: number }
@@ -177,9 +164,9 @@ export const FRONT_HERE: readonly [number, number] = [0.32, 0.72];
 
 /** The DEWS band level a reading reports (its band, else its rounded level). */
 const readingBandLevel = (input: DirectorInput): number =>
-  input.band ? DEWS_LEVELS[input.band] : input.level == null ? 0 : Math.min(4, Math.max(0, Math.round(input.level)));
+  input.band ? DEWS_LEVEL[input.band] : input.level == null ? 0 : Math.min(4, Math.max(0, Math.round(input.level)));
 
-export const bandOfLevel = (level: number): WeatherBand =>
+export const bandOfLevel = (level: number): DewsBand =>
   (["CALM", "WATCH", "ALERT", "WARNING", "DANGER"] as const)[Math.min(4, Math.max(0, Math.round(level)))];
 
 /** W07 moonbow gate: the moon's illuminated fraction × night (a moonbow needs a bright moon, ≥ ~40 %). */
@@ -189,7 +176,7 @@ export const moonbowLight = (illumination: number, night: number): number => smo
  * The DOM twin of the recovery rainbow / moonbow (same window, same words): "Recovered from Alert 3 min ago"
  * while the recovery window lasts (RAINBOW_SEC), null otherwise.
  */
-export function recoveryLine(rec: { fromBand: WeatherBand; atSec: number } | null, nowSec: number): string | null {
+export function recoveryLine(rec: { fromBand: DewsBand; atSec: number } | null, nowSec: number): string | null {
   if (!rec) return null;
   const ago = nowSec - rec.atSec;
   if (ago < 0 || ago > RAINBOW_SEC) return null;
@@ -201,7 +188,7 @@ export function recoveryLine(rec: { fromBand: WeatherBand; atSec: number } | nul
  * The Storm panel's trend line (the DOM twin of the visible front, same words): "rising toward Alert" while
  * a storm front crosses, "easing toward Watch" while a clearing line does; null when the weather is settled.
  */
-export function stormTrend(front: FrontState | null): { dir: "rising" | "easing"; toward: WeatherBand; text: string } | null {
+export function stormTrend(front: FrontState | null): { dir: "rising" | "easing"; toward: DewsBand; text: string } | null {
   if (!front || front.progress >= 1 || Math.abs(front.to - front.from) < FRONT_MIN) return null;
   const dir = front.to > front.from ? "rising" : "easing";
   const toward = bandOfLevel(front.to);
@@ -211,7 +198,7 @@ export function stormTrend(front: FrontState | null): { dir: "rising" | "easing"
 export interface DirectorInput {
   /** Continuous DEWS level, or null when there is no stress reading (eased back to non-analytical boot weather). */
   level: number | null;
-  band: WeatherBand | null;
+  band: DewsBand | null;
   snowShare: number;
   /** 0 night … 1 the sun well up: the rainbow needs the sun. */
   sunUp: number;
@@ -289,8 +276,8 @@ export class WeatherDirector {
     const p = this.precipGoal(t, input.time);
     s.precip = p;
     s.wetness = clamp01(p * (1 - input.snowShare) * 1.6);
-    this.lastBandLevel = input.band ? DEWS_LEVELS[input.band] : Math.round(input.level);
-    this.peakBandLevel = DEWS_LEVELS[band] >= 2 ? DEWS_LEVELS[band] : 0;
+    this.lastBandLevel = input.band ? DEWS_LEVEL[input.band] : Math.round(input.level);
+    this.peakBandLevel = DEWS_LEVEL[band] >= 2 ? DEWS_LEVEL[band] : 0;
     this.observedPeak = input.stale ? 0 : readingBandLevel(input);
     this.lastCoverageKey = input.coverageKey ?? null;
     this.split(input);
@@ -335,9 +322,13 @@ export class WeatherDirector {
           // DEWS observed membership changed: rebaseline peak so losing a stressed coin never celebrates recovery
           this.observedPeak = observed >= 0 ? observed : 0;
           this.peakBandLevel = observed >= 2 ? observed : 0;
-          this.lastBandLevel = observed >= 0 ? observed : null;
+          // the shown band re-seeds the latch below: a storm only just reported over calm weather is no crossing
+          this.lastBandLevel = null;
           this.rainbowLeft = 0;
           s.recovery = null;
+          // the bow and the recovery's sunbreaks drop with the words, as on a stale reading (never a 25 s fade)
+          s.rainbow = 0;
+          s.breaks = Math.min(s.breaks, this.stormBreaks);
         }
         this.lastCoverageKey = input.coverageKey;
       }
@@ -359,7 +350,7 @@ export class WeatherDirector {
       // clearing line when easing); the local weather turns as it passes overhead. Smaller moves, and reduced
       // motion, ease in place: the shown level moves slowly, so every channel crosses the bands in order.
       const f = this.front;
-      if (f && Math.abs(input.level - f.to) > 0.1) this.front = null;
+      if (f && (Math.abs(input.level - f.to) > 0.1 || (input.still && input.frontPin == null))) this.front = null;
       if (!this.front && !input.still && Math.abs(input.level - current) >= FRONT_MIN) {
         this.front = { from: current, to: input.level, progress: 0 };
       }
@@ -377,7 +368,7 @@ export class WeatherDirector {
       // the shown band and the recovery latch follow the eased level, never running ahead of the weather shown
       const band = bandOfLevel(current);
       s.band = band;
-      const bandLevel = DEWS_LEVELS[band];
+      const bandLevel = DEWS_LEVEL[band];
       if (this.lastBandLevel != null && this.lastBandLevel >= 2 && bandLevel <= 1) {
         const lastBand = this.lastBandLevel;
         // P3-03 a crossing seen on stale readings is consumed, never celebrated; so is one whose Alert+ peak no current

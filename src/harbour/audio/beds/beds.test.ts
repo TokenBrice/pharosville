@@ -712,3 +712,101 @@ describe("sculpted beds: the awakened presences (P1-C)", () => {
     expect(b.nodeCount).toBe(0);
   });
 });
+
+describe("sculpted beds: lifecycles and event economy", () => {
+  const far = scene({ waterfall: 0 }), near = scene({ waterfall: 0.8 });
+
+  it("a return within the Taki's fade plays the same two reads on; a later one frees them first", () => {
+    const { ac, b } = beds();
+    b.update(near, 2);
+    const first = ac.of("source").slice(-2), count = ac.of("source").length;
+    b.update(far, 3);
+    expect(first.map((s) => s.stops)).toEqual([[5.4], [5.4]]);
+    b.update(near, 4); // 1 s into the 2.4 s fade
+    expect(ac.of("source")).toHaveLength(count); // no second pair summing with the first (+3 dB)
+    expect(b.state.takiRunning).toBe(true);
+    for (const s of first) { expect(s.stops.at(-1)).toBeGreaterThan(1e7); expect(s.onended).toBeNull(); }
+    b.update(far, 100);
+    b.update(near, 110); // the browser never reported their end: let go before two new reads start
+    expect(ac.of("source")).toHaveLength(count + 2);
+    for (const s of first) { expect(s.buffer).toBeNull(); expect(s.disconnects).toBeGreaterThan(0); }
+    b.dispose();
+  });
+
+  it("replaces both Taki reads if the second rejects rescheduling during the fade", () => {
+    const { ac, b } = beds();
+    b.update(near, 2);
+    const first = ac.of("source").slice(-2), count = ac.of("source").length;
+    b.update(far, 3);
+    first[1].stop = () => { throw new Error("already stopped"); };
+    b.update(near, 4);
+    b.update(near, 4.12);
+    for (const s of first) {
+      expect(s.onended).toBeNull();
+      expect(s.buffer).toBeNull();
+      expect(s.disconnects).toBe(1);
+    }
+    expect(ac.of("source").slice(count).map((s) => s.started[0][0])).toEqual([4, 4]);
+    expect(b.state.takiRunning).toBe(true);
+    b.dispose();
+    for (const s of first) expect(s.disconnects).toBe(1);
+  });
+
+  it("teardown inside the fade stops and frees the retiring reads", () => {
+    const { ac, b } = beds();
+    b.update(near, 2);
+    const taki = ac.of("source").slice(-2);
+    b.update(far, 3);
+    b.dispose();
+    for (const s of taki) { expect(s.stops.at(-1)).toBe(0); expect(s.buffer).toBeNull(); expect(s.disconnects).toBeGreaterThan(0); }
+  });
+
+  it.each([0.4, 0.43, 0.5])("fits the foghorn tail into a %s s cap without stepping or anchoring before release", (cap) => {
+    const { ac, b } = beds();
+    const before = ac.nodes.length;
+    b.triggerFoghorn(2, 0, 1, undefined, cap);
+    const events = ac.nodes.slice(before).find((n) => n.kind === "gain")!.gain.events;
+    const decay = events.findIndex(([kind]) => kind === "target");
+    expect(events[decay]).toEqual(["target", 0, 2.4, expect.closeTo(cap * 0.4 / 5, 9)]);
+    expect(events.slice(decay + 1)).toEqual(cap === 0.5 ? [
+      ["set", expect.closeTo(HORN_LEVEL * Math.exp(-0.05 / 0.04), 9), 2.45],
+      ["linear", 0, 2.5],
+    ] : []);
+    b.dispose();
+  });
+
+  it("the foghorn decays exponentially to its last 50 ms, and cancelFoghorn() silences it in 30 ms", () => {
+    const { ac, b } = beds();
+    const before = ac.nodes.length;
+    b.triggerFoghorn(2, 0);
+    const made = ac.nodes.slice(before);
+    const env = made.find((n) => n.kind === "gain" && n.gain.events.some((e) => e[0] === "linear"))!;
+    const [decay, near0, end] = env.gain.events.slice(-3);
+    expect(decay[0]).toBe("target");
+    const peak = HORN_LEVEL, from = decay[2] as number, tau = decay[3] as number;
+    expect(near0[0]).toBe("set");
+    expect(near0[1]).toBeCloseTo(peak * Math.exp(-((near0[2] as number) - from) / tau), 9); // no step where the line takes over
+    expect(end).toEqual(["linear", 0, expect.closeTo((near0[2] as number) + 0.05, 9)]);
+    // (a straight ramp from the held tone would still be at half level midway)
+    expect(Math.exp(-(((end[2] as number) - from) / 2) / tau)).toBeLessThan(0.1);
+    ac.currentTime = 3;
+    env.gain.value = 0.02;
+    b.cancelFoghorn();
+    expect(env.gain.events.slice(-3)).toEqual([["cancel", 3], ["set", 0.02, 3], ["linear", 0, 3.03]]);
+    for (const o of made.filter((n) => n.kind === "osc")) expect(o.stops.at(-1)).toBe(3.03);
+    b.dispose();
+  });
+
+  it("sends a target only when it moves: a steady scene costs almost nothing per tick, a change arrives at once", () => {
+    const { ac, b } = beds();
+    const sent = () => ac.nodes.reduce((n, x) => n + [x.gain, x.frequency, x.pan].reduce((m, p) => m + p.events.filter((e) => e[0] === "target").length, 0), 0);
+    b.update(near, 1);
+    const first = sent();
+    for (let k = 1; k <= 100; k++) b.update(near, 1 + k * 0.12);
+    expect((sent() - first) / 100).toBeLessThan(6); // it was 39
+    const settled = sent();
+    b.update(scene({ waterfall: 0.8, storm: 1, windNow: 1 }), 14);
+    expect(sent() - settled).toBeGreaterThan(6);
+    b.dispose();
+  });
+});

@@ -55,7 +55,8 @@ export class LookaheadLimiter {
       ? sampleRate
       : LIMITER_DEFAULT_SAMPLE_RATE;
     const ceiling = options.ceiling ?? LIMITER_CEILING;
-    const lookaheadSeconds = options.lookaheadSeconds ?? LIMITER_LOOKAHEAD_SECONDS;
+    const lookahead = options.lookaheadSeconds ?? LIMITER_LOOKAHEAD_SECONDS;
+    const lookaheadSeconds = Number.isFinite(lookahead) && lookahead > 0 ? lookahead : LIMITER_LOOKAHEAD_SECONDS;
     const releaseSeconds = options.releaseSeconds ?? LIMITER_RELEASE_SECONDS;
 
     this.sampleRate = rate;

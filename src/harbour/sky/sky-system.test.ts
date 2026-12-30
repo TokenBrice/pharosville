@@ -5,9 +5,12 @@ import {
   SkySystem, WOODBLOCK_MOON_EAST_DEG,
 } from "./sky-system";
 import { DAWN_DUSK_SUN_SPLIT, dawnDuskSunOffsetDeg, LIGHT_PREVIEW_HOURS, TimeOfDay } from "../engine/time-of-day";
-import { rangeFootDepression, rangeTop, SUN_RADIUS, type WoodblockSkyDome } from "./woodblock-sky";
+import { CLOUD_SHADOW_GLSL, cloudShadowUniforms } from "./cloud-shadow";
+import {
+  CLOUD_LAYERS, rangeFootDepression, rangeTop, SKY_FRONT, skyFrontAhead, SUN_RADIUS, WOODBLOCK_SKY_FRAG, type WoodblockSkyDome,
+} from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { blueHourShare } from "../world/woodblock-materials";
 import { HORIZON_PAPER, WOODBLOCK_MOODS } from "../world/woodblock-palette";
 import { woodblockGlobals } from "../world/shaders/woodblock";
@@ -17,7 +20,7 @@ import { TIER_PREPARATION_OWNER, type EngineContext } from "../engine/types";
 import { createWorldUniforms } from "../engine/uniforms";
 import * as textures from "../ocean/textures";
 import { NOMINAL_LATITUDE, solarDay } from "../season/calendar";
-import { antiSolarTh, isDusk, sunElevationDeg, twilightSunAzimuth, twilightWindow } from "./twilight";
+import { sunElevationDeg, twilightWindow } from "./twilight";
 
 describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", () => {
   const days = [20, 115, 196, 293, 313];
@@ -55,22 +58,6 @@ describe("E22 twilight: the real sun's angle opens the wedge (calendar only)", (
     const k = (t: number) => twilightWindow(sunElevationDeg(t, d.sunrise, d.sunset, NOMINAL_LATITUDE)).k;
     for (const t of [9, 11, 16.4, 22, 3]) expect(k(t)).toBe(0);
     for (const t of [6.9, 17.1, 17.6]) expect(k(t)).toBeGreaterThan(0.5);
-    expect(isDusk(17.6, d.sunrise, d.sunset)).toBe(true);
-    expect(isDusk(6.9, d.sunrise, d.sunset)).toBe(false);
-  });
-
-  it("faces the wedge away from the scene's sun (its own sunrise/sunset keys, never a moved disc)", () => {
-    for (const th of [-170, -90, -30, 0, 30, 90, 170]) {
-      const anti = antiSolarTh(th);
-      expect(anti).toBeGreaterThanOrEqual(-180);
-      expect(anti).toBeLessThan(180);
-      expect(Math.abs(Math.cos(((anti - th) * Math.PI) / 180) + 1)).toBeLessThan(1e-9);
-    }
-    // the TimeOfDay keys: sunset west of the noon key, sunrise east of it; a short day swings both toward noon
-    expect(twilightSunAzimuth(true, 6, 19.85)).toBeCloseTo(298, 6);
-    expect(twilightSunAzimuth(false, 6, 19.85)).toBeCloseTo(60, 6);
-    expect(twilightSunAzimuth(true, 6.8, 17.2)).toBeLessThan(298);
-    expect(twilightSunAzimuth(false, 6.8, 17.2)).toBeGreaterThan(60);
   });
 });
 
@@ -98,7 +85,7 @@ async function skyFixture(season?: { weights: [number, number, number, number] }
     sky.update({ elapsed: 0, nowMs: 0, delta: 0.1 }, ctx);
   };
   const dome = () => scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
-  return { scene, at, dome, service: ctx.services.get("sky")!, uniforms, acquire, release, dispose: () => sky.dispose(ctx) };
+  return { scene, camera, timeOfDay, sky, at, dome, service: ctx.services.get("sky")!, uniforms, acquire, release, dispose: () => sky.dispose(ctx) };
 }
 
 describe("v3: the woodblock dome is the only sky", () => {
@@ -190,7 +177,7 @@ describe("v3 dome painted solar path (P1-05 dawn / dusk split)", () => {
   /** A preset camera's position and its Passage-strip top ray (rad above level) at an aspect. */
   const camOf = (aspect: number | null) => {
     const base = layout.camera.presets.heart!;
-    const q = aspect === null ? base : fitPresetToAspect(base, aspect, heroPoints(layout), footPoints(layout));
+    const q = aspect === null ? base : fitPresetToAspect(base, aspect, heroPoints(layout));
     const p = q.pitchDeg * D, y = q.yawDeg * D;
     return {
       x: q.target[0] + Math.sin(y) * Math.cos(p) * q.distance, y: q.target[1] + Math.sin(p) * q.distance,
@@ -322,10 +309,12 @@ describe("D3-04 one horizon: the dome publishes its horizon haze to the surfaces
     const domeMesh = f.scene.getObjectByName("sky-woodblock-dome") as THREE.Mesh;
     const dome = (domeMesh.userData as Record<PropertyKey, unknown>)[TIER_PREPARATION_OWNER] as WoodblockSkyDome;
     const want = new THREE.Color();
-    for (const [cover, hour, exposure] of [[0.1, 12, 1], [0.95, 23, 2 ** 0.42], [0.6, 18, 1.2]] as const) {
-      woodblockGlobals.uWbExposure.value = exposure;
+    for (const [cover, hour] of [[0.1, 12], [0.95, 23], [0.6, 18]] as const) {
+      // the press writes this frame's exposure after the sky: the haze must not read last frame's
+      woodblockGlobals.uWbExposure.value = 7;
       f.service.setCloudCover(cover, true);
       f.at(hour, 15);
+      const exposure = 2 ** f.timeOfDay.exposure;
       dome.horizonHaze(want, THREE.MathUtils.degToRad(15));
       const pig = woodblockGlobals.uWbHorizonHaze.value;
       expect(pig.r).toBeCloseTo(want.r, 4); expect(pig.g).toBeCloseTo(want.g, 4); expect(pig.b).toBeCloseTo(want.b, 4);
@@ -335,11 +324,88 @@ describe("D3-04 one horizon: the dome publishes its horizon haze to the surfaces
     f.dispose();
   });
 
-  it("publishHorizonHaze divides by the live exposure", () => {
+  it("publishHorizonHaze divides by the exposure given, or the press's current one", () => {
+    const given = new THREE.Color();
+    publishHorizonHaze({ horizonHaze: (out: THREE.Color) => out.setRGB(0.4, 0.2, 0.1) }, 0, given, 4);
+    expect(given.toArray()).toEqual([0.1, 0.05, 0.025]);
     woodblockGlobals.uWbExposure.value = 2;
     const world = new THREE.Color();
     publishHorizonHaze({ horizonHaze: (out: THREE.Color) => out.setRGB(0.4, 0.2, 0.1) }, 0, world);
     expect(world.toArray()).toEqual([0.2, 0.1, 0.05]);
     expect(woodblockGlobals.uWbHorizonHaze.value.toArray()).toEqual([0.4, 0.2, 0.1]);
+  });
+});
+
+describe("W01 the front hides the painted sun and moon where the dome paints it", () => {
+  it("closes the glint by the disc's own world bearing, whichever way the camera faces", async () => {
+    const f = await skyFixture();
+    f.uniforms.uWindVec.value.set(0, -0.5);   // travelling north, toward the painted noon sun: its far sky turns last
+    f.at(12, 15);
+    const clear = f.service.shared.uGlintCol.value.r, decks = new Set<number>();
+    expect(clear).toBeGreaterThan(0);
+    for (const progress of [0, 0.3, 0.55, 0.6, 1]) {
+      const lit: number[] = [];
+      for (const yaw of [0, 90, 180, -90]) {
+        f.service.setFront({ coverFrom: 0.15, coverTo: 0.9, rainTo: 1, progress });
+        f.at(12, 15, yaw);
+        const sun = domeSunPaintedDir(12, f.uniforms.uSunDir.value.y), wind = f.service.shared.uWeatherSea.value;
+        const ahead = skyFrontAhead(sun, f.camera.position, wind.z, wind.w, progress);
+        const deck = 1 - THREE.MathUtils.smoothstep(THREE.MathUtils.lerp(0.9, 0.15, ahead), 0.38, 0.72);
+        expect(f.service.shared.uGlintCol.value.r / clear, `${progress} ${yaw}`).toBeCloseTo(deck, 5);
+        decks.add(deck);
+        lit.push(deck);
+      }
+      if (progress === 0) expect(Math.min(...lit)).toBe(1);
+      if (progress === 1) expect(Math.max(...lit)).toBe(0);
+    }
+    expect([...decks].some((k) => k > 0.01 && k < 0.99)).toBe(true);
+    f.dispose();
+  });
+
+  it("matches the dome's own feather: half and half on the line, whole beyond it either side", () => {
+    const cam = new THREE.Vector3(0, 300, 0), el = 0.2, dir = new THREE.Vector3(Math.cos(el), Math.sin(el), 0);
+    const reach = (SKY_FRONT.baseM - 300) / Math.tan(el), span = SKY_FRONT.lineK * SKY_FRONT.reachM;
+    const at = (line: number) => skyFrontAhead(dir, cam, 1, 0, (line + span) / (2 * span));
+    const feather = SKY_FRONT.featherM + 0.04 * reach;
+    expect(at(reach)).toBeCloseTo(0.5, 6);
+    expect(at(reach - feather * 1.01)).toBe(1);
+    expect(at(reach + feather * 1.01)).toBe(0);
+    expect(WOODBLOCK_SKY_FRAG).toContain("smoothstep(-frontW, frontW, dot(skyP, uFront.xy) - uFront.z)");
+  });
+});
+
+describe("the sky's shared state", () => {
+  it("wraps the cloud drift on a whole turn of every bank, so no scroll jumps cells", async () => {
+    const f = await skyFixture();
+    const clouds = f.sky as unknown as { domeCloudDrift: number }, wrap = 40 * Math.PI;
+    for (const c of CLOUD_LAYERS) expect(Math.abs((wrap * c.drift) / (2 * Math.PI) - Math.round((wrap * c.drift) / (2 * Math.PI)))).toBeLessThan(1e-9);
+    clouds.domeCloudDrift = 2 * Math.PI - 1e-6;
+    f.at(12, 15);
+    expect(clouds.domeCloudDrift).toBeGreaterThan(2 * Math.PI);
+    clouds.domeCloudDrift = wrap - 1e-6;
+    f.at(12, 15);
+    expect(clouds.domeCloudDrift).toBeLessThan(0.01);
+    f.dispose();
+  });
+
+  it("hands the cloud shadows back clear on unmount, and leaves another sky's noise alone", async () => {
+    const cs = cloudShadowUniforms;
+    for (const foreign of [null, new THREE.Texture()]) {
+      const f = await skyFixture();
+      f.service.setCloudCover(0.8, true);
+      f.service.setFront({ coverFrom: 0.5, coverTo: 0.9, rainTo: 1, progress: 0.5 });
+      f.at(12, 15);
+      expect(cs.uCloudShadow.value.w).toBeGreaterThan(0);
+      if (foreign) cs.uCloudShadowTex.value = foreign;
+      f.dispose();
+      expect(cs.uCloudShadowTex.value).toBe(foreign);
+      expect([cs.uCloudShadow.value.w, cs.uCloudShadowF.value.w, cs.uCloudShadowG.value.y, cs.uCloudShadowG.value.z, cs.uCloudShadowS.value.w]).toEqual([0, 0, 0, 0, 0]);
+    }
+    cs.uCloudShadowTex.value = null;
+  });
+
+  it("samples the cloud field under a uniform gate, never the per-fragment strength", () => {
+    expect(CLOUD_SHADOW_GLSL).toContain("if (uCloudShadow.w > 0.001 || (uCloudShadowF.w > 0.5 && uCloudShadowG.y > 0.001)) {");
+    expect(CLOUD_SHADOW_GLSL).not.toMatch(/if \(w > /);
   });
 });

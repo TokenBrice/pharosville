@@ -3,11 +3,12 @@
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { PHAROSVILLE_API_ENDPOINT_KEYS } from "../../shared/types/pharosville-endpoint-keys.ts";
 import { runShot } from "./frame.mjs";
 import { createHash } from "node:crypto";
 import { trackResources, runSoak } from "./soak-scenarios.mjs";
 import { summarizeSoak } from "./soak-summary.mjs";
-import { replayInitScript } from "../../tests/helpers/scenario.ts";
+import { replayInitScript } from "./snapshot-replay.mjs";
 
 const { values: a } = parseArgs({ options: {
   help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/soak" },
@@ -68,7 +69,7 @@ async function main() {
     report = await runShot([
       "--url", url.href, ...(options.reducedMotion ? ["--reduced-motion"] : []),
       ...(fixtureHash ? ["--fixture-hash", fixtureHash] : []), "--cdp", "--init-script-file", initFile,
-      "--eval", `(${runSoak.toString()})(${JSON.stringify(options)})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0",
+      "--eval", `(${runSoak.toString()})(${JSON.stringify({ ...options, endpointKeys: PHAROSVILLE_API_ENDPOINT_KEYS })})`, "--eval-wait", "0", "--seconds", "0", "--wait", "0",
       "--width", a.width, "--height", a.height, "--dpr", a.dpr, "--ready-timeout", a["ready-timeout"],
       "--timeout", String(Math.max(240, (mounted ? minutes * 60 : 0) + cycles * (options.readyTimeoutMs / 1000 + refreshes * 30 + options.settle / 500))),
       ...(a.profile === "igpu" ? ["--igpu"] : []),
@@ -77,7 +78,10 @@ async function main() {
     await rm(initFile, { force: true });
   }
   const samples = report.evalResult.samples;
-  const result = summarizeSoak(samples, { warmup, phases: mounted ? ["mounted"] : ["mounted", "disposed"], failures: report.evalResult.failures });
+  const result = summarizeSoak(samples, {
+    warmup, cycles, phases: mounted ? ["mounted"] : ["mounted", "disposed"], failures: report.evalResult.failures,
+    faults: options.faults, consoleErrors: report.consoleErrors ?? ["Missing console evidence"],
+  });
   const summary = { meta: { tool: "soak", date: new Date().toISOString(), origin: a.origin, machine: a.machine, profile: a.profile, gpu: report.gpu, provenance: report.provenance, diagnostic: !!a.diagnostic, elapsedMs: report.evalResult.elapsedMs, ...options, notes: "Late-half post-warmup trends; heap without forced GC includes garbage. Logical renderer counters are not resident VRAM or proof of no leaks. Listener count is CDP page DOM listeners, not worker/browser-global listeners." }, samples, ...result, scenarios: report.evalResult.scenarios, consoleErrors: report.consoleErrors };
   await writeFile(resolve(out, "summary.json"), JSON.stringify(summary, null, 2));
   console.log(`Soak ${summary.verdict}: ${resolve(out, "summary.json")}`);

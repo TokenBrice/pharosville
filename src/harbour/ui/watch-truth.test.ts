@@ -151,3 +151,14 @@ describe("Stroll Garden's still water claims no depeg without current, complete 
     expect(garden(zeroUnobserved)).toMatch(/among the 100% of tracked supply with peg readings/);
   });
 });
+
+it("does not fall back to unaged PSI or stress facts at scenic vantages", () => {
+  const m = buildHarbourModel(payloads(), NOW);
+  for (const key of ["stress", "stability"] as const) {
+    const expired = NOW - PHAROSVILLE_ENDPOINT_REGISTRY[key].metaMaxAgeSec * FRESHNESS_RATIOS.DEGRADED * 1000 - 1;
+    m.truth[key] = { ...m.truth[key], state: "current", sourceUpdatedAtMs: expired };
+  }
+  const views = eightViews(m, NOW, new Date(NOW), 20);
+  expect(views.find((stop) => stop.id === "pharos")?.line).toBe("PSI unavailable.");
+  expect(views.find((stop) => stop.id === "storm-mast")?.line).toBe("Stress readings unavailable.");
+});

@@ -69,3 +69,23 @@ it("renders the aligned table, names what is missing, and copies or falls back t
   expect(within(region).getByRole("status").textContent).toMatch(/^CSV saved as pharosville-compare-\d{8}T\d{6}Z\.csv\.$/);
   fireEvent.click(within(region).getByRole("button", { name: "Remove Ethereum from the comparison" }));
 });
+
+it("deduplicates resolved identities, moves focus on removal and syncs Back without rewriting history", () => {
+  const f = panelFixture(); fixtures.push(f);
+  const opener = document.createElement("button");
+  document.body.append(opener);
+  opener.focus();
+  history.replaceState(null, "", "/?cmp=usdc-circle,ship.usdc-circle,chain.ethereum");
+  render(<StoreContext.Provider value={f.store}><CompareHost /></StoreContext.Provider>);
+  const remove = screen.getByRole("button", { name: "Remove USDC from the comparison" });
+  remove.focus(); fireEvent.click(remove);
+  expect(screen.queryByText("USDC")).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Remove Ethereum from the comparison" }));
+  history.replaceState(null, "", "/");
+  const replace = vi.spyOn(history, "replaceState");
+  act(() => { dispatchEvent(new PopStateEvent("popstate")); });
+  expect(replace).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region")).toBeNull();
+  expect(document.activeElement).toBe(opener);
+  opener.remove();
+});

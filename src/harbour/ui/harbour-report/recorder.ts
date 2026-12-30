@@ -1,5 +1,5 @@
 import type { HarbourUIStore } from "../store";
-import { getFeed } from "../services";
+import { modelPayloads } from "../source-state";
 import { browserObservation, createReadingSession } from "./digest";
 
 let session: ReturnType<typeof createReadingSession> | undefined;
@@ -19,7 +19,7 @@ export function recordReading(store: HarbourUIStore): () => void {
     const save = () => {
       pending = false;
       if (!session.canSave()) return;
-      const record = browserObservation(store.getSnapshot().model, getFeed(store.ctx)?.payloads ?? {}, Date.now());
+      const record = browserObservation(store.getSnapshot().model, modelPayloads(store) ?? {}, Date.now());
       if (record) session.save(record);
     };
     if (typeof requestIdleCallback === "function") {
@@ -36,6 +36,11 @@ export function recordReading(store: HarbourUIStore): () => void {
     lastModel = model;
     queue();
   });
+  const onStorage = (event: StorageEvent) => {
+    session.onStorage(event);
+    if (!session.canSave()) cancel();
+  };
+  window.addEventListener("storage", onStorage);
   queue();
-  return () => { unsubscribe(); cancel(); };
+  return () => { window.removeEventListener("storage", onStorage); unsubscribe(); cancel(); };
 }

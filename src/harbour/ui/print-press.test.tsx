@@ -9,7 +9,8 @@ import { StoreContext } from "./hooks";
 import { LIGHT_STOPS } from "./NauticalInstruments";
 import { PharosSeal } from "./PharosSeal";
 import { CHAIN_COLOR } from "./places";
-import { crestInk, portCode, portLabel, PORTOLAN_ORDER } from "./PortolanStrip";
+import { ARC_ORDER } from "./place-index";
+import { crestInk, portCode, portLabel } from "./PortolanStrip";
 
 /** Phase 4 print-press chrome (v2.1 three-point HUD): the colophon, the instruments, the ports drawer, the indigo seal, the cartouches, the Hakkei title. */
 
@@ -31,9 +32,9 @@ describe("the seal and the port register (P3-07)", () => {
 
   it("prints each port's crest as a mineral pigment (never full-saturation, never alarm scarlet) with a three-letter code", () => {
     const sat = (hex: string) => { const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255); const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2; return mx === mn ? 0 : (mx - mn) / (1 - Math.abs(2 * l - 1)); };
-    expect(PORTOLAN_ORDER.map(portCode)).toEqual(["POL", "ARB", "BAS", "ETH", "SOL", "BSC", "TRX", "HPL"]);
+    expect(ARC_ORDER.map(portCode)).toEqual(["POL", "ARB", "BAS", "ETH", "SOL", "BSC", "TRX", "HPL"]);
     expect(portCode("Avalanche C-Chain")).toBe("AVA");
-    for (const chain of PORTOLAN_ORDER) {
+    for (const chain of ARC_ORDER) {
       const ink = crestInk(chain);
       expect(ink).toMatch(/^#[0-9a-f]{6}$/);
       expect(isAlarmScarlet(ink), chain).toBe(false);

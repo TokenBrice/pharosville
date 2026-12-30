@@ -1,3 +1,4 @@
+import { LEDGER_PANES_MIN_PX } from "./ledger-state";
 import { createContext, useContext } from "react";
 import { getSoundController } from "../audio/controller";
 import { useStore } from "./hooks";
@@ -32,10 +33,20 @@ export const ACTIONS = {
 export type HarbourAction = keyof typeof ACTIONS;
 export const ActionContext = createContext<((action: HarbourAction) => void) | null>(null);
 
+export function ledgerVisible(store: HarbourUIStore): boolean {
+  const { ledgerOpen, selected } = store.getSnapshot();
+  return ledgerOpen && (!selected || innerWidth >= LEDGER_PANES_MIN_PX);
+}
+
+export function openLedger(store: HarbourUIStore): void {
+  if (innerWidth < LEDGER_PANES_MIN_PX && store.getSnapshot().selected) store.select(null, { fly: false });
+  store.set({ ledgerOpen: true });
+}
+
 export function performAction(store: HarbourUIStore, action: HarbourAction): void {
   const s = store.getSnapshot();
   if (action === "search") store.set({ searchOpen: true });
-  else if (action === "ledger") store.set({ ledgerOpen: !s.ledgerOpen });
+  else if (action === "ledger") { if (ledgerVisible(store)) store.set({ ledgerOpen: false }); else openLedger(store); }
   else if (action === "reading") store.startGuide(); // D06: the five-stop guide, on demand only
   else if (action === "names") store.set({ chartMode: !s.chartMode });
   else if (action === "home") store.goHome();
@@ -67,7 +78,6 @@ export function KeyList() {
     <dl>{Object.entries(ACTIONS).filter(([, a]) => a.cap).map(([id, a]) => <div key={id}><dt><kbd>{a.cap}</kbd></dt><dd>{a.label}</dd></div>)}
       <div><dt><kbd>N</kbd></dt><dd>Face north</dd></div>
       <div><dt><kbd>0</kbd></dt><dd>Whole archipelago</dd></div>
-      <div><dt><kbd>Tab</kbd></dt><dd>Next place</dd></div>
       <div><dt><kbd>Backspace</kbd></dt><dd>Up one focus level</dd></div>
       <div><dt><kbd>Esc</kbd></dt><dd>Close, or let go</dd></div>
     </dl>

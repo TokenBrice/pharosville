@@ -225,3 +225,109 @@ describe("2.1 navigation links", () => {
     await settle(f);
   });
 });
+
+describe("history ownership across interrupted loads", () => {
+  it("resolves only unique ship alias tickers on popstate, keeping canonical ids strict", async () => {
+    const f = fixture("/?place=pharos");
+    await settle(f);
+    pop("/?ship=USDC"); await settle(f);
+    expect(f.store.getSnapshot().selected).toEqual({ kind: "boat", id: "usdc-circle" });
+    expect(location.search).toBe("?ship=USDC");
+    pop("/?sel=ship.usdc"); await settle(f);
+    expect(f.store.getSnapshot().selected).toBeNull();
+    f.model.boats.push({ ...f.model.boats[0], id: "usdc-other" });
+    pop("/?ship=USDC"); await settle(f);
+    expect(f.store.getSnapshot()).toMatchObject({ selected: null, linkNotice: "This subject is unavailable in the current harbour." });
+  });
+
+  it.each([["/#chart=1", ""], ["/#chart=1&foo=bar", "#foo=bar"]])(
+    "keeps Names off across reload and Back/Forward from %s", (legacy, rest) => {
+      const f = fixture(legacy);
+      expect(location.search + location.hash).toBe("?chart=1" + rest);
+      expect(f.store.getSnapshot().chartMode).toBe(true);
+      f.store.set({ chartMode: false });
+      const off = location.pathname + location.search + location.hash;
+      expect(off).toBe("/" + rest);
+      f.dispose(); fixtures.splice(fixtures.indexOf(f), 1);
+      const next = fixture(off);
+      expect(next.store.getSnapshot().chartMode).toBe(false);
+      pop(legacy);
+      expect(next.store.getSnapshot().chartMode).toBe(true);
+      next.store.set({ chartMode: false });
+      expect(location.search + location.hash).toBe(rest);
+      pop("/?chart=1");
+      expect(next.store.getSnapshot().chartMode).toBe(true);
+      pop(off);
+      expect(next.store.getSnapshot().chartMode).toBe(false);
+    },
+  );
+
+  it("preserves unrelated URL state when rejecting a subject and toggling Names", async () => {
+    const f = fixture("/?sel=bad&chart=1&cmp=usdc-circle&intro=0#notes");
+    await settle(f);
+    expect(location.search + location.hash).toBe("?chart=1&cmp=usdc-circle&intro=0#notes");
+    const push = vi.spyOn(history, "pushState");
+    f.store.set({ chartMode: false });
+    expect(location.search + location.hash).toBe("?cmp=usdc-circle&intro=0#notes");
+    f.store.set({ chartMode: true });
+    expect(new URLSearchParams(location.search).get("chart")).toBe("1");
+    expect(push).not.toHaveBeenCalled();
+    push.mockImplementation(() => { throw new DOMException("restricted"); });
+    f.store.select({ kind: "landmark", id: "pharos" });
+    expect(f.store.getSnapshot().selected?.id).toBe("pharos");
+  });
+
+  it("does not let a failed preload strand the next navigation", async () => {
+    details.ready = Promise.reject(new Error("offline"));
+    const f = fixture("/?sel=place.pharos");
+    await details.ready.catch(() => {});
+    expect(f.store.getSnapshot().linkNotice).toMatch(/could not load/);
+    details.ready = Promise.resolve({});
+    f.frame();
+    expect(f.store.getSnapshot().selected).toBeNull();
+    pop("/?sel=ship.usdc-circle");
+    await settle(f);
+    expect(f.store.getSnapshot().selected?.id).toBe("usdc-circle");
+  });
+
+  it("restores the record without taking the camera or closing newly opened research", async () => {
+    const f = fixture("/?coin=USDC");
+    const fly = vi.spyOn(f.store, "flyTo");
+    f.store.set({ ledgerOpen: true });
+    await settle(f);
+    expect(f.store.getSnapshot()).toMatchObject({ ledgerOpen: true, selected: { id: "usdc-circle" } });
+    expect(fly).not.toHaveBeenCalled();
+  });
+
+  it("retains an unconsumed handoff across two viewport teardowns and isolates a different URL", async () => {
+    const f = fixture();
+    f.store.updateLedger({ tab: "Coins" });
+    f.store.readLedger({ kind: "boat", id: "usdc-circle" });
+    const url = location.search;
+    f.dispose();
+    fixture("/" + url, false).dispose();
+    const next = fixture("/" + url);
+    await settle(next);
+    expect(next.store.getSnapshot()).toMatchObject({ selected: { id: "usdc-circle" }, ledgerOpen: true, ledger: { tab: "Coins" } });
+    next.dispose();
+    expect(fixture("/?intro=0").store.getSnapshot().ledger?.tab).toBe("Legend");
+  });
+
+  it("only applies an SSR alias to the original search", async () => {
+    const edge = document.createElement("p");
+    edge.id = "pv-shared-subject";
+    edge.dataset.pvSel = "ship.usdc-circle";
+    document.body.append(edge);
+    try {
+      const f = fixture("/?coin=USDC");
+      await settle(f);
+      expect(f.store.getSnapshot().selected?.id).toBe("usdc-circle");
+      pop("/?place=pharos");
+      await settle(f);
+      expect(f.store.getSnapshot().selected?.id).toBe("pharos");
+      pop("/?coin=%%%");
+      await settle(f);
+      expect(f.store.getSnapshot().selected).toBeNull();
+    } finally { edge.remove(); }
+  });
+});

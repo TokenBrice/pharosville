@@ -16,19 +16,19 @@
  */
 import { fleetPreparation, workerPlanFingerprint, type PreparedFleet } from "../fleet/preparation";
 import { isAbort } from "../engine/failure";
-import type { EngineContext, FrameState, SimulationStatus, WorldSystem } from "../engine/types";
+import type { EngineContext, FrameState, ReadinessState, SimulationStatus, WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import { HarbourFeed } from "../data/fetch";
 import { buildHarbourModel } from "../model/build";
 import { harbourChains } from "./archipelago";
 import { allTruth } from "../model/truth";
 import type { HarbourModel, HarbourPayloads } from "../model/types";
-import { HarbourSim, PH_APPROACHING, PH_DOCKED, PH_MOORED, PH_SAILING } from "./sim";
+import { HarbourSim, PH_SAILING } from "./sim";
 import type { CoastGrid } from "./obstacles";
 import { SimDebugMarkers } from "./debug-markers";
 import { warmLegsOffThread, type WarmLegs } from "./warm-legs";
 import { loadSdfCoast } from "../ocean/sdf-image";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import type { PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoint-keys";
 
 /** Re-evaluate freshness this often even without new payloads (a silent feed must turn stale). */
@@ -37,6 +37,14 @@ const TRUTH_RECHECK_MS = 30_000;
 const FLEET_WAIT_MS = 3_000;
 /** Only these arrivals change the fleet's structure/plan; the other five are content refreshments. */
 const STRUCTURAL_ENDPOINTS: ReadonlySet<PharosVilleApiEndpointKey> = new Set(["stablecoins", "pegSummary"]);
+
+/** Waits before the first, second and third retry of a lost worker, or of a fleet that would not install (ms). */
+const RETRY_MS = [1000, 5000, 15000];
+
+/** `partialRevision`: that installed revision has shown fewer boats than it holds for FLEET_WAIT_MS; what waits for the whole fleet may go on. */
+export interface FleetReadiness extends ReadinessState { partialRevision?: number }
+
+const SPENT = "Fleet updates paused. Retry fleet updates.";
 
 export interface SimulationClock { shift(ms: number): void; now(): number }
 
@@ -60,7 +68,7 @@ export class DataSystem implements WorldSystem {
   private logEvery = 0;
   private lastLog = 0;
   private arrivals = 0;
-  private prevPhase: Uint8Array = new Uint8Array(0);
+  private lastDockings = 0;
   private speed = 1;
   private markers: SimDebugMarkers | null = null;
   private t0 = 0;
@@ -87,6 +95,10 @@ export class DataSystem implements WorldSystem {
   private retryRemaining = 0;
   private retryPending = false;
   private restartAttempt = true;
+  /** What the pending retry does: restart the worker, or only install the fleet again. */
+  private retryAction: (() => void) | null = null;
+  /** The present inputs would not install: no further try before the retry timer, newer inputs or a manual retry. */
+  private adoptionHeld = false;
   private unsubscribeRecovery: (() => void) | null = null;
   readonly status: SimulationStatus = { unavailable: false, phase: "starting", reason: null, attempt: 0, nextRetryAtMs: null, message: "", retry: () => {} };
   /** Last installed snapshots retain their original ages if the worker becomes unavailable. */
@@ -108,7 +120,7 @@ export class DataSystem implements WorldSystem {
   private returning = false;
   private returnFadeAt: number | null = null;
   private returnReconciled = false;
-  readonly readiness = { revision: 0, boats: 0, prepared: false };
+  readonly readiness: FleetReadiness = { revision: 0, boats: 0, prepared: false };
 
   /** Start the sea SDF fetch/level-0 decode as soon as layout resolves, overlapping other boot work. */
   async prepareResources(ctx: EngineContext): Promise<void> {
@@ -123,10 +135,12 @@ export class DataSystem implements WorldSystem {
     ctx.services.set("readiness", this.readiness);
     ctx.services.set("simulation-status", this.status);
     const layout = ctx.services.get("layout");
+    const initial = Object.freeze({});
     if (!layout) {
       // Publish a terminal empty world too: reveal must never wait for a service this path cannot install.
-      ctx.services.set("model", buildHarbourModel({}, Date.now()));
-      Object.assign(this.status, { unavailable: true, phase: "unavailable", message: "Fleet updates paused. Retry fleet updates." });
+      ctx.services.set("model-payloads", initial);
+      ctx.services.set("model", buildHarbourModel(initial, Date.now()));
+      Object.assign(this.status, { unavailable: true, phase: "unavailable", message: SPENT });
       console.warn("[harbour] data: no layout service; the fleet stays empty");
       return;
     }
@@ -139,7 +153,7 @@ export class DataSystem implements WorldSystem {
       if (q.get("simdebug") === "1") this.markers = new SimDebugMarkers(ctx.scene);
       const at = Number(q.get("simat"));
       if (q.has("simat") && Number.isFinite(at)) this.offset = at - Date.now();
-      ctx.services.set("simclock", { shift: (ms: number) => { this.offset += ms; }, now: () => this.simClock(Date.now()) });
+      ctx.services.set("simclock", { shift: (ms: number) => { if (Number.isFinite(ms)) this.offset += ms; }, now: () => this.simClock(Date.now()) });
       const ev = q.get("simevent");
       if (ev) { const [kind, id] = ev.split(":"); this.devEvent = { kind, id: id ?? null, at: Infinity, fired: false }; }
     }
@@ -163,6 +177,7 @@ export class DataSystem implements WorldSystem {
         this.contentRevision++;
       }
       this.dirty = true;
+      this.releaseAdoption();
       this.queuePreparation(ctx);
     });
     ctx.services.set("feed", feed);
@@ -175,6 +190,7 @@ export class DataSystem implements WorldSystem {
       const generation = ++this.generation;
       this.structuralRevision++;
       this.warm?.stop();
+      this.adoptionHeld = false;
       this.warmed = false; this.workerFailed = false; this.preparing = false; this.refilling = false; this.nextRefill = 0; this.workerPlanKey = ""; this.candidateFingerprint = null; this.dirty = true;
       const current = () => this.feed === feed && this.generation === generation;
       const warm = this.warm = warmLegsOffThread(layout, coasting,
@@ -188,8 +204,8 @@ export class DataSystem implements WorldSystem {
       if (this.feed !== feed || this.status.phase !== "unavailable") return;
       this.status.attempt = 0;
       this.status.phase = "recovering";
-      this.status.message = this.installedPayloads ? "Fleet updates paused. Showing saved readings." : "Fleet planning unavailable. Trying again.";
-      this.scheduleRetry(feed, 0, false);
+      this.status.message = this.waiting();
+      this.scheduleRetry(feed, 0, false, this.adoptionHeld && !this.workerFailed ? () => this.retryAdoption(ctx) : this.restartWarm);
     };
     const resume = () => this.resumeRetry(feed);
     const visibility = () => {
@@ -210,10 +226,11 @@ export class DataSystem implements WorldSystem {
     if (this.feed !== feed) return; // disposed meanwhile
     const now = this.simNow(Date.now());
     // AWAITING DATA: an empty, unavailable model until the first payloads land — never a fixture fleet
-    const empty = buildHarbourModel({}, now, { pieredChains: harbourChains(layout) });
+    const empty = buildHarbourModel(initial, now, { pieredChains: harbourChains(layout) });
     // Build the fast single-buffer obstacle field locally (~25–35 ms); the worker warms routes/legs
     // asynchronously and its 30 s deadline no longer stalls serial boot.
     this.sim = new HarbourSim(empty, layout, this.simClock(Date.now()), coast);
+    ctx.services.set("model-payloads", initial);
     ctx.services.set("model", empty);
     ctx.services.set("sim", this.sim);
     this.queuePreparation(ctx);
@@ -221,23 +238,58 @@ export class DataSystem implements WorldSystem {
 
   private workerUnavailable(ctx: EngineContext, feed: HarbourFeed, error: unknown): void {
     if (this.feed !== feed || this.workerFailed) return;
-    this.warmed = false; this.workerFailed = true; this.dirty = true; this.structuralRevision++; this.candidateFingerprint = null; this.fleetAbort?.abort();
+    this.warmed = false; this.workerFailed = true; this.adoptionHeld = false; this.dirty = true; this.structuralRevision++; this.candidateFingerprint = null; this.fleetAbort?.abort();
     this.warm?.stop();
     this.status.unavailable = this.installedPayloads === null;
     this.status.reason = error instanceof Error && "reason" in error && error.reason === "timeout" ? "timeout" : "crash";
     this.status.phase = this.status.attempt >= 3 ? "unavailable" : "recovering";
-    this.status.message = this.status.phase === "unavailable" ? "Fleet updates paused. Retry fleet updates."
-      : this.installedPayloads ? "Fleet updates paused. Showing saved readings." : "Fleet planning unavailable. Trying again.";
+    this.status.message = this.status.phase === "unavailable" ? SPENT : this.waiting();
     console.warn("[harbour] simulation preparation unavailable", error);
-    if (this.status.phase === "recovering") this.scheduleRetry(feed, [1000, 5000, 15000][this.status.attempt]);
+    if (this.status.phase === "recovering") this.scheduleRetry(feed, RETRY_MS[this.status.attempt]);
     this.queuePreparation(ctx);
   }
 
-  private scheduleRetry(feed: HarbourFeed, delay: number, restartAttempt = true): void {
+  /**
+   * The fleet was prepared but would not install (a renderer commit threw). The last coherent revision stays; the
+   * same inputs are tried again after RETRY_MS, then only on newer ones or by hand.
+   */
+  private adoptionFailed(ctx: EngineContext, feed: HarbourFeed): void {
+    this.adoptionHeld = true;
+    if (this.workerFailed) return; // the lost worker's own retries go on, and start afresh
+    this.status.unavailable = this.installedPayloads === null;
+    this.status.reason = null;
+    const spent = this.status.attempt >= RETRY_MS.length;
+    this.status.phase = spent ? "unavailable" : "recovering";
+    this.status.message = spent ? SPENT : this.waiting();
+    if (!spent) this.scheduleRetry(feed, RETRY_MS[this.status.attempt], true, () => this.retryAdoption(ctx));
+  }
+
+  private retryAdoption(ctx: EngineContext): void {
+    this.adoptionHeld = false; this.dirty = true;
+    clearTimeout(this.queued); this.queued = undefined;
+    void this.prepare(ctx);
+  }
+
+  /** Newer inputs: they are tried at once, with a full set of retries of their own. */
+  private releaseAdoption(): void {
+    if (!this.adoptionHeld) return;
+    this.adoptionHeld = false;
+    if (this.workerFailed) return;
+    clearTimeout(this.retryTimer); this.retryTimer = undefined; this.retryPending = false;
+    Object.assign(this.status, { phase: "recovering", attempt: 0, nextRetryAtMs: null, message: this.waiting() });
+  }
+
+  /** What the status says while a retry is on its way. */
+  private waiting(): string {
+    return this.installedPayloads ? "Fleet updates paused. Showing saved readings." : "Fleet planning unavailable. Trying again.";
+  }
+
+  private scheduleRetry(feed: HarbourFeed, delay: number, restartAttempt = true, action = this.restartWarm): void {
     clearTimeout(this.retryTimer);
     this.retryTimer = undefined;
     this.retryRemaining = delay;
     this.restartAttempt = restartAttempt;
+    this.retryAction = action;
     this.retryPending = true;
     this.status.nextRetryAtMs = Date.now() + delay;
     this.resumeRetry(feed);
@@ -259,7 +311,7 @@ export class DataSystem implements WorldSystem {
       if (document.hidden || navigator.onLine === false) return;
       this.retryPending = false;
       if (this.restartAttempt) this.status.attempt++;
-      this.restartWarm?.();
+      this.retryAction?.();
     }, this.retryRemaining);
   }
 
@@ -283,7 +335,7 @@ export class DataSystem implements WorldSystem {
   }
 
   private queuePreparation(ctx: EngineContext): void {
-    if (!this.sim || !this.feed || (!this.warmed && !this.workerFailed) || this.preparing || this.queued !== undefined || !this.dirty) return;
+    if (!this.sim || !this.feed || (!this.warmed && !this.workerFailed) || this.preparing || this.adoptionHeld || this.queued !== undefined || !this.dirty) return;
     // Only eligibility + depeg state gate the first fleet. Error snapshots count as settled.
     if (!this.feed.payloads.stablecoins || !this.feed.payloads.pegSummary) return;
     // Content-only refreshes must not race the first committed fleet before it has rendered:
@@ -308,12 +360,13 @@ export class DataSystem implements WorldSystem {
     let content = this.contentRevision;
     // Worker loss holds the last coherent fleet, but its original snapshots must still age.
     // This is freshness-only playback, never a replacement main-thread planning fallback.
-    const snapshotPayloads = (): HarbourPayloads => (this.workerFailed ? { ...this.installedPayloads! } : { ...feed.payloads });
+    const snapshotPayloads = (): HarbourPayloads => Object.freeze({ ...(this.workerFailed ? this.installedPayloads : feed.payloads) });
     let payloads = snapshotPayloads();
     const modelAt = (captured: HarbourPayloads) => this.buildModel(captured);
     let fleet: PreparedFleet | undefined;
     let controller: AbortController | undefined;
     let phase: "model-build" | "worker" | "fleet" = "model-build";
+    let rejected = false;
     try {
       let model = modelAt(payloads);
       const fingerprint = workerPlanFingerprint(model);
@@ -322,7 +375,18 @@ export class DataSystem implements WorldSystem {
       const planning = !recovering && model.boats.length > 0 && (model.planKey !== sim.plan.key || this.workerPlanKey !== fingerprint);
       const prepared = planning ? await warm.prepare(model, this.simClock(Date.now()), sim.knownPlainPaths()) : undefined;
       if (this.feed !== feed || this.sim !== sim || this.generation !== generation || this.workerFailed !== recovering || structural < this.consumedStructuralRevision) return;
-      if (prepared) this.workerPlanKey = fingerprint;
+      if (prepared) {
+        const additional = sim.adoptionRequests(prepared, model, this.simClock(Date.now()));
+        if (additional.length) {
+          const revision = sim.planRevision + (sim.plan.key === prepared.plan.key ? 0 : 1);
+          const reply = await warm.paths(revision, prepared.plan.key, additional);
+          if (this.feed !== feed || this.generation !== generation || this.workerFailed !== recovering) return;
+          if (reply.planRevision !== revision || reply.layoutKey !== prepared.plan.key) { this.dirty = true; return; }
+          prepared.paths.push(...reply.paths);
+          if (reply.holds) (prepared.holds ??= []).push(...reply.holds);
+        }
+        this.workerPlanKey = fingerprint;
+      }
       // Never publish an unseen intermediate structural model or replay its transitions.
       // Optional arrivals with identical planning inputs coalesce without restarting allocation.
       // (Only the worker's wait lets newer payloads arrive: without it the first build is already the latest.)
@@ -352,9 +416,23 @@ export class DataSystem implements WorldSystem {
         }
       }
       const newerContent = this.contentRevision !== content;
-      sim.setModel(model, this.simClock(Date.now()), prepared, this.heldAt !== null);
-      sim.poseAt(this.simClock(Date.now())); // boundary misses/transition paths are owned by this task
-      fleet.commit();
+      if (fleet.canCommit && !fleet.canCommit()) { this.dirty = true; return; }
+      const now = this.simClock(Date.now()), candidate = fleet;
+      let publishEvents: () => void;
+      try {
+        publishEvents = sim.transaction(() => {
+          sim.setModel(model, now, prepared, this.heldAt !== null);
+          sim.poseAt(now);
+          candidate.commit();
+        });
+      } catch (error) {
+        this.dirty = true;
+        this.structuralRevision++;
+        this.workerPlanKey = "";
+        // (readings that came in meanwhile are a new candidate: tried at once)
+        rejected = !newerContent;
+        throw error;
+      }
       this.preparedPose = true;
       this.consumedStructuralRevision = structural;
       this.appliedStructuralRevision = structural;
@@ -364,17 +442,21 @@ export class DataSystem implements WorldSystem {
       this.installedFingerprint = workerPlanFingerprint(model);
       this.lastBuild = Date.now();
       this.truthSig = Object.values(model.truth).map((t) => t.state).join();
+      ctx.services.set("model-payloads", payloads);
       ctx.services.set("model", model);
       this.readiness.revision++;
+      delete this.readiness.partialRevision;
       this.readiness.boats = model.boats.length;
       this.readiness.prepared = true;
       if (!recovering) Object.assign(this.status, { unavailable: false, phase: "ready", reason: null, attempt: 0, nextRetryAtMs: null, message: "" });
+      publishEvents();
     } catch (error) {
       if (this.generation !== generation || isAbort(error)) { /* a newer preparation owns the outcome */ }
       else if (phase === "worker") this.workerUnavailable(ctx, feed, error);
       else {
         this.status.unavailable = this.installedPayloads === null;
         console.warn(`[harbour] ${phase} unavailable`, error);
+        if (rejected) this.adoptionFailed(ctx, feed);
       }
     } finally {
       fleet?.dispose();
@@ -421,6 +503,8 @@ export class DataSystem implements WorldSystem {
     if (sig === this.truthSig) return;
     const model = buildHarbourModel(this.installedPayloads, this.simNow(nowMs), { pieredChains: harbourChains(this.layout), truthNowMs: nowMs });
     this.sim.model = import.meta.env.DEV && this.devEvent ? this.stageDevEvent(model) : model;
+    this.sim.setStale(model.truth.stablecoins.state !== "current" && model.hasFleet, this.simClock(nowMs));
+    ctx.services.set("model-payloads", this.installedPayloads);
     ctx.services.set("model", this.sim.model);
     this.truthSig = sig;
     this.dirty = true; this.structuralRevision++;
@@ -452,7 +536,8 @@ export class DataSystem implements WorldSystem {
   update(frame: FrameState, ctx: EngineContext): void {
     const sim = this.sim;
     if (!sim) return;
-    if (!this.firstRendered) {
+    // (until the engine has opened the decoration too: a revision it missed must not leave that shut)
+    if (!this.firstRendered || ctx.assets?.decorationsReady === false) {
       if (!this.readiness.prepared) {
         this.partialSince = null;
         this.partialRevision = 0;
@@ -463,18 +548,21 @@ export class DataSystem implements WorldSystem {
           if (drawn === this.readiness.boats) {
             this.firstRendered = true;
             this.partialSince = null;
+            delete this.readiness.partialRevision;
           } else if (this.partialRevision !== this.readiness.revision || this.partialSince === null) {
             this.partialRevision = this.readiness.revision;
             this.partialSince = frame.nowMs;
           } else if (this.partialSince != null && frame.nowMs - this.partialSince > FLEET_WAIT_MS) {
             // The UI reveals a persistently incomplete fleet after the same wait; release
-            // deferred content refreshes instead of stranding them forever.
+            // deferred content refreshes (and, by partialRevision, the engine's decoration) instead of
+            // stranding them forever.
             this.firstRendered = true;
-            this.partialSince = null;
+            this.readiness.partialRevision = this.readiness.revision;
           }
         } else {
           this.partialSince = null;
           this.partialRevision = 0;
+          delete this.readiness.partialRevision;
         }
       }
     }
@@ -506,12 +594,8 @@ export class DataSystem implements WorldSystem {
     if (frame.nowMs >= this.nextRefill) { this.nextRefill = frame.nowMs + 1000; this.refillPaths(ctx, this.simClock(frame.nowMs)); }
     this.markers?.update(sim);
     if (this.logEvery) {
-      if (this.prevPhase.length !== pose.count) this.prevPhase = new Uint8Array(pose.count);
-      for (let i = 0; i < pose.count; i++) {
-        const ph = pose.phase[i];
-        if (this.prevPhase[i] === PH_APPROACHING && (ph === PH_DOCKED || ph === PH_MOORED)) this.arrivals++;
-        this.prevPhase[i] = ph;
-      }
+      this.arrivals += sim.stats.dockings - this.lastDockings;
+      this.lastDockings = sim.stats.dockings;
       if (frame.nowMs - this.lastLog >= this.logEvery) {
         const dt = (frame.nowMs - this.lastLog) / 60_000;
         if (this.lastLog) {
@@ -540,17 +624,18 @@ export class DataSystem implements WorldSystem {
     this.coastJob = null;
     this.warmed = false; this.preparing = false; this.dirty = false; this.preparedPose = false;
     this.workerFailed = false; this.installedPayloads = null;
-    this.restartWarm = null;
+    this.restartWarm = null; this.retryAction = null; this.adoptionHeld = false;
     this.returning = false; this.returnFadeAt = null; this.returnReconciled = false;
     Object.assign(this.status, { unavailable: false, phase: "starting", reason: null, attempt: 0, nextRetryAtMs: null, message: "", retry: () => {} });
-    this.readiness.prepared = false; this.readiness.boats = 0; this.readiness.revision = 0;
+    this.readiness.prepared = false; this.readiness.boats = 0; this.readiness.revision = 0; delete this.readiness.partialRevision;
     this.structuralRevision = 0; this.contentRevision = 0;
     this.appliedStructuralRevision = 0; this.appliedContentRevision = 0; this.consumedStructuralRevision = 0;
     this.installedFingerprint = ""; this.candidateFingerprint = null;
-    this.firstRendered = false;
+    this.firstRendered = false; this.lastDockings = 0;
     this.partialSince = null; this.partialRevision = 0;
     ctx.services.delete("feed");
     ctx.services.delete("sim");
+    ctx.services.delete("model-payloads");
     ctx.services.delete("model");
     ctx.services.delete("simclock");
     ctx.services.delete("readiness");

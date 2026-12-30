@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "tool": "load",
-  "date": "2026-12-16T20:37:52.393Z",
+  "date": "2026-12-30T15:26:01.718Z",
   "status": "PASS",
   "meta": {
     "apiLatency": "live",
@@ -33,29 +33,29 @@
       "logicalCpus": 16,
       "maxLoad": 4,
       "loadavgStart": [
-        0.99,
-        2.52,
-        3.62
+        1.84,
+        2.35,
+        3.77
       ],
       "contended": false,
       "loadavgEnd": [
-        1.85,
-        2.36,
-        3.44
+        3.53,
+        2.78,
+        3.77
       ],
       "classification": "quiet",
       "caveat": "Load averages are a contention heuristic, not proof of GPU/thermal isolation."
     },
     "byteAccounting": "CDP page-target completed responses including headers. Excludes partial in-flight bodies and unattached worker traffic; not an immutable dependency ledger. See first-frame-bytes.mjs. Local HTTP/1.1 is not CDN transport truth.",
-    "note": "2026-12-16 (Phases 0-4 v2.1+ overhaul): quiet uncontended n=5 fast4g cold + repeat re-baseline on RTX 5070 Ti; cold firstFrame 3140.9 ms, firstFleet 4725.2 ms (was 5374.5 ms), posterRemoved 5262.5 ms (was 6527.7 ms); repeat firstFleet 3010.6 ms, posterRemoved 3546.6 ms.",
+    "note": "2026-12-30 (main ae5d402f, Track 4 complete): quiet uncontended n=5 fast4g cold + repeat re-baseline on RTX 5070 Ti, medians vs the 2026-12-16 receipt: cold firstFrame 3140.9 -> 3352.8 ms, firstFleet 4725.2 -> 4324.6 ms, posterRemoved 5262.5 -> 4864.9 ms; repeat firstFrame 1131.0 -> 1204.4 ms, firstFleet 3010.6 -> 2288.0 ms, posterRemoved 3546.6 -> 2853.4 ms.",
     "hardware": {
-      "date": "2026-12-16",
+      "date": "2026-12-30",
       "os": "Linux x64",
       "gpuObservedViaNvidiaSmi": "NVIDIA GeForce RTX 5070 Ti",
       "driverVersion": "620.85.02",
-      "temperatureCAtStart": 29.93,
-      "pstateAtStart": "P3",
-      "powerDrawWattsAtStart": 48.92,
+      "temperatureCAtStart": 32.39,
+      "pstateAtStart": "P1",
+      "powerDrawWattsAtStart": 56.26,
       "thermalPlateau": "not established",
       "powerState": "desktop AC; battery not applicable",
       "viewport": {
@@ -75,75 +75,75 @@
       "metrics": {
         "posterLoadedMs": {
           "n": 5,
-          "median": 383.79999999701977,
-          "min": 382.20000000298023,
-          "max": 384.80000000447035
+          "median": 352.20000000298023,
+          "min": 286.70000000298023,
+          "max": 357.69999999552965
         },
         "engineStartNavMs": {
           "n": 5,
-          "median": 2052.4000000059605,
-          "min": 2051.39999999851,
-          "max": 2055.60000000149
+          "median": 2117.0999999940395,
+          "min": 2106.60000000149,
+          "max": 2152.89999999851
         },
         "firstFrameMs": {
           "n": 5,
-          "median": 3140.89999999851,
-          "min": 3136.4000000059605,
-          "max": 3165.0999999940395
+          "median": 3352.7999999970198,
+          "min": 3315,
+          "max": 4849.69999999553
         },
         "firstFleetFrameMs": {
           "n": 5,
-          "median": 4725.19999999553,
-          "min": 4676.4000000059605,
-          "max": 6400.19999999553
+          "median": 4324.60000000149,
+          "min": 4212.20000000298,
+          "max": 6068.5
         },
         "completeFleetMs": {
           "n": 5,
-          "median": 4725.69999999553,
-          "min": 4676.9000000059605,
-          "max": 6400.69999999553
+          "median": 4325.10000000149,
+          "min": 4212.60000000149,
+          "max": 6069
         },
         "controlsReadyMs": {
           "n": 5,
-          "median": 4728.69999999553,
-          "min": 4680,
-          "max": 6403.89999999851
+          "median": 4328.70000000298,
+          "min": 4215.29999999702,
+          "max": 6071.69999999553
         },
         "decorationsEnabledMs": {
           "n": 5,
-          "median": 4725.19999999553,
-          "min": 4676.4000000059605,
-          "max": 6400.19999999553
+          "median": 4324.60000000149,
+          "min": 4212.20000000298,
+          "max": 6068.5
         },
         "crossfadeStartMs": {
           "n": 5,
-          "median": 4728.69999999553,
-          "min": 4679.9000000059605,
-          "max": 6403.79999999702
+          "median": 4328.70000000298,
+          "min": 4215.29999999702,
+          "max": 6071.5999999940395
         },
         "posterRemovedMs": {
           "n": 5,
-          "median": 5262.5,
-          "min": 5216,
-          "max": 6919.60000000149
+          "median": 4864.89999999851,
+          "min": 4753.70000000298,
+          "max": 6608.5999999940395
         },
         "wireBytes": {
           "n": 5,
-          "median": 6364320,
-          "min": 6364315,
-          "max": 6364320
+          "median": 5793613,
+          "min": 5793550,
+          "max": 5793613
         },
         "requests": {
           "n": 5,
-          "median": 182,
-          "min": 182,
-          "max": 182
+          "median": 155,
+          "min": 155,
+          "max": 155
         },
         "true304Count": {
           "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
+          "median": 0,
+          "min": 0,
+          "max": 0
         }
       },
       "boot": {
@@ -155,51 +155,386 @@
         },
         "layout": {
           "n": 5,
-          "median": 18,
-          "min": 17,
+          "median": 17,
+          "min": 16,
           "max": 18
         },
         "data": {
           "n": 5,
-          "median": 532,
-          "min": 528,
-          "max": 535
+          "median": 583,
+          "min": 537,
+          "max": 599
         },
         "readings": {
           "n": 5,
-          "median": 9,
-          "min": 8,
-          "max": 10
+          "median": 0,
+          "min": 0,
+          "max": 0
         },
         "weather": {
           "n": 5,
-          "median": 4,
-          "min": 3,
-          "max": 4
+          "median": 12,
+          "min": 11,
+          "max": 15
         },
         "sky": {
           "n": 5,
-          "median": 2,
+          "median": 1,
           "min": 1,
           "max": 2
         },
         "ocean": {
           "n": 5,
           "median": 40,
-          "min": 39,
-          "max": 41
+          "min": 38,
+          "max": 42
         },
         "archipelago": {
           "n": 5,
-          "median": 116,
-          "min": 114,
-          "max": 118
+          "median": 124,
+          "min": 123,
+          "max": 126
         },
         "island": {
           "n": 5,
-          "median": 67,
-          "min": 63,
+          "median": 65,
+          "min": 59,
+          "max": 74
+        },
+        "vegetation": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "groundcover": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 1
+        },
+        "lighthouse": {
+          "n": 5,
+          "median": 15,
+          "min": 13,
+          "max": 15
+        },
+        "civic": {
+          "n": 5,
+          "median": 127,
+          "min": 123,
+          "max": 1654
+        },
+        "fleet": {
+          "n": 5,
+          "median": 70,
+          "min": 69,
+          "max": 101
+        },
+        "office-works": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "moments-stage": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "lights": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "beam": {
+          "n": 5,
+          "median": 5,
+          "min": 4,
+          "max": 6
+        },
+        "compile": {
+          "n": 5,
+          "median": 60,
+          "min": 55,
+          "max": 365
+        },
+        "u:season": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:layout": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:data": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:readings": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:weather": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:sky": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:ocean": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 1
+        },
+        "u:archipelago": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:island": {
+          "n": 5,
+          "median": 1,
+          "min": 0,
+          "max": 1
+        },
+        "u:vegetation": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:groundcover": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:lighthouse": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:civic": {
+          "n": 5,
+          "median": 2,
+          "min": 2,
+          "max": 2
+        },
+        "u:fleet": {
+          "n": 5,
+          "median": 6,
+          "min": 2,
+          "max": 9
+        },
+        "u:office-works": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:moments-stage": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:lights": {
+          "n": 5,
+          "median": 2,
+          "min": 2,
+          "max": 2
+        },
+        "u:beam": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:ui": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:render": {
+          "n": 5,
+          "median": 40,
+          "min": 38,
+          "max": 52
+        },
+        "firstRender": {
+          "n": 5,
+          "median": 58,
+          "min": 54,
+          "max": 72
+        },
+        "life": {
+          "n": 5,
+          "median": 78,
+          "min": 71,
+          "max": 95
+        },
+        "identity": {
+          "n": 5,
+          "median": 1545,
+          "min": 1490,
+          "max": 1822
+        }
+      }
+    },
+    {
+      "label": "A",
+      "url": "http://127.0.0.1:4187/?t=12&view=heart&intro=0",
+      "config": "fast4g",
+      "arm": "repeat",
+      "n": 5,
+      "metrics": {
+        "posterLoadedMs": {
+          "n": 5,
+          "median": 69.20000000298023,
+          "min": 62.80000000447035,
+          "max": 93.10000000149012
+        },
+        "engineStartNavMs": {
+          "n": 5,
+          "median": 416.20000000298023,
+          "min": 412.20000000298023,
+          "max": 442.90000000596046
+        },
+        "firstFrameMs": {
+          "n": 5,
+          "median": 1204.3999999985099,
+          "min": 1165.5,
+          "max": 1348.6000000014901
+        },
+        "firstFleetFrameMs": {
+          "n": 5,
+          "median": 2288,
+          "min": 2076.39999999851,
+          "max": 3086.3000000044703
+        },
+        "completeFleetMs": {
+          "n": 5,
+          "median": 2288.4000000059605,
+          "min": 2076.7999999970198,
+          "max": 3086.8000000044703
+        },
+        "controlsReadyMs": {
+          "n": 5,
+          "median": 2292,
+          "min": 2080.39999999851,
+          "max": 3089.4000000059605
+        },
+        "decorationsEnabledMs": {
+          "n": 5,
+          "median": 2287.9000000059605,
+          "min": 2076.2999999970198,
+          "max": 3086.3000000044703
+        },
+        "crossfadeStartMs": {
+          "n": 5,
+          "median": 2292,
+          "min": 2080.39999999851,
+          "max": 3089.4000000059605
+        },
+        "posterRemovedMs": {
+          "n": 5,
+          "median": 2853.4000000059605,
+          "min": 2601.1999999955297,
+          "max": 3623.10000000149
+        },
+        "wireBytes": {
+          "n": 5,
+          "median": 1685374,
+          "min": 1151054,
+          "max": 1919827
+        },
+        "requests": {
+          "n": 5,
+          "median": 154,
+          "min": 154,
+          "max": 154
+        },
+        "true304Count": {
+          "n": 5,
+          "median": 9,
+          "min": 9,
+          "max": 9
+        }
+      },
+      "boot": {
+        "season": {
+          "n": 5,
+          "median": 7,
+          "min": 7,
+          "max": 7
+        },
+        "layout": {
+          "n": 5,
+          "median": 17,
+          "min": 16,
+          "max": 19
+        },
+        "data": {
+          "n": 5,
+          "median": 180,
+          "min": 178,
+          "max": 205
+        },
+        "readings": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "weather": {
+          "n": 5,
+          "median": 18,
+          "min": 17,
+          "max": 39
+        },
+        "sky": {
+          "n": 5,
+          "median": 2,
+          "min": 1,
+          "max": 3
+        },
+        "ocean": {
+          "n": 5,
+          "median": 40,
+          "min": 39,
           "max": 68
+        },
+        "archipelago": {
+          "n": 5,
+          "median": 125,
+          "min": 117,
+          "max": 137
+        },
+        "island": {
+          "n": 5,
+          "median": 73,
+          "min": 69,
+          "max": 113
         },
         "vegetation": {
           "n": 5,
@@ -216,21 +551,21 @@
         "lighthouse": {
           "n": 5,
           "median": 14,
-          "min": 13,
-          "max": 18
+          "min": 14,
+          "max": 19
         },
         "civic": {
           "n": 5,
-          "median": 60,
-          "min": 60,
+          "median": 77,
+          "min": 72,
+          "max": 104
+        },
+        "fleet": {
+          "n": 5,
+          "median": 61,
+          "min": 56,
           "max": 64
         },
-        "fleet": {
-          "n": 5,
-          "median": 72,
-          "min": 71,
-          "max": 77
-        },
         "office-works": {
           "n": 5,
           "median": 0,
@@ -251,434 +586,99 @@
         },
         "beam": {
           "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 2
-        },
-        "compile": {
-          "n": 5,
-          "median": 59,
-          "min": 57,
-          "max": 60
-        },
-        "u:season": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:layout": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:data": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:readings": {
-          "n": 5,
-          "median": 2,
-          "min": 2,
-          "max": 2
-        },
-        "u:weather": {
-          "n": 5,
-          "median": 3,
-          "min": 3,
-          "max": 4
-        },
-        "u:sky": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "u:ocean": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "u:archipelago": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:island": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:vegetation": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:groundcover": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:lighthouse": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:civic": {
-          "n": 5,
-          "median": 6,
+          "median": 5,
           "min": 5,
-          "max": 7
-        },
-        "u:fleet": {
-          "n": 5,
-          "median": 2,
-          "min": 1,
-          "max": 2
-        },
-        "u:office-works": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:moments-stage": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:lights": {
-          "n": 5,
-          "median": 2,
-          "min": 2,
-          "max": 3
-        },
-        "u:beam": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:ui": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "u:render": {
-          "n": 5,
-          "median": 35,
-          "min": 34,
-          "max": 36
-        },
-        "firstRender": {
-          "n": 5,
-          "median": 54,
-          "min": 53,
-          "max": 55
-        },
-        "life": {
-          "n": 5,
-          "median": 273,
-          "min": 261,
-          "max": 282
-        },
-        "identity": {
-          "n": 5,
-          "median": 1533,
-          "min": 1514,
-          "max": 1549
-        }
-      }
-    },
-    {
-      "label": "A",
-      "url": "http://127.0.0.1:4187/?t=12&view=heart&intro=0",
-      "config": "fast4g",
-      "arm": "repeat",
-      "n": 5,
-      "metrics": {
-        "posterLoadedMs": {
-          "n": 5,
-          "median": 55.19999999552965,
-          "min": 54.400000005960464,
-          "max": 120.69999999552965
-        },
-        "engineStartNavMs": {
-          "n": 5,
-          "median": 397.69999999552965,
-          "min": 395.90000000596046,
-          "max": 468.1000000014901
-        },
-        "firstFrameMs": {
-          "n": 5,
-          "median": 1131,
-          "min": 1046,
-          "max": 1175.5
-        },
-        "firstFleetFrameMs": {
-          "n": 5,
-          "median": 3010.60000000149,
-          "min": 2623.5,
-          "max": 4266.10000000149
-        },
-        "completeFleetMs": {
-          "n": 5,
-          "median": 3011.10000000149,
-          "min": 2623.89999999851,
-          "max": 4266.5
-        },
-        "controlsReadyMs": {
-          "n": 5,
-          "median": 3014.60000000149,
-          "min": 2627,
-          "max": 4269.60000000149
-        },
-        "decorationsEnabledMs": {
-          "n": 5,
-          "median": 3010.60000000149,
-          "min": 2623.5,
-          "max": 4266.10000000149
-        },
-        "crossfadeStartMs": {
-          "n": 5,
-          "median": 3014.60000000149,
-          "min": 2627,
-          "max": 4269.60000000149
-        },
-        "posterRemovedMs": {
-          "n": 5,
-          "median": 3546.60000000149,
-          "min": 3130.39999999851,
-          "max": 4793.5
-        },
-        "wireBytes": {
-          "n": 5,
-          "median": 3530416,
-          "min": 2744005,
-          "max": 3530416
-        },
-        "requests": {
-          "n": 5,
-          "median": 181,
-          "min": 181,
-          "max": 181
-        },
-        "true304Count": {
-          "n": 5,
-          "median": 10,
-          "min": 10,
-          "max": 10
-        }
-      },
-      "boot": {
-        "season": {
-          "n": 5,
-          "median": 7,
-          "min": 6,
-          "max": 7
-        },
-        "layout": {
-          "n": 5,
-          "median": 16,
-          "min": 15,
-          "max": 17
-        },
-        "data": {
-          "n": 5,
-          "median": 169,
-          "min": 161,
-          "max": 171
-        },
-        "readings": {
-          "n": 5,
-          "median": 12,
-          "min": 9,
-          "max": 13
-        },
-        "weather": {
-          "n": 5,
-          "median": 3,
-          "min": 3,
-          "max": 4
-        },
-        "sky": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 2
-        },
-        "ocean": {
-          "n": 5,
-          "median": 39,
-          "min": 39,
-          "max": 40
-        },
-        "archipelago": {
-          "n": 5,
-          "median": 104,
-          "min": 102,
-          "max": 106
-        },
-        "island": {
-          "n": 5,
-          "median": 66,
-          "min": 60,
-          "max": 74
-        },
-        "vegetation": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "groundcover": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "lighthouse": {
-          "n": 5,
-          "median": 13,
-          "min": 12,
-          "max": 14
-        },
-        "civic": {
-          "n": 5,
-          "median": 60,
-          "min": 57,
-          "max": 62
-        },
-        "fleet": {
-          "n": 5,
-          "median": 58,
-          "min": 55,
-          "max": 63
-        },
-        "office-works": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "moments-stage": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "lights": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "beam": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "compile": {
-          "n": 5,
-          "median": 57,
-          "min": 53,
-          "max": 60
-        },
-        "u:season": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:layout": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:data": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:readings": {
-          "n": 5,
-          "median": 2,
-          "min": 1,
-          "max": 2
-        },
-        "u:weather": {
-          "n": 5,
-          "median": 3,
-          "min": 2,
-          "max": 3
-        },
-        "u:sky": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "u:ocean": {
-          "n": 5,
-          "median": 1,
-          "min": 1,
-          "max": 1
-        },
-        "u:archipelago": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:island": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:vegetation": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:groundcover": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 0
-        },
-        "u:lighthouse": {
-          "n": 5,
-          "median": 0,
-          "min": 0,
-          "max": 1
-        },
-        "u:civic": {
-          "n": 5,
-          "median": 6,
-          "min": 6,
           "max": 6
         },
-        "u:fleet": {
+        "compile": {
+          "n": 5,
+          "median": 69,
+          "min": 64,
+          "max": 86
+        },
+        "u:season": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:layout": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:data": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:readings": {
+          "n": 5,
+          "median": 2,
+          "min": 1,
+          "max": 2
+        },
+        "u:weather": {
           "n": 5,
           "median": 1,
           "min": 1,
           "max": 1
+        },
+        "u:sky": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:ocean": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 1
+        },
+        "u:archipelago": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:island": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:vegetation": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:groundcover": {
+          "n": 5,
+          "median": 0,
+          "min": 0,
+          "max": 0
+        },
+        "u:lighthouse": {
+          "n": 5,
+          "median": 1,
+          "min": 1,
+          "max": 1
+        },
+        "u:civic": {
+          "n": 5,
+          "median": 2,
+          "min": 2,
+          "max": 3
+        },
+        "u:fleet": {
+          "n": 5,
+          "median": 3,
+          "min": 2,
+          "max": 7
         },
         "u:office-works": {
           "n": 5,
@@ -696,7 +696,7 @@
           "n": 5,
           "median": 2,
           "min": 2,
-          "max": 2
+          "max": 3
         },
         "u:beam": {
           "n": 5,
@@ -707,35 +707,35 @@
         "u:ui": {
           "n": 5,
           "median": 1,
-          "min": 0,
+          "min": 1,
           "max": 1
         },
         "u:render": {
           "n": 5,
-          "median": 33,
-          "min": 27,
-          "max": 79
+          "median": 38,
+          "min": 34,
+          "max": 41
         },
         "firstRender": {
           "n": 5,
-          "median": 52,
-          "min": 44,
-          "max": 97
+          "median": 55,
+          "min": 52,
+          "max": 56
         },
         "life": {
           "n": 5,
-          "median": 278,
-          "min": 258,
-          "max": 899
+          "median": 62,
+          "min": 44,
+          "max": 84
         },
         "identity": {
           "n": 5,
-          "median": 1514,
-          "min": 748,
-          "max": 1565
+          "median": 815,
+          "min": 745,
+          "max": 1005
         }
       }
     }
   ],
-  "samplesNote": "5 raw cold fast4g samples from main 7e7ef158 omitted from the committed baseline; groups hold the distributions."
+  "samplesNote": "10 raw fast4g samples (5 cold + 5 repeat) from main ae5d402f omitted from the committed baseline; groups hold the distributions."
 }

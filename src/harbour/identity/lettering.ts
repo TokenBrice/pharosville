@@ -7,17 +7,27 @@ import { labelFootprint, layoutLabel, type LabelSpec } from "./labels";
 import type { ChartFont } from "./types";
 
 /**
+ * The Atlas fit (uFitScale, atlasFitScale: ~1.75 at 600×720) on both horizontal-distance fades, eased in toward the
+ * Atlas on the fit-normalised uCamDist, so a narrow window's backed-out Atlas prints its names as the authored one does
+ * (the raw ~1,450 m would halve THE FAR PORTS) and every closer view keeps its own falloff (1 below 460 m).
+ */
+export const ATLAS_FIT_GLSL = "mix(1.0, max(uFitScale, 1.0), smoothstep(460.0, 1000.0, uCamDist))";
+
+/**
  * CHART LETTERING ON THE WATER (D18): every sea-zone name set as nautical-chart typography printed on the
  * sea itself. Two passes over shared geometry: SDF glyphs + hairline rules, riding the ocean's own Gerstner swell (same clock,
  * same coast damping), never cut by the frame edge (a name it would cut fades out whole), occluded by hulls (depth-tested, no depth write), faded by zoom per
- * class, by the coast, at grazing view angles and far off, dark ink by day and a faint silver at night.
+ * class, by the coast, at grazing view angles and far off, white-reserved by day and a muted moon parchment at night
+ * (each name carries its own night share of its ink, aNightInk, eased in with the silver turn after sunset).
  */
-const VERT = /* glsl */ `
+export const VERT_NIGHT_INK = /* glsl */ `
 uniform vec3 uCameraPos;
 uniform float uCamDist;
 uniform float uSeaLevel;
 attribute vec4 aFade;
 attribute float aInk;
+attribute float aNightInk;
+uniform float uNight, uFitScale;
 attribute float aSlot;
 attribute vec4 aBoxA;
 attribute vec4 aBoxB;
@@ -42,6 +52,7 @@ void main() {
   float f = smoothstep(aFade.x, aFade.y, uCamDist) * (1.0 - smoothstep(aFade.z, aFade.w, uCamDist));
   // close in, the print steps back so the boats lead
   vA = f * aInk * mix(0.6, 1.0, smoothstep(160.0, 460.0, uCamDist));
+  vA *= mix(1.0, aNightInk, smoothstep(0.5, 0.65, uNight));
   // a name the frame edge would cut is not printed at all: the whole name fades as any corner nears the edge
   float edge = max(max(edgeOf(aBoxA.xy), edgeOf(aBoxA.zw)), max(edgeOf(aBoxB.xy), edgeOf(aBoxB.zw)));
   vA *= 1.0 - smoothstep(0.95, 1.01, edge);
@@ -50,88 +61,12 @@ void main() {
   vec2 ctr = (aBoxA.xy + aBoxA.zw + aBoxB.xy + aBoxB.zw) * 0.25;
   vec3 toCam = cameraPosition - vec3(ctr.x, uSeaLevel, ctr.y);
   float sinEl = toCam.y / max(length(toCam), 1.0);
-  vA *= smoothstep(0.24, 0.42, sinEl) * (1.0 - 0.5 * smoothstep(950.0, 1500.0, length(toCam.xz)));
+  vA *= smoothstep(0.24, 0.42, sinEl) * (1.0 - 0.5 * smoothstep(950.0, 1500.0, length(toCam.xz) / ${ATLAS_FIT_GLSL}));
   vRule = aSlot < -0.5 ? 1.0 : 0.0;
   vUv = uv;
   vWorld = p;
   vCoast = coast;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
-}`;
-
-/**
- * v3 lettering (any spec with a nightInk): the same program, plus the name's own night share of its ink, eased in with
- * the silver turn after sunset. Derived from VERT so the v2 program stays byte-identical.
- */
-const INK_LINE = "  vA = f * aInk * mix(0.6, 1.0, smoothstep(160.0, 460.0, uCamDist));\n";
-/**
- * v3: the Atlas fit (uFitScale, atlasFitScale: ~1.75 at 600×720) on both horizontal-distance fades, eased in toward the
- * Atlas on the fit-normalised uCamDist, so a narrow window's backed-out Atlas prints its names as the authored one does
- * (the raw ~1,450 m would halve THE FAR PORTS) and every closer view keeps its own falloff (1 below 460 m).
- */
-export const ATLAS_FIT_GLSL = "mix(1.0, max(uFitScale, 1.0), smoothstep(460.0, 1000.0, uCamDist))";
-export const VERT_NIGHT_INK = VERT
-  .replace("attribute float aInk;\n", "attribute float aInk;\nattribute float aNightInk;\nuniform float uNight, uFitScale;\n")
-  .replace(INK_LINE, `${INK_LINE}  vA *= mix(1.0, aNightInk, smoothstep(0.5, 0.65, uNight));\n`)
-  .replace("smoothstep(950.0, 1500.0, length(toCam.xz))", `smoothstep(950.0, 1500.0, length(toCam.xz) / ${ATLAS_FIT_GLSL})`);
-
-const FRAG = /* glsl */ `
-uniform sampler2D uAtlas;
-uniform float uNight, uCamDist;
-uniform vec3 uCameraPos;
-uniform vec3 uInkDay, uInkNight, uHaloCol;
-uniform vec3 uSunDir;
-uniform float uHalo;
-varying vec2 vUv;
-varying float vA;
-varying float vRule;
-varying vec3 vWorld;
-varying float vCoast;
-void main() {
-  if (vA < 0.004) discard;
-  float a, halo = 0.0, bevel = 0.0;
-  if (vRule > 0.5) {
-    // hairline rule: soft across, gracefully tapered to engraved points at both ends
-    float across = abs(vUv.y - 0.5) * 2.0;
-    float w = fwidth(vUv.y) * 2.0 + 1e-4;
-    a = 1.0 - smoothstep(1.0 - w, 1.0 + w, across);
-    a *= clamp(0.5 / w, 0.25, 1.0);           // thinner than a pixel: fade, don't alias
-    a *= smoothstep(0.0, 0.16, vUv.x) * (1.0 - smoothstep(0.84, 1.0, vUv.x));
-  } else {
-    // The mesh already rides the swell. Keep the glyph edges still in their own frame.
-    float d = texture2D(uAtlas, vUv).r;
-    float w = max(fwidth(d) * 0.75, 0.012);
-    // far away, embolden a touch so the caps stay legible
-    float th = 0.45 - 0.07 * smoothstep(450.0, 1000.0, uCamDist);
-    a = smoothstep(th - w, th + w, d);
-    // subtle engraved inner bevel for warm antique brass/parchment catch along stroke rims
-    bevel = smoothstep(th - w * 1.8, th + w * 0.5, d) * (1.0 - smoothstep(th + w * 0.5, th + w * 3.0, d));
-    // a faint wash of paler water around the letters (the print "knocks out" the glitter behind it)
-    halo = smoothstep(th - 0.15, th - 0.04, d);
-  }
-  // fades: the coast (lettering never prints on the beach), the far haze
-  a *= smoothstep(1.5, 7.0, vCoast);
-  a *= 1.0 - smoothstep(1500.0, 2300.0, length(vWorld.xz - uCameraPos.xz));
-  // printed ink, unevenly taken by the water. Through dawn, the golden hour and sunset it stays a thinner dark print;
-  // it turns to the night's faint silver only after sunset (with the overlay's night chart, uNight ~ .5), so on the
-  // deepening evening sea the name sits in the water instead of glowing
-  float grain = 0.91 + 0.09 * sin(vWorld.x * 0.9 + sin(vWorld.z * 0.7) * 2.0);
-  float silver = smoothstep(0.5, 0.65, uNight);
-  float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;
-  vec3 ink = mix(uInkDay, uInkNight, silver);
-  // the golden-hour sea is dark: the print takes more ink then, or THE ROADS sinks into it
-  float golden = (1.0 - smoothstep(0.06, 0.36, uSunDir.y)) * smoothstep(-0.02, 0.04, uSunDir.y) * (1.0 - silver);
-  dens *= 1.0 + 0.20 * golden;
-  // subtle warm engraved catch along the stroke rims in daylight (the ink itself stays dark: the golden-hour sea is dark too)
-  float sunVis = smoothstep(-0.02, 0.08, uSunDir.y) * (1.0 - silver);
-  ink += vec3(0.18, 0.14, 0.08) * bevel * 0.08 * sunVis;
-  // two passes over the same quads: every halo first, then every letter, so no wash lands on a neighbour's ink
-#ifdef HALO_PASS
-  if (vRule > 0.5) discard;
-  // the pale knock-out belongs to bright water: it is gone by sunset
-  gl_FragColor = vec4(uHaloCol, halo * uHalo * (1.0 - smoothstep(0.0, 0.12, uNight)) * vA);
-#else
-  gl_FragColor = vec4(ink, min(1.0, a * dens * vA));
-#endif
 }`;
 
 /**
@@ -199,7 +134,7 @@ export class ChartLettering {
 
   constructor(specs: readonly LabelSpec[], font: ChartFont, atlas: THREE.Texture, u: WorldUniforms, ocean: OceanService | undefined, seaLevel: number) {
     const pos: number[] = [], uv: number[] = [], fade: number[] = [], ink: number[] = [], slot: number[] = [], idx: number[] = [], boxA: number[] = [], boxB: number[] = [];
-    const nightInk: number[] = [], night = specs.some((s) => s.nightInk !== undefined);
+    const nightInk: number[] = [];
     const [AW, AH] = font.atlas;
     for (const spec of specs) {
       // the main (widest) line's box: its corners decide whether the frame edge would cut the name
@@ -227,7 +162,7 @@ export class ChartLettering {
           uv.push(w[0], w[1]);
           fade.push(...spec.fade);
           ink.push(spec.ink);
-          if (night) nightInk.push(spec.nightInk ?? 1);
+          nightInk.push(spec.nightInk ?? 1);
           slot.push(q.slot);
           boxA.push(box[0][0], box[0][1], box[1][0], box[1][1]);
           boxB.push(box[2][0], box[2][1], box[3][0], box[3][1]);
@@ -243,7 +178,7 @@ export class ChartLettering {
     g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
     g.setAttribute("aFade", new THREE.Float32BufferAttribute(fade, 4));
     g.setAttribute("aInk", new THREE.Float32BufferAttribute(ink, 1));
-    if (night) g.setAttribute("aNightInk", new THREE.Float32BufferAttribute(nightInk, 1));
+    g.setAttribute("aNightInk", new THREE.Float32BufferAttribute(nightInk, 1));
     g.setAttribute("aSlot", new THREE.Float32BufferAttribute(slot, 1));
     g.setAttribute("aBoxA", new THREE.Float32BufferAttribute(boxA, 4));
     g.setAttribute("aBoxB", new THREE.Float32BufferAttribute(boxB, 4));
@@ -260,14 +195,14 @@ export class ChartLettering {
     atlas.needsUpdate = true;
     const sh = ocean?.shared;
     this.mat = new THREE.ShaderMaterial({
-      vertexShader: night ? VERT_NIGHT_INK : VERT, fragmentShader: night ? FRAG_SHIRO : FRAG,
+      vertexShader: VERT_NIGHT_INK, fragmentShader: FRAG_SHIRO,
       uniforms: {
         uTime: sh?.uTime ?? { value: 0 },
         uSea: sh?.uSea ?? { value: new THREE.Vector4(0, 0, 0, 0) },
         uSdf: sh?.uSdf ?? { value: new THREE.DataTexture(new Uint8Array([255, 0, 255, 255]), 1, 1) },
         uSdfBounds: sh?.uSdfBounds ?? { value: new THREE.Vector4(-1e4, -1e4, 1e4, 1e4) },
         uSceneCenter: sh?.uSceneCenter ?? { value: new THREE.Vector2() },
-        // v2 swell parity: the sea's displacement fades past the mainland ring exactly as the ocean's does
+        // swell parity: the ocean's own displacement uniforms
         uMainlandFade: sh?.uMainlandFade ?? { value: 0 },
         uSeaLevel: { value: seaLevel },
         uCamDist: this.camDist, uFitScale: this.fitScale,
@@ -275,11 +210,10 @@ export class ChartLettering {
         uNight: u.uNight,
         uCameraPos: u.uCameraPos,
         uSunDir: u.uSunDir,
-        uInkDay: { value: new THREE.Color(night ? SHIRO_NUKI.paper : "#193B40") },
-        uInkNight: { value: new THREE.Color(night ? SHIRO_NUKI.moon : "#B8C5D4") },
-        uHaloCol: { value: new THREE.Color(night ? SHIRO_NUKI.keyline : "#DDD8C8") },
-        // v2: a faint knock-out (on the deeper day sea a stronger wash reads as a pale rim round the print); v3: the keyline
-        uHalo: { value: night ? SHIRO_NUKI.keyA : 0.04 },
+        uInkDay: { value: new THREE.Color(SHIRO_NUKI.paper) },
+        uInkNight: { value: new THREE.Color(SHIRO_NUKI.moon) },
+        uHaloCol: { value: new THREE.Color(SHIRO_NUKI.keyline) },
+        uHalo: { value: SHIRO_NUKI.keyA },
         uWbLadderRef: woodblockGlobals.uWbLadderRef, uWbExposure: woodblockGlobals.uWbExposure,
         uHoverBox: letteringHover.uHoverBox, uHoverK: letteringHover.uHoverK,
       },

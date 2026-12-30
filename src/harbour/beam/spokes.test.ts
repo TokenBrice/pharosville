@@ -1,10 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { describe, expect, it, vi } from "vitest";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { BEAM_FRAG_WOODBLOCK, SHAFT_BOKASHI, SHAFT_RUNG, SPOKE_FAN } from "./shaders/shaft";
 import { BEAM_FRAG } from "./beam-system";
 import {
   bakeShadowSpokes, landDistanceAlong, resetShadowSpokes, shadowSpokeUniforms, SPOKE_ELEV_ROWS, SPOKE_LAND_RANGE_M, SPOKE_LAND_ROW, SPOKE_MAP,
-  SPOKE_OWN_CRAG_M, spokeAzimuth, spokeRowElevation, spokeTexture, SPOKES_GLSL, THOLOS_COLUMNS, tholosVisibility, type SpokeRing,
+  releaseSpokePlaceholder, SPOKE_OWN_CRAG_M, spokeAzimuth, spokeRowElevation, spokeTexture, SPOKES_GLSL, THOLOS_COLUMNS, tholosVisibility, type SpokeRing,
 } from "./spokes";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 
@@ -94,7 +94,23 @@ describe.skipIf(!GLSLANG)("the beam shaft compiles under glslangValidator (GLSL 
     + "uniform float cameraNear, cameraFar;\nfloat perspectiveDepthToViewZ(const in float d, const in float n, const in float f) { return (n * f) / ((f - n) * d - f); }\n";
   const MAIN = "\nin vec2 vUv;\nvoid main() { vec4 o; mainImage(vec4(0.0), vUv, 0.5, o); pc_fragColor = o; }\n";
   it("BEAM_FRAG (v2) and BEAM_FRAG_WOODBLOCK (spokes, bokashi steps)", () => {
-    expect(compileGlsl("shaft.frag", PREFIX + BEAM_FRAG + MAIN)).toBe("");
-    expect(compileGlsl("shaft-wb.frag", PREFIX + BEAM_FRAG_WOODBLOCK + MAIN)).toBe("");
+    expect(compileGlslBatch([
+      { name: "shaft.frag", src: PREFIX + BEAM_FRAG + MAIN },
+      { name: "shaft-wb.frag", src: PREFIX + BEAM_FRAG_WOODBLOCK + MAIN },
+    ])).toEqual(["", ""]);
   });
+});
+
+it("lets go of each renderer at teardown, and is uploaded again by the next (F-06)", () => {
+  resetShadowSpokes();
+  const open = shadowSpokeUniforms.uSpokes.value, freed = vi.fn();
+  open.addEventListener("dispose", freed);
+  for (let mount = 1; mount <= 2; mount++) {
+    const version = open.version;
+    releaseSpokePlaceholder();
+    expect(freed).toHaveBeenCalledTimes(mount);
+    expect(open.version).toBeGreaterThan(version);
+    expect(shadowSpokeUniforms.uSpokes.value).toBe(open);
+  }
+  open.removeEventListener("dispose", freed);
 });

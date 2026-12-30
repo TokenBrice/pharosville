@@ -53,11 +53,13 @@ export function memorialScore(wrecks: readonly MemorialWreck[], reduced: boolean
 }
 
 export interface Performance { stop(): void; readonly done: Promise<void> }
+/** A caption within this of its moment (s) is due; it covers the scheduling lead, so the first one shows at once. */
+const DUE_SLACK = 0.06;
 const RIN: ReadonlyArray<[number, number]> = [[1, 1], [2.71, 0.5], [5.2, 0.22], [8.4, 0.08]];
 
 /** Strike the score on a running, user-gestured context; stop() fades within 150 ms and releases every node. */
 export function performMemorial(ctx: AudioContext, score: MemorialScore, onCaption: (text: string) => void): Performance {
-  const out = ctx.createGain(), nodes: OscillatorNode[] = [], timers: Array<ReturnType<typeof setTimeout>> = [];
+  const out = ctx.createGain(), nodes: OscillatorNode[] = [], gains: GainNode[] = [out];
   out.gain.value = 0.14; out.connect(ctx.destination);
   const t0 = ctx.currentTime + 0.05;
   for (const s of score.strikes) {
@@ -65,25 +67,37 @@ export function performMemorial(ctx: AudioContext, score: MemorialScore, onCapti
     env.gain.setValueAtTime(0, start);
     env.gain.linearRampToValueAtTime(s.gain, start + (s.muted ? 0.02 : 0.004));
     env.gain.exponentialRampToValueAtTime(0.0005, start + s.dur);
-    env.connect(out);
+    env.connect(out); gains.push(env);
     for (const [ratio, amp] of s.muted ? RIN.slice(0, 2) : RIN) {
       const o = ctx.createOscillator(), g = ctx.createGain();
       o.frequency.value = s.freq * ratio; o.detune.value = ratio > 1 ? 4 : 0; g.gain.value = amp;
-      o.connect(g).connect(env); o.start(start); o.stop(start + s.dur + 0.05); nodes.push(o);
+      o.connect(g).connect(env); o.start(start); o.stop(start + s.dur + 0.05); nodes.push(o); gains.push(g);
     }
   }
-  for (const c of score.captions) timers.push(setTimeout(() => onCaption(c.text), c.at * 1000));
-  let resolve!: () => void, ended = false;
+  const marks = [...score.captions.map((c) => ({ at: c.at, run: () => onCaption(c.text) })), { at: score.duration, run: () => finish() }];
+  let next = 0, timer: ReturnType<typeof setTimeout> | undefined, ended = false;
+  let resolve!: () => void;
   const done = new Promise<void>((r) => { resolve = r; });
+  // Captions and the end follow the audio clock: while a call or a sleeping tab holds the sound, they are held too.
+  const tick = () => {
+    clearTimeout(timer);
+    if (ctx.state === "closed") finish();
+    const at = ctx.currentTime - t0;
+    while (!ended && marks[next].at <= at + DUE_SLACK) marks[next++].run();
+    if (!ended && (ctx.state ?? "running") === "running") timer = setTimeout(tick, Math.max(20, (marks[next].at - at) * 1000));
+  };
   const finish = () => {
     if (ended) return;
     ended = true;
-    timers.forEach(clearTimeout);
+    clearTimeout(timer);
+    ctx.removeEventListener?.("statechange", tick);
     const now = ctx.currentTime;
     try { out.gain.cancelScheduledValues(now); out.gain.setValueAtTime(out.gain.value, now); out.gain.linearRampToValueAtTime(0, now + 0.15); } catch { /* closed */ }
     for (const o of nodes) { try { o.stop(now + 0.16); } catch { /* already stopped */ } }
-    setTimeout(() => { try { out.disconnect(); } catch { /* gone */ } resolve(); }, 170);
+    // (on the wall clock: Stop also works while the audio clock stands still)
+    setTimeout(() => { for (const n of [...nodes, ...gains]) { try { n.disconnect(); } catch { /* gone */ } } resolve(); }, 170);
   };
-  timers.push(setTimeout(finish, score.duration * 1000));
+  ctx.addEventListener?.("statechange", tick);
+  timer = setTimeout(tick, 0);
   return { stop: finish, done };
 }

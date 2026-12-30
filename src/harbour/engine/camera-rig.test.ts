@@ -942,3 +942,99 @@ describe("Heptastadion Arch & landmark smoothness (shipped occlusion BVH)", () =
     }
   });
 });
+
+describe("bounded ground anchors", () => {
+  const presets = SHIPPED_LAYOUT.camera.presets;
+  const at = (name: keyof typeof presets) => { const p = presets[name]!; return { ...p, target: [...p.target] as [number, number, number] }; };
+
+  it("never throws the target toward the horizon on an ordinary wheel notch, on any cursor row", () => {
+    let worst = 0;
+    for (const name of ["heart", "passage", "atlas"] as const) for (const factor of [1.13, 1 / 1.13]) for (let y = -480; y <= 480; y += 20) {
+      const r = shippedRig(); r.applyPreset(at(name), true); r.update(0);
+      const goal = (r as unknown as { goalTarget: THREE.Vector3 }).goalTarget, from = goal.clone();
+      r.zoomAt(factor, 300, y, 1000);
+      worst = Math.max(worst, goal.distanceTo(from));
+    }
+    expect(worst).toBeLessThan(100);
+  });
+
+  it("stays finite on a canvas with no height", () => {
+    const r = archipelago();
+    r.zoomAt(0.9, 0, 0, 0);
+    expect(r.dragToWorld(0, 0, 0).every(Number.isFinite)).toBe(true);
+    r.update(1);
+    expect(r.camera.position.toArray().every(Number.isFinite)).toBe(true);
+  });
+});
+
+describe("director hand-overs without a snap", () => {
+  it("eases the Atlas pitch down over a chase's zooms, 3° a notch at most", () => {
+    const r = archipelago();
+    r.applyPreset({ ...preset(0, 0, 1280), pitchDeg: 58, fovDeg: 44, yawDeg: 0 }, true);
+    r.setChaseTarget(() => ({ x: 0, y: 2, z: 0, vx: 0, vz: 0, heading: 0, berthed: false }));
+    const pitch = r.pendingPitch;
+    r.zoom(0.95);
+    expect(Math.abs(deg(r.pendingPitch - pitch))).toBeLessThanOrEqual(3 + 1e-9);
+  });
+
+  it("stop() ends a chase where it is drawn", () => {
+    const r = archipelago();
+    r.setChaseTarget(() => ({ x: 80, y: 2, z: 0, vx: 0, vz: 0, heading: 0, berthed: false }));
+    for (let i = 0; i < 20; i++) r.update(1 / 60);
+    r.stop();
+    expect(r.mode).not.toBe("chase");
+    r.update(0);
+    const eye = r.camera.position.clone();
+    for (let i = 0; i < 60; i++) r.update(1 / 60);
+    expect(r.camera.position.distanceTo(eye)).toBeLessThan(1e-6);
+  });
+});
+
+describe("Waterline entry over the shipped archipelago", () => {
+  const L = SHIPPED_LAYOUT, spec = waterlineRail(L)!;
+  const inStone = (p: THREE.Vector3) => pointInsideOcclusionBVH(shippedOcclusion(), p.x, p.y, p.z) !== null;
+  const from = (x: number, z: number, distance: number, yawDeg: number) => {
+    const r = shippedRig();
+    r.applyPreset({ target: [x, 8, z], distance, yawDeg, pitchDeg: 14, fovDeg: 38 }, true);
+    for (let i = 0; i < 30; i++) r.update(1 / 60);
+    return r;
+  };
+  const starts = [-120, 0, 120].flatMap((x) => [-120, 0, 120].flatMap((z) => [0, 90, 180, 270].map((yaw) => [x, z, 180, yaw] as const)));
+
+  it("starts at the drawn eye and never crosses stone, bowing round it where the straight path would", () => {
+    let arced = 0;
+    for (const start of starts) {
+      const r = from(...start), eye = r.camera.position.clone();
+      r.enterWaterlineRail(spec);
+      const blend = (r as unknown as { rail: { blend: { arc: number[] } | null } }).rail.blend;
+      if (!blend) continue; // a clean cut: nothing is crossed
+      if (blend.arc.some((v) => v !== 0)) arced++;
+      r.update(0);
+      expect(r.camera.position.distanceTo(eye)).toBeLessThan(0.01);
+      for (let i = 0; i < 75; i++) { r.update(1 / 60); expect(inStone(r.camera.position)).toBe(false); }
+    }
+    expect(arced).toBeGreaterThan(0);
+  });
+
+  it("cuts when no path clears", () => {
+    const r = archipelago();
+    (r as unknown as { eyeClearAt(): boolean }).eyeClearAt = () => false;
+    r.setOcclusionBVH(shippedOcclusion());
+    r.enterWaterlineRail(spec);
+    r.update(0);
+    expect(r.camera.position.distanceTo(new THREE.Vector3(...spec.points[0]))).toBeLessThan(0.01);
+  });
+
+  it.each(["stop", "reduced motion"])("holds still after %s in mid-entry", (how) => {
+    for (const start of starts.slice(0, 12)) for (const frames of [15, 40]) {
+      const r = from(...start);
+      r.enterWaterlineRail(spec);
+      for (let i = 0; i < frames; i++) r.update(1 / 60);
+      if (how === "stop") r.stop(); else r.reducedMotion = true;
+      r.update(0);
+      const eye = r.camera.position.clone();
+      for (let i = 0; i < 90; i++) r.update(1 / 60);
+      expect(r.camera.position.distanceTo(eye)).toBeLessThan(0.01);
+    }
+  });
+});

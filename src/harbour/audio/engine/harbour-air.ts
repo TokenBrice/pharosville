@@ -27,9 +27,10 @@
  */
 
 import { AUDIO_REVERB_WORKLET_URL } from "../worklets/reverb-url";
-import { AIR_RETURN_GAIN } from "./mix";
+import { AIR_RETURN_GAIN, clamp01 } from "./mix";
 import { createHighpass } from "./filters";
 import { streamRng } from "./rng";
+import { canLoadWorklet, isOffline, loadWorkletModule, stereoWorkletNode } from "./worklet-module";
 
 /** 3-limit D3 lattice partials the music lives on (Hz). */
 export const LATTICE_PARTIALS_HZ: readonly number[] = [
@@ -305,7 +306,6 @@ export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float
   return out;
 }
 
-const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
 
 export const AIR_MOOD_TAU_SEC = 6;
 /** The genius loci's glide between rooms (s); reduced motion lengthens it (AIR_ROOM_STILL_TAU_SEC). */
@@ -314,7 +314,7 @@ export const AIR_DORMANT_WEIGHT = 0.02;
 export const AIR_DORMANT_AFTER_SEC = 12;
 
 /** Night/fog/rain → crossfade position x (0 = day pavilion, 1 = night mist). */
-export const airMoodX = (night: number, fog: number, rain: number) => clamp01(Math.max(night, 0.8 * fog, 0.6 * rain));
+export const airMoodX = (night: number, fog: number, rain: number) => Math.max(clamp01(night), 0.8 * clamp01(fog), 0.6 * clamp01(rain));
 
 type LaneName = "day" | "night";
 
@@ -335,7 +335,6 @@ export type AirMode = "native" | "worklet";
 export const REVERB_PROCESSOR_NAME = "pharos-fdn-reverb";
 export const REVERB_LIVE_TIMEOUT_MS = 800;
 const REVERB_XFADE_SEC = 0.08;
-const moduleCache = new WeakMap<BaseAudioContext, Promise<boolean>>();
 
 /** Mirror the processor's Float32 buffers without importing its implementation into the app. */
 export function fdnAirBytes(sampleRate: number): number {
@@ -355,7 +354,6 @@ export interface HarbourAirOptions {
   readonly manual?: boolean;
 }
 
-const isOffline = (ac: BaseAudioContext) => typeof OfflineAudioContext !== "undefined" && ac instanceof OfflineAudioContext;
 const nowMs = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
 
 /** One stereo send, one return. Only construct the convolution graph if needed. */
@@ -382,6 +380,8 @@ export class HarbourAir {
   private job: { which: LaneName; gen: Generator<void, [Float32Array, Float32Array], void> } | null = null;
   private done: { which: LaneName; ir: [Float32Array, Float32Array] } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Lanes whose bake threw once: each gets one retry, then rests dry. */
+  private readonly failed = new Set<LaneName>();
   private paused = false;
   private disposed = false;
 
@@ -392,8 +392,7 @@ export class HarbourAir {
     this.hpf = createHighpass(ac, 150);
     this.input.connect(this.hpf);
     this.output.gain.value = AIR_RETURN_GAIN;
-    this.loading = !options.forceNative && typeof ac.audioWorklet?.addModule === "function"
-      && typeof AudioWorkletNode === "function";
+    this.loading = !options.forceNative && canLoadWorklet(ac);
     const presets = this.loading ? compactPresets() : airPresetsFor(ac.sampleRate);
     this.presets = { day: options.day ?? presets.day, night: options.night ?? presets.night };
     this.nativeBytes = typeof ac.createConvolver === "function"
@@ -415,12 +414,7 @@ export class HarbourAir {
 
   private async boot(wait: boolean): Promise<AirMode> {
     const ac = this.ac;
-    let load = moduleCache.get(ac);
-    if (!load) {
-      load = Promise.resolve().then(() => ac.audioWorklet.addModule(AUDIO_REVERB_WORKLET_URL))
-        .then(() => true, () => false);
-      moduleCache.set(ac, load);
-    }
+    const load = loadWorkletModule(ac, AUDIO_REVERB_WORKLET_URL);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const cancelled = new Promise<boolean>((resolve) => {
       this.cancelLoad = () => { clearTimeout(timer); resolve(false); };
@@ -433,10 +427,7 @@ export class HarbourAir {
     if (this.disposed) return "native";
     if (loaded) {
       try {
-        const node = new AudioWorkletNode(ac, REVERB_PROCESSOR_NAME, {
-          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
-          channelCount: 2, channelCountMode: "explicit",
-        });
+        const node = stereoWorkletNode(ac, REVERB_PROCESSOR_NAME);
         this.worklet = node;
         node.onprocessorerror = () => this.activateNative(true);
         this.hpf.connect(node);
@@ -524,7 +515,7 @@ export class HarbourAir {
 
   private enqueue(which: LaneName): void {
     const lane = this.lanes?.[which];
-    if (!lane || lane.bake !== "none" || this.disposed) return;
+    if (!lane || lane.bake !== "none" || this.failed.has(which) || this.disposed) return;
     if (this.manual) { this.assign(which, generateVelvetIr({ sampleRate: this.ac.sampleRate, ...lane.preset })); return; }
     lane.bake = "queued";
     this.queue.push(which);
@@ -543,6 +534,20 @@ export class HarbourAir {
   private readonly slice = (): void => {
     this.timer = null;
     if (this.disposed || this.paused || !this.lanes) return;
+    const which = this.done?.which ?? this.job?.which ?? this.queue[0]!;
+    try { this.bakeSlice(); } catch {
+      // out of memory, or a refused buffer: drop this lane's work and let the other one bake
+      this.job = this.done = null;
+      if (this.queue[0] === which) this.queue.shift();
+      const retry = !this.failed.has(which);
+      this.failed.add(which);
+      this.lanes[which].bake = retry ? "queued" : "none";
+      if (retry) this.queue.push(which);
+    }
+    this.schedule();
+  };
+
+  private bakeSlice(): void {
     if (this.done) {
       const { which, ir } = this.done;
       this.done = null;
@@ -553,16 +558,16 @@ export class HarbourAir {
         if (!this.job) {
           const which = this.queue.shift();
           if (!which) break;
-          this.lanes[which].bake = "baking";
-          this.job = { which, gen: velvetIrSteps({ sampleRate: this.ac.sampleRate, ...this.lanes[which].preset }) };
+          const lane = this.lanes![which];
+          lane.bake = "baking";
+          this.job = { which, gen: velvetIrSteps({ sampleRate: this.ac.sampleRate, ...lane.preset }) };
         }
         const r = this.job.gen.next();
         if (r.done) { this.done = { which: this.job.which, ir: r.value }; this.job = null; break; }
         if (nowMs() >= until) break;
       }
     }
-    this.schedule();
-  };
+  }
 
   /** Hold (or resume) the IR bake: a hidden or switched-off harbour does no work. */
   setPaused(paused: boolean): void {

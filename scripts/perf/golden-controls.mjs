@@ -1,17 +1,20 @@
-export function initializeCapture(controls) {
-  let seed = controls.seed >>> 0;
-  Math.random = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  const NativeDate = Date;
+import { PHAROSVILLE_API_ENDPOINT_KEYS } from "../../shared/types/pharosville-endpoint-keys.ts";
+import { pinCaptureClock, replayInitScript } from "./snapshot-replay.mjs";
+
+export function goldenInitScript(snapshot, controls) {
+  return `${replayInitScript(snapshot)}
+window.__scenario.advanceTo(${JSON.stringify(controls.atMs ?? 0)});
+(${initializeCapture.toString()})(${JSON.stringify(controls)}, ${pinCaptureClock.toString()});`;
+}
+
+export function goldenSetupScript(controls) {
+  return `(${freezeCapture.toString()})(${JSON.stringify(controls)}, ${verifyEmblemTile.toString()}, ${PHAROSVILLE_API_ENDPOINT_KEYS.length})`;
+}
+
+function initializeCapture(controls, pinClock) {
   window.__goldenNow = controls.epoch;
   window.__scenarioEpoch = controls.epoch - (controls.atMs ?? 0);
-  function PinnedDate(...args) {
-    if (!new.target) return new NativeDate(window.__goldenNow).toString();
-    return Reflect.construct(NativeDate, args.length ? args : [window.__goldenNow], new.target);
-  }
-  PinnedDate.prototype = NativeDate.prototype;
-  Object.setPrototypeOf(PinnedDate, NativeDate);
-  PinnedDate.now = () => window.__goldenNow;
-  window.Date = PinnedDate;
+  pinClock({ seed: controls.seed, now: () => window.__goldenNow });
   const raf = window.requestAnimationFrame.bind(window);
   window.requestAnimationFrame = (callback) => raf(() => callback(0));
   try { localStorage.setItem("pv:intro-seen", "1"); } catch { /* storage policy */ }
@@ -37,7 +40,7 @@ export function verifyEmblemTile({ image, meta, logoCount, canvas, createCanvas 
   if (!expected.some((value, i) => i % 4 === 3 && value > 0) || !actual.every((value, i) => value === expected[i])) throw new Error("Golden atlas does not contain the decoded logo tile");
 }
 
-export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }, verifyTile) {
+export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, interval, emptyFixture, risingFront }, verifyTile, endpointCount = PHAROSVILLE_API_ENDPOINT_KEYS.length) {
   const e = window.__harbour;
   if (!e) throw new Error("No Harbour engine");
   const data = e.systems.find((s) => s.name === "data");
@@ -45,7 +48,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   let legacySince = 0;
   for (;;) {
     const feed = e.ctx.services.get("feed"), readiness = e.ctx.services.get("readiness");
-    const base = e.ready.size === e.systems.length && Object.keys(feed?.payloads ?? {}).length === 7;
+    const base = e.ready.size === e.systems.length && Object.keys(feed?.payloads ?? {}).length === endpointCount;
     if (readiness) {
       // Current contract: a prepared, coherent model with no pending preparation.
       if (base && readiness.prepared && !data.preparing && !data.dirty && data.queued == null) break;
@@ -54,7 +57,7 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
       legacySince ||= performance.now();
       if (performance.now() - legacySince > 3000) break;
     }
-    if (performance.now() > deadline) throw new Error("Golden requires all systems, seven payloads and a prepared coherent model");
+    if (performance.now() > deadline) throw new Error("Golden requires all systems, all payloads and a prepared coherent model");
     await new Promise((r) => setTimeout(r, 100));
   }
   // System readiness precedes deferred emblem decode and the office scan's asynchronous
@@ -64,7 +67,11 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
   const identity = legacy ? identityEntry : identityEntry?.system;
   if (!fleet?.atlas || !identity?.dresser || !identity?.flags) throw new Error("Golden requires emblem and crest atlases, not fallback logos");
   if (fleet.atlas.logos === "wait") await fleet.atlas.loadLogos();
-  while (fleet.atlas.logos !== "done" || !identity.dresser.complete || identity.scanning || (!emptyFixture && identity.flags.flags.count === 0)) {
+  for (;;) {
+    const state = fleet.atlas.logos;
+    if (state === "failed") throw new Error("Golden emblem atlas failed to decode; refusing a fallback capture");
+    if ((state === "loaded" || state === "done") && identity.dresser.complete && !identity.scanning
+      && (emptyFixture || identity.flags.flags.count > 0)) break;
     if (performance.now() > deadline) throw new Error("Golden requires decoded emblems and completely published office crest flags");
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -142,12 +149,20 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
     for (let i = 0; i < 4; i++) for (const system of e.systems) if (system.name === "readings" || system.name === "fleet" || system.name === "civic") system.update({ ...frame, delta: 120 }, e.ctx);
   } finally { clocks.forEach((clock, i) => { clock.step = steps[i]; clock.time = elapsed; }); }
   // Canonical initial wake history (zero trail at a held instant); live hull contact is rebuilt below.
-  const renderer = e.ctx.renderer, wake = e.ctx.services.get("wake"), target = renderer.getRenderTarget();
-  const clear = renderer.getClearColor(e.ctx.uniforms.uSunColor.value.clone()), alpha = renderer.getClearAlpha();
-  renderer.setClearColor(0x000000, 0);
-  for (const rt of [...wake.hist, wake.liveRT]) { renderer.setRenderTarget(rt); renderer.clear(true, false, false); }
-  renderer.setRenderTarget(target); renderer.setClearColor(clear, alpha);
-  wake.count = 0;
+  const renderer = e.ctx.renderer, wakeService = e.ctx.services.get("wake");
+  if (typeof wakeService?.clear === "function") wakeService.clear(renderer);
+  else {
+    // Older builds have no clear() on the service: reach the ocean's own field (liveRT is null in rgba16f mode).
+    const wake = ocean.wake;
+    if (!wake?.hist) throw new Error("Golden wake contract changed; update capture controls, do not accept a trailing still");
+    const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
+    const clear = renderer.getClearColor(e.ctx.uniforms.uSunColor.value.clone());
+    try {
+      renderer.setClearColor(0x000000, 0);
+      for (const rt of [...wake.hist, wake.liveRT].filter(Boolean)) { renderer.setRenderTarget(rt); renderer.clear(true, false, false); }
+    } finally { renderer.setRenderTarget(target); renderer.setClearColor(clear, alpha); }
+    wake.count = 0;
+  }
   let stamp = performance.now(), currentFrame = 0;
   let hasRendered = false;
   e.clock.last = stamp;

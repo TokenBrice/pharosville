@@ -3,10 +3,11 @@ import layoutJson from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
 import { makeArchipelagoLayout } from "../sim/archipelago-fixture";
 import { PANEL_LANDMARKS } from "./facts";
+import { seaZones } from "../layout/geometry";
 import {
   archipelagoIslands, bridgeAt, CHAIN_COLOR, chainColor, chainIslands, CIVIC_TOP,
   civicPlots, inPlot, INSPECTABLE_PLACES, islandAt, islandChainAt, officeChain,
-  PLACE_NAME, placeName, seaZones, zoneFor,
+  PLACE_NAME, placeName, zoneFor,
 } from "./places";
 
 const v3 = makeArchipelagoLayout();

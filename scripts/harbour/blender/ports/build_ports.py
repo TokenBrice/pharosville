@@ -40,13 +40,15 @@ Contract (checked by contract() before anything public is written, re-checked on
   - One Scarlet: every hb_opaque / hb_emissive COLOR_0 corner (after the AO bake), every palette entry and every material
     base colour passes !isAlarmScarlet() (src/harbour/world/woodblock-palette.ts ALARM_SCARLET_BAND) AND the warm-hue
     guard (src/harbour/fleet/livery.ts SCARLET_GUARD: H >= 36 deg or HSL S <= 0.44).
-Pipeline: Blender glTF export (outputs/harbour/ports/<slug>.raw.glb) -> scripts/harbour/meshopt.mjs (the repo's locked
-EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling.
+Pipeline: Blender glTF export (outputs/harbour/ports/<run>/<slug>.raw.glb) -> scripts/harbour/meshopt.mjs (the repo's locked
+EXT_meshopt_compression encoder, gltfpack-equivalent) -> gltf-validator (0 errors) -> gzip -9 -n sibling. All of it
+happens in outputs/harbour/ports/; public/ changes only once every monument of the run has passed.
 """
 import sys, os, math, json, random, subprocess, struct
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, gzip_file, manifest_lock, write_manifest
 sys.path.insert(0, os.path.join(HERE, '..', 'hulls'))
 sys.path.insert(0, os.path.join(HERE, '..', 'pharos'))
 import bpy
@@ -59,7 +61,7 @@ if '--only' in ARGV:
     ONLY = set(ARGV[ARGV.index('--only') + 1].split(','))
 NO_AO = '--no-ao' in ARGV
 NO_GZ = '--no-compress' in ARGV
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'ports')
+OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'ports')
 PUB = os.path.join(ROOT, 'public', 'harbour', 'ports')
 TRI_CEILING = 6500
 BYTE_CEILING = 85000
@@ -1382,33 +1384,29 @@ def verify_glb(slug, path):
     return dict(tris_glb=tris, bytes=size, validator=dict(errors=val['errors'], warnings=val['warnings']))
 
 
-def export(slug, root):
-    os.makedirs(RAW, exist_ok=True)
+def export(slug, root, raw_dir, staging):
     os.makedirs(PUB, exist_ok=True)
     objs = descendants(root)
     bpy.ops.object.select_all(action='DESELECT')
     for o in objs:
         o.select_set(True)
     bpy.context.view_layer.objects.active = root
-    raw = os.path.join(RAW, f'{slug}.raw.glb')
+    raw = os.path.join(raw_dir, f'{slug}.raw.glb')
     bpy.ops.export_scene.gltf(filepath=raw, export_format='GLB', use_selection=True, export_apply=False,
                               export_vertex_color='NAME', export_vertex_color_name='Col', export_all_vertex_colors=False,
                               export_attributes=False, export_extras=True, export_yup=True, export_morph=False,
                               export_materials='EXPORT', export_normals=True, export_texcoords=True,
                               export_image_format='NONE', export_animations=False)
-    out = os.path.join(PUB, f'{slug}.glb')
-    r = subprocess.run(['node', 'scripts/harbour/meshopt.mjs', raw, out, 'high'], capture_output=True, text=True,
-                       timeout=600, cwd=ROOT)
-    assert r.returncode == 0, f'meshopt failed: {r.stderr[-800:]}'
-    if not NO_GZ:
-        with open(out + '.gz', 'wb') as fh:
-            subprocess.run(['gzip', '-9', '-n', '-c', out], stdout=fh, check=True)
+    out = os.path.join(staging, f'{slug}.glb')
+    compress(raw, out, level='high', timeout=600)
     rep = verify_glb(slug, out)
+    if not NO_GZ:
+        gzip_file(out)
     rep.update(bytes_gz=None if NO_GZ else os.path.getsize(out + '.gz'), kb_raw=round(os.path.getsize(raw) / 1024, 1))
     return rep
 
 
-def main():
+def main(raw_dir, staging):
     report = {}
     for slug in SPEC:
         if ONLY and slug not in ONLY:
@@ -1419,12 +1417,16 @@ def main():
             import pharos_bake
             info['ao'] = pharos_bake.bake_ao([o for o in descendants(root) if o.name == slug])
         info['palette_corners'] = palette_check(descendants(root))
-        info.update(export(slug, root))
+        info.update(export(slug, root, raw_dir, staging))
         report[slug] = info
         print('PORT_MONUMENT', slug, json.dumps(info))
-    os.makedirs(RAW, exist_ok=True)
-    json.dump(report, open(os.path.join(RAW, 'ports.export.json'), 'w'), indent=1)
+    files = [f'{slug}.glb{ext}' for slug in report for ext in (('',) if NO_GZ else ('', '.gz'))]
+    pairs = [(os.path.join(staging, f), os.path.join(PUB, f)) for f in files]
+    with manifest_lock(os.path.join(OUTPUT, '.ports-manifest.lock')):
+        write_manifest(os.path.join(OUTPUT, 'ports.export.json'), report, pairs, kit=False)
     print('PORT_MONUMENTS_OK', json.dumps({s: (r['tris'], r['bytes'], r['bytes_gz']) for s, r in report.items()}))
 
 
-main()
+os.makedirs(OUTPUT, exist_ok=True)
+with export_dirs(OUTPUT) as (_, raw_dir, staging):
+    main(raw_dir, staging)

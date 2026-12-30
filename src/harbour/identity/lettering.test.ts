@@ -7,12 +7,12 @@ import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
 import { ATLAS_FIT_GLSL, FRAG_SHIRO, SHIRO_NUKI, VERT_NIGHT_INK } from "./lettering";
 import layout from "../data/layout.json";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import type { HarbourLayout } from "../layout/types";
 import { atlasFitScale, bridgeObstacles, fittedLabelViews, letteringDistance } from "./identity-system";
 import { labelFootprint, labelSpecs, placeLabels, zoneCrowd, type FitObstacle, type LabelSpec } from "./labels";
 import type { ChartFont, SeaZone } from "./types";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 describe("chart lettering atlas", () => {
   it("decodes the lossless runtime WebP to the original PNG's exact pixels and dimensions", async () => {
@@ -24,46 +24,38 @@ describe("chart lettering atlas", () => {
   });
 });
 
-/** TS twin of the print's tone by the hour (lettering.ts FRAG), pinned to the source below. */
+/** TS twin of the print's tone by the hour (lettering.ts FRAG_SHIRO), pinned to the source below. */
 const smoothstep = (e0: number, e1: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
 };
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const silver = (night: number) => smoothstep(0.5, 0.65, night);
-const density = (night: number) => mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, night)), 0.13, silver(night));
-const halo = (night: number) => 1 - smoothstep(0.0, 0.12, night);
+const density = (night: number) => mix(SHIRO_NUKI.dayDens, SHIRO_NUKI.nightDens, silver(night));
+const keyline = (night: number) => mix(1, 0.5, silver(night));
 
 describe("chart lettering tone by the hour", () => {
-  it("prints dark strokes over jade water and keeps the night silver faint", () => {
-    expect([density(0), silver(0), halo(0)]).toEqual([0.8, 0, 1]);           // noon: dark ink .80, the full pale halo
-    expect([density(1), silver(1), halo(1)]).toEqual([0.13, 1, 0]);           // night: faint silver .13, no halo
-  });
-
-  it("holds a thinner dark print through dawn, the golden hour and sunset, and turns silver only after sunset", () => {
-    for (let n = 0.12; n <= 0.5; n += 0.01) {
-      expect(silver(n)).toBe(0);                                              // dark ink, never a mid-grey glow
-      expect(density(n)).toBeGreaterThanOrEqual(0.52 - 1e-9);                 // still a legible print
-      expect(halo(n)).toBe(0);                                                // the pale knock-out is gone by sunset
-    }
+  it("holds the full washi print through dawn, the golden hour and sunset, and turns to moon parchment only after sunset", () => {
+    expect([density(0), silver(0), keyline(0)]).toEqual([SHIRO_NUKI.dayDens, 0, 1]);
+    expect(silver(1)).toBe(1);
+    expect(density(1)).toBeCloseTo(SHIRO_NUKI.nightDens, 12);
+    expect(keyline(1)).toBe(0.5);
+    for (let n = 0; n <= 0.5; n += 0.01) expect([silver(n), density(n)]).toEqual([0, SHIRO_NUKI.dayDens]);
     for (let n = 0.65; n <= 1; n += 0.05) expect(silver(n)).toBe(1);
     let prev = Infinity;
     for (let n = 0; n <= 1; n += 0.01) { expect(density(n)).toBeLessThanOrEqual(prev + 1e-12); prev = density(n); }
   });
 
   it("is the shader's law", () => {
-    const src = readFileSync(resolve(__dirname, "lettering.ts"), "utf8");
-    expect(src).toContain("float d = texture2D(uAtlas, vUv).r;");
-    expect(src).toContain("float silver = smoothstep(0.5, 0.65, uNight);");
-    expect(src).toContain("float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
-    expect(src).toContain("vec3 ink = mix(uInkDay, uInkNight, silver);");
-    expect(src).toContain("gl_FragColor = vec4(uHaloCol, halo * uHalo * (1.0 - smoothstep(0.0, 0.12, uNight)) * vA);");
-    // the v2 day knock-out is a faint wash (.12 printed a pale rim round the names on the deeper v1.6.0 sea); v3 keylines
-    expect(src).toContain("uHalo: { value: night ? SHIRO_NUKI.keyA : 0.04 },");
+    expect(FRAG_SHIRO).toContain("float d = texture2D(uAtlas, vUv).r;");
+    expect(FRAG_SHIRO).toContain("float silver = smoothstep(0.5, 0.65, uNight);");
+    expect(FRAG_SHIRO).toContain(`float dens = mix(${SHIRO_NUKI.dayDens.toFixed(3)}, ${SHIRO_NUKI.nightDens.toFixed(3)}, silver) * grain`);
+    expect(FRAG_SHIRO).toContain("key * uHalo * mix(1.0, 0.5, silver) * fade");
+    expect(readFileSync(resolve(__dirname, "lettering.ts"), "utf8")).toContain("uHalo: { value: SHIRO_NUKI.keyA },");
   });
 });
 
-describe("ChartLettering v2 swell parity", () => {
+describe("ChartLettering swell parity", () => {
   it("binds the ocean's own uMainlandFade (else a zero), as the sea's displacement reads it", async () => {
     const THREE = await import("three");
     const { ChartLettering } = await import("./lettering");
@@ -143,9 +135,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 #define texture2D texture
 `;
-    for (const [name, defs] of [["halo", "#define HALO_PASS 1\n"], ["ink", ""]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}`), name).toBe("");
-    }
+    expect(compileGlslBatch([["halo", "#define HALO_PASS 1\n"], ["ink", ""]].map(([name, defs]) => (
+      { name: `${name}.frag`, src: `#version 300 es\n${defs}${PRE}${FRAG_SHIRO}` }
+    )))).toEqual(["", ""]);
   });
 });
 
@@ -157,7 +149,7 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   let portraitSolved: { placed: LabelSpec[]; views: ReturnType<typeof fittedLabelViews>; scale: number; camDist: number } | undefined;
   const getPortrait = () => {
     if (!portraitSolved) {
-      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L), footPoints(L));
+      const fitted = fitPresetToAspect(L.camera.presets.overview, PORTRAIT, heroPoints(L));
       const scale = atlasFitScale(L, PORTRAIT), camDist = letteringDistance(fitted.distance, scale);
       const obstacles: FitObstacle[] = [...L.piers.flatMap((p) => p.segments.map((g) => ({ a: g.a, b: g.b, halfWidth: g.width / 2 }))), ...bridgeObstacles(L.bridges)];
       const views = fittedLabelViews(L, PORTRAIT);
@@ -179,7 +171,7 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
     return { a: Math.min(1, SHIRO_NUKI.dayDens * 0.91 * fade), h, scale, camDist };
   };
 
-  it("normalises both horizontal-distance fades by the Atlas fit, in both passes (v2 untouched)", () => {
+  it("normalises both horizontal-distance fades by the Atlas fit, in both passes", () => {
     expect(ATLAS_FIT_GLSL).toBe("mix(1.0, max(uFitScale, 1.0), smoothstep(460.0, 1000.0, uCamDist))");
     expect(VERT_NIGHT_INK).toContain(`smoothstep(950.0, 1500.0, length(toCam.xz) / ${ATLAS_FIT_GLSL})`);
     expect(VERT_NIGHT_INK).toContain("uniform float uNight, uFitScale;");
@@ -204,7 +196,7 @@ describe("v3 lettering keeps the fitted Atlas's names at full ink in a 600×720 
   });
 
   it("keeps the close-view falloff: below the Atlas the fit is not applied, and a wide window reads raw", () => {
-    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, heroPoints(L), footPoints(L)).distance;
+    const heart = fitPresetToAspect(L.camera.presets.heart, 600 / 720, heroPoints(L)).distance;
     const d = letteringDistance(heart, atlasFitScale(L, 600 / 720));
     expect(smoothstep(460, 1000, d)).toBe(0);
     expect(atlasFitScale(L, 16 / 10)).toBeLessThan(1.01);

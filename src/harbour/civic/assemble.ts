@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { dequantizeForPatterns, type HarbourMaterials } from "../world/materials";
-import { replaceStaticDepth } from "../world/depth-prepass";
+import type { AssetStore } from "../engine/assets";
 import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
+import type { CivicPlot } from "../identity/types";
 
 /**
  * Civic GLB plumbing: the manifest contract, the per-plot load (harbour material port, animated nodes re-pivoted
@@ -10,7 +11,7 @@ import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
 
 export const CIVIC_BASE = "/harbour/civic/";
 
-export interface CivicPlot { id: string; kind: string; position: [number, number, number]; rotationY: number; footprint: [number, number] }
+export type { CivicPlot };
 
 export interface ManifestNode { name: string; origin: [number, number, number]; empty?: boolean; material?: string; anim?: string; points_gltf?: number[]; rotation_x_rad_gltf?: number; toe_gltf?: number[] }
 export interface ManifestKind {
@@ -37,8 +38,29 @@ export interface LoadedPlot {
   nodes: Map<string, THREE.Object3D>;
 }
 
-export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Group }>, mats: HarbourMaterials, plot: CivicPlot, spec: ManifestKind): Promise<LoadedPlot> {
+/** Material porting and re-pivoting mutate the kit. Own only our copies, never the shared port materials. */
+export async function cloneKit(assets: AssetStore, url: string, owned: Set<THREE.BufferGeometry | THREE.Material>, signal?: AbortSignal): Promise<THREE.Group> {
+  const gltf = await assets.gltf(url);
+  try {
+    signal?.throwIfAborted();
+    const root = gltf.scene.clone(true);
+    const copy = <T extends THREE.BufferGeometry | THREE.Material>(source: T): T => {
+      const clone = source.clone() as T;
+      owned.add(clone);
+      return clone;
+    };
+    root.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry = copy(o.geometry);
+      o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
+    });
+    return root;
+  } finally { void assets.releaseGltf?.(url); }
+}
+
+export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Group }>, mats: HarbourMaterials, plot: CivicPlot, spec: ManifestKind, signal?: AbortSignal): Promise<LoadedPlot> {
   const gltf = await load(CIVIC_BASE + spec.file);
+  signal?.throwIfAborted();
   const scene = gltf.scene;
   mats.apply(scene, { deferStatic: isStatic });
   const origin = new Map(spec.nodes.map((n) => [n.name, n.origin]));
@@ -61,7 +83,6 @@ export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Gro
   root.rotation.y = plot.rotationY;
   root.add(scene);
   root.updateMatrixWorld(true);
-  root.traverse((o) => { if (isStatic(o)) mats.staticDepth.add(o as THREE.Mesh); });
   return { plot, spec, root, nodes };
 }
 
@@ -165,7 +186,6 @@ export function mergeStatic(roots: readonly THREE.Object3D[], filter: (m: THREE.
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     out.push(mesh);
-    replaceStaticDepth(gr, mesh);
     for (const m of gr) m.removeFromParent();
   }
   return out;

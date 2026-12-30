@@ -6,8 +6,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { evidenceUrl } from "../perf/extras-budget.mjs";
-import { classifyGpu } from "./capture-provenance.mjs";
+import { evidenceUrl } from "../perf/perf-utils.mjs";
+import { classifyGpu, collectDeliveryIdentity, detectGpuBackend, requireSnapshot } from "./capture-provenance.mjs";
 import { isBrowserNotice } from "./console-notices.mjs";
 import { CHROME_PATH } from "./shared-browser.mjs";
 import { pinCaptureClock, replaySnapshot } from "../perf/snapshot-replay.mjs";
@@ -55,19 +55,22 @@ export async function runLinksSmoke({ url, canary, name, second, secondName, sna
   const urls = linkSmokeUrls(url, canary, second), consoleErrors = [], observation = { canonical: urls.canonical };
   if ((process.env.CI && process.env.CI !== "false") || process.env.GITHUB_ACTIONS === "true") return { status: "SKIP", exitCode: 78, reasons: ["CI has no operator real-GPU browser"] };
   if (!existsSync(CHROME_PATH)) return { status: "SKIP", exitCode: 78, reasons: ["Operator Chrome unavailable"] };
-  const { captureLock, connectShared } = await import("./shared-browser.mjs");
+  const { captureLock, closeStaleTabs, connectShared } = await import("./shared-browser.mjs");
   const release = await captureLock();
   const pages = [];
-  let provenance = null, browser;
+  let provenance = null, browser, watchdog;
   try {
     try { browser = await connectShared(); }
-    catch { return { status: "SKIP", exitCode: 78, reasons: ["Shared real-GPU browser unavailable"] }; }
+    catch (error) { return { status: "SKIP", exitCode: 78, reasons: [`Shared real-GPU browser unavailable: ${error.message}`] }; }
     const context = browser.contexts()[0] ?? await browser.newContext();
+    await closeStaleTabs(context);
+    // page.evaluate has no timeout of its own: closing the tabs rejects whatever is waiting on them
+    watchdog = setTimeout(() => { for (const page of pages) void page.close().catch(() => {}); }, timeoutMs * 5);
     let replay = null, fixtureHash = null;
     if (snapshot) {
       const bytes = await readFile(resolve(snapshot), "utf8");
       replay = JSON.parse(bytes); fixtureHash = createHash("sha256").update(bytes).digest("hex");
-      if (!replay.responses || !Number.isFinite(replay.epoch)) throw new Error("Snapshot needs responses and epoch");
+      requireSnapshot(replay);
     }
     const fresh = async () => {
       const page = await context.newPage(); pages.push(page);
@@ -100,15 +103,8 @@ export async function runLinksSmoke({ url, canary, name, second, secondName, sna
     provenance = { gpu };
     if (classifyGpu(gpu) !== "hardware") return { ...evaluateLinks({ provenance }), provenance };
     observation.initial = await panel(page, urls.firstSubject, name);
-    const identity = await page.evaluate(async () => {
-      const digest = async (path) => {
-        const response = await fetch(path);
-        if (!response.ok || (path.endsWith("json") && !response.headers.get("content-type")?.includes("json"))) throw new Error(`Missing built identity ${path}`);
-        return [...new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()))].map((n) => n.toString(16).padStart(2, "0")).join("");
-      };
-      return { documentHash: await digest("/"), assetRegistryHash: await digest("/asset-registry.json") };
-    });
-    provenance = { gpu, browser: await browser.version(), backend: gpu.match(/Vulkan|Metal|Direct3D\d*|D3D\d*|OpenGL(?: ES)?/i)?.[0] ?? "WebGL2",
+    const identity = await page.evaluate(collectDeliveryIdentity, { required: true });
+    provenance = { gpu, browser: await browser.version(), backend: detectGpuBackend(gpu),
       device: await page.evaluate(() => ({ platform: navigator.platform })), deliveryIdentity: identity,
       buildHash: createHash("sha256").update(JSON.stringify(identity)).digest("hex"), fixtureHash };
     const historyBefore = await page.evaluate(() => history.length);
@@ -137,15 +133,19 @@ export async function runLinksSmoke({ url, canary, name, second, secondName, sna
   } catch (error) {
     return { status: "FAIL", exitCode: 1, reasons: [error.message], provenance, observation, consoleErrors };
   } finally {
-    try { for (const page of pages) await page.close(); } finally { await release(); }
+    clearTimeout(watchdog);
+    try {
+      for (const page of pages) await page.close().catch(() => {});
+      await browser?.close().catch(() => {}); // disconnects; the shared Chrome keeps running
+    } finally { await release(); }
   }
 }
 
 async function main() {
   const { values: a } = parseArgs({ options: { help: { type: "boolean" }, url: { type: "string", default: "http://127.0.0.1:4180/" },
     canary: { type: "string", default: "usdc-circle" }, name: { type: "string", default: "USDC" }, second: { type: "string", default: "place.pharos" },
-    "second-name": { type: "string", default: "Pharos" }, snapshot: { type: "string" }, out: { type: "string", default: "outputs/perf/links" } } });
-  if (a.help) { console.log("Usage: node scripts/harbour/links-smoke.mjs [--url BUILT_ORIGIN --snapshot FILE --canary usdc-circle --name USDC --second place.pharos --second-name Pharos --out DIR]\nClipboard write is stubbed before scripts; clipboard-read is never requested. Exit 0 PASS / 1 FAIL / 78 no real GPU. Uses connectShared only; no browser launch or publication."); return; }
+    "second-name": { type: "string", default: "The Pharos" }, snapshot: { type: "string" }, out: { type: "string", default: "outputs/perf/links" } } });
+  if (a.help) { console.log("Usage: node scripts/harbour/links-smoke.mjs [--url BUILT_ORIGIN --snapshot FILE --canary usdc-circle --name USDC --second place.pharos --second-name 'The Pharos' --out DIR]\nClipboard write is stubbed before scripts; clipboard-read is never requested. Exit 0 PASS / 1 FAIL / 78 no real GPU. Uses connectShared only; no browser launch or publication."); return; }
   const out = resolve(a.out); await mkdir(out, { recursive: true });
   const result = await runLinksSmoke({ ...a, secondName: a["second-name"] });
   await writeFile(resolve(out, "summary.json"), JSON.stringify({ tool: "links-smoke", ...result }, null, 2) + "\n");

@@ -1,11 +1,12 @@
 import { isAwaitingReveal } from "../engine/input";
 import type { EngineContext } from "../engine/types";
 import { worldToday } from "../model/anniversary";
-import type { AmbienceInputs, Ambience, CueName } from "./ambience";
+import type { AmbienceInputs, Ambience, CueName, ModeGates } from "./ambience";
 import type { BalanceMode, OutputMode } from "./engine/mix";
-import type { SelectFoley, ShipClass } from "./engine/ui-foley";
-import type { Feeder } from "./feed";
+import type { ShipClass } from "./engine/ui-foley";
+import type { Feeder, FeederVisitState } from "./feed";
 import type { LampEvent } from "./lamp-wave";
+import type { ActiveCue, ActiveCues, CueId } from "./legend";
 import type { Music, MusicStateInput } from "./music";
 
 export type { BalanceMode, OutputMode } from "./engine/mix";
@@ -40,12 +41,6 @@ export interface SoundPrefs {
   readonly soften: boolean;
   readonly musicCues: boolean;
 }
-
-/** A By ear cue's live state: its voice is in the mix, quiet because the reading is calm, or silent for want of evidence. */
-export type CueStatus = "sounding" | "quiet-calm" | "silent-stale" | "silent-unavailable" | "muted";
-export interface ActiveCue { readonly status: CueStatus; readonly ageSec: number | null }
-/** Keyed like DATA_CUE_CLAUSES (legend.ts). */
-export type ActiveCues = Readonly<Record<string, ActiveCue>>;
 
 export interface SoundSnapshot {
   readonly mode: SoundMode;
@@ -110,8 +105,8 @@ export interface SoundController {
   cue(name: CueName): void;
   /** A decorative hover brush: a no-op unless the sound is playing. */
   hover?(): void;
-  /** Audition a By ear cue (a DATA_CUE_CLAUSES id): a calm ~2 s sample, never overlapping, no live cooldown spent. */
-  previewCue?(id: string): void;
+  /** Audition a By ear cue: a calm ~2 s sample, never overlapping, no live cooldown spent. */
+  previewCue?(id: CueId): void;
   /** A vessel was selected (size class + peg truth): a no-op unless the sound is playing. */
   selectShip?(opts: ShipSelectOptions): void;
   /** Engine-owned teardown: removes listeners and releases audio immediately, without changing the choice. */
@@ -121,17 +116,18 @@ export interface SoundController {
 /** Inputs that count as watching (pointer moves included: a hand on the mouse is attention). */
 const ATTENTION_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
 
-const AMB_CUES = new Set(["surf", "shoals", "wind", "rain", "thunder", "storm-weight", "stale-veil", "pharos-fire"]);
-const CUE_CUES = new Set(["recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
-const MUSIC_CUES = new Set(["kento", "pharos-cadence"]);
+const AMB_CUES: ReadonlySet<CueId> = new Set<CueId>(["surf", "shoals", "wind", "rain", "storm-weight", "stale-veil", "pharos-fire"]);
+// (thunder and its rumble ride the world cue bus: ambience.ts KIND)
+const CUE_CUES: ReadonlySet<CueId> = new Set<CueId>(["thunder", "recovery-one-third", "foghorn", "pharos-breath", "mint", "burn", "cove-death", "cove-anniversary"]);
+const MUSIC_CUES: ReadonlySet<CueId> = new Set<CueId>(["kento", "pharos-cadence"]);
 
 function gateCues(raw: ActiveCues | undefined, mode: SoundMode, volume: number, musicCues: boolean): ActiveCues | undefined {
   if (!raw) return undefined;
   const mutedAll = volume <= 0 || mode === "off";
   const ambOff = mode === "music", cueOff = mode === "music" && !musicCues, musicOff = mode === "ambience";
   if (!mutedAll && !ambOff && !cueOff && !musicOff) return raw;
-  const out: Record<string, ActiveCue> = {};
-  for (const [id, c] of Object.entries(raw)) {
+  const out: Partial<Record<CueId, ActiveCue>> = {};
+  for (const [id, c] of Object.entries(raw) as Array<[CueId, ActiveCue]>) {
     const off = mutedAll || (ambOff && AMB_CUES.has(id)) || (cueOff && CUE_CUES.has(id)) || (musicOff && MUSIC_CUES.has(id));
     out[id] = off ? { status: "muted", ageSec: c.ageSec } : c;
   }
@@ -270,6 +266,11 @@ class Controller implements SoundController {
   private disposed = false;
   /** stop() ran and no start() since: the soft stop's trim and close may proceed */
   private stopped = false;
+  /** the soft stop's own fade is running: nothing may close the gate or suspend under it */
+  private fading = false;
+  private suspending = false;
+  /** once-per-visit latches: they outlive the ten-minute close (a new Feeder must not ring them again) */
+  private readonly visit: FeederVisitState = { rang: false, conchAt: -Infinity, lastDeathAt: -Infinity };
   /** the soft stop's pending steps: the end of its fade (suspend), the idle trim, the final close */
   private stopTimers: { fade: number; trim: number; close: number } | null = null;
   private listening = false;
@@ -356,15 +357,32 @@ class Controller implements SoundController {
       this.amb?.pause();
       this.music?.pause();
       if (this.on && !this.stopped && !this.failed && (state === "suspended" || state === "interrupted") && !document.hidden) this.arm();
-      if (this.failed && state === "running") {
-        const ac = this.ac!;
-        void ac.suspend().then(() => {
-          // A late failure suspension must not defeat a newer successful gesture.
-          if (this.ac === ac && !this.failed && !document.hidden) this.onVisibility();
-        }).catch(() => undefined);
+      if (state === "running" && !this.fading && (this.failed || !this.on || this.stopped)) {
+        // unwanted, yet the clock runs (a late resume, a refused suspend): the looping beds must not be heard
+        this.closeGate();
+        this.suspend(this.ac!);
       }
     }
     this.emit();
+  }
+
+  private wanted(): boolean { return this.on && !this.stopped && !this.failed && !document.hidden; }
+
+  /** Emergency mute: the master gate shut now, not on a clock that may be stopped (start() fades it back in). */
+  private closeGate(): void {
+    (this.amb as Partial<Pick<Ambience, "holdGate">> | null)?.holdGate?.(0, 0);
+  }
+
+  /** One serialized suspend; it never outlives the wish for silence, nor defeats a newer successful gesture. */
+  private suspend(ac: AudioContext): void {
+    if (this.suspending) return;
+    this.suspending = true;
+    this.contextTask = this.contextTask.then(async () => {
+      if (this.ac === ac && !this.wanted() && (ac.state as string) !== "closed") await ac.suspend();
+    }).catch(() => undefined).then(() => {
+      this.suspending = false;
+      if (this.ac === ac && this.wanted() && ac.state !== "running") this.onVisibility();
+    });
   }
 
   retry(): void {
@@ -412,7 +430,7 @@ class Controller implements SoundController {
     this.emit();
   }
 
-  setVolume(step: number): void { this.setPrefs({ volume: clampVolume(step) }); }
+  setVolume(step: number): void { if (Number.isFinite(step)) this.setPrefs({ volume: clampVolume(step) }); }
   setBalance(b: BalanceMode): void { this.setPrefs({ balance: b }); }
   setOutput(o: OutputMode): void { this.setPrefs({ output: o }); }
   setSoften(on: boolean): void { this.setPrefs({ soften: on }); }
@@ -427,11 +445,11 @@ class Controller implements SoundController {
     a.setBalance?.(this.prefs.balance);
     a.setOutputMode?.(this.prefs.output);
     a.setSoftenSudden?.(this.prefs.soften);
-    if (this.mode !== "off") {
-      a.setModeGates?.(this.mode === "harbour-music" ? { ambience: true, music: true, cue: true }
-        : this.mode === "music" ? { ambience: false, music: true, cue: this.prefs.musicCues }
-        : { ambience: true, music: false, cue: true });
-    }
+    if (this.mode !== "off") a.setModeGates?.(this.modeGates());
+  }
+
+  private modeGates(): ModeGates {
+    return { ambience: this.mode !== "music", music: this.mode !== "ambience", cue: this.harbourCues() };
   }
 
   private invalidateLoads(): void {
@@ -458,8 +476,9 @@ class Controller implements SoundController {
     }
     const t = (out as { context?: BaseAudioContext }).context?.currentTime ?? this.amb?.ac?.currentTime ?? 0;
     try {
+      const level = g.value; // read before the cancel reverts it
       g.cancelScheduledValues(t);
-      g.setValueAtTime(g.value, t);
+      g.setValueAtTime(level, t);
       g.linearRampToValueAtTime(0, t + 0.015);
     } catch { /* ignore */ }
     window.setTimeout(() => { try { out.disconnect(); } catch { /* ignore */ } }, 20);
@@ -537,7 +556,7 @@ class Controller implements SoundController {
   /** Whether harbour cues sound in this mode (Music only: the visitor's harbour-cue choice). */
   private harbourCues(): boolean { return this.mode !== "music" || this.prefs.musicCues; }
 
-  previewCue(id: string): void {
+  previewCue(id: CueId): void {
     if (!this.playing || !this.amb || this.prefs.volume <= 0) return;
     (this.amb as Partial<Pick<Ambience, "audition">>).audition?.(id);
   }
@@ -574,9 +593,7 @@ class Controller implements SoundController {
 
   cue(name: CueName): void {
     if (!this.playing || !this.amb) return;
-    // structural test doubles may omit the Phase 3 foley surface; the retired gun falls back to a no-op cue
-    if (name === "evening-gun" || typeof this.amb.panelCue !== "function") this.amb.cue(name);
-    else this.amb.panelCue(name, this.finalRel(), this.music?.clock.scale);
+    this.amb.panelCue(name, this.finalRel(), this.music?.clock.scale);
   }
 
   hover(): void {
@@ -586,14 +603,7 @@ class Controller implements SoundController {
 
   selectShip(opts: ShipSelectOptions): void {
     if (!this.playing || !this.amb) return;
-    const scale = this.music?.clock.scale;
-    const foley: SelectFoley = {
-      ...opts,
-      sizeClass: shipClassOf(opts.sizeClass),
-      finalRel: this.finalRel(),
-      ...(scale ? { scale } : {}),
-    };
-    this.amb.selectShip(foley);
+    this.amb.selectShip({ ...opts, sizeClass: shipClassOf(opts.sizeClass) });
   }
 
   /** Remembered "on" (or a context left suspended): wait for the next gesture of this visit. */
@@ -649,14 +659,23 @@ class Controller implements SoundController {
     const graph = Promise.all([import("./ambience"), import("./feed")]).then(([{ Ambience }, { Feeder }]) => {
       if (generation !== this.generation || this.ac !== ac || ac.state === "closed") return;
       this.starting = false;
-      this.amb = new Ambience(ac, { paused: document.hidden || ac.state !== "running" || this.failed });
+      this.amb = new Ambience(ac, {
+        paused: document.hidden || ac.state !== "running" || this.failed,
+        volumeStep: this.prefs.volume, modeGates: this.modeGates(),
+        onBedsFailed: () => {
+          if (this.ac !== ac || this.disposed) return;
+          this.teardown();
+          this.failed = true;
+          this.emit();
+        },
+      });
       this.feeder = new Feeder(this.ctx, this.amb, {
         onLampNote: (ev) => this.forwardLamp(ev),
         onCivicRipple: (kind, pan, level) => this.forwardCivic(kind, pan, level),
         onRecovery: () => this.forwardRecovery(),
         onBonsho: (level, pan) => this.forwardBonsho(level, pan),
         musicOn: () => !!this.music && hasMusic(this.mode),
-      });
+      }, this.visit);
       this.lastInput = performance.now();
       this.applyPrefs();
       this.reconcile();
@@ -708,6 +727,7 @@ class Controller implements SoundController {
   }
 
   private cancelStop(): void {
+    this.fading = false;
     const t = this.stopTimers;
     if (!t) return;
     clearTimeout(t.fade); clearTimeout(t.trim); clearTimeout(t.close);
@@ -735,12 +755,14 @@ class Controller implements SoundController {
     if (!ac) { this.emit(); return; }
     this.cancelStop();
     const running = ac.state === "running" && !document.hidden;
+    this.fading = running;
     if (running) this.amb?.fadeOut(STOP_FADE_MS / 1000);
+    else this.closeGate();
     this.amb?.pause();
     const idle = () => !this.on || this.stopped;
     const fade = window.setTimeout(() => {
-      if (!idle() || this.ac !== ac || ac.state === "closed") return;
-      void ac.suspend().catch(() => undefined);
+      this.fading = false;
+      if (idle() && this.ac === ac) this.suspend(ac);
     }, running ? STOP_FADE_MS : 0);
     const trim = window.setTimeout(() => { if (idle()) this.amb?.trim(); }, TRIM_AFTER_MS);
     const close = window.setTimeout(() => { if (idle()) this.teardown(); }, CLOSE_AFTER_MS);

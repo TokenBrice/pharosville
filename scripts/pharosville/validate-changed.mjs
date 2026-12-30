@@ -1,60 +1,77 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const ZERO_SHA = "0000000000000000000000000000000000000000";
-const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/** Git's "no object" id, in SHA-1 or SHA-256 length. */
+const isZeroSha = (sha) => /^0+$/.test(sha);
+const SHA_PATTERN = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
+// The local ref is whatever the pusher typed (`:/fix bug` is legal), so only the last three fields are space-free.
+const PRE_PUSH_LINE = new RegExp(`^(\\S.*) (${SHA_PATTERN}) (\\S+) (${SHA_PATTERN})$`);
+
+const USAGE = [
+  "Usage: npm run validate:changed -- [--pre-push] [--remote <name>]",
+  "",
+  "Picks the smallest validation lane (none, validate:docs or validate) for the changed files and runs it.",
+  "",
+  "  (default)        working-tree changes plus commits since the merge base with <remote>/main",
+  "  --pre-push       read git's pre-push update lines from stdin instead",
+  "  --remote <name>  remote whose main branch is the comparison base (default: origin)",
+  "  -h, --help       show this help",
+].join("\n");
 
 function run(command, args, cwd) {
-  execFileSync(command, args, { cwd, stdio: "inherit" });
+  const result = spawnSync(command, args, { cwd, stdio: "inherit" });
+  if (result.error) throw result.error;
+  if (result.status === 0) return;
+  const outcome = result.signal ? `was killed by ${result.signal}` : `failed (exit ${result.status})`;
+  throw Object.assign(new Error(`\`${[command, ...args].join(" ")}\` ${outcome}.`), { exitCode: result.status || 1 });
 }
 
+/** Paths in `git status --porcelain=v1 -z` output; a rename or copy contributes both endpoints. */
 export function parseChangedPaths(statusOutput) {
   const paths = [];
-  for (const line of statusOutput.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const rawPath = line.slice(3).trim();
-    if (!rawPath) continue;
-    const renameMarker = rawPath.indexOf(" -> ");
-    if (renameMarker >= 0) {
-      paths.push(rawPath.slice(0, renameMarker).trim());
-      paths.push(rawPath.slice(renameMarker + 4).trim());
-    } else {
-      paths.push(rawPath);
+  const fields = statusOutput.split("\0");
+  for (let index = 0; index < fields.length; index += 1) {
+    const entry = fields[index];
+    if (!entry) continue;
+    paths.push(entry.slice(3));
+    if (/[RC]/.test(entry.slice(0, 2))) {
+      index += 1;
+      if (fields[index]) paths.push(fields[index]);
     }
   }
   return paths;
 }
 
+/** Paths in `git diff --name-status -z` output; a rename or copy contributes both endpoints. */
 export function parseGitNameStatusPaths(nameStatusOutput) {
   const paths = [];
-  for (const line of nameStatusOutput.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t").map((value) => value.trim()).filter(Boolean);
-    const status = parts[0] ?? "";
+  const fields = nameStatusOutput.split("\0");
+  let index = 0;
+  while (index < fields.length) {
+    const status = fields[index];
+    index += 1;
     if (!status) continue;
-    if (status.startsWith("R") || status.startsWith("C")) {
-      paths.push(...parts.slice(1, 3));
-      continue;
-    }
-    if (parts[1]) paths.push(parts[1]);
+    const pathCount = /^[RC]/.test(status) ? 2 : 1;
+    paths.push(...fields.slice(index, index + pathCount).filter(Boolean));
+    index += pathCount;
   }
   return paths;
 }
 
+/** Throws on any nonblank line that is not a pre-push update: skipping one would skip its validation. */
 export function parsePrePushUpdates(input) {
-  return input.split(/\r?\n/).flatMap((line) => {
-    if (!line.trim()) return [];
-    const [localRef, localSha, remoteRef, remoteSha] = line.trim().split(/\s+/);
-    if (!localRef || !localSha || !remoteRef || !remoteSha) return [];
-    return [{ localRef, localSha, remoteRef, remoteSha }];
+  return input.split(/\r?\n/).filter((line) => line.trim()).map((line) => {
+    const match = PRE_PUSH_LINE.exec(line.trim());
+    if (!match) throw new Error(`Malformed pre-push update line: ${JSON.stringify(line)}`);
+    const [, localRef, localSha, remoteRef, remoteSha] = match;
+    return { localRef, localSha, remoteRef, remoteSha };
   });
 }
 
 export function changedValidationUpdatesFromPrePushInput(input) {
   return parsePrePushUpdates(input).filter((update) => (
-    update.localSha !== ZERO_SHA
+    !isZeroSha(update.localSha)
     && update.remoteRef.startsWith("refs/heads/")
     && update.remoteRef !== "refs/heads/main"
   ));
@@ -67,65 +84,99 @@ export function isDocsLikePath(path) {
   return false;
 }
 
+/** `null` paths mean the change set could not be determined, which validates everything. */
 export function chooseValidationLane(paths) {
+  if (paths === null) return "full";
   if (paths.length === 0) return "none";
   if (paths.every(isDocsLikePath)) return "docs";
   return "full";
 }
 
+function readGit(args, { cwd, exec }) {
+  return exec("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"], // git's own message then travels in the thrown error
+  });
+}
+
+function commitExists(revision, { cwd, exec }) {
+  try {
+    exec("git", ["cat-file", "-e", `${revision}^{commit}`], { cwd, stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function diffPaths(base, tip, git) {
+  return parseGitNameStatusPaths(readGit(["diff", "--name-status", "-z", "-M", base, tip], git));
+}
+
+/** Paths changed by one pushed ref, or null when no base commit is available locally to diff against. */
 export function changedPathsForCommitRange(update, {
   cwd = process.cwd(),
   exec = execFileSync,
   remoteName = "origin",
 } = {}) {
-  const baseSha = update.remoteSha === ZERO_SHA
-    ? resolveNewBranchBase(update.localSha, { cwd, exec, remoteName })
-    : update.remoteSha;
-  const output = exec("git", ["diff", "--name-status", "-M", baseSha, update.localSha], {
-    cwd,
-    encoding: "utf8",
-  });
-  return parseGitNameStatusPaths(output);
+  // A remote tip that was never fetched cannot be diffed; compare with main instead, as for a new branch.
+  const base = !isZeroSha(update.remoteSha) && commitExists(update.remoteSha, { cwd, exec })
+    ? update.remoteSha
+    : resolveMainlineBase(update.localSha, { cwd, exec, remoteName });
+  return base === null ? null : diffPaths(base, update.localSha, { cwd, exec });
 }
 
+/** Union of the paths changed by every pushed non-main branch, or null when any of them is unknown. */
 export function collectPrePushChangedPaths(input, {
   cwd = process.cwd(),
   exec = execFileSync,
   remoteName = "origin",
 } = {}) {
-  const paths = [];
-  const seen = new Set();
+  const paths = new Set();
   for (const update of changedValidationUpdatesFromPrePushInput(input)) {
-    for (const path of changedPathsForCommitRange(update, { cwd, exec, remoteName })) {
-      if (seen.has(path)) continue;
-      seen.add(path);
-      paths.push(path);
-    }
+    const changed = changedPathsForCommitRange(update, { cwd, exec, remoteName });
+    if (changed === null) return null;
+    for (const path of changed) paths.add(path);
   }
-  return paths;
+  return [...paths];
 }
 
-function resolveNewBranchBase(localSha, { cwd, exec, remoteName }) {
-  const candidates = [
-    remoteName ? `${remoteName}/main` : null,
-    "origin/main",
-    "main",
-  ].filter((value, index, values) => value && values.indexOf(value) === index);
+/**
+ * Working-tree changes (untracked files included) plus everything committed since the merge base with main, so the
+ * list is empty on a clean main at origin/main. Returns null when HEAD has commits but no main ref can say which are
+ * new: callers must treat that as "everything changed". Throws outside a git checkout.
+ */
+export function collectChangedPaths({
+  cwd = process.cwd(),
+  exec = execFileSync,
+  remoteName = "origin",
+} = {}) {
+  const git = { cwd, exec };
+  const working = parseChangedPaths(readGit(["status", "--porcelain=v1", "-z", "--untracked-files=all"], git));
+  if (!commitExists("HEAD", git)) return working;
+  const base = resolveMainlineBase("HEAD", { ...git, remoteName });
+  if (base === null) return null;
+  return [...new Set([...diffPaths(base, "HEAD", git), ...working])];
+}
 
-  for (const candidate of candidates) {
+/** The merge base with main, or null when none is known. A local `main` that is the tip itself proves nothing about it. */
+function resolveMainlineBase(tip, { cwd, exec, remoteName }) {
+  for (const candidate of new Set([`${remoteName}/main`, "origin/main", "main"])) {
     try {
-      const base = exec("git", ["merge-base", localSha, candidate], {
+      const base = exec("git", ["merge-base", tip, candidate], {
         cwd,
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }).trim();
-      if (base) return base;
+      if (!base) continue;
+      if (candidate === "main" && base === readGit(["rev-parse", "--verify", `${tip}^{commit}`], { cwd, exec }).trim()) continue;
+      return base;
     } catch {
-      // Try the next likely main ref, then fall back to the empty tree.
+      // Try the next likely main ref.
     }
   }
-
-  return EMPTY_TREE_SHA;
+  return null;
 }
 
 function runLane(lane, repoRoot) {
@@ -144,51 +195,69 @@ function runLane(lane, repoRoot) {
   run("npm", ["run", "validate"], repoRoot);
 }
 
-function readStdin() {
-  try {
-    return readFileSync(0, "utf8");
-  } catch {
-    return "";
+/** The full lane leaves out the slow archipelago compile, which CI runs when these paths can affect it. */
+async function noteWorldLane(paths) {
+  let affected = true; // an unknown change set, or a closure that cannot be traced, may affect it
+  if (paths !== null) {
+    try {
+      // Imported here so the docs lane needs no installed dependencies.
+      const { isWorldAffected } = await import("../harbour/archipelago/closure.mjs");
+      affected = await isWorldAffected(paths);
+    } catch { /* keep the note */ }
   }
+  if (affected) console.log("Note: these changes can affect the archipelago compile, which this lane does not run. Also run `npm run test:world`.");
+}
+
+async function readPrePushStdin() {
+  if (process.stdin.isTTY) {
+    throw new Error("--pre-push reads git's update lines from stdin, but stdin is a terminal. Drop the flag to validate local changes.");
+  }
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseArgs(argv) {
-  let prePush = false;
-  let remoteName = "origin";
+  const parsed = { help: false, prePush: false, remoteName: "origin" };
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--pre-push") {
-      prePush = true;
-      continue;
-    }
-    if (arg === "--remote") {
+    if (arg === "--help" || arg === "-h") {
+      parsed.help = true;
+    } else if (arg === "--pre-push") {
+      parsed.prePush = true;
+    } else if (arg === "--remote") {
       const value = argv[index + 1];
-      if (!value) throw new Error("--remote requires a value");
-      remoteName = value;
+      if (!value || value.startsWith("-")) throw new Error("--remote requires a value");
+      parsed.remoteName = value;
       index += 1;
-      continue;
+    } else {
+      throw new Error(`Unknown argument: ${arg}\n\n${USAGE}`);
     }
-    throw new Error(`Unknown argument: ${arg}`);
   }
 
-  return { prePush, remoteName };
+  return parsed;
 }
 
-function main() {
-  const repoRoot = process.cwd();
-  const { prePush, remoteName } = parseArgs(process.argv.slice(2));
-  if (prePush) {
-    const paths = collectPrePushChangedPaths(readStdin(), { cwd: repoRoot, remoteName });
-    runLane(chooseValidationLane(paths), repoRoot);
+async function main() {
+  const { help, prePush, remoteName } = parseArgs(process.argv.slice(2));
+  if (help) {
+    console.log(USAGE);
     return;
   }
 
-  const status = execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot }).toString("utf8");
-  const paths = parseChangedPaths(status);
-  runLane(chooseValidationLane(paths), repoRoot);
+  const cwd = process.cwd();
+  const paths = prePush
+    ? collectPrePushChangedPaths(await readPrePushStdin(), { cwd, remoteName })
+    : collectChangedPaths({ cwd, remoteName });
+  const lane = chooseValidationLane(paths);
+  if (lane === "full" && !prePush) await noteWorldLane(paths);
+  runLane(lane, cwd);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  main().catch((error) => {
+    console.error(`[validate:changed] ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(error?.exitCode ?? 1);
+  });
 }

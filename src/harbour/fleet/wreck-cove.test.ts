@@ -6,16 +6,19 @@ import { WB_SOLID_MRT_INK } from "../world/materials";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { inScarletGuard } from "./livery";
 import { ITEM_LOA, KIT_PLAN } from "./wreck-forms";
+import { COVE_REGISTER, COVE_SLOTS_MIN } from "../../../scripts/harbour/archipelago/cove";
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
-import { causeFamily } from "../ui/cemetery-classify";
+import { causeFamily } from "../model/cemetery-classify";
 import {
-  buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero, isWreckAnniversary,
-  PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
-  TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
-  toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
+  buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero,
+  PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
+import {
+  isWreckAnniversary, TORO_GLOW, TORO_MAX, TORO_PER_COIN, TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
+  toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom,
+} from "./toro-nagashi";
 
 // peak caps under the $1B hero line (the hero rule has its own tests below)
 const dead: CoveDead[] = Array.from({ length: 88 }, (_, i) => ({ id: `dead-${i}`, name: `Dead ${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (8.9 - i * 0.05) }));
@@ -155,7 +158,7 @@ describe("Wreck Cove stories", () => {
     expect(of("spiral-3").scale).toBeCloseTo(hs * heroFit("wreck_capsized") * heroSpread(1.02e9), 9);
   });
 
-  it("stages the whole 135-coin register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
+  it("stages the whole register on the island's cove: every dead coin a wreck, the five heroes great hulks", () => {
     const cove = (layout as unknown as { zones: { wreckCove: {
       slots: Array<{ id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank: number; kit: string; scale: number; sits: "sand" | "water" }>;
       memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
@@ -163,8 +166,8 @@ describe("Wreck Cove stories", () => {
     } } }).zones.wreckCove;
     const deadAll: CoveDead[] = register.map((d) => ({ id: d.id, name: d.name, symbol: d.symbol, deathDate: d.deathDate,
       peakMcap: d.peakMcap ?? null, family: causeFamily(d as Parameters<typeof causeFamily>[0]) }));
-    expect(deadAll).toHaveLength(135);
-    expect(cove.slots.length).toBe(135);
+    expect(deadAll).toHaveLength(COVE_REGISTER.length);
+    expect(cove.slots).toHaveLength(Math.max(COVE_SLOTS_MIN, COVE_REGISTER.length));
     expect(cove.slots.length).toBeGreaterThanOrEqual(deadAll.length);
     const slotsIn: CoveSlot[] = cove.slots.map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad, rank: s.rank, kit: s.kit, scale: s.scale, sits: s.sits }));
     const arc = cove.memorialArc.map((m) => ({ rank: m.rank, x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? MEMORIAL_SCALE }));
@@ -220,6 +223,7 @@ describe("Wreck Cove stories", () => {
 
   it("lays a fresh wreath only for a death within 90 days", () => {
     const now = Date.UTC(2026, 9, 14);
+    expect(freshDeath([{ deathDate: "invalid" }, { deathDate: "2026-09-01" }, { deathDate: "2026-09" }], now)?.deathDate).toBe("2026-09");
     expect(freshDeath([{ deathDate: "2026-05" }, { deathDate: "2025-01" }], now)).toBeNull();
     expect(freshDeath([{ deathDate: "2026-08" }, { deathDate: "2025-01" }], now)?.deathDate).toBe("2026-08");
     expect(freshDeath([{ deathDate: "2026-10-01" }], now)?.deathDate).toBe("2026-10-01");
@@ -229,7 +233,7 @@ describe("Wreck Cove stories", () => {
     const writes: Array<[string, boolean, number]> = [];
     let lamp: unknown = "unset";
     const svc = new CoveService((m, hi) => writes.push([m.id, m.memorial, hi]), (l) => { lamp = l; });
-    const mk = (id: string, memorial: boolean, l: [number, number, number] | null) => ({ id, inst: 0, item: "x", x: 0, y: 0, z: 0, h: 0, scale: 1, top: 2, len: 5, memorial, perch: null, lamp: l, lit: memorial, board: -1 });
+    const mk = (id: string, memorial: boolean, l: [number, number, number] | null) => ({ id, inst: 0, item: "x", x: 0, y: 0, z: 0, h: 0, scale: 1, top: 2, len: 5, memorial, lamp: l, lit: memorial, board: -1 });
     svc.set([mk("a", false, null), mk("a", true, [1, 2, 3]), mk("b", false, [4, 5, 6])]);
     expect(svc.mark("a")?.memorial).toBe(false);
     svc.focus("b", "a");
@@ -417,6 +421,13 @@ describe("P2-A Wreck Cove dignity: hero restoration, age patina, epitaph sigils"
   const within = (inner: readonly number[], outer: readonly number[]) =>
     inner[0] >= outer[0] - 1e-9 && inner[1] <= outer[1] + 1e-9 && inner[2] >= outer[2] - 1e-9 && inner[3] <= outer[3] + 1e-9;
   const plan = (item: string, k: number) => KIT_PLAN[item].map((v) => v * k);
+
+  it("caps upright hero forms without applying the ordinary slot limit to other heroes", () => {
+    expect(heroCauseForm("counterparty", "wreck_great_hulk", 3, false)).toEqual(["wreck_stern_section", 1.3]);
+    expect(heroCauseForm("run", "wreck_great_hulk", 3, false)).toEqual(["wreck_mast_stump", 1.4]);
+    expect(heroCauseForm("run", "wreck_great_hulk", 3, true)[1]).toBe(3 * heroFit("wreck_merchant_sunk"));
+    expect(heroCauseForm("spiral", "wreck_great_hulk", 3, false)[1]).toBe(3 * heroFit("wreck_capsized"));
+  });
 
   it("restores each cause's silhouette inside the great hulk's reserved plan, at every slot the compiler reserves", () => {
     for (const kit of Object.keys(ITEM_LOA)) for (const scale of [0.45, 0.8, 1, 1.4]) for (const water of [false, true]) {

@@ -3,6 +3,7 @@ import {
   getEdgeCache,
   jsonErrorResponse,
   reportEdgeCacheFailure,
+  sha256Hex,
   waitUntilOrVoid,
   withSecurityHeaders,
   type PagesContextWithWaitUntil,
@@ -51,8 +52,8 @@ function noContent(): Response {
   return withSecurityHeaders(new Response(null, { status: 204 }), LOG_SECURITY_RESPONSE_HEADERS);
 }
 
-function rejected(message: string, status: number): Response {
-  return jsonErrorResponse(message, status, LOG_SECURITY_RESPONSE_HEADERS);
+function rejected(message: string, status: number, headers?: HeadersInit): Response {
+  return jsonErrorResponse(message, status, LOG_SECURITY_RESPONSE_HEADERS, headers);
 }
 
 function sameOriginRequest(request: Request): boolean {
@@ -70,11 +71,6 @@ function clientIp(request: Request): string {
   if (cfIp) return cfIp;
   const forwardedFor = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   return forwardedFor || "unknown";
-}
-
-async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /**
@@ -97,6 +93,8 @@ function isSyntheticProbe(request: Request): boolean {
  */
 function rateLimitCacheKey(request: Request, bucket: string): Request {
   const url = new URL(request.url);
+  // Pages routes `/_log/` here too; one spelling keeps it on the same budget.
+  url.pathname = "/_log";
   url.search = `?${RATE_LIMIT_QUERY_PARAM}=${bucket}`;
   return new Request(url.toString(), { method: "GET" });
 }
@@ -113,8 +111,15 @@ async function isRateLimited(context: PagesContext): Promise<boolean> {
   // sky — so the caller stays the only thing the key is derived from.
   const bucket = await sha256Hex(clientIp(context.request));
   const cacheKey = rateLimitCacheKey(context.request, bucket);
-  const hit = await cache.match(cacheKey);
-  if (hit) return true;
+  // Fail open: losing the limiter for one request is cheaper than losing the error report it guards.
+  const hit = await cache.match(cacheKey).catch((error) => {
+    reportEdgeCacheFailure("log-rate-limit-read", error);
+    return undefined;
+  });
+  if (hit) {
+    void hit.body?.cancel();
+    return true;
+  }
 
   const cacheWrite = cache.put(
     cacheKey,
@@ -182,7 +187,7 @@ async function readLimitedText(request: Request, maxBytes: number): Promise<stri
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request } = context;
   if (request.method !== "POST") {
-    return rejected("Method not allowed", 405);
+    return rejected("Method not allowed", 405, { Allow: "POST" });
   }
 
   if (!sameOriginRequest(request)) {

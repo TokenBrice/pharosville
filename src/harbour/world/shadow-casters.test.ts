@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { CONTACT_FRAG, CONTACT_VERT, ContactShadows, contactDarkness, FIGURE_DARK, HULL_DARK } from "./contact-shadows";
 import { AUDIT_FRAMES, castFadeGlsl, contactShare, FADE_FROM, FIGURE_SHADOW_DIST, shadowShift, ShadowCasters, STALE_PX, type CasterState, type CasterView } from "./shadow-casters";
@@ -288,6 +288,17 @@ describe("E05 contact quads", () => {
     c.end(u, 1, [], 0, scene);
     expect(c.instances).toBe(1300);
     expect(c.mesh.geometry.getAttribute("iA").array[1299 * 4]).toBe(1299);
+    c.dispose();
+  });
+
+  it("frees the geometry's GPU state on growth, so three's cached 512-instance limit cannot cut the draw", () => {
+    const c = new ContactShadows(), u = createWorldUniforms(), freed = vi.fn();
+    c.mesh.geometry.addEventListener("dispose", freed);
+    const draw = (n: number) => { c.begin(true); for (let i = 0; i < n; i++) c.hull(i, 0, 0, 0, 2, 1, 1, 1); c.end(u, 1, [], 0, scene); };
+    draw(500); expect(freed).not.toHaveBeenCalled();
+    draw(624); expect(freed).toHaveBeenCalledOnce();
+    expect(c.mesh.geometry.instanceCount).toBe(624);
+    draw(600); expect(freed).toHaveBeenCalledOnce();
     c.dispose();
   });
 

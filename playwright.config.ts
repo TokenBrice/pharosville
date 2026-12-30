@@ -1,19 +1,12 @@
 import { defineConfig } from "@playwright/test";
 import {
-  PHAROSVILLE_BASE_VIEWPORT,
   buildBrowserProjects,
+  buildSharedUse,
   shouldReuseExistingServer,
 } from "./tests/helpers/playwright-config";
 
 const BASE_URL = "http://127.0.0.1:4173";
-const sharedUse = {
-  baseURL: BASE_URL,
-  viewport: PHAROSVILLE_BASE_VIEWPORT,
-  contextOptions: {
-    reducedMotion: "reduce" as const,
-  },
-  trace: "on-first-retry" as const,
-};
+const sharedUse = buildSharedUse(BASE_URL, "on-first-retry");
 
 export default defineConfig({
   testDir: "./tests/visual",

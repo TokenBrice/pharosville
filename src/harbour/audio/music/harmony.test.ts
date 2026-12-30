@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { composeAwakening, CORE_MOVEMENTS } from "./movements-core";
 import { EXT_MOVEMENTS } from "./movements-ext";
 import {
-  ALL_MIDI_PCS, bassMidiFor, type ChordQuality, isChordTone, isInKeyScale, LOW_REGISTER_MIDI,
+  bassMidiFor, type ChordQuality, isChordTone, isInKeyScale, LOW_REGISTER_MIDI,
   LOW_SAFE_REL, MODE_SCALES, MOVEMENT_KEYS, MusicClock, snapToChordOrScale,
   STALE_SUSPENDED_PROGRESSION, voiceLeadChord,
 } from "./music-clock";
@@ -28,7 +28,6 @@ describe("chapter harmony", () => {
       expect(m.maRangeSec).toEqual(rests[m.id]);
       expect(key.id).toBe(m.id);
       expect(key.tonicMidiPc).toBe(m.tonicMidiPc);
-      expect(key.leadVoice).toBe(m.leadVoice);
       expect(key.scale).toHaveLength(5);
       expect(key.scale).toContain(key.finalRel);
       for (const pc of key.scale) expect(key.scale.includes((pc + 1) % 12)).toBe(false);
@@ -51,7 +50,7 @@ describe("chapter harmony", () => {
       const suffix = quality === "maj" ? "" : quality === "min" ? "m" : quality;
       expect(symbol).toBe(roots[rootPc] + suffix);
       expect(pcs).toContain(rootPc);
-      expect(pcs.every((pc) => ALL_MIDI_PCS.includes(pc))).toBe(true);
+      expect(pcs.every((pc) => Number.isInteger(pc) && pc >= 0 && pc < 12)).toBe(true);
       expect(pcs.map((pc) => (pc + 12 - rootPc) % 12).sort((a, b) => a - b), symbol).toEqual(intervals[quality]);
     }
     expect(STALE_SUSPENDED_PROGRESSION.map((c) => c.symbol)).toEqual(["Dsus2", "Asus4", "Gsus2", "D5"]);
@@ -95,8 +94,7 @@ describe("chapter harmony", () => {
   });
 
   it("maps all roots into D2–C#3", () => {
-    expect(ALL_MIDI_PCS).toEqual(Array.from({ length: 12 }, (_, i) => i));
-    for (const pc of ALL_MIDI_PCS) {
+    for (let pc = 0; pc < 12; pc++) {
       const bass = bassMidiFor(pc);
       expect(bass >= 38 && bass <= 49).toBe(true);
       expect(bass % 12).toBe(pc);

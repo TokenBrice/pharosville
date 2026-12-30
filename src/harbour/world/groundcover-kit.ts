@@ -1,4 +1,7 @@
 import * as THREE from "three";
+import { ARCHETYPE_COUNT, GROUNDCOVER_ARCHETYPES, type GroundCoverArchetype } from "./hbgc-codec";
+
+export { ARCHETYPE_COUNT, GROUNDCOVER_ARCHETYPES, type GroundCoverArchetype };
 
 /**
  * Phase 4A — 7 zero-alpha-test opaque procedural ground-cover archetypes.
@@ -10,19 +13,6 @@ import * as THREE from "three";
  * - `aPart`      (float, 0 = stem / rock / pine-needle mound / planter pot, 1 = foliage / petal / scree)
  * - `aColorHint` (vec3, linear shading / AO / material tint hint)
  */
-
-export const GROUNDCOVER_ARCHETYPES = [
-  "grass",
-  "understory",
-  "maquis",
-  "flowers",
-  "rocks",
-  "coastal",
-  "urban",
-] as const;
-
-export type GroundCoverArchetype = (typeof GROUNDCOVER_ARCHETYPES)[number];
-export const ARCHETYPE_COUNT = GROUNDCOVER_ARCHETYPES.length;
 
 interface IndexedBuilder {
   pos: number[];

@@ -21,7 +21,7 @@ async function observe(input = upstreamFixtures(), atMs = TRUTH_NOW, headers: Pa
   await feed.start();
   feed.stop();
   const model = buildHarbourModel(feed.payloads, atMs, { dead: [] });
-  const targets = deriveTargets({ model, stablecoinsAttempted: true, chainsChange7d: feed.payloads.chains?.data?.globalChange7dPct });
+  const targets = deriveTargets({ model, chainsChange7d: feed.payloads.chains?.data?.globalChange7dPct });
   return { model, targets, payloads: feed.payloads, snapshot: eventSnapshot(model, feed.payloads, atMs) };
 }
 const obj = (value: unknown) => value as Record<string, unknown>;

@@ -2,15 +2,16 @@
 
     blender -b --factory-startup -P scripts/harbour/blender/titans/export.py [-- --only titan_usdt,...] [--no-compress]
 
-Raw GLBs -> outputs/harbour/titans/raw/
+Raw GLBs (--no-compress) -> outputs/harbour/titans/raw/
 Runtime  -> public/harbour/kit/titan_<coin>.glb (+ _lod) with EXT_meshopt_compression, and their .glb.gz twins
 Manifest -> public/harbour/kit/manifest.json (merged locally; Wave 3 integration regenerates the committed manifest & packs).
+A ship over its budget or dimensions stops the run before compression, and one that lost its _AO in a private staging directory
+stops it before anything is published: public/ changes only when every gate has passed.
 """
 import sys
 import os
 import json
 import struct
-import subprocess
 import importlib
 
 sys.dont_write_bytecode = True
@@ -36,10 +37,13 @@ from tt_titans import (  # noqa: E402
     TITANS, build, build_titan_lod, BUDGET_BY_CLASS, LOD_BUDGET_BY_CLASS, MAX_DIMS_BY_CLASS,
 )
 
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'titans', 'raw')
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, manifest_lock, write_manifest, gzip_file
+
+OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'titans')
 KIT = os.path.join(ROOT, 'public', 'harbour', 'kit')
-os.makedirs(RAW, exist_ok=True)
+os.makedirs(OUTPUT, exist_ok=True)
+os.makedirs(KIT, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -92,18 +96,6 @@ def fresh():
     ensure_titan_materials()
 
 
-def compress(src, dst):
-    r = subprocess.run(
-        ['npx', '-y', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst, '--level', 'medium'],
-        cwd=ROOT, capture_output=True, text=True,
-    )
-    if r.returncode != 0:
-        print('COMPRESS FAIL', dst, r.stderr[-800:])
-        raise SystemExit(1)
-    with open(dst + '.gz', 'wb') as f:
-        f.write(subprocess.run(['gzip', '-9', '-n', '-c', dst], check=True, capture_output=True).stdout)
-
-
 def verify_glb_ao(path):
     """Read GLB JSON chunk and return list of mesh names that carry `_AO`."""
     with open(path, 'rb') as f:
@@ -117,101 +109,106 @@ def verify_glb_ao(path):
     return has_ao
 
 
-hulls, lods, report, dim_errors = [], [], [], []
-for vid, coin, cls, _, desc in TITANS:
-    if ONLY and vid not in ONLY:
-        continue
-    full_budget = BUDGET_BY_CLASS[cls]
-    lod_budget = LOD_BUDGET_BY_CLASS[cls]
-    max_loa, max_beam = MAX_DIMS_BY_CLASS[cls]
+with export_dirs(OUTPUT, COMPRESS) as (_, RAW, STAGED):
 
-    fresh()
-    root, objs, R = build(vid, bake_ao=True)
-    fname = f'{vid}.glb'
-    raw_path, tris = export_glb(root, fname)
-    loa = round(R.L, 2)
-    beam = round(R.H.B, 2)
-    if loa > max_loa + 1e-6 or beam > max_beam + 1e-6:
-        dim_errors.append((vid, cls, loa, beam, max_loa, max_beam))
+    hulls, lods, report, dim_errors = [], [], [], []
+    for vid, coin, cls, _, desc in TITANS:
+        if ONLY and vid not in ONLY:
+            continue
+        full_budget = BUDGET_BY_CLASS[cls]
+        lod_budget = LOD_BUDGET_BY_CLASS[cls]
+        max_loa, max_beam = MAX_DIMS_BY_CLASS[cls]
 
-    em = None
-    if R.emblem:
-        c, sz = R.emblem
-        main = objs.get('sail_main')
-        em = dict(
-            node='sail_main', uv='TEXCOORD_1', rect=[0, 0, 1, 1], centre_m=gl(c), size_m=round(sz, 3),
-            reads_from='ahead' if main is not None and main.parent.name == '_heel' else 'starboard',
+        fresh()
+        root, objs, R = build(vid, bake_ao=True)
+        fname = f'{vid}.glb'
+        raw_path, tris = export_glb(root, fname)
+        loa = round(R.L, 2)
+        beam = round(R.H.B, 2)
+        if loa > max_loa + 1e-6 or beam > max_beam + 1e-6:
+            dim_errors.append((vid, cls, loa, beam, max_loa, max_beam))
+
+        em = None
+        if R.emblem:
+            c, sz = R.emblem
+            main = objs.get('sail_main')
+            em = dict(
+                node='sail_main', uv='TEXCOORD_1', rect=[0, 0, 1, 1], centre_m=gl(c), size_m=round(sz, 3),
+                reads_from='ahead' if main is not None and main.parent.name == '_heel' else 'starboard',
+            )
+        e = dict(
+            id=vid, file=fname, family='titan', rig=R.rig, loa_m=loa, beam_m=beam,
+            freeboard_m=round(R.H.fb, 2), tris=tris, budget=full_budget, emblem=em,
+            nodes=node_info(root), coin=coin, look=desc,
         )
-    e = dict(
-        id=vid, file=fname, family='titan', rig=R.rig, loa_m=loa, beam_m=beam,
-        freeboard_m=round(R.H.fb, 2), tris=tris, budget=full_budget, emblem=em,
-        nodes=node_info(root), coin=coin, look=desc,
-    )
-    e['class'] = cls
-    report.append((fname, cls, loa, beam, tris, full_budget))
+        e['class'] = cls
+        report.append((fname, cls, loa, beam, tris, full_budget))
 
-    # Build LOD from a fresh non-AO build (same rig record, lightweight)
-    fresh()
-    root2, _objs2, R2 = build(vid, bake_ao=False)
-    for o in descendants(root2):
-        bpy.data.objects.remove(o, do_unlink=True)
-    lroot, _, _ = build_titan_lod(R2)
-    lname = f'{vid}_lod.glb'
-    _, ltris = export_glb(lroot, lname)
-    e['lod'] = lname
-    report.append((lname, cls, loa, beam, ltris, lod_budget))
-    hulls.append(e)
-    lods.append(dict(id=vid, file=lname, tris=ltris, budget=lod_budget))
+        # Build LOD from a fresh non-AO build (same rig record, lightweight)
+        fresh()
+        root2, _objs2, R2 = build(vid, bake_ao=False)
+        for o in descendants(root2):
+            bpy.data.objects.remove(o, do_unlink=True)
+        lroot, _, _ = build_titan_lod(R2)
+        lname = f'{vid}_lod.glb'
+        _, ltris = export_glb(lroot, lname)
+        e['lod'] = lname
+        report.append((lname, cls, loa, beam, ltris, lod_budget))
+        hulls.append(e)
+        lods.append(dict(id=vid, file=lname, tris=ltris, budget=lod_budget))
 
-print('\n--- TITAN EXPORT SUMMARY ---')
-for fname, cls, loa, beam, tr, bdg in report:
-    tag = 'OVER' if tr > bdg else 'ok'
-    print(f'EXPORT {fname:26s} [{cls:8s}] {loa:5.2f}x{beam:4.2f}m  tris={tr:5d}/{bdg:5d}  {tag}')
+    print('\n--- TITAN EXPORT SUMMARY ---')
+    for fname, cls, loa, beam, tr, bdg in report:
+        tag = 'OVER' if tr > bdg else 'ok'
+        print(f'EXPORT {fname:26s} [{cls:8s}] {loa:5.2f}x{beam:4.2f}m  tris={tr:5d}/{bdg:5d}  {tag}')
 
-over = [r for r in report if r[4] > r[5]]
-print('OVER BUDGET:', over)
-print('DIM ERRORS:', dim_errors)
+    over = [r for r in report if r[4] > r[5]]
+    print('OVER BUDGET:', over)
+    print('DIM ERRORS:', dim_errors)
+    if over or dim_errors:
+        raise SystemExit(1)
 
-if COMPRESS:
-    ao_missing = []
-    for fname, *_ in report:
-        src = os.path.join(RAW, fname)
-        dst = os.path.join(KIT, fname)
-        compress(src, dst)
-        if not fname.endswith('_lod.glb'):
-            ao_meshes = verify_glb_ao(dst)
-            if not {'hull', 'deck', 'mast'}.issubset(set(ao_meshes)):
-                ao_missing.append((fname, ao_meshes))
-    for e in hulls + lods:
-        e['kb'] = round(os.path.getsize(os.path.join(KIT, e['file'])) / 1024, 1)
-    tot_glb = sum(os.path.getsize(os.path.join(KIT, e['file'])) for e in hulls + lods)
-    tot_gz = sum(os.path.getsize(os.path.join(KIT, e['file'] + '.gz')) for e in hulls + lods)
-    print(f'COMPRESSED TOTAL ({len(hulls)} full + {len(lods)} LOD): {tot_glb / 1024:.1f} KB meshopt GLB | {tot_gz / 1024:.1f} KB .glb.gz')
-    print('AO VERIFICATION (missing hull/deck/mast _AO in meshopt GLB):', ao_missing)
+    if COMPRESS:
+        ao_missing = []
+        for fname, *_ in report:
+            src = os.path.join(RAW, fname)
+            dst = os.path.join(STAGED, fname)
+            compress(src, dst)
+            gzip_file(dst)
+            if not fname.endswith('_lod.glb'):
+                ao_meshes = verify_glb_ao(dst)
+                if not {'hull', 'deck', 'mast'}.issubset(set(ao_meshes)):
+                    ao_missing.append((fname, ao_meshes))
+        for e in hulls + lods:
+            e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+        tot_glb = sum(os.path.getsize(os.path.join(STAGED, e['file'])) for e in hulls + lods)
+        tot_gz = sum(os.path.getsize(os.path.join(STAGED, e['file'] + '.gz')) for e in hulls + lods)
+        print(f'COMPRESSED TOTAL ({len(hulls)} full + {len(lods)} LOD): {tot_glb / 1024:.1f} KB meshopt GLB | {tot_gz / 1024:.1f} KB .glb.gz')
+        print('AO VERIFICATION (missing hull/deck/mast _AO in meshopt GLB):', ao_missing)
 
-    mpath = os.path.join(KIT, 'manifest.json')
-    with open(mpath) as f:
-        M = json.load(f)
-    done = {e['id'] for e in hulls}
-    M['hulls'] = [h for h in M.get('hulls', []) if h['id'] not in done] + hulls
-    M['lods'] = [h for h in M.get('lods', []) if h['id'] not in done] + lods
-    T = M.get('titans', {}).get('coins', {})
-    T.update({e['coin']: e['id'] for e in hulls})
-    M['titans'] = dict(
-        generator='scripts/harbour/blender/titans/export.py (lookdev: scripts/harbour/blender/titans/lineup.py)',
-        note='Top-10 classical hero ships for the majors, appended to "hulls"/"lods" with family "titan" (never picked '
-             'by a peg family). For all Titans, rig "syracusia" identifies the shared construction template. '
-             'Each hull’s look describes its silhouette, including the RLUSD trireme. '
-             'Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
-             'They keep their own paint: no _PAINT regions and a painted (not _BRAND) boot-top; pennants and sail '
-             'covers still take the brand colour; static hull/deck/mast carry E15 BVHTree _AO. Runtime map: src/harbour/fleet/titans.ts.',
-        coins=T,
-    )
-    with open(mpath, 'w') as f:
-        json.dump(M, f, indent=1)
-    print('manifest merged', mpath)
-    if ao_missing:
-        raise SystemExit(2)
+        if ao_missing:
+            raise SystemExit(2)
 
-if over or dim_errors:
-    raise SystemExit(1)
+        mpath = os.path.join(KIT, 'manifest.json')
+        files = [name for fname, *_ in report for name in (fname, fname + '.gz')]
+        with manifest_lock():
+            with open(mpath, encoding='utf-8') as f:
+                M = json.load(f)
+            for sec, built in (('hulls', hulls), ('lods', lods)):
+                new = {e['id']: e for e in built}    # rebuilt ships keep their places, so --only moves nothing
+                M[sec] = [new.pop(e['id'], e) for e in M.get(sec, [])] + list(new.values())
+            T = M.get('titans', {}).get('coins', {})
+            T.update({e['coin']: e['id'] for e in hulls})
+            M['titans'] = dict(
+                generator='scripts/harbour/blender/titans/export.py (lookdev: scripts/harbour/blender/titans/lineup.py)',
+                note='Top-10 classical hero ships for the majors, appended to "hulls"/"lods" with family "titan" (never picked '
+                     'by a peg family). For all Titans, rig "syracusia" identifies the shared construction template. '
+                     'Each hull’s look describes its silhouette, including the RLUSD trireme. '
+                     'Same node/morph/material contract as the kit hulls, built at runtime size (draw at scale 1). '
+                     'They keep their own paint: no _PAINT regions and a painted (not _BRAND) boot-top; pennants and sail '
+                     'covers still take the brand colour; static hull/deck/mast carry E15 BVHTree _AO. Runtime map: src/harbour/fleet/titans.ts.',
+                coins=T,
+            )
+            pairs = [(os.path.join(STAGED, name), os.path.join(KIT, name)) for name in files]
+            write_manifest(mpath, M, pairs)
+        print('manifest merged', mpath)

@@ -22,9 +22,7 @@ import {
 } from "./noise-pool";
 import { OUTPUT_WIDTH, OutputStage } from "./output-stage";
 import { fnv1a, makeRng, streamRng } from "./rng";
-import { SampleBank } from "./sample-bank";
 import { bassPanFactor, place } from "./spatial";
-import { AudioClock, Transport } from "./transport";
 import { foleyGrain } from "./ui-foley";
 import { VoicePool } from "./voices";
 
@@ -174,7 +172,6 @@ describe("mix", () => {
     expect(BALANCE.music).toEqual({ musicDb: 2.5, ambienceDb: -3.5 });
     expect(BALANCE.sea).toEqual({ musicDb: -3.5, ambienceDb: 2.0 });
     expect(DUCK_TABLE.nearThunder).toEqual({ musicDb: -6, ambienceDb: -4, attack: 0.06, release: 1.8 });
-    expect(DUCK_TABLE.musicPhrase.musicDb).toBe(0);
     expect(AIR_RETURN_GAIN).toBe(0.55);
     expect(AIR_SENDS).toEqual({ music: 0.65, ambience: 0.14, cue: 0.4 });
     expect(MUSIC_LAYER_SENDS).toEqual({
@@ -325,70 +322,6 @@ describe("noise pool", () => {
     let other = otherGen.next();
     while (!other.done) other = otherGen.next();
     expect(sameSamples(firstSeed3!, other.value)).toBe(false);
-  });
-});
-
-describe("sample bank", () => {
-  const buf = (frames: number, ch = 2) => ({ length: frames, numberOfChannels: ch, sampleRate: 48000 }) as unknown as AudioBuffer;
-
-  it("accounts bytes exactly and evicts least-recently-used unpinned, unlocked buffers", () => {
-    let now = 0;
-    const bank = new SampleBank({ budgetBytes: 3 * 8000, now: () => now });
-    bank.put("a", buf(1000)); now = 1;
-    bank.put("b", buf(1000)); now = 2;
-    bank.put("c", buf(1000)); now = 3;
-    expect(bank.bytes).toBe(24000);
-    bank.get("a"); now = 4;
-    bank.put("d", buf(1000));
-    expect(bank.has("b")).toBe(false);
-    expect(["a", "c", "d"].every((k) => bank.has(k))).toBe(true);
-    expect(bank.bytes).toBe(24000);
-  });
-
-  it("charges acquired generations until their last release and refuses oversized replacements atomically", () => {
-    const bank = new SampleBank({ budgetBytes: 120 });
-    const first = buf(10), second = buf(5);
-    expect(bank.put("a", first)).toBe(true);
-    const release1 = bank.acquire("a")!, release2 = bank.acquire("a")!;
-    expect(bank.put("a", first)).toBe(true);
-    expect(bank.put("a", buf(6))).toBe(false);
-    expect(bank.get("a")).toBe(first);
-    expect(bank.put("a", second)).toBe(true);
-    expect(bank.refs("a")).toBe(0);
-    expect(bank.bytes).toBe(120);
-    expect(bank.put("too big", buf(16), { pinned: true })).toBe(false);
-    expect(bank.get("a")).toBe(second);
-    release1();
-    release1();
-    expect(bank.bytes).toBe(120);
-    release2();
-    expect(bank.bytes).toBe(40);
-    expect(bank.put("a", buf(15))).toBe(true);
-    expect(bank.bytes).toBe(120);
-  });
-
-  it("never evicts an acquired buffer or a pinned one; trims idle buffers after 60 s", () => {
-    let now = 0;
-    const bank = new SampleBank({ budgetBytes: 2 * 4000, now: () => now });
-    bank.put("p", buf(500), { pinned: true });
-    bank.put("x", buf(500));
-    const release = bank.acquire("x")!;
-    now = 5;
-    expect(bank.put("y", buf(500))).toBe(false);
-    expect(bank.has("p") && bank.has("x")).toBe(true);
-    expect(bank.has("y")).toBe(false);
-    expect(bank.bytes).toBe(8000);
-    expect(bank.delete("x")).toBe(false);
-    now = 70;
-    expect(bank.trim()).toEqual([]);
-    release();
-    release();
-    expect(bank.refs("x")).toBe(0);
-    now = 140;
-    expect(bank.trim()).toEqual(["x"]);
-    expect(bank.has("p")).toBe(true);
-    expect(bank.bytes).toBe(4000);
-    expect(bank.acquire("nope")).toBeNull();
   });
 });
 
@@ -934,14 +867,15 @@ describe("duck scheduler", () => {
     expect(p.events.filter((e) => e.type === "set")).toHaveLength(0);
   });
 
-  it("prunes and reports the hourly duty fraction", () => {
+  it("prunes only the ducks that have fully released", () => {
     const d = new DuckScheduler();
     d.schedule({ from: 100, until: 110, depthDb: -3, attack: 1, release: 2 });
     d.schedule({ from: 105, until: 108, depthDb: -6, attack: 0.1, release: 1 });
-    expect(d.hourlyDutyFraction(3600, 3600)).toBeCloseTo(12 / 3600, 12);
+    d.prune(110);
+    expect(d.count).toBe(1); // the first is still releasing (to 112)
+    expect(d.valueAt(110)).toBeCloseTo(dbToGain(-3), 12);
     d.prune(200);
     expect(d.count).toBe(0);
-    expect(d.hourlyDutyFraction(3600, 3600)).toBeCloseTo(12 / 3600, 12);
   });
 });
 
@@ -960,15 +894,18 @@ describe("cue governor", () => {
     const g = new CueGovernor();
     g.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
     expect(g.drain(0.2)).toHaveLength(1);
-    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 30 })).toBe(false);
-    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 45.3 })).toBe(true);
-    g.submit({ kind: "gull", tier: "scenery", at: 45.3 });
-    g.submit({ kind: "hover", tier: "ui", at: 45.45 });
-    const out = g.drain(45.5);
-    expect(out.map((c) => c.kind)).toEqual(["foghorn", "gull", "hover"]);
+    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 25 })).toBe(false);
+    expect(g.submit({ kind: "foghorn", tier: "ceremonial", at: 25.3 })).toBe(true); // just under its own 26–32 s
+    g.submit({ kind: "gull", tier: "scenery", at: 25.3 });
+    g.submit({ kind: "audition", tier: "ui", at: 25.45 });
+    const out = g.drain(25.5);
+    expect(out.map((c) => c.kind)).toEqual(["foghorn", "gull", "audition"]);
+    expect(g.submit({ kind: "audition", tier: "ui", at: 27.7 })).toBe(false); // outlasts its 2 s sample
+    expect(g.submit({ kind: "audition", tier: "ui", at: 27.8 })).toBe(true);
+    g.drain(27.8);
     // staleness: a world cue drained 1.6 s late is dropped; a ui cue after 150 ms too
     g.submit({ kind: "hull", tier: "world", at: 100 });
-    g.submit({ kind: "hover2", tier: "ui", at: 101.5 });
+    g.submit({ kind: "brush", tier: "ui", at: 101.5 });
     expect(g.drain(101.7)).toEqual([]);
     // cap: only as many as free voices
     for (const k of ["a", "b", "c"]) g.submit({ kind: k, tier: "world", at: 200 });
@@ -1059,50 +996,10 @@ describe("voice pool", () => {
     expect(s.released).toBe(true);
     const a = pool.admit(voiceSpec("music", 1, 8))!;
     pool.admit(voiceSpec("world", 2, 8));
-    expect(pool.retractLane("music", 0.5)).toBe(1);
+    expect(pool.retractLanes(["music"], 0.5)).toBe(1);
     expect(pool.laneCount("music")).toBe(0);
     expect(pool.retiringCount).toBe(1);
     expect(fakeNode(a.source).stopped).toBeCloseTo(7.1 + 0.505, 9);
-  });
-});
-
-describe("transport", () => {
-  it("schedules within the lookahead, drops overdue events, never bursts catch-up", () => {
-    let clock = 0;
-    const tr = new Transport({ clock: () => clock, manual: true });
-    const ran: number[] = [];
-    tr.schedule(0.004, (w) => ran.push(w));
-    tr.schedule(tr.now, (w) => ran.push(w));
-    tr.schedule(1.0, (w) => ran.push(w));
-    tr.schedule(3.0, (w) => ran.push(w));
-    const windows: [number, number][] = [];
-    tr.addProducer((a, b) => windows.push([a, b]));
-    expect(tr.tick(0)).toEqual({ ran: 2, dropped: 1 });
-    expect(ran).toEqual([0.005, 1.0]);
-    clock = 0.25;
-    tr.tick();
-    expect(windows[1]).toEqual([1.5, 1.75]);
-    // a 10 s stall: the overdue event is dropped, the producer restarts from now (no 10 s burst)
-    clock = 10;
-    expect(tr.tick()).toEqual({ ran: 0, dropped: 1 });
-    expect(windows[2]![0]).toBeCloseTo(10.005, 12);
-    expect(tr.now).toBeCloseTo(10.005, 12);
-    expect(tr.ahead).toBe(11.5);
-    expect(tr.wakeMs).toBe(250);
-    tr.start();
-    expect(tr.running).toBe(false);
-  });
-
-  it("AudioClock maps performance time via getOutputTimestamp, with a safe fallback", () => {
-    let perf = 1000;
-    const ac = { currentTime: 5, getOutputTimestamp: () => ({ contextTime: 4.95, performanceTime: 990 }) };
-    const clock = new AudioClock(ac as unknown as BaseAudioContext, () => perf);
-    expect(clock.contextTimeAt(1000)).toBeCloseTo(4.96, 9);
-    expect(clock.outputLatency).toBeCloseTo(0.05, 9);
-    const bare = new AudioClock({ currentTime: 2 } as unknown as BaseAudioContext, () => perf);
-    expect(bare.contextTimeAt(1500)).toBeCloseTo(2.5, 9);
-    perf = 2500;
-    expect(bare.contextTimeAt(2500)).toBeCloseTo(2, 9); // resynced after 1 s
   });
 });
 
@@ -1136,7 +1033,6 @@ describe("graph", () => {
     const layers = g.input.musicLayers;
     const wetChain = [n.musicWetIn!, n.musicWetShelf!, n.musicWetVeil!, n.musicWetAttn!, n.musicWetDuck!, n.musicWetFader!, fakeNode(g.input.air)];
     for (let i = 1; i < wetChain.length; i++) expect(wetChain[i - 1]!.targets()).toEqual([wetChain[i]]);
-    g.setAirSends({ music: 0.4 }, 0.3);
     for (const name of ["pad", "lead", "accomp", "bass"] as const) {
       const [dry, wet] = fakeNode(layers[name]).targets();
       expect(dry!.gain.value).toBe(MUSIC_LAYER_SENDS[name].dry);
@@ -1144,7 +1040,7 @@ describe("graph", () => {
       const [input, subtract] = dry!.targets();
       expect(input).toBe(g.input.music);
       expect(subtract!.gain.value).toBe(-AIR_SENDS.music);
-      expect(subtract!.gain.last()!.v).toBe(-n.musicAirSend!.gain.last()!.v);
+      expect(subtract!.gain.value).toBe(-n.musicAirSend!.gain.value);
       expect(subtract!.targets()).toEqual([n.musicWetIn]);
       if (name === "bass") {
         const hp = wet!.targets()[0]!;
@@ -1210,11 +1106,8 @@ describe("graph", () => {
     expect(db(n.musicFader!.gain.value)).toBeCloseTo(2.5, 9);
     g.setBalance("sea", 1);
     expect(db(n.ambienceFader!.gain.last()!.v)).toBeCloseTo(2, 9);
-    g.duck("musicPhrase", 1);
-    expect(n.duckM!.gain.events).toHaveLength(2); // a flat line at unity (no music duck)
-    expect(n.duckM!.gain.events.every((e) => e.v === 1)).toBe(true);
-    expect(Math.min(...n.duckA!.gain.events.map((e) => e.v))).toBeCloseTo(dbToGain(-2.5), 9);
     g.duck("nearThunder", 2);
+    expect(Math.min(...n.duckA!.gain.events.map((e) => e.v))).toBeCloseTo(dbToGain(-4), 9);
     expect(Math.min(...n.duckM!.gain.events.map((e) => e.v))).toBeCloseTo(dbToGain(-6), 9);
     expect(n.uiFoleyFader!.gain.events).toHaveLength(0);
     expect(veilHz(0, 0, 48000)).toBe(22000);
@@ -1318,8 +1211,9 @@ describe("graph", () => {
       ac.currentTime = 4.1;
       const gate = n.fadeGate!.gain;
       FakeWorkletNode.created.find((node) => node.kind === `worklet:${LIMITER_PROCESSOR_NAME}`)!.onprocessorerror!();
-      // it holds the gate where it is (the param's current value), never a step to 0
-      expect(gate.events.find((e) => e.type === "set" && e.t === 4.1)!.v).toBe(gate.value);
+      // it holds the gate where its automation has it by now (a browser's `value` can lag a frame), never a step to 0
+      const held = gate.events.find((e) => e.type === "set" && e.t === 4.1)!.v;
+      expect(held).toBeCloseTo(intended === 0 ? 0.01 ** 0.9 * 0.75 : 0.2, 6);
       expect(gate.events.slice(-2)).toEqual([
         { type: "lin", v: 0, t: 4.1 + FALLBACK_DIP_SEC },
         { type: "lin", v: intended, t: 4.1 + FALLBACK_RISE_SEC },
@@ -1371,8 +1265,10 @@ describe("audio core", () => {
     expect(core.graph.bytes).toBe(1_843_200);
     expect(core.bytes).toBeLessThan(PCM_BUDGET_BYTES);
     expect(UI_GRAIN_BYTES).toBe(foleyGrain(asAc(ac)).length * 4);
-    expect(core.bank.budgetBytes).toBe(PCM_BUDGET_BYTES - core.graph.bytes - NOISE_POOL_BYTES - UI_GRAIN_BYTES);
-    expect(core.transport.manual).toBe(true);
+    const free = PCM_BUDGET_BYTES - core.graph.bytes - NOISE_POOL_BYTES - UI_GRAIN_BYTES;
+    expect(core.reserveExternal("probe", free + 1)).toBe(false);
+    expect(core.reserveExternal("probe", free)).toBe(true);
+    core.releaseExternal("probe");
     await expect(core.limiterReady).resolves.toBe("native"); // no AudioWorkletNode global in Node
     expect(core.limiterMode).toBe("native");
     core.trim();
@@ -1387,7 +1283,7 @@ describe("audio core", () => {
     await Promise.all([core.airReady, core.limiterReady]);
     expect(core.airMode).toBe("worklet");
     expect(core.bytes).toBe(fdnAirBytes(8000));
-    expect(core.reserveExternal("clips", core.bank.budgetBytes)).toBe(true);
+    expect(core.reserveExternal("clips", PCM_BUDGET_BYTES - core.graph.air!.nativeBytes - UI_GRAIN_BYTES)).toBe(true);
     FakeWorkletNode.created.find((n) => n.kind === `worklet:${REVERB_PROCESSOR_NAME}`)!.onprocessorerror!();
     expect(core.airMode).toBe("native");
     expect(core.bytes + UI_GRAIN_BYTES).toBe(PCM_BUDGET_BYTES);
@@ -1402,16 +1298,14 @@ describe("audio core", () => {
     const air = Math.max(core.graph.bytes, core.graph.air?.nativeBytes ?? 0);
     expect(air).toBeGreaterThan(core.graph.bytes);
     const capacity = PCM_BUDGET_BYTES - air - NOISE_POOL_BYTES - UI_GRAIN_BYTES;
-    expect(core.bank.budgetBytes).toBe(capacity);
     const key = Symbol("hybrid-pcm");
     expect(core.reserveExternal(key, capacity)).toBe(true);
     expect(core.reserveExternal(key, capacity + 1)).toBe(false);
     expect(core.reserveExternal("other", 1)).toBe(false);
-    expect(core.bank.budgetBytes).toBe(0);
     FakeWorkletNode.created.find((n) => n.kind === `worklet:${REVERB_PROCESSOR_NAME}`)!.onprocessorerror!();
     expect(core.bytes + UI_GRAIN_BYTES).toBe(PCM_BUDGET_BYTES);
     core.releaseExternal(key);
-    expect(core.bank.budgetBytes).toBe(capacity);
+    expect(core.reserveExternal("other", capacity)).toBe(true);
     core.dispose();
   });
 
@@ -1421,12 +1315,12 @@ describe("audio core", () => {
     const clips = new ClipBank(ac, 1, { ledger: core });
     const capacity = PCM_BUDGET_BYTES - 2560;
     expect(core.reserveExternal("hybrid", capacity - 120)).toBe(true);
-    expect(core.bank.put("sample", ac.createBuffer(1, 10, 48000))).toBe(true);
+    expect(core.reserveExternal("sample", 40)).toBe(true);
     clips["store"]("lap", 0, ac.createBuffer(1, 20, 48000));
     expect(core.bytes).toBe(capacity);
     expect(core.reserveExternal("hybrid", capacity)).toBe(false);
     expect(core.reserveExternal("other", -4)).toBe(false);
-    expect(core.bank.put("sample", ac.createBuffer(1, 11, 48000))).toBe(false);
+    expect(core.reserveExternal("sample", 44)).toBe(false);
     clips["store"]("lap", 0, ac.createBuffer(1, 21, 48000));
     expect(clips.bytes).toBe(80);
     expect(core.bytes).toBe(capacity);
@@ -1440,14 +1334,14 @@ describe("audio core", () => {
     expect(core.reserveExternal("late", 4)).toBe(false);
   });
 
-  it("shares ONE voice pool and governor, with the caller's lane shares and cooldowns", () => {
+  it("shares ONE voice pool and governor, with the caller's lane shares", () => {
     const lanes = { music: 0, world: 13, ui: 2, ceremonial: 5 } as const;
-    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true, voiceLanes: lanes, governorCooldowns: { foghorn: 25 } });
+    const core = createHarbourAudio(asAc(new FakeContext(8000)), { noise: "none", manual: true, voiceLanes: lanes });
     expect(core.voices.lanes).toBe(lanes);
     expect(core.voices.cap).toBe(VOICE_CAP);
     core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 0 });
     expect(core.governor.drain(1)).toHaveLength(1);
-    expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true); // 25 s, not 45 s
+    expect(core.governor.submit({ kind: "foghorn", tier: "ceremonial", at: 26 })).toBe(true);
     core.dispose();
   });
 
@@ -1492,5 +1386,135 @@ describe("audio core", () => {
     torn.dispose();
     await expect(torn.noiseReady).resolves.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("playback safety: no timer, no NaN, no silent failure", () => {
+  const bridge = async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const ac = new FakeContext();
+    ac.state = "running";
+    const lim = new Limiter(asAc(ac));
+    await lim.ready;
+    return { ac, lim, comp: ac.ofKind("compressor")[0]! };
+  };
+
+  it("the limiter's swap poll rests while paused or on a stopped clock, and finishes once the clock moves again", async () => {
+    const { ac, lim, comp } = await bridge();
+    expect(vi.getTimerCount()).toBe(1);
+    lim.setPaused(true);
+    expect(vi.getTimerCount()).toBe(0);
+    lim.setPaused(false);
+    expect(vi.getTimerCount()).toBe(1);
+    ac.state = "suspended"; // frozen before the 50 ms fade is over, without a pause
+    await vi.advanceTimersByTimeAsync(200);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fakeNode(lim.input).targets()).toContain(comp);
+    ac.state = "running";
+    ac.currentTime = 1;
+    lim.setPaused(false);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(fakeNode(lim.input).targets()).not.toContain(comp);
+    expect(vi.getTimerCount()).toBe(0);
+    lim.dispose();
+  });
+
+  it("disposal clears the 800 ms boot timer and the swap poll at once", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("AudioWorkletNode", FakeWorkletNode);
+    const slow = new FakeContext();
+    slow.addModule.mockImplementation(() => new Promise(() => {}));
+    const lim = new Limiter(asAc(slow));
+    expect(vi.getTimerCount()).toBe(1);
+    lim.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    await expect(lim.ready).resolves.toBe("native");
+    const live = await bridge();
+    live.lim.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a worklet that cannot be wired leaves the native branch at unity", async () => {
+    vi.stubGlobal("AudioWorkletNode", class extends FakeWorkletNode { override connect(): never { throw new Error("no"); } });
+    const ac = new FakeContext();
+    const lim = new Limiter(asAc(ac), { waitForWorklet: true });
+    await expect(lim.ready).resolves.toBe("native");
+    const [nativeGain, workletGain] = ac.ofKind("gain").slice(3);
+    expect([nativeGain!.gain.last()!.v, workletGain!.gain.last()!.v]).toEqual([1, 0]);
+    lim.dispose();
+  });
+
+  it("a noise pool that cannot allocate settles as null instead of hanging", async () => {
+    vi.useFakeTimers();
+    const ac = new FakeContext(8000);
+    const core = createHarbourAudio(asAc(ac), { noise: "sliced", manual: true });
+    ac.createBuffer = () => { throw new RangeError("out of memory"); };
+    let done: unknown = "pending";
+    void core.noiseReady.then((p) => { done = p; });
+    for (let i = 0; i < 100_000 && done === "pending" && vi.getTimerCount(); i++) await vi.advanceTimersToNextTimerAsync();
+    await Promise.resolve();
+    expect(done).toBeNull();
+    core.dispose();
+  });
+
+  it("the Air's bake retries a refused buffer once, then plays dry without stranding the other lane", async () => {
+    vi.useFakeTimers();
+    const ac = new FakeContext(8000), make = ac.createBuffer.bind(ac);
+    let refusals = 0;
+    ac.createBuffer = () => { refusals++; throw new RangeError("out of memory"); };
+    const air = new HarbourAir(asAc(ac));
+    for (let i = 0; i < 20_000 && vi.getTimerCount(); i++) await vi.advanceTimersToNextTimerAsync();
+    expect(refusals).toBe(2);
+    expect(air.isBaked("day")).toBe(false);
+    ac.createBuffer = make;
+    air.setMood(1, 0, 0, 2);
+    for (let i = 0; i < 20_000 && !air.isBaked("night") && vi.getTimerCount(); i++) await vi.advanceTimersToNextTimerAsync();
+    expect(air.isBaked("night")).toBe(true);
+    air.dispose();
+  });
+
+  it("no input that is not a number reaches an AudioParam", () => {
+    const ac = new FakeContext(8000), g = createAudioGraph(asAc(ac), { manual: true });
+    for (const bad of [NaN, Infinity, -Infinity]) {
+      g.setAttention(bad); g.setVolumeStep(bad); g.rampGate(bad, 1, 0); g.holdGate(bad); g.duck("foghorn", bad, bad); g.duck("foghorn", 1, bad);
+      g.air!.setMood(bad, bad, bad, 0);
+      expect(Object.values(place({ pan: bad, distanceNorm: bad, f0Hz: bad })).filter((v) => typeof v === "number").every(Number.isFinite)).toBe(true);
+      expect(airMoodX(bad, 0.5, 0)).toBeGreaterThanOrEqual(0.4);
+      expect(veilHz(bad, 0, 48000)).toBeGreaterThan(0);
+    }
+    for (const n of ac.nodes) for (const p of [n.gain, n.frequency, n.Q, n.detune]) {
+      expect(Number.isFinite(p.value), n.kind).toBe(true);
+      for (const e of p.events) expect(Number.isFinite(e.v) && Number.isFinite(e.t), `${n.kind} ${JSON.stringify(e)}`).toBe(true);
+    }
+    g.dispose();
+  });
+
+  it("a voice admitted with a deadline that is not a number is still swept", () => {
+    const ac = new FakeContext();
+    let now = 5;
+    const pool = new VoicePool(() => now), source = ac.createBufferSource();
+    pool.admit({ lane: "world", priority: 1, startedAt: NaN, expectedEnd: NaN, gainNode: ac.createGain() as unknown as GainNode, nodes: [], source: source as unknown as AudioScheduledSourceNode });
+    now = 8;
+    expect(pool.sweep()).toBe(1);
+    expect(pool.size).toBe(0);
+  });
+
+  it("the governor discards one kind, or everything, still waiting", () => {
+    const governor = new CueGovernor(), ran: string[] = [];
+    const ask = (kind: string, at: number) => governor.submit({ kind, tier: "world", at });
+    const drain = (now: number) => { for (const c of governor.drain(now)) ran.push(c.kind); };
+    ask("audition", 1); ask("bell", 1);
+    governor.discardPending("audition");
+    drain(1.3);
+    expect(ran).toEqual(["bell"]);
+    ask("mint", 2);
+    governor.discardPending();
+    drain(2.3);
+    expect(ran).toEqual(["bell"]);
+    // a cue that never sounded spent no cooldown
+    ask("mint", 2.4);
+    drain(2.7);
+    expect(ran).toEqual(["bell", "mint"]);
   });
 });

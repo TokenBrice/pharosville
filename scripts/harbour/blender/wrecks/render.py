@@ -6,16 +6,15 @@
 Everything is built in-scene by the same builders the export uses, shaded with the style C kit material
 (pattern shader + per-corner weathering colours), lanterns on hb_emissive, windows on hb_window.
 """
-import sys, os, math, random
+import sys, os, math, random, site
+from pathlib import Path
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-STYLE_C = os.path.join(ROOT, 'agents', '2026-10-13-pharosville-reboot', 'p1', 'style-c')
+HERE = str(Path(__file__).resolve().parent)
+ROOT = str(Path(__file__).resolve().parents[4])
 sys.path.insert(0, HERE)
-sys.path.insert(1, STYLE_C)
-for p in ('/home/ahirice/.local/lib/python3.14/site-packages',):
-    if p not in sys.path:
-        sys.path.append(p)
+sys.path.insert(1, str(Path(HERE).parent / 'island'))
+if site.getusersitepackages() not in sys.path:     # Blender skips the user site; scipy may live there
+    sys.path.append(site.getusersitepackages())
 import bpy, bmesh
 import numpy as np
 from mathutils import Vector, Matrix
@@ -36,7 +35,7 @@ MODE = arg('--mode', 'wrecks')
 TIME = arg('--time', 'golden')
 SAMPLES = int(arg('--samples', '32'))
 PCT = int(arg('--pct', '100'))
-OUT = arg('--out', os.path.join(ROOT, 'agents', '2026-10-13-pharosville-reboot', 'p6', 'wrecks'))
+OUT = arg('--out', os.path.join(ROOT, 'outputs', 'harbour', 'wrecks', 'lookdev'))
 SCRATCH = os.path.join(ROOT, 'outputs', 'harbour', 'wrecks')
 os.makedirs(OUT, exist_ok=True); os.makedirs(SCRATCH, exist_ok=True)
 reset_scene()

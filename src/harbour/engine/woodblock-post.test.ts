@@ -9,19 +9,21 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as THREE from "three";
 import { BlendFunction, BloomEffect, EffectPass, FXAAEffect } from "postprocessing";
-import { describe, expect, it } from "vitest";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { describe, expect, it, vi } from "vitest";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { SCRUB_FRAG } from "./shaders/scrub";
 import { Fsr1Pass, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import {
+  bakeWashiPaper, createWashiPaperTexture, SOFTCLIP_KNEE, WASHI_SIZE, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
+  woodblockFinishedBeaconY, woodblockSoftclipRgb,
   WASHI_FIBRE_STD, WASHI_GAIN, WASHI_GLSL, WASHI_GRAIN_GAIN, WASHI_GRAIN_RMS, WASHI_GRAIN_STD, WASHI_MOD_MAX, WASHI_POOL, WASHI_RMS,
 } from "./shaders/washi";
 import {
-  ATLAS_SEAM, bakeWashiPaper, createWashiPaperTexture, DEFAULT_HORIZON_DIST, KENTO, kentoPx, KEYLINE_GLOW_GUARD, KEYLINE_RECESSION,
-  KEYLINE_SHADOW_PX, keylineMoodInk, LITE_CREASE, SUYARI_EMBOSS, SUYARI_MOODS, suyariPigment, WASHI_SIZE, WB_FUCHI,
-  LITE_HORIZON_FADE, SOFTCLIP_KNEE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
-  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect, WB_BEACON_CORE, WB_BEACON_ROLLOFF, WB_SOFTCLIP_GLSL,
-  woodblockFinishedBeaconY, woodblockSoftclipRgb, LOUPE, PROOF_LENS_CODE, SURI_STAGES, WB_PROOF, WB_PROOF_PAPER_K,
+  ATLAS_SEAM, DEFAULT_HORIZON_DIST, KENTO, kentoPx, KEYLINE_GLOW_GUARD, KEYLINE_RECESSION,
+  KEYLINE_SHADOW_PX, keylineMoodInk, LITE_CREASE, SUYARI_EMBOSS, SUYARI_MOODS, suyariPigment, WB_FUCHI,
+  LITE_HORIZON_FADE, STALE_STRATA, SUYARI_FINGERS, SUYARI_NIGHT, WB_GOLD_RIM, WoodblockCompositePass,
+  WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect,
+  LOUPE, PROOF_LENS_CODE, SURI_STAGES, WB_PROOF, WB_PROOF_PAPER_K,
 } from "./woodblock-post";
 import { WB_FINISHED_BEACON, WB_KEYLINE_MOOD_INK, WOODBLOCK_TOKENS } from "../world/woodblock-palette";
 import {
@@ -252,7 +254,7 @@ describe("P1-02 RT1 layout v2: b7 valid · b6 gold · b5 thin · b4 inShadow · 
   it("scans src/harbour for wbInkTexel(: one 6-argument definition, 9 writers, LUT literal inks, inShadow only from the press", () => {
     const calls = harbourSources.flatMap(({ file, src }) => callArgs(src, "wbInkTexel").map((c) => ({ file, src, ...c })));
     const defs = calls.filter((c) => /vec4\s+$/.test(c.src.slice(Math.max(0, c.at - 8), c.at)));
-    expect(defs.map((d) => d.file)).toEqual([join("world", "shaders", "woodblock.ts")]);
+    expect(defs.map((d) => d.file)).toEqual([join("world", "shaders", "wb-ink.ts")]);
     expect(defs[0]!.args.map((a) => a.split(/\s+/).pop())).toEqual(["viewNormal", "objectId", "ink", "thin", "gold", "inShadow"]);
     const writers = calls.filter((c) => !defs.includes(c) && !/^\s*\*/.test(c.src.slice(c.src.lastIndexOf("\n", c.at) + 1, c.at)));
     expect(writers).toHaveLength(9);   // the press itself + fleet, waterfalls, solids, sky, crests, sea, koi-lagoon, house-flags
@@ -450,43 +452,35 @@ describe("P1-04 night suyari-gasumi: Prussian-indigo cut washi, fingered lobes",
   });
 });
 
-describe.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GLSL ES 3.00)", () => {
-  for (const lite of [false, true]) {
-    it(`composite${lite ? " (HB_LITE)" : ""}`, () => {
-      const c = compositeOf(lite);
-      const defs = Object.keys(c.material.defines).map((k) => `#define ${k}`).join("\n");
-      expect(compileGlsl("composite.frag", `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`)).toBe("");
-      c.dispose();
-    });
+/** Every press program through one compiler process; `finish` and `paper` get the mainImage caller postprocessing writes. */
+it.skipIf(!GLSLANG)("the press programs compile under glslangValidator (GLSL ES 3.00): composite, finish, paper, FSR RCAS", () => {
+  const HEAD = "#version 300 es\nprecision highp float;\nprecision highp int;\n";
+  const effectMain = (color: string) => `
+out vec4 fragColor;
+void main() { vec4 o; mainImage(${color}, gl_FragCoord.xy / 512.0, o); fragColor = o; }
+`;
+  const composite = (lite: boolean) => {
+    const c = compositeOf(lite);
+    const defs = Object.keys(c.material.defines).map((k) => `#define ${k}`).join("\n");
+    const src = `#version 300 es\n${defs}\nprecision highp float;\nprecision highp int;\n${c.material.fragmentShader}`;
+    c.dispose();
+    return src;
+  };
+  const paper = createWashiPaperTexture(16);
+  const finish = new WoodblockFinishEffect(paper), paperFx = new WoodblockPaperEffect(paper);
+  try {
+    expect(compileGlslBatch([
+      { name: "composite.frag", src: composite(false) },
+      { name: "composite-lite.frag", src: composite(true) },
+      // after three's colour-space chunk
+      { name: "finish.frag", src: `${HEAD}${THREE.ShaderChunk.colorspace_pars_fragment}\n${finish.getFragmentShader()}${effectMain("vec4(1.2, 0.8, 0.3, 1.0)")}` },
+      { name: "paper.frag", src: `${HEAD}${paperFx.getFragmentShader()}${effectMain("vec4(0.6, 0.5, 0.3, 1.0)")}` },
+      // with the washi, under three's GLSL1 → ES 3.00 shims
+      { name: "rcas.frag", src: `${HEAD}#define varying in\n#define texture2D texture\nout highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n` },
+    ])).toEqual(["", "", "", "", ""]);
+  } finally {
+    finish.dispose(); paperFx.dispose(); paper.dispose();
   }
-
-  it("finish (mainImage after three's colour-space chunk)", () => {
-    const paper = createWashiPaperTexture(16);
-    const finish = new WoodblockFinishEffect(paper);
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n${THREE.ShaderChunk.colorspace_pars_fragment}\n${finish.getFragmentShader()}
-out vec4 fragColor;
-void main() { vec4 o; mainImage(vec4(1.2, 0.8, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
-`;
-    expect(compileGlsl("finish.frag", src)).toBe("");
-    finish.dispose(); paper.dispose();
-  });
-
-  it("paper effect (mainImage)", () => {
-    const paper = createWashiPaperTexture(16);
-    const paperFx = new WoodblockPaperEffect(paper);
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n${paperFx.getFragmentShader()}
-out vec4 fragColor;
-void main() { vec4 o; mainImage(vec4(0.6, 0.5, 0.3, 1.0), gl_FragCoord.xy / 512.0, o); fragColor = o; }
-`;
-    expect(compileGlsl("paper.frag", src)).toBe("");
-    paperFx.dispose(); paper.dispose();
-  });
-
-  it("FSR RCAS with the washi (three's GLSL1 → ES 3.00 shims)", () => {
-    const src = `#version 300 es\nprecision highp float;\nprecision highp int;\n#define varying in\n#define texture2D texture
-out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\n${FSR_RCAS_FRAG}\n`;
-    expect(compileGlsl("rcas.frag", src)).toBe("");
-  });
 });
 
 describe("P1-12 D1=B beacon-only HDR rolloff and the analytic finished beacon", () => {
@@ -829,5 +823,37 @@ describe("P2-C press hooks: the Reader's Loupe, the living suri and press-proof 
     expect(hexToHsl(WB_PROOF.brass).hDeg).toBeGreaterThan(30);
     const p = new THREE.Color(WB_PROOF.paper);
     expect((0.2126 * p.r + 0.7152 * p.g + 0.0722 * p.b) * WB_PROOF_PAPER_K).toBeLessThan(0.9);
+  });
+});
+
+describe("WoodblockMRTPass scene partition", () => {
+  type Caches = { cachedNodes: unknown[]; cachedParents: unknown[]; renderables: unknown[]; cacheScene: unknown; ensureStructure(): void };
+  const pass = (scene: THREE.Scene) => {
+    const mrt = new WoodblockMRTPass(scene, new THREE.PerspectiveCamera());
+    return { mrt, caches: mrt as unknown as Caches };
+  };
+
+  it("lets go of every cached node when Low stops partitioning", () => {
+    const scene = new THREE.Scene(); scene.add(new THREE.Mesh());
+    const { mrt, caches } = pass(scene);
+    caches.ensureStructure();
+    expect(caches.cachedNodes.length).toBeGreaterThan(0);
+    mrt.setLite(true);
+    expect([caches.cachedNodes.length, caches.cachedParents.length, caches.renderables.length, caches.cacheScene]).toEqual([0, 0, 0, null]);
+    mrt.dispose();
+  });
+
+  it("warns once in development about overlays that would lose a shadow or hide a press mesh", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const press = new THREE.MeshBasicMaterial(); press.userData.wbMrt = true;
+    const scene = new THREE.Scene(), overlay = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial());
+    overlay.name = "overlay"; overlay.castShadow = true;
+    const child = new THREE.Mesh(new THREE.BufferGeometry(), press); child.name = "stone"; overlay.add(child);
+    scene.add(overlay);
+    const { mrt, caches } = pass(scene);
+    caches.ensureStructure();
+    scene.add(new THREE.Group()); caches.ensureStructure();
+    expect(warn.mock.calls.map(([m]) => m)).toEqual([expect.stringMatching(/overlay casts a shadow; overlay hides stone/)]);
+    warn.mockRestore(); mrt.dispose();
   });
 });

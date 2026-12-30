@@ -2,6 +2,8 @@
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
+import { parseRepositorySlug } from "./check-branch-protection.mjs";
+
 export const RELEASE_DEPLOY_KEY_TITLE = "pharosville-release-workflow";
 export const RELEASE_ACTIONS_CREDENTIAL = ["RELEASE", "TAG", "SSH", "KEY"].join("_");
 
@@ -20,9 +22,19 @@ export function validateReleaseCredentialState({ deployKeys = [], secrets = [] }
   return { deployKey, failures, secret };
 }
 
+const USAGE = [
+  "Usage: node scripts/pharosville/check-release-credentials.mjs [--repo <owner/repo>]",
+  "",
+  "Checks that the release tag deploy key and Actions secret exist. Reads names and access only, never values.",
+].join("\n");
+
 function parseArgs(argv) {
-  const args = { repo: "TokenBrice/pharosville" };
+  const args = { help: false, repo: "TokenBrice/pharosville" };
   for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--help" || argv[index] === "-h") {
+      args.help = true;
+      continue;
+    }
     if (argv[index] === "--repo" && argv[index + 1]) {
       args.repo = argv[index + 1];
       index += 1;
@@ -30,7 +42,6 @@ function parseArgs(argv) {
     }
     throw new Error(`Unknown or incomplete argument: ${argv[index]}`);
   }
-  if (!/^[^/\s]+\/[^/\s]+$/.test(args.repo)) throw new Error(`Invalid repository: ${args.repo}`);
   return args;
 }
 
@@ -39,7 +50,13 @@ function ghApiJson(endpoint) {
 }
 
 function main() {
-  const { repo } = parseArgs(process.argv.slice(2));
+  const args = parseArgs(process.argv.slice(2));
+  if (args.help) {
+    console.log(USAGE);
+    return;
+  }
+  const slug = parseRepositorySlug(args.repo);
+  const repo = `${slug.owner}/${slug.repo}`;
   const secretPayload = ghApiJson(`/repos/${repo}/actions/secrets?per_page=100`);
   const deployKeys = ghApiJson(`/repos/${repo}/keys?per_page=100`);
   const result = validateReleaseCredentialState({

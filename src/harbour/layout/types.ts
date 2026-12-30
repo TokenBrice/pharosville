@@ -140,6 +140,12 @@ export interface Mooring {
   class: HullClass;
   position: Vec3;
   swingRadius: number;
+  /** Where the hull's centre lies, on her rode from the buoy. */
+  boatCenter: Vec3;
+  headingRad: number;
+  /** Lane node id she comes and goes by. */
+  gate: string;
+  approach: Vec2[];
 }
 
 export type LayoutLightKind = "window" | "lamp" | "arch_lamp" | "pierhead" | "harbourlight" | "hearth";
@@ -167,10 +173,6 @@ export interface LayoutSea {
  */
 export type LayoutLabelKind =
   | "landmark" | "pier" | "harbour" | "shoals" | "farPorts" | "wreckCove" | "reserveAnchorage" | "roads" | "open" | "island" | "district";
-
-export const LAYOUT_LABEL_KINDS: readonly LayoutLabelKind[] = [
-  "landmark", "pier", "harbour", "shoals", "farPorts", "wreckCove", "reserveAnchorage", "roads", "open", "island", "district",
-];
 
 export interface LayoutLabel {
   id: string;
@@ -315,6 +317,3 @@ export interface HarbourLayout extends IdentityLayout {
   waterfalls?: WaterfallAnchorV3[];
   archipelago?: ArchipelagoAssetsV3;
 }
-
-/** The 'layout' service value (ctx.services.get("layout")). */
-export type LayoutService = HarbourLayout;

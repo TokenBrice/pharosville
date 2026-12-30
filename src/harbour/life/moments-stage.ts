@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { StagedMoment } from "../model/event-hub";
 import type { HarbourLayout } from "../layout/types";
@@ -68,13 +68,15 @@ export function flareGain(night: number, exposure = 1, ladderRef = 1): number {
   return rungGain(night, NIGHT_LUMINANCE_LADDER.civicDataFire, FLARE_LUMA, FLARE_PEAK, exposure, ladderRef);
 }
 
-function glowTexture(ring = false): THREE.Texture {
+function glowTexture(ring = false, premultiply = true): THREE.Texture {
   const n = 64, data = new Uint8Array(n * n * 4);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
     const r = Math.hypot(i + 0.5 - n / 2, j + 0.5 - n / 2) / (n / 2);
     // a soft disc, or (the collar) a soft annulus at 0.72 of the radius
     const a = ring ? Math.exp(-(((r - 0.72) / 0.1) ** 2)) : Math.max(0, 1 - r) ** 2.2;
-    data.set([255, 255, 255, Math.round(a * 255)], (j * n + i) * 4);
+    // GL_MAX ignores blend factors, so both coverage and the temporal fade must be in RGB.
+    const alpha = Math.round(a * 255), rgb = premultiply ? alpha : 255;
+    data.set([rgb, rgb, rgb, alpha], (j * n + i) * 4);
   }
   const t = new THREE.DataTexture(data, n, n);
   t.needsUpdate = true;
@@ -213,7 +215,7 @@ export class MomentsStage implements WorldSystem {
     this.glow = glowTexture();
     const beacon = reefBeacon(layout);
     if (beacon) {
-      this.flareMat = new THREE.SpriteMaterial({ map: this.glow, color: new THREE.Color(FLARE_HEX), transparent: true, depthWrite: false, opacity: 0, ...additive });
+      this.flareMat = new THREE.SpriteMaterial({ map: this.glow, color: new THREE.Color(FLARE_HEX), transparent: true, depthWrite: false, ...additive });
       this.flare = this.sprite(ctx, "moments-reef-flare", this.flareMat, beacon, 7);
     }
     if (!layout) return;
@@ -234,7 +236,7 @@ export class MomentsStage implements WorldSystem {
       this.places.shoals = { x, z };
     }
     // the opposing fires either side of the Customs stair
-    const customs = (layout as { civic?: Array<{ kind: string; position: number[]; rotationY: number }> }).civic?.find((c) => c.kind === "customs");
+    const customs = layout.civic?.find((c) => c.kind === "customs");
     if (customs) {
       const c = Math.cos(customs.rotationY), s = Math.sin(customs.rotationY), [px, py, pz] = customs.position;
       const at = (lx: number): [number, number, number] => [px + lx * c + FIRE_LOCAL[2] * s, py + FIRE_LOCAL[1], pz - lx * s + FIRE_LOCAL[2] * c];
@@ -245,7 +247,7 @@ export class MomentsStage implements WorldSystem {
     const ph = layout.pharos?.position ?? layout.landmarks?.find((l) => l.id === "pharos")?.position;
     if (ph) {
       this.ringTex = glowTexture(true);
-      const mat = new THREE.SpriteMaterial({ map: this.ringTex, color: new THREE.Color(COLLAR_HEX), transparent: true, depthWrite: false, opacity: 0, ...additive });
+      const mat = new THREE.SpriteMaterial({ map: this.ringTex, color: new THREE.Color(COLLAR_HEX), transparent: true, depthWrite: false, ...additive });
       this.collar = this.sprite(ctx, "moments-pharos-collar", mat, [ph[0], ph[1] + PHAROS_LANTERN_RISE, ph[2]], 22);
       this.places.pharos = { x: ph[0], z: ph[2] };
     }
@@ -256,7 +258,7 @@ export class MomentsStage implements WorldSystem {
       const cx = poly.reduce((a, p) => a + p[0], 0) / poly.length, cz = poly.reduce((a, p) => a + p[1], 0) / poly.length;
       this.coveLantern = this.sprite(ctx, "moments-cove-lantern", this.liteMat(COVE_LANTERN_HEX), [cx, sea + 1.4, cz], 2.4);
       const mist = new THREE.SpriteMaterial({
-        map: this.glow, color: new THREE.Color(COVE_MIST_HEX), transparent: true, depthWrite: false, opacity: 0,
+        map: glowTexture(false, false), color: new THREE.Color(COVE_MIST_HEX), transparent: true, depthWrite: false, opacity: 0,
         blending: THREE.CustomBlending, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
         blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       });
@@ -273,7 +275,7 @@ export class MomentsStage implements WorldSystem {
   }
 
   private liteMat(hex: string): THREE.SpriteMaterial {
-    return new THREE.SpriteMaterial({ map: this.glow, color: new THREE.Color(hex), transparent: true, depthWrite: false, opacity: 0, ...additive });
+    return new THREE.SpriteMaterial({ map: this.glow, color: new THREE.Color(hex), transparent: true, depthWrite: false, ...additive });
   }
 
   private sprite(ctx: EngineContext, name: string, mat: THREE.SpriteMaterial, at: readonly [number, number, number], scale: number): THREE.Sprite {
@@ -350,8 +352,7 @@ export class MomentsStage implements WorldSystem {
       this.flare.visible = on;
       if (on) {
         const k = flareAt((now - this.flareFrom) / 1000);
-        this.flareMat.opacity = k * FLARE_PEAK;
-        this.flareMat.color.set(FLARE_HEX).multiplyScalar(wb ? flareGain(night, exp, ref) : 1 + 1.5 * night);
+        this.flareMat.color.set(FLARE_HEX).multiplyScalar(k * FLARE_PEAK * (wb ? flareGain(night, exp, ref) : 1 + 1.5 * night));
       }
     }
     // recovery: the Chidori lift
@@ -374,8 +375,8 @@ export class MomentsStage implements WorldSystem {
     // flow-hour: the opposing fires (only the surging side(s))
     const fireOn = this.from.fires >= 0 && now < this.until.fires;
     const ft = (now - this.from.fires) / 1000;
-    this.fire(this.mintFire, MINT_FIRE_HEX, fireOn && (this.sides === "mint" || this.sides === "both") ? firesAt(ft) : 0, gainOf(wb, night, NIGHT_LUMINANCE_LADDER.civicDataFire, LUMA.mint, FIRE_PEAK, exp, ref));
-    this.fire(this.burnFire, BURN_FIRE_HEX, fireOn && (this.sides === "burn" || this.sides === "both") ? firesAt(ft, true) : 0, gainOf(wb, night, NIGHT_LUMINANCE_LADDER.civicDataFire, LUMA.burn, FIRE_PEAK, exp, ref));
+    this.fire(this.mintFire, MINT_FIRE_HEX, fireOn && (this.sides === "mint" || this.sides === "both") ? firesAt(ft) * FIRE_PEAK : 0, gainOf(wb, night, NIGHT_LUMINANCE_LADDER.civicDataFire, LUMA.mint, FIRE_PEAK, exp, ref));
+    this.fire(this.burnFire, BURN_FIRE_HEX, fireOn && (this.sides === "burn" || this.sides === "both") ? firesAt(ft, true) * FIRE_PEAK : 0, gainOf(wb, night, NIGHT_LUMINANCE_LADDER.civicDataFire, LUMA.burn, FIRE_PEAK, exp, ref));
     // psi-band: the collar breathes round the lantern
     const collarOn = this.from.collar >= 0 && now < this.until.collar;
     this.fire(this.collar, COLLAR_HEX, collarOn ? collarAt((now - this.from.collar) / 1000) * 0.7 : 0, gainOf(wb, night, NIGHT_LUMINANCE_LADDER.lanternHousing, LUMA.collar, 0.7, exp, ref));
@@ -401,10 +402,7 @@ export class MomentsStage implements WorldSystem {
   private fire(s: THREE.Sprite | null, hex: string, k: number, gain: number): void {
     if (!s) return;
     s.visible = k > 0.002;
-    if (!s.visible) return;
-    const mat = s.material;
-    mat.opacity = k;
-    mat.color.set(hex).multiplyScalar(gain);
+    s.material.color.set(hex).multiplyScalar(k * gain);
   }
 
   /** The cove ceremony once a visit on an exact-date wreck anniversary, after arrival and while no moment is on. */
@@ -422,10 +420,11 @@ export class MomentsStage implements WorldSystem {
     for (const o of this.added) {
       ctx.scene.remove(o);
       if (o instanceof THREE.Sprite) o.material.dispose();
-      else if (o instanceof THREE.InstancedMesh) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
+      else if (o instanceof THREE.InstancedMesh) { o.dispose(); o.geometry.dispose(); (o.material as THREE.Material).dispose(); }
     }
     this.karazuri?.dispose();
     this.added.length = 0;
+    this.coveMist?.material.map?.dispose();
     this.glow?.dispose(); this.ringTex?.dispose();
     this.flare = null; this.flareMat = null; this.plovers = null; this.karazuri = null;
   }

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { getBeamUniforms } from "../beam/uniforms";
-import { Lightning } from "./lightning";
+import { Lightning, WOODBLOCK_BOLT_K_MAX } from "./lightning";
 import {
   FAR_FLOOR, FAR_STREAK, farDepthAlpha, farStreakShare, PRECIP_BUDGET, Precipitation, RAIN_BOX, rainBoxAlphaK, rainBoxHeight, SQUALL_COUNT, SQUALL_FRAG,
   SQUALL_THRESHOLD, SQUALL_VERT, type PrecipFrame,
@@ -179,6 +179,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
       night: 0.5,
     });
     const mat = l.mesh.material as THREE.ShaderMaterial;
+    expect(mat.uniforms.uBoltK.value).toBeLessThanOrEqual(WOODBLOCK_BOLT_K_MAX);
     expect(mat.uniforms.uTopE.value).toBeGreaterThan(1.5);
     expect(l.flash).toBeGreaterThan(0.4);
     // reduced motion suppresses flashes completely
@@ -219,7 +220,7 @@ describe("atmospheric rain, splashes and storm lightning", () => {
     expect(sArr[10]).toBeGreaterThanOrEqual(0);
     // §6.3.3 swell-synced ballistic storm plumes preserve water alpha mask
     const groundMat = p.ground.material as THREE.ShaderMaterial;
-    expect(groundMat.vertexShader).toContain("hbSwellPhase(aAnchor.xy, uPTime)");
+    expect(groundMat.vertexShader).toContain("hbSwellPhase(aAnchor.xy, uOceanOn > 0.5 ? uTime : uPTime)");
     expect(groundMat.blending).toBe(THREE.CustomBlending);
     expect(groundMat.blendSrcAlpha).toBe(THREE.ZeroFactor);
     expect(groundMat.blendDstAlpha).toBe(THREE.OneFactor);
@@ -361,6 +362,33 @@ describe("P1-09 Hiroshige rain sheets: a full-frame box and a static print under
     expect(u.uPTime!.value).toBe(live.t);
     p.update(frameAt(300, { time: 62.5 }));
     expect(u.uPTime!.value).toBeCloseTo(live.t + 1.5, 9);
+    p.dispose();
+  });
+
+  it("never lets a turning wind drag the held print sideways, however long the clock has run", () => {
+    const p = makePrecip();
+    const u = (p.fall.material as THREE.ShaderMaterial).uniforms, drift = u.uDrift!.value as THREE.Vector2;
+    // drops move by the integrated drift alone: no wind × clock term is left to jump
+    const vert = (p.fall.material as THREE.ShaderMaterial).vertexShader;
+    expect(vert).not.toMatch(/vel \* uPTime|uWindV[.xy]* \* uPTime/);
+    const box = () => (u.uBoxSize!.value as THREE.Vector3).x * 10;
+    for (let time = 59; time <= 60; time += 0.1) p.update(frameAt(300, { time }));
+    const held = drift.clone(), lean = (u.uWindV!.value as THREE.Vector2).clone();
+    for (const [time, x, y] of [[61, 0.9, 0.2], [75, -0.4, 0.8], [200, 0, 0]] as const) {
+      p.update(frameAt(300, { time, reduced: true, wind: new THREE.Vector2(x, y) }));
+      expect(drift.equals(held), `t=${time}`).toBe(true);
+      expect((u.uWindV!.value as THREE.Vector2).equals(lean)).toBe(false);   // the lean stays live
+    }
+    // released, the drift goes on from where it stood, by the live wind × the elapsed print time
+    p.update(frameAt(300, { time: 201 }));
+    expect(drift.distanceTo(held)).toBeLessThan(1e-6);
+    p.update(frameAt(300, { time: 201.5 }));
+    const wind = u.uWindV!.value as THREE.Vector2;
+    expect(drift.x).toBeCloseTo((held.x + wind.x * 0.5) % box(), 6);
+    expect(drift.y).toBeCloseTo((held.y + wind.y * 0.5) % box(), 6);
+    // and it stays small enough for a float32 uniform
+    p.update(frameAt(300, { time: 1e5 }));
+    expect(Math.abs(drift.x)).toBeLessThan(box());
     p.dispose();
   });
 });

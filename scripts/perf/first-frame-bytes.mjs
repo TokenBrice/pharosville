@@ -227,6 +227,22 @@ export async function collectBytes({ dist = resolve(root, "dist"), publicDir = r
       "Lazy audio is a separate post-click inventory. Any audio preload or startup dependency fails collection.",
       "Media inventory includes decoded source GLBs and encoded siblings, including deferred assets; it is stored bytes, not startup traffic."] };
 }
+/** Compare the original budgeted frontier in both directions, including retired keys. */
+export function evaluateBudgets(ledger, budgets) {
+  const checks = [];
+  function compare(measured, limits, prefix = "") {
+    for (const key of new Set([...Object.keys(measured), ...Object.keys(limits ?? {})])) {
+      const bytes = measured[key], max = limits?.[key];
+      checks.push({ name: prefix + key, bytes, max, pass: Number.isFinite(bytes) && Number.isFinite(max) && bytes <= max });
+    }
+  }
+  compare(ledger.legacyTotals, budgets.totals);
+  compare(ledger.legacyCategories, budgets.categories, "category:");
+  compare(Object.fromEntries(ledger.media.map(({ url, storedBytes }) => [url, storedBytes])), budgets.media);
+  const failed = checks.filter((check) => !check.pass);
+  return { checks, failed, status: failed.length ? "FAIL" : "PASS" };
+}
+
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const { values } = parseArgs({ options: { help: { type: "boolean" }, dist: { type: "string", default: resolve(root, "dist") },
@@ -237,23 +253,10 @@ if (isMain) {
     try {
       const ledger = await collectBytes({ dist: values.dist, publicDir: values.public });
       const budgets = JSON.parse(await readFile(resolve(values.budgets), "utf8"));
-      const checks = [];
-      // The budgets were measured on the original frontier: compare like with like until the complete
-      // ledgers (which charge alternate formats and on-demand logos) get budgets of their own.
-      for (const [name, max] of Object.entries(budgets.totals)) checks.push({ name, bytes: ledger.legacyTotals[name], max });
-      for (const [name, max] of Object.entries(budgets.categories)) checks.push({ name: `category:${name}`, bytes: ledger.legacyCategories[name], max });
-      // New assets cannot escape review, and retired/unscanned budget keys fail closed too.
-      const mediaBudgets = budgets.media;
-      const scannedMedia = new Set(ledger.media.map((item) => item.url));
-      for (const item of ledger.media) checks.push({ name: item.url, bytes: item.storedBytes, max: mediaBudgets[item.url] });
-      for (const [url, max] of Object.entries(mediaBudgets)) {
-        if (!scannedMedia.has(url)) checks.push({ name: url, bytes: NaN, max });
-      }
-      for (const check of checks) check.pass = Number.isFinite(check.bytes) && Number.isFinite(check.max) && check.bytes <= check.max;
-      const failed = checks.filter((check) => !check.pass);
-      ledger.checks = checks; ledger.status = failed.length ? "FAIL" : "PASS";
+      const { checks, failed, status } = evaluateBudgets(ledger, budgets);
+      Object.assign(ledger, { checks, status });
       console.log(`First-frame audio: ${ledger.audio.firstFramePreloads} preloads, ${ledger.audio.firstFrameStoredBytes} B`);
-      for (const [name, bytes] of Object.entries(ledger.legacyTotals)) console.log(`${name}: ${bytes.toLocaleString("en-US")} B (budget ${budgets.totals[name]?.toLocaleString("en-US")} B)`);
+      for (const [name, bytes] of Object.entries(ledger.legacyTotals)) console.log(`${name}: ${bytes.toLocaleString("en-US")} B (budget ${budgets.totals?.[name]?.toLocaleString("en-US")} B)`);
       for (const [name, { storedBytes, gzipBodyBytes }] of Object.entries(ledger.ledgers)) console.log(`complete ${name} ledger (reported, not budgeted): ${storedBytes.toLocaleString("en-US")} B stored, ${gzipBodyBytes.toLocaleString("en-US")} B gzip`);
       for (const check of failed) console.error(`OVER BUDGET: ${check.name}: ${Number.isFinite(check.bytes) ? `${check.bytes} B` : "missing/unscanned"} > ${check.max ?? "no baseline"}`);
       if (values.json) { const path = resolve(values.json); await mkdir(dirname(path), { recursive: true }); await writeFile(path, JSON.stringify(ledger, null, 2) + "\n"); }

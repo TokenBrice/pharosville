@@ -123,7 +123,7 @@ vec3 hbFlagGuard(vec3 c) {
   float e = max(uWbExposure, 1e-3);
   vec3 d = c * e;
   float k = max(max(d.r, max(d.g, d.b)), 1.0);
-  return wbScarletGuard(d / k) / e;
+  return wbScarletGuard(d / k) * k / e;
 }
 #ifdef HB_WB_INK_OUT
 layout(location = 1) out highp vec4 gInk;
@@ -419,5 +419,5 @@ export class HouseFlags {
     }
   }
 
-  dispose(): void { this.mesh.geometry.dispose(); this.mat.dispose(); }
+  dispose(): void { this.mesh.dispose(); this.mesh.geometry.dispose(); this.mat.dispose(); }
 }

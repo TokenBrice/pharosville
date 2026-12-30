@@ -5,14 +5,13 @@
  * (tacking out when that way is upwind), and back to the SAME berth or mooring, which stays hers all
  * the while. A gate with no offshore water sails a short loop near it instead. Outings carry no data:
  * the pose buffer flags them so the UI can say "out for a sail" rather than "sailing to <chain>".
- * Scenic legs (plan.ts) borrow the offshore loops: a circuit hull on her way to the next chain.
  *
  * Everything here is a pure function of the layout (cached per layout; never of a plan): every
  * viewer sees the same loops.
  */
 import type { HullClass, Vec2 } from "../layout/types";
-import { u01 } from "../model/classify";
-import { CLASS_ORDER, routeNodes, type SimLayout } from "./layout-graph";
+import { CLASS_ORDER, u01 } from "../model/classify";
+import { routeNodes, type SimLayout } from "./layout-graph";
 import { clearance, hullClearance, openWaterFactor } from "./obstacles";
 import { buildPath, type PathRec } from "./path";
 import { legControlPoints } from "./routes";
@@ -42,8 +41,8 @@ const NEAR_GATE = 24;
 const ORIGIN_MAX = 300;
 const DIRS = 48;
 
-/** Per gate: near loops, offshore loops (out, round and home), and the same offshore loops without the way home (scenic legs). */
-interface GateLoops { near: Vec2[][]; far: Vec2[][]; open: Vec2[][] }
+/** Per gate: near loops and offshore loops (out, round and home). */
+interface GateLoops { near: Vec2[][]; far: Vec2[][] }
 const LOOPS = new WeakMap<SimLayout, Map<number, GateLoops>>();
 /** Water an outing's track covers (m): a lap sailed again counts once (for the plan's per-track spacing). */
 const FOOTPRINT = new WeakMap<Vec2[], number>();
@@ -51,12 +50,11 @@ const FOOTPRINT = new WeakMap<Vec2[], number>();
 const OPEN_PARTS = new WeakMap<Vec2[], Vec2[][]>();
 const LANES = new WeakMap<SimLayout, { minX: number; minZ: number; nx: number; nz: number; d: Float32Array }>();
 const LANE_CELL = 4;
-/** The plan's per-boat questions, answered once per layout: scenic extra metres (out>in>v), outing metres (slot>cls>v). */
-const SCENIC_M = new WeakMap<SimLayout, Map<string, number>>();
+/** Outing metres (slot>cls>v), answered once per layout. */
 const OUTING_M = new WeakMap<SimLayout, Map<string, number>>();
-const memo = (w: WeakMap<SimLayout, Map<string, number>>, L: SimLayout): Map<string, number> => {
-  let m = w.get(L);
-  if (!m) w.set(L, (m = new Map()));
+const metresMemo = (L: SimLayout): Map<string, number> => {
+  let m = OUTING_M.get(L);
+  if (!m) OUTING_M.set(L, (m = new Map()));
   return m;
 };
 
@@ -156,10 +154,10 @@ function gateLoops(L: SimLayout, outNode: number): GateLoops {
     // plans came in a different order would see different ones)
     for (const sl of L.slots) if (sl.outNode >= 0 && sl.kind !== "raft") users.set(sl.outNode, (users.get(sl.outNode) ?? 0) + 1);
     const gates = [...users.keys()].sort((a, b) => users.get(b)! - users.get(a)! || a - b);
-    for (const gate of gates) cache.set(gate, { near: makeLoops(L, gate), ...makeFarLoops(L, gate, occ) });
+    for (const gate of gates) cache.set(gate, { near: makeLoops(L, gate), far: makeFarLoops(L, gate, occ) });
   }
   let loops = cache.get(outNode);
-  if (!loops) cache.set(outNode, (loops = { near: makeLoops(L, outNode), ...makeFarLoops(L, outNode, new Uint8Array(OCC_N * OCC_N)) }));
+  if (!loops) cache.set(outNode, (loops = { near: makeLoops(L, outNode), far: makeFarLoops(L, outNode, new Uint8Array(OCC_N * OCC_N)) }));
   return loops;
 }
 
@@ -222,10 +220,9 @@ function makeLoops(L: SimLayout, outNode: number): Vec2[][] {
  * least lane run scores best, a loop past the Pharos a little better; a loop over water other gates'
  * loops already sail (`occ`) is passed over while there are others.
  */
-function makeFarLoops(L: SimLayout, outNode: number, occ: Uint8Array): { far: Vec2[][]; open: Vec2[][] } {
+function makeFarLoops(L: SimLayout, outNode: number, occ: Uint8Array): Vec2[][] {
   const g = L.graph;
-  const none = { far: [], open: [] };
-  if (outNode < 0 || !L.field) return none;
+  if (outNode < 0 || !L.field) return [];
   const up = L.windFrom;
   const cands: Array<{ o: number; th: number; reach: number; score: number }> = [];
   for (let o = 0; o < g.n; o++) {
@@ -250,7 +247,7 @@ function makeFarLoops(L: SimLayout, outNode: number, occ: Uint8Array): { far: Ve
       cands.push({ o, th, reach, score });
     }
   }
-  if (!cands.length) return none;
+  if (!cands.length) return [];
   cands.sort((a, b) => b.score - a.score || a.o - b.o || a.th - b.th);
   const picks: Array<{ route: Vec2[]; ring: Vec2[]; home: Vec2[] }> = [];
   const used: Array<{ o: number; th: number }> = [];
@@ -276,7 +273,7 @@ function makeFarLoops(L: SimLayout, outNode: number, occ: Uint8Array): { far: Ve
   // an outing sails FAR_LAPS laps in one go, round the gate's next offshore loops where open water joins
   // them (else her own loop again), the last one's end leading home: a long sail for one cast-off and
   // one berthing
-  const far = picks.map((p, k) => {
+  return picks.map((p, k) => {
     const pts = [...p.route, ...p.ring], rings = new Set([p]);
     let cur = p;
     for (let lap = 1; lap < FAR_LAPS; lap++) {
@@ -292,7 +289,6 @@ function makeFarLoops(L: SimLayout, outNode: number, occ: Uint8Array): { far: Ve
     OPEN_PARTS.set(track, [...[...rings].map((q) => q.ring), [cur.ring[cur.ring.length - 1], cur.home[0]]]);
     return track;
   });
-  return { far, open: picks.map((p) => [...p.route, ...p.ring]) };
 }
 
 /** Occupancy cells (OCC_CELL m) a loop's water covers, each once. */
@@ -323,12 +319,12 @@ function stamp(L: SimLayout, loop: readonly Vec2[], occ: Uint8Array): void {
  * that leads home soonest (one-way lanes seldom lead straight back), or to a point off the gate and in.
  * Null: no clear way.
  */
-function homeFrom(L: SimLayout, gate: number, end: Vec2, maxLane = FAR_ORIGIN_MAX): Vec2[] | null {
+function homeFrom(L: SimLayout, gate: number, end: Vec2): Vec2[] | null {
   const g = L.graph;
   const joins: Array<{ h: number; len: number }> = [];
   for (let h = 0; h < g.n; h++) {
     const lane = g.dist[h * g.n + gate];
-    if (lane <= maxLane) joins.push({ h, len: lane + hypot(end[0] - g.x[h], end[1] - g.z[h]) });
+    if (lane <= FAR_ORIGIN_MAX) joins.push({ h, len: lane + hypot(end[0] - g.x[h], end[1] - g.z[h]) });
   }
   joins.sort((a, b) => a.len - b.len || a.h - b.h);
   let best: Vec2[] | null = null, bestLen = Infinity;
@@ -412,23 +408,9 @@ function polyLength(p: readonly Vec2[]): number {
  * are laid out by the plan, after the tracks). Sampled every 6 m.
  */
 export function trackClearOf(track: Vec2[], near: ReadonlyArray<{ x: number; z: number }>, clear: number): boolean {
-  return partsClearOf(OPEN_PARTS.get(track) ?? [track], near, clear);
-}
 
-/** Whether a scenic leg's open water (its loop, and the straight run on off it) keeps `clear` metres off every slot in `near`. */
-export function scenicClearOf(L: SimLayout, fromIdx: number, toIdx: number, v: number, near: ReadonlyArray<{ x: number; z: number }>, clear: number): boolean {
-  const from = L.slots[fromIdx], to = L.slots[toIdx];
-  if (from.outNode < 0 || to.inNode < 0 || !near.length) return true;
-  const open = gateLoops(L, from.outNode).open;
-  if (!open.length) return true;
-  const loop = open[v % open.length];
-  const on = homeFrom(L, to.inNode, loop[loop.length - 1], Infinity);
-  return partsClearOf(on ? [loop, [loop[loop.length - 1], on[0]]] : [loop], near, clear);
-}
-
-function partsClearOf(parts: readonly Vec2[][], near: ReadonlyArray<{ x: number; z: number }>, clear: number): boolean {
   if (!near.length) return true;
-  for (const part of parts) for (let k = 1; k < part.length; k++) {
+  for (const part of OPEN_PARTS.get(track) ?? [track]) for (let k = 1; k < part.length; k++) {
     const a = part[k - 1], b = part[k], n = Math.max(1, Math.ceil(hypot(b[0] - a[0], b[1] - a[1]) / 6));
     for (let j = 0; j <= n; j++) {
       const x = a[0] + ((b[0] - a[0]) * j) / n, z = a[1] + ((b[1] - a[1]) * j) / n;
@@ -450,7 +432,7 @@ export function outingMetres(L: SimLayout, slotIdx: number, cls: HullClass, v: n
   // (a berth's answer never changes; the index of a raft or an extra anchorage names another after a re-plan)
   const kind = L.slots[slotIdx].kind;
   if (kind !== "berth" && kind !== "mooring" && kind !== "far") return outingMetresOf(L, slotIdx, cls, v);
-  const memoM = memo(OUTING_M, L), key = slotIdx + ">" + cls + ">" + v;
+  const memoM = metresMemo(L), key = slotIdx + ">" + cls + ">" + v;
   let m = memoM.get(key);
   if (m === undefined) memoM.set(key, (m = outingMetresOf(L, slotIdx, cls, v)));
   return m;
@@ -481,65 +463,19 @@ export function buildOutingPath(L: SimLayout, slotIdx: number, cls: HullClass, v
   return buildPath(c.pts, loa, c.tail, L.field, beam, c.extras);
 }
 
-/** The way points of a scenic leg out of gate `outNode` (loop v) on to lane node `inNode`, or null. */
-function scenicVia(L: SimLayout, outNode: number, inNode: number, v: number): Vec2[] | null {
-  if (outNode < 0 || inNode < 0) return null;
-  const open = gateLoops(L, outNode).open;
-  if (!open.length) return null;
-  const loop = open[v % open.length];
-  const on = homeFrom(L, inNode, loop[loop.length - 1], Infinity);
-  return on ? [...loop, ...on] : null;
-}
-
-/**
- * Extra metres a scenic leg out of gate `outNode` (loop v) to lane node `inNode` sails over the plain
- * lane run between them (for the plan's timing; open water counts at its faster pace), or -1: none.
- */
-export function scenicExtraMetres(L: SimLayout, outNode: number, inNode: number, v: number): number {
-  const memoM = memo(SCENIC_M, L), key = outNode + ">" + inNode + ">" + v;
-  let m = memoM.get(key);
-  if (m === undefined) memoM.set(key, (m = scenicExtraMetresOf(L, outNode, inNode, v)));
-  return m;
-}
-
-function scenicExtraMetresOf(L: SimLayout, outNode: number, inNode: number, v: number): number {
-  const via = scenicVia(L, outNode, inNode, v);
-  if (!via) return -1;
-  const g = L.graph;
-  let m = hypot(via[0][0] - g.x[outNode], via[0][1] - g.z[outNode]);
-  for (let k = 1; k < via.length; k++) m += hypot(via[k][0] - via[k - 1][0], via[k][1] - via[k - 1][1]);
-  const lane = g.dist[outNode * g.n + inNode];
-  return Number.isFinite(lane) ? Math.max(0, m - lane) : -1;
-}
-
-/**
- * A scenic leg (D22): a circuit hull bound from one harbour to another first sails her departure gate's
- * offshore loop `v`, then on to her destination across open water and the lanes. Null when the gate has
- * no offshore loop or no clear way on from it.
- */
-export function buildScenicPath(L: SimLayout, fromIdx: number, toIdx: number, cls: HullClass, v: number, loa = L.loa[cls], beam = L.beam[cls]): PathRec | null {
-  const from = L.slots[fromIdx], to = L.slots[toIdx];
-  const via = scenicVia(L, from.outNode, to.inNode, v);
-  if (!via) return null;
-  const c = legControlPoints(L, from, null, to, loa, beam, via);
-  return buildPath(c.pts, loa, c.tail, L.field, beam, c.extras);
-}
-
 /**
  * The layout-only answers above as plain data (structured-clonable: a worker computes them on its own
  * copy of the layout while the main thread loads the world; seedOutings adopts them): every gate's loops
- * with their footprints and open-water parts, the lane-distance grid, the scenic extra metres between
- * every pair of gates and the outing metres of every hull class an authored slot may hold.
+ * with their footprints and open-water parts, the lane-distance grid and the outing metres of every hull class an authored slot may hold.
  */
 export interface OutingSeed {
   gates: Array<[number, GateLoops & { foot: Array<number | null>; parts: Array<Vec2[][] | null> }]>;
   lanes: { minX: number; minZ: number; nx: number; nz: number; d: Float32Array } | null;
-  scenic: Array<[string, number]>;
   outing: Array<[string, number]>;
 }
 
 export function outingSeed(L: SimLayout): OutingSeed {
-  for (const [a, ga] of L.gates) for (const [b, gb] of L.gates) if (a !== b) for (let v = 0; v < OFFSHORE_VARIANTS; v++) scenicExtraMetres(L, ga.outNode, gb.inNode, v);
+  for (const g of L.gates.values()) gateLoops(L, g.outNode);
   for (const s of L.slots) {
     if ((s.kind !== "berth" && s.kind !== "mooring" && s.kind !== "far") || s.outNode < 0) continue;
     // (a hull lies in a berth of her own class or up to two sizes bigger: plan.ts ladder)
@@ -550,7 +486,7 @@ export function outingSeed(L: SimLayout): OutingSeed {
     const tracks = [...g.near, ...g.far];
     return [gate, { ...g, foot: tracks.map((t) => FOOTPRINT.get(t) ?? null), parts: tracks.map((t) => OPEN_PARTS.get(t) ?? null) }];
   });
-  return { gates, lanes: LANES.get(L) ?? null, scenic: [...memo(SCENIC_M, L)], outing: [...memo(OUTING_M, L)] };
+  return { gates, lanes: LANES.get(L) ?? null, outing: [...metresMemo(L)] };
 }
 
 /** Adopt an outingSeed built on an identical layout (the same values this thread would compute; anything already computed here is kept). */
@@ -558,16 +494,14 @@ export function seedOutings(L: SimLayout, seed: OutingSeed): void {
   let cache = LOOPS.get(L);
   if (!cache) LOOPS.set(L, (cache = new Map()));
   // (gateLoops lays every gate's loops out together, or not at all)
-  if (!cache.size) for (const [gate, { near, far, open, foot, parts }] of seed.gates) {
+  if (!cache.size) for (const [gate, { near, far, foot, parts }] of seed.gates) {
     [...near, ...far].forEach((t, k) => {
       if (foot[k] != null) FOOTPRINT.set(t, foot[k]);
       if (parts[k]) OPEN_PARTS.set(t, parts[k]);
     });
-    cache.set(gate, { near, far, open });
+    cache.set(gate, { near, far });
   }
   if (seed.lanes && !LANES.has(L)) LANES.set(L, seed.lanes);
-  for (const [w, entries] of [[SCENIC_M, seed.scenic], [OUTING_M, seed.outing]] as const) {
-    const m = memo(w, L);
-    for (const [k, v] of entries) if (!m.has(k)) m.set(k, v);
-  }
+  const m = metresMemo(L);
+  for (const [k, v] of seed.outing) if (!m.has(k)) m.set(k, v);
 }

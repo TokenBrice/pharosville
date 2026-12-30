@@ -30,7 +30,7 @@ const { state, services, store } = vi.hoisted(() => {
   } };
 });
 vi.mock("./hooks", () => ({
-  useStore: () => store, useUI: () => state,
+  useStore: () => store,
   useUISlice: (select: (s: UIState) => unknown) => useSyncExternalStore(store.subscribe, () => select(state as UIState)),
   touchFirst: () => false, usePresence: (open: boolean) => [open, open], useSticky: (value: unknown) => value,
 }));
@@ -56,7 +56,12 @@ function section(title: string) { return within(screen.getByRole("heading", { na
 const valuation: MintBurnValuation = { completeness: "complete", mintCompleteness: "complete", burnCompleteness: "complete", unpricedMintEventCount: 0, unpricedBurnEventCount: 0 };
 const coverage: MintBurnCoinCoverage = { status: "full", has24hWindow: true, has30dWindow: false, has90dWindow: false, historyStartAt: NOW / 1000 - 8 * 86400, isPartial: false, startBlock: 0, lastSyncedBlock: 100, lagBlocks: 0 };
 const coinFlow = (): CoinFlow & { stablecoinId: string } => ({ stablecoinId: "a", netFlow24hUsd: 0, mintVolume24hUsd: 100, burnVolume24hUsd: 100, netFlow7dUsd: 0, coverage: { ...coverage }, valuation: { window24h: { ...valuation }, baseline: "complete", netFlow7d: "complete", netFlow30d: "complete", netFlow90d: "complete" } });
-function feed(coin: object) { services.set("feed", { payloads: { mintBurn: snap({ coins: [coin] }) } } as unknown as ServiceMap["feed"]); }
+function feed(coin: object) {
+  const mintBurn = snap({ coins: [coin] });
+  services.set("feed", { payloads: { mintBurn } } as unknown as ServiceMap["feed"]);
+  Object.assign(state.model!.readings.flows, mintBurn.data);
+  state.model!.truth.mintBurn.sourceUpdatedAtMs = mintBurn.meta.updatedAt * 1000;
+}
 const hours = (): FlowHour[] => Array.from({ length: 24 }, (_, i) => ({ hourTs: 3600 * i, mintUsd: 100, burnUsd: 90, netUsd: 10, valuation: "complete" }));
 
 beforeEach(() => { window.innerWidth = 1600; state.ledger = newLedgerContext(); vi.useFakeTimers(); vi.setSystemTime(NOW); services.clear(); state.model = model(); state.selected = null; });
@@ -318,7 +323,7 @@ describe("display integrity independent of endpoint truth", () => {
     const m = state.model!;
     m.readings.psi = { ...m.readings.psi, score: 80, band: "STEADY", stale: true, lit: false };
     m.truth.stability = { state: "stale", sourceUpdatedAtMs: NOW - 86400000, ageSec: 86400, serverStatus: "stale" };
-    services.set("feed", { payloads: { stability: { data: { history: [{ date: NOW / 1000 - 86400, score: 80, methodologyVersion: "v1" }] } } } } as never);
+    m.readings.psiArchive = [{ date: NOW / 1000 - 86400, score: 80, methodologyVersion: "v1", components: null, band: "STEADY" }];
     panel("pharos");
     expect(document.querySelectorAll(".hb-chart-observation")).toHaveLength(1);
     expect(document.querySelector(".hb-chart-now")).toBeNull();

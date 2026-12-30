@@ -40,6 +40,7 @@ export const CIVIC_FIRE_WB = {
   emberHot: "#f4c26a", emberCool: "#b98a3e", glint: "#f2c66a",
 } as const;
 const LUMA_W = [0.2126, 0.7152, 0.0722] as const;
+const glowScratch = new THREE.Color();
 const lumaOf = (c: THREE.Color) => c.r * LUMA_W[0] + c.g * LUMA_W[1] + c.b * LUMA_W[2];
 
 /**
@@ -57,7 +58,7 @@ export function civicFireLuma(flow01: number, flickerN: number, banked: boolean)
 
 /** v3: the coal bed / furnace glow level whose emissive prints at `finishedY` (MeshStandard emissive × level × exposure). */
 export function woodblockGlowLevel(emissiveHex: THREE.ColorRepresentation, finishedY: number, exposure = woodblockGlobals.uWbExposure.value): number {
-  return finishedY / Math.max(lumaOf(new THREE.Color(emissiveHex)) * Math.max(exposure, 1e-3), 1e-4);
+  return finishedY / Math.max(lumaOf(glowScratch.set(emissiveHex)) * Math.max(exposure, 1e-3), 1e-4);
 }
 
 /** v3: scale a smoke under-light so its finished Y stays within `maxY` (Law 4: the smoke never outshines the fire). */

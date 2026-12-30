@@ -1,19 +1,22 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test as base, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { overlayBundle } from "../helpers/overlay-bundle";
-import { replayInitScript } from "../helpers/scenario";
+import { LEDGER_TABS } from "../../src/harbour/ui/ledger-state";
+import type { mountOverlayHarness } from "../harness/overlay";
+import { replayInitScript, type Scenario } from "../helpers/scenario";
 import current from "../fixtures/scenarios/current.json";
 import outage from "../fixtures/scenarios/unknown-stale-outage.json";
 
-type HarnessWindow = Window & { __overlay: { postcardFailure(active: boolean): void; recovery(active: boolean): void; fail(): void; refresh(): Promise<void>; store: { select(hit: { kind: "landmark"; id: string }): void } }; __scenario: { advanceTo(ms: number): void } };
+type HarnessWindow = typeof window & { __overlay: Awaited<ReturnType<typeof mountOverlayHarness>>; __scenario: { advanceTo(ms: number): void } };
+const test = base.extend<{ scenario: Scenario }>({ scenario: [current, { option: true }] });
 let bundle: Awaited<ReturnType<typeof overlayBundle>>;
 test.beforeAll(async () => { bundle = await overlayBundle(); });
 const scan = async (page: Page) => {
   const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
   expect(result.violations).toEqual([]);
 };
-test.beforeEach(async ({ page }, testInfo) => {
-  await page.addInitScript({ content: replayInitScript(testInfo.title.includes("stale/outage") ? outage : current) });
+test.beforeEach(async ({ page, scenario }) => {
+  await page.addInitScript({ content: replayInitScript(scenario) });
   await page.route("**/__qa__/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     await route.fulfill({ contentType: path.endsWith(".js") ? "application/javascript" : path.endsWith(".css") ? "text/css" : "text/html", body: path.endsWith(".js") ? bundle.script : path.endsWith(".css") ? bundle.css : bundle.html });
@@ -32,15 +35,18 @@ test("real search, ledger tabs, coin/landmark details and sound support keyboard
   await expect(page.locator("#hb-panel-title")).toBeFocused(); await scan(page);
   await page.keyboard.press("Escape"); await expect(search).toBeFocused();
   await page.keyboard.press("l");
-  const tabs = page.getByRole("tab");
-  for (let i = 0; i < await tabs.count(); i++) {
+  const list = page.getByRole("tablist", { name: "Ledger sections" });
+  await expect(list).toBeVisible();
+  const tabs = list.getByRole("tab");
+  await expect(tabs).toHaveCount(LEDGER_TABS.length);
+  for (let i = 0; i < LEDGER_TABS.length; i++) {
     await tabs.nth(i).focus(); await page.keyboard.press("Enter");
     await expect(tabs.nth(i)).toHaveAttribute("aria-selected", "true"); await scan(page);
-    if (i + 1 < await tabs.count()) { await page.keyboard.press("ArrowRight"); await expect(tabs.nth(i + 1)).toBeFocused(); }
+    if (i + 1 < LEDGER_TABS.length) { await page.keyboard.press("ArrowRight"); await expect(tabs.nth(i + 1)).toBeFocused(); }
   }
   await page.keyboard.press("Escape"); await expect(search).toBeFocused();
   for (const id of ["pharos", "storm-mast", "keeperslog"]) {
-    await page.evaluate((id) => (window as unknown as HarnessWindow).__overlay.store.select({ kind: "landmark", id }), id);
+    await page.evaluate((id) => (window as HarnessWindow).__overlay.store.select({ kind: "landmark", id }), id);
     await expect(page.locator("#hb-panel-title")).toBeFocused(); await scan(page);
     await page.keyboard.press("Escape"); await expect(search).toBeFocused();
   }
@@ -51,22 +57,78 @@ test("real search, ledger tabs, coin/landmark details and sound support keyboard
   expect(errors).toEqual([]);
 });
 
-test("real stale/outage details and recovery content remain accessible @visual-dom @visual-accessibility", async ({ page }) => {
-  await page.goto("/__qa__/overlay.html?intro=0");
-  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
-  for (const atMs of [300000, 600000, 900000]) {
-    await page.evaluate(async (atMs) => { const w = window as unknown as HarnessWindow; w.__scenario.advanceTo(atMs); await w.__overlay.refresh(); w.__overlay.store.select({ kind: "landmark", id: "keeperslog" }); }, atMs);
-    await expect(page.locator("#hb-panel-title")).toBeVisible(); await scan(page);
+test("comparison, ship chooser and archive dialogs support keyboard and axe @visual-dom @visual-accessibility", async ({ page }) => {
+  await page.goto("/__qa__/overlay.html?intro=0&cmp=usdc-circle,chain.ethereum");
+  const folio = page.getByRole("region", { name: "Comparison folio" });
+  await expect(folio.getByRole("heading")).toBeFocused();
+  await scan(page);
+  await page.keyboard.press("Escape");
+  await expect(folio).toHaveCount(0);
+
+  await page.evaluate(() => (window as HarnessWindow).__overlay.store.set({ shipChoices: [{ kind: "boat", id: "usdc-circle" }] }));
+  const chooser = page.getByRole("dialog", { name: "Choose a ship" });
+  await expect(chooser.getByRole("button", { name: /USDC/ })).toBeFocused();
+  await scan(page);
+  await page.keyboard.press("Escape");
+  await expect(chooser).toHaveCount(0);
+
+  await page.evaluate(() => (window as HarnessWindow).__overlay.store.select({ kind: "landmark", id: "pharos" }));
+  for (const name of ["30-Day Emakimono Sounding Roll", "One Revolution of the Middle Sea"]) {
+    const open = page.getByRole("button", { name });
+    await open.press("Enter");
+    const dialog = page.getByRole("dialog", { name });
+    await expect(dialog).toBeVisible();
+    await scan(page);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(open).toBeFocused();
   }
-  await page.evaluate(() => (window as unknown as HarnessWindow).__overlay.recovery(true));
-  await expect(page.getByRole("status")).toContainText("could not load");
-  await expect(page.getByRole("link", { name: "Open Pharos analytics" })).toBeVisible(); await scan(page);
-  await page.evaluate(() => (window as unknown as HarnessWindow).__overlay.recovery(false));
-  await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
-  await page.evaluate(() => (window as unknown as HarnessWindow).__overlay.fail());
-  await expect(page.getByRole("button", { name: "Reload harbor" })).toBeVisible(); await scan(page);
 });
 
+test("expanded dispatch and instrument popovers support keyboard and axe @visual-dom @visual-accessibility", async ({ page }) => {
+  await page.goto("/__qa__/overlay.html?intro=0");
+  const dispatch = page.getByRole("button", { name: /^Harbour dispatch:/ });
+  await dispatch.press("Enter");
+  await expect(page.getByRole("region", { name: "Harbour dispatch" })).toBeVisible();
+  await scan(page);
+  await page.keyboard.press("Escape");
+  await expect(dispatch).toBeFocused();
+  await expect(dispatch).toHaveAttribute("aria-expanded", "false");
+  for (const name of ["Lenses and press", "Light preview"]) {
+    const button = page.getByRole("button", { name, exact: true });
+    await button.press("Enter");
+    const popover = page.getByRole("group", { name, exact: true });
+    await expect(popover).toBeVisible();
+    if (name === "Lenses and press") {
+      const proof = popover.getByRole("button", { name: "Sumi-zuri" });
+      await proof.press("Enter");
+      await expect(proof).toHaveAttribute("aria-pressed", "true");
+    }
+    await scan(page);
+    await page.keyboard.press("Escape");
+    await expect(button).toBeFocused();
+    await expect(popover).toHaveCount(0);
+  }
+});
+
+test.describe("outage replay", () => {
+  test.use({ scenario: outage });
+  test("real stale/outage details and recovery content remain accessible @visual-dom @visual-accessibility", async ({ page }) => {
+    await page.goto("/__qa__/overlay.html?intro=0");
+    await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+    for (const atMs of [300000, 600000, 900000]) {
+      await page.evaluate(async (atMs) => { const w = window as HarnessWindow; w.__scenario.advanceTo(atMs); await w.__overlay.refresh(); w.__overlay.store.select({ kind: "landmark", id: "keeperslog" }); }, atMs);
+      await expect(page.locator("#hb-panel-title")).toBeVisible(); await scan(page);
+    }
+    await page.evaluate(() => (window as HarnessWindow).__overlay.recovery(true));
+    await expect(page.getByRole("status")).toContainText("could not load");
+    await expect(page.getByRole("link", { name: "Open Pharos analytics" })).toBeVisible(); await scan(page);
+    await page.evaluate(() => (window as HarnessWindow).__overlay.recovery(false));
+    await expect(page.getByRole("button", { name: "Search", exact: true })).toBeVisible();
+    await page.evaluate(() => (window as HarnessWindow).__overlay.fail());
+    await expect(page.getByRole("button", { name: "Reload harbour" })).toBeVisible(); await scan(page);
+  });
+});
 
 test("help preferences and native postcard success/failure retain focus and keyboard ownership @visual-dom @visual-accessibility", async ({ page }) => {
   await page.goto("/__qa__/overlay.html?intro=0");
@@ -78,18 +140,20 @@ test("help preferences and native postcard success/failure retain focus and keyb
   await sheet.getByText("Explore further", { exact: true }).click();
   await sheet.getByText("View controls", { exact: true }).click(); await scan(page);
   const still = sheet.getByRole("checkbox", { name: "Still world" });
-  await still.focus(); await page.keyboard.press("Space"); await expect(still).not.toBeChecked(); await expect(still).toBeFocused();
+  await expect(still).not.toBeChecked();
+  await still.press("Space"); await expect(still).toBeChecked();
+  await page.keyboard.press("Space"); await expect(still).not.toBeChecked(); await expect(still).toBeFocused();
   await sheet.getByRole("checkbox", { name: "Character shortcuts" }).uncheck();
   await page.keyboard.press("Escape"); await expect(opener).toBeFocused();
   await page.keyboard.press("?"); await expect(sheet).toHaveCount(0);
   await page.locator(".hb-mark").hover(); await opener.click();
   await sheet.getByText("Explore further", { exact: true }).click();
-  await page.evaluate(() => (window as unknown as HarnessWindow).__overlay.postcardFailure(true));
+  await page.evaluate(() => (window as HarnessWindow).__overlay.postcardFailure(true));
   const take = sheet.getByRole("button", { name: "Postcard", exact: true });
   await take.click();
   const postcard = page.getByRole("dialog", { name: "Postcard", exact: true });
   await expect(postcard.getByRole("alert")).toHaveText("The postcard could not be created."); await scan(page);
-  await page.evaluate(() => (window as unknown as HarnessWindow).__overlay.postcardFailure(false));
+  await page.evaluate(() => (window as HarnessWindow).__overlay.postcardFailure(false));
   await postcard.getByRole("button", { name: "Try again" }).click();
   await expect(postcard.getByRole("link", { name: "Save" })).toBeFocused(); await scan(page);
   // Native modality keeps the inert page out of the Tab order; past the last control, focus leaves for the browser's
@@ -110,6 +174,10 @@ for (const [width, height] of [[600, 720], [720, 600], [1100, 640]] as const) {
     for (const reducedMotion of ["no-preference", "reduce"] as const) {
       await page.emulateMedia({ reducedMotion, forcedColors: "active" });
       await page.goto("/__qa__/overlay.html?intro=0");
+      const ui = page.locator(".hb-ui");
+      await expect(ui).toBeVisible();
+      if (reducedMotion === "reduce") await expect(ui).toHaveClass(/\bhb-reduced\b/);
+      else await expect(ui).not.toHaveClass(/\bhb-reduced\b/);
       await page.locator(".hb-mark-btn").focus();
       await page.getByRole("button", { name: "Search", exact: true }).click();
       const input = page.getByRole("combobox"); await expect(input).toBeFocused(); await input.fill("USDC");

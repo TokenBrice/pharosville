@@ -88,8 +88,9 @@ export function tideFor(phase: number): TideName {
 
 /** Day of the year phase (0 = 1 January) on the northern-equivalent calendar (the ground year's uSeasonPhase). */
 function yearPhase(d: Date, southern: boolean): number {
-  const start = new Date(d.getFullYear(), 0, 1).getTime();
-  const p = (Math.floor((d.getTime() - start) / 86_400_000)) / 365;
+  // calendar dates, not elapsed local time: a DST change makes one local day 23 h, another 25 h
+  const y = d.getFullYear(), start = Date.UTC(y, 0, 1);
+  const p = (Date.UTC(y, d.getMonth(), d.getDate()) - start) / (Date.UTC(y + 1, 0, 1) - start);
   return southern ? (p + 0.5) % 1 : p;
 }
 

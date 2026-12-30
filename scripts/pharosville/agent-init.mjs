@@ -1,27 +1,26 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { sanitizeSegment } from "./new-worktree.mjs";
+import { checkoutScript, resolveWorktreePath, takeFlagValue } from "./new-worktree.mjs";
 
-function usage() {
-  console.error("Usage:");
-  console.error("  npm run agent:init -- [worktree-name] [--ref <git-ref>] [--branch <branch-name>] [--install]");
-  console.error("                       [--skip-setup-key] [--skip-smoke] [--skip-onboard]");
-  console.error("  npm run agent:init -- --worktree <name> [--ref <git-ref>] [--branch <branch-name>] [--install]");
-  console.error("");
-  console.error("Behavior:");
-  console.error("  - If a worktree name is provided, creates .worktrees/<sanitized-name> via new-worktree.mjs.");
-  console.error("  - --install runs npm ci in the target checkout (new worktree or current repo).");
-  console.error("  - By default runs setup-local-api-key, smoke-local-api, and onboard-agent in order.");
-  console.error("");
-  console.error("Examples:");
-  console.error("  npm run agent:init --");
-  console.error("  npm run agent:init -- --install");
-  console.error("  npm run agent:init -- feat-api-smoke --branch chore/feat-api-smoke --install");
-  console.error("  npm run agent:init -- --worktree perf-pass --ref origin/main --skip-smoke");
-}
+const USAGE = [
+  "Usage:",
+  "  npm run agent:init -- [worktree-name] [--ref <git-ref>] [--branch <branch-name>] [--install]",
+  "                       [--skip-setup-key] [--skip-smoke] [--skip-onboard]",
+  "  npm run agent:init -- --worktree <name> [--ref <git-ref>] [--branch <branch-name>] [--install]",
+  "",
+  "Behavior:",
+  "  - If a worktree name is provided, creates .worktrees/<sanitized-name> via new-worktree.mjs.",
+  "  - --install runs npm ci in the target checkout (new worktree or current repo).",
+  "  - By default runs setup-local-api-key, smoke-local-api, and onboard-agent in order.",
+  "",
+  "Examples:",
+  "  npm run agent:init --",
+  "  npm run agent:init -- --install",
+  "  npm run agent:init -- feat-api-smoke --branch chore/feat-api-smoke --install",
+  "  npm run agent:init -- --worktree perf-pass --ref origin/main --skip-smoke",
+].join("\n");
 
 export function parseArgs(argv) {
   const args = [...argv];
@@ -65,21 +64,21 @@ export function parseArgs(argv) {
     }
 
     if (token === "--worktree") {
-      const worktreeName = args.shift();
+      const worktreeName = takeFlagValue(args);
       if (!worktreeName) return null;
       parsed.worktreeName = worktreeName;
       continue;
     }
 
     if (token === "--ref") {
-      const ref = args.shift();
+      const ref = takeFlagValue(args);
       if (!ref) return null;
       parsed.ref = ref;
       continue;
     }
 
     if (token === "--branch") {
-      const branch = args.shift();
+      const branch = takeFlagValue(args);
       if (!branch) return null;
       parsed.branch = branch;
       continue;
@@ -92,6 +91,8 @@ export function parseArgs(argv) {
 
     return null;
   }
+
+  if (parsed.help) return parsed;
 
   if (!parsed.worktreeName && (parsed.ref !== "HEAD" || parsed.branch)) {
     return null;
@@ -126,20 +127,21 @@ function runStep(label, command, args, cwd) {
 function main() {
   const parsed = parseArgs(process.argv.slice(2));
   if (!parsed) {
-    usage();
+    console.error(USAGE);
     process.exit(1);
   }
   if (parsed.help) {
-    usage();
+    console.log(USAGE);
     return;
   }
 
   const repoRoot = process.cwd();
-  const scriptRoot = resolve(repoRoot, "scripts/pharosville");
   let targetCwd = repoRoot;
 
   if (parsed.worktreeName) {
-    const worktreeCommandArgs = [resolve(scriptRoot, "new-worktree.mjs"), parsed.worktreeName];
+    targetCwd = resolveWorktreePath(repoRoot, parsed.worktreeName);
+    // Onboarding runs once, below, after the API key is in place.
+    const worktreeCommandArgs = [checkoutScript(repoRoot, repoRoot, "new-worktree.mjs"), parsed.worktreeName, "--skip-onboard"];
     if (parsed.ref !== "HEAD") {
       worktreeCommandArgs.push("--ref", parsed.ref);
     }
@@ -151,13 +153,6 @@ function main() {
     }
 
     runStep("Create worktree", "node", worktreeCommandArgs, repoRoot);
-
-    const sanitized = sanitizeSegment(parsed.worktreeName);
-    if (!sanitized) {
-      console.error("Worktree name resolves to empty after sanitization.");
-      process.exit(1);
-    }
-    targetCwd = resolve(repoRoot, ".worktrees", sanitized);
   } else if (parsed.install) {
     runStep("Install dependencies", "npm", ["ci"], targetCwd);
   }
@@ -166,7 +161,7 @@ function main() {
     runStep(
       "Setup shared local API key",
       "node",
-      [resolve(scriptRoot, "setup-local-api-key.mjs")],
+      [checkoutScript(targetCwd, repoRoot, "setup-local-api-key.mjs")],
       targetCwd,
     );
   }
@@ -175,7 +170,7 @@ function main() {
     runStep(
       "Run local API smoke",
       "node",
-      [resolve(scriptRoot, "smoke-local-api.mjs")],
+      [checkoutScript(targetCwd, repoRoot, "smoke-local-api.mjs")],
       targetCwd,
     );
   }
@@ -184,7 +179,7 @@ function main() {
     runStep(
       "Run agent onboarding check",
       "node",
-      [resolve(scriptRoot, "onboard-agent.mjs")],
+      [checkoutScript(targetCwd, repoRoot, "onboard-agent.mjs")],
       targetCwd,
     );
   }
@@ -199,5 +194,10 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
 }

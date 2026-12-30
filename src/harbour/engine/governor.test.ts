@@ -225,6 +225,39 @@ describe("prepared effect publication", () => {
     expect(prepare).not.toHaveBeenCalled();
     g.dispose();
   });
+
+  it("re-prepares a batch that went stale before its commit, and keeps the tier when it never settles", async () => {
+    const applied = vi.fn(), prepare = vi.fn(async () => {});
+    const g = new QualityGovernor(fakeGl("NVIDIA RTX 4070"), applied);
+    let stale = 2; // asked before the batch, then after it: the first batch is stale
+    g.setPreparation(prepare, () => stale-- <= 0);
+    g.set("medium");
+    await vi.waitFor(() => expect(g.tier).toBe("medium"));
+    expect(prepare.mock.calls.length).toBeGreaterThan(1);
+    expect(applied).toHaveBeenCalledTimes(1);
+
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    stale = Infinity; prepare.mockClear();
+    g.set("low");
+    await vi.waitFor(() => expect(error).toHaveBeenCalledTimes(1));
+    expect(prepare).toHaveBeenCalledTimes(3);
+    expect(g.tier).toBe("medium");
+    expect(applied).toHaveBeenCalledTimes(1);
+    error.mockRestore(); g.dispose();
+  });
+
+  it("floors a pinned resolution far below one backing pixel", () => {
+    vi.stubGlobal("location", { search: "?dpr=0.0001" });
+    expect(new QualityGovernor(fakeGl("NVIDIA RTX 4070"), vi.fn()).dpr).toBe(0.25);
+  });
+
+  it("closes the frame's GPU interval once, whichever of endQuery and end runs first", () => {
+    const { gl } = controlledGl();
+    const g = new QualityGovernor(gl as unknown as WebGL2RenderingContext, vi.fn());
+    g.begin(); g.endQuery(); g.endQuery(); g.end(1 / 60);
+    expect(gl.endQuery).toHaveBeenCalledTimes(1);
+    g.dispose();
+  });
 });
 
 describe("target-budget pressure and recovery", () => {

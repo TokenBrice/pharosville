@@ -279,7 +279,7 @@ export class SunRig {
   private view(ctx: EngineContext): CasterView {
     const v = this.casterView, k = this.key;
     v.camera = ctx.camera;
-    v.viewHeight = this.viewH ||= ctx.renderer.domElement.clientHeight || innerHeight;
+    v.viewHeight = this.viewH ||= ctx.renderer.domElement.clientHeight || globalThis.innerHeight || 1;
     k.updateWorldMatrix(true, false);
     k.target.updateWorldMatrix(true, false);
     k.shadow.updateMatrices(k);

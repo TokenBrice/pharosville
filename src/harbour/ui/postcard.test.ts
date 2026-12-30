@@ -21,7 +21,7 @@ afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe("postcard receipt", () => {
   it("labels clock time separately from seasonal lighting and names the file by capture UTC", () => {
     const clock = new TimeOfDay();
-    clock.season = { sunrise: 7, sunset: 17, noonElevation: 40, sunTint: new THREE.Color(1, 1, 1), saturation: 1, skyPale: 0 }; clock.setHour(17);
+    clock.season = { sunrise: 7, sunset: 17, noonElevation: 40, sunTint: new THREE.Color(1, 1, 1), skyPale: 0 }; clock.setHour(17);
     clock.update(NOW, 0, createWorldUniforms());
     expect(clock.hour).not.toBe(clock.clockHour);
     const cap = postcardCaption(postcardReceipt(model(), clock.clockHour, NOW, COMPLETE, null, false));

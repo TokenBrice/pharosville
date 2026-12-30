@@ -13,12 +13,12 @@ Applies to `shared/**`.
 
 - `shared/lib/**` must stay runtime-neutral and avoid frontend-only or Worker-only globals unless explicitly abstracted.
 - Import shared runtime logic as `@shared/lib/...` from frontend code; import shared type/schema modules as `@shared/types...`. Avoid relative cross-boundary imports.
-- Classification labels and colors live in `shared/lib/classification.ts`; do not redefine them locally.
-- Keep PharosVille API contract changes aligned with `shared/types/pharosville.ts` and `shared/lib/pharosville-api-contract.ts`.
+- `shared/types/pharosville.ts` holds the API payload schemas. Keep constants the edge needs in the Zod-free `shared/types/pharosville-endpoint-keys.ts`; `functions/**` must not load `zod`.
+- Active stablecoin ids come only from `shared/lib/stablecoins/runtime-active-ids.ts`. The full upstream registry is not copied here: `shared/data/stablecoins/runtime-slim.json` holds the frozen cemetery rows only, and pre-launch coins live in `src/harbour/data/prelaunch.json`.
 
 ## Common Checks
 
 - `npm run typecheck`.
 - `npm run build` when exported types or shared imports change.
-- `npm test` for the standalone app's default suite.
-- Focused shared tests may be run by explicit file path after confirming they are standalone-safe; broad `shared/**` host-repo test sweeps are not part of the default PharosVille gate.
+- `npm test` runs the default suite. `vitest.config.ts` includes `shared/**/*.test.ts` in it, so every shared test must be standalone-safe.
+- Run one shared test by path while iterating, for example `npx vitest run shared/lib/selection-link.test.ts`.

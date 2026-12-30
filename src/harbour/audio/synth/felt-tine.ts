@@ -2,7 +2,7 @@
 import { createBandpass, createHighpass, createLowpass } from "../engine/filters";
 import { sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
-import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./voice";
 
 export const FELT_TINE_GAIN_SCALE = 0.165;
 export const FELT_TINE_PAN_MIN = -0.45;
@@ -60,6 +60,7 @@ export function triggerFeltTine(
   lp.frequency.setValueAtTime(open, start);
   lp.frequency.exponentialRampToValueAtTime(Math.min(850, 2.8 * f), start + 0.32 + 0.23 * v);
   const out = ac.createGain();
+  out.gain.value = 0;
   out.gain.setValueAtTime(level, start);
   out.gain.setValueAtTime(level, end - FELT_TINE_FADE_SEC);
   out.gain.linearRampToValueAtTime(0, end);
@@ -68,7 +69,7 @@ export function triggerFeltTine(
   const pn = placedPanner(ac, Math.max(FELT_TINE_PAN_MIN, Math.min(FELT_TINE_PAN_MAX, pan)), f);
   env.connect(hp).connect(lp).connect(out).connect(pn).connect(opts.destination);
 
-  const sources: AudioScheduledSourceNode[] = [];
+  const sources: AudioScheduledSourceNode[] = [], ends = [stopAt, stopAt, start + 0.02];
   const nodes: AudioNode[] = [env, hp, lp, out, pn];
   for (const cents of [-1.8, 1.8]) {
     const osc = ac.createOscillator();
@@ -100,5 +101,5 @@ export function triggerFeltTine(
     sources.push(noise);
     nodes.push(thock, brush, tip, puff);
   }
-  return armOneShot(ac, sources, [...sources, ...nodes], out, stopAt);
+  return armOneShot(ac, sources, [...sources, ...nodes], out, stopAt, ends);
 }

@@ -29,11 +29,6 @@ export function seasonBankShape(base: BankShape, weights: SkySeasonWeights, near
   return { w: base.w * s, h: base.h / s };
 }
 
-/** Reveal of a bank by cloud cover (slot order): DEWS only — the season is not an argument. */
-export function bankReveal(cover: number, slot: number, maxBanks: number): number {
-  return Math.min(1, Math.max(0, 5 + cover * maxBanks - slot));
-}
-
 /** Decorative high-cloud character: x cirrus amount multiplier, y autumn mackerel (altocumulus) band 0..1. */
 export function seasonHighCloud(weights: SkySeasonWeights): [number, number] {
   return [1 + 0.35 * weights[0] - 0.15 * weights[3], weights[2]];

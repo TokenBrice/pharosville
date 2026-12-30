@@ -27,6 +27,7 @@
  *   grade       safetyGrades the grade's letter changes (A-/A/A+ are one letter; NR is no grade)
  */
 import { money, titleCase } from "../ui/format";
+import { CLASS_ORDER } from "./classify";
 import { isTokenizedFund, type EndpointKey, type HarbourModel, type HarbourPayloads, type HullClass } from "./types";
 
 export type EventKind = "depeg" | "recovery" | "launch" | "death" | "psi-band" | "dews-band" | "flow-hour" | "hull-class" | "grade";
@@ -80,8 +81,6 @@ export interface CoinObs {
   peg: { depeg: boolean; bps: number; method: string | null } | null;
   /** Grade letter (A…F), null when unrated / NR. */
   grade: string | null;
-  /** DEWS row methodology (per coin), for silent re-baselining. */
-  dewsMethod: string | null;
 }
 
 export interface EndpointObs {
@@ -98,7 +97,7 @@ export interface EventSnapshot {
   coins: Map<string, CoinObs>;
   psi: { band: string; score: number | null } | null;
   dews: { band: string; level: number | null; observedKey?: string | null } | null;
-  /** The latest closed hour in the mint/burn window, with each side's window mean. */
+  /** The latest closed hour in the mint/burn window, with each side's mean over the closed hours. */
   flowHour: { hourTs: number; mintUsd: number; burnUsd: number; complete: boolean; meanMintUsd: number; meanBurnUsd: number } | null;
 }
 
@@ -124,7 +123,6 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
     endpoints[key] = { poll: snap?.fetchedAtMs ?? null, current: model.truth[key].state === "current" && snap?.data != null, method: methodOf(snap?.data, key) };
   }
   const pegRows = new Map(((payloads.pegSummary?.data?.coins ?? []) as unknown as Loose[]).map((c) => [String(c.id), c]));
-  const stressRows = (payloads.stress?.data?.signals ?? {}) as unknown as Record<string, Loose>;
   const coins = new Map<string, CoinObs>();
   for (const b of model.boats) {
     if (isTokenizedFund(b)) continue;
@@ -136,12 +134,13 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
       wrecked: b.state === "wrecked",
       peg: b.nullPeg || b.pegDeviationBps == null ? null : { depeg: b.activeDepeg, bps: b.pegDeviationBps, method: str(pr?.methodologyVersion) },
       grade: gradeLetter(b.grade),
-      dewsMethod: str(stressRows[b.id]?.methodologyVersion),
     });
   }
   const r = model.readings;
   let flowHour: EventSnapshot["flowHour"] = null;
-  const hourly = r.flows.hourly;
+  // only hours that had closed when the producer observed them: an open or future hour is no final record
+  const observedAtMs = Math.min(atMs, (payloads.mintBurn?.meta?.updatedAt ?? Infinity) * 1000);
+  const hourly = r.flows.hourly.filter((h) => (h.hourTs + 3600) * 1000 <= observedAtMs);
   if (hourly.length) {
     const last = hourly[hourly.length - 1];
     const n = hourly.length;
@@ -355,7 +354,7 @@ function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: numbe
     case "wreck":
       return o.value === "1" ? mk("death", "stablecoins", "register", "live", "dead", `${sym} was towed to Wreck Cove`) : null;
     case "class": {
-      const grew = HULL_ORDER.indexOf(o.value) < HULL_ORDER.indexOf(v.confirmed);
+      const grew = CLASS_ORDER.indexOf(o.value as HullClass) < CLASS_ORDER.indexOf(v.confirmed as HullClass);
       return mk("hull-class", "stablecoins", "hull class", hullName(v.confirmed), `${hullName(o.value)} · ${money(o.aux)}`,
         `${sym} ${grew ? "grew" : "shrank"} to a ${hullName(o.value)}`);
     }
@@ -370,7 +369,6 @@ function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: numbe
   }
 }
 
-const HULL_ORDER = ["flagship", "large", "medium", "small", "boat", "skiff"];
 /** Hull class in words: "flagship", "medium hull" (the class ladder, not the silhouette name: two classes share one). */
 const hullName = (c: string) => (c === "flagship" ? "flagship" : `${c} hull`);
 

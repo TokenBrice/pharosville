@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { daySeed, directorInput } from "../music";
 import { LAYER_C_HARM_RANGE, LayerCPlanner, type LayerCContext } from "./layer-c";
 import { CORE_MOVEMENTS } from "./movements-core";
@@ -31,6 +31,7 @@ import {
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
   maxLeap,
+  ROLL_SPREAD_SEC,
   variantCount,
   type ScheduledNote,
 } from "./score-kit";
@@ -53,7 +54,6 @@ describe("extended movements: authoring", () => {
     expect(new Set(ids).size).toBe(ids.length);
     for (const m of EXT_MOVEMENTS) {
       expect(m.tonicMidiPc).toBe(MOVEMENT_KEYS[m.id].tonicMidiPc);
-      expect(m.leadVoice).toBe(MOVEMENT_KEYS[m.id].leadVoice);
       expect(m.jo.length, m.id).toBeGreaterThanOrEqual(3);
       expect(m.ha.length, m.id).toBeGreaterThanOrEqual(5);
       expect(m.ha.length, m.id).toBeLessThanOrEqual(6);
@@ -278,9 +278,13 @@ const coverage = (notes: readonly ScheduledNote[], total: number, combined = fal
   spanCoverage(notes, total, (n) => n.layer === "B2" || (combined && (n.layer === "B1" || n.layer === "C")));
 
 describe("seven movements in the director: 4 seasons × 4 hours", () => {
-  const runs = SEASONS.map((s) => run(s.seed, s.inputAt, s.name));
-  const all = runs.flatMap((r) => r.notes);
-  const fg = all.filter((n) => n.isForeground);
+  // simulated in a hook, not at collection: a filtered run that skips this suite never pays for it
+  let runs: ReturnType<typeof run>[] = [];
+  let fg: ScheduledNote[] = [];
+  beforeAll(() => {
+    runs = SEASONS.map((s) => run(s.seed, s.inputAt, s.name));
+    fg = runs.flatMap((r) => r.notes).filter((n) => n.isForeground);
+  }, 60_000);
   const share = (...voices: string[]): number => fg.filter((n) => voices.includes(n.voice)).length / fg.length;
 
   it("covers all four moods", () => {
@@ -334,8 +338,8 @@ describe("seven movements in the director: 4 seasons × 4 hours", () => {
 
 function frame(phase: FramePhase, mood: MoodId = "dawn"): HarmonicFrame {
   return {
-    t0: 0, tonicMidiPc: 2, mood, scale: MODE_SCALES[mood], finalRel: 0, airMidis: [50, 57, 64], chordTones: [62, 64, 69],
-    avoid: [50, 57, 64], pulseSec: null, maUntil: 0, phase, energy: 0.3, darkness: 0.2, tension: 0, stale: false, movement: "dawn-ink",
+    t0: 0, tonicMidiPc: 2, mood, scale: MODE_SCALES[mood], finalRel: 0, chordTones: [62, 64, 69],
+    avoid: [50, 57, 64], maUntil: 0, phase, energy: 0.3, darkness: 0.2, tension: 0, stale: false, movement: "dawn-ink",
   };
 }
 
@@ -567,7 +571,10 @@ function maByMovement(runs: readonly FullRun[], withC: boolean): Map<string, num
 }
 
 describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, stale data", () => {
-  const runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
+  let runs: FullRun[] = [];
+  beforeAll(() => {
+    runs = FULL.map((s) => fullRun(daySeed(s.date), (t) => worldAt(t, s.start, s.seasons), FULL_HOURS * 3600, s.name));
+  }, 60_000);
 
   it("keeps Layer C in the current key or chord, clear of air rubs and stale movements", () => {
     for (const r of runs) {
@@ -659,5 +666,47 @@ describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, 
       }
       expect(cuts.length, `${seed}`).toBeGreaterThan(10);
     }
+  });
+});
+
+describe("the lead's register on real winter days", () => {
+  // 2026-01-02 and eleven more winter days: each day's own seed, from 07:00 through the short day
+  const DAYS = [2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((day) => new Date(2026, 0, day));
+  let results: ReturnType<typeof simulateDirector>[] = [];
+  beforeAll(() => {
+    results = DAYS.map((date) => simulateDirector(daySeed(date), ALL, 3 * 3600, (t) => calm({
+      hour: (7 + t / 3600) % 24, seasons: [0, 0, 0, 1], attention: 0.2,
+    })));
+  }, 60_000);
+
+  it("never writes a lead note above the ceiling, a valley's recall and dew included", () => {
+    let recalls = 0;
+    for (const [i, r] of results.entries()) {
+      for (const n of r.notes.filter((x) => x.isForeground && x.orn !== "h")) {
+        expect(n.midi, `${DAYS[i]!.toDateString()} ${n.cellId} at ${n.t}`).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
+      }
+      const recall = r.notes.filter((n) => n.cellId === "valley-recall");
+      recalls += recall.length;
+      expect(recall.every((n) => n.midi >= 62)).toBe(true);
+      expect(r.outOfScale).toBe(0);
+    }
+    expect(recalls).toBeGreaterThan(30);
+  });
+
+  it("rolls three different pitches (or two), never the same one twice", () => {
+    let rolls = 0, three = 0;
+    for (const r of results) {
+      const notes = r.notes.filter((n) => n.orn === "r").sort((a, b) => a.t - b.t);
+      for (let i = 0; i < notes.length;) {
+        const roll = [notes[i]!];
+        while (++i < notes.length && notes[i]!.cellId === roll[0]!.cellId && notes[i]!.t - roll.at(-1)!.t < ROLL_SPREAD_SEC * 1.5 && roll.length < 3) roll.push(notes[i]!);
+        const midis = roll.map((n) => n.midi);
+        expect(new Set(midis).size, `${roll[0]!.cellId} ${midis.join(" ")}`).toBe(midis.length);
+        rolls++;
+        if (midis.length === 3) three++;
+      }
+    }
+    expect(rolls).toBeGreaterThan(100);
+    expect(three / rolls).toBeGreaterThan(0.9);
   });
 });

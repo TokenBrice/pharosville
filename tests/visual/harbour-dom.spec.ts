@@ -6,6 +6,8 @@ import AxeBuilder from "@axe-core/playwright";
  * are judged on the real GPU with `npm run preview` (docs/pharosville/TESTING.md).
  */
 import { loadRequestClassifier, requestClassifier } from "../helpers/request-classifier";
+// @ts-expect-error The shared Node capture helper has no TypeScript declarations.
+import { classifyGpu } from "../../scripts/harbour/capture-provenance.mjs";
 import { shouldUseHardwareGpu } from "../helpers/playwright-config";
 import { replayInitScript } from "../helpers/scenario";
 import current from "../fixtures/scenarios/current.json";
@@ -152,13 +154,14 @@ for (const [width, height] of [[719, 600], [720, 599], [720, 600], [600, 720]]) 
       await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
       expect(requests.length).toBeGreaterThan(0);
     }
+    requests.length = 0;
     await page.setViewportSize({ width: 719, height: 600 });
     // Playwright's emulated screen follows the resized viewport, so either denied copy is correct here.
     await expect(page.locator(".pharosville-narrow__reason:visible")).toHaveText(/Give this window at least 720×600|The live harbour needs a larger screen/);
     await expect(page.locator(".pv-world canvas")).toHaveCount(0);
     // Observe from the denial transition for a fresh bounded window: `networkidle` may already be
     // satisfied by the first navigation and would return before a delayed world fetch could appear.
-    requests.length = 0; await expectNoWorldRequestsWhileDenied(page, requests);
+    await expectNoWorldRequestsWhileDenied(page, requests);
     await page.setViewportSize({ width: 600, height: 720 });
     await expect(page.getByRole("status")).toContainText(/could not start|graphics features|graphics buffers/, { timeout: 45_000 });
     await expect(page.locator("#pv-poster")).toHaveCount(1);
@@ -188,7 +191,7 @@ for (const [name, width, height] of [["desktop", 1440, 960], ["tablet", 744, 113
       const ext = gl.getExtension("WEBGL_debug_renderer_info");
       return ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)) : "unknown";
     });
-    expect(renderer).not.toMatch(/unknown|none|swiftshader|llvmpipe|software/i);
+    expect(classifyGpu(renderer)).toBe("hardware");
     await expect(page.locator("#pv-poster")).toHaveCount(0);
     await expect(page.locator(".pv-arrival")).toHaveCount(0);
     await expect(page.locator(".pv-world canvas")).toHaveCount(1);

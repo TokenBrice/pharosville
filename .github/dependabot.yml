@@ -5,7 +5,6 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      semver-major-days: 30
       semver-minor-days: 7
       semver-patch-days: 3
     open-pull-requests-limit: 3
@@ -13,6 +12,21 @@ updates:
     allow:
       - dependency-name: "*"
     groups:
+      # Must move together with the Playwright container tag in deploy-cloudflare.yml.
+      playwright:
+        patterns:
+          - "playwright"
+          - "@playwright/test"
+      # Can change compiled world output or rendered frames, so these need their own review.
+      world-render-stack:
+        patterns:
+          - "three"
+          - "@types/three"
+          - "postprocessing"
+          - "sharp"
+          - "meshoptimizer"
+          - "@gltf-transform/*"
+      # A dependency joins the first group it matches; this one takes the rest.
       minor-and-patch:
         update-types:
           - "minor"
@@ -26,7 +40,6 @@ updates:
     schedule:
       interval: "monthly"
     cooldown:
-      semver-major-days: 30
       semver-minor-days: 7
       semver-patch-days: 3
     open-pull-requests-limit: 1

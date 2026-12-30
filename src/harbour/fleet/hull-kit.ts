@@ -2,7 +2,8 @@ import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { PreparationService } from "../engine/types";
 import type { AssetStore } from "../engine/assets";
-import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, type EmblemFrame, type SailMeshOut } from "./sail-plan";
+import { rigRadius } from "./visibility";
+import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, vertexUnionFind, type EmblemFrame, type SailMeshOut } from "./sail-plan";
 
 /**
  * The hull kit (public/harbour/kit, manifest.json) baked for ONE BatchedMesh draw:
@@ -56,7 +57,9 @@ export interface HullVariant {
   cls: string;
   loa: number;
   beam: number;
-  /** Full-detail hull; null on the LOD-first boot path until the deferred kit-full pack is baked. */
+  /** Batch slots outlive the sources. A placeholder is pending until its full upload succeeds. */
+  fullUploaded: boolean;
+  rigRadius: number;
   full: THREE.BufferGeometry | null;
   lod: THREE.BufferGeometry | null;
   /** Anchors in the hull frame (pre-heel). */
@@ -71,10 +74,18 @@ export interface HullVariant {
   oars: boolean;
 }
 
+interface PropInfo {
+  geometry: THREE.BufferGeometry | null;
+  loa: number;
+  nodes: ManifestNode[];
+  buoySize: number;
+  buoyReach: number;
+}
+
 export interface Kit {
   manifest: KitManifest;
   hulls: Map<string, HullVariant>;
-  props: Map<string, { geometry: THREE.BufferGeometry; loa: number; nodes: ManifestNode[] }>;
+  props: Map<string, PropInfo>;
 }
 
 const KIND: Record<string, number> = { hb_opaque: 0, hb_sail: 1, hb_cover: 2 };
@@ -306,7 +317,7 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
           if (opts.lod && pc >= 1 && pc < 2.5) pc += 10; // LOD topsides: the stripe is painted in the shader
           else if (opts.lod && pc > 7.5 && pc < 8.5) pc = 9; // LOD rig: may be struck far away when furled
           const ao = aoAttr ? aoAttr.getX(vi) : 1;
-          PA.push(pc, rigR > 0 && pc > 7.5 && pc < 10.5 ? rigR : P[P.length - 3] / halfLoa, ao);
+          PA.push(pc, pc > 7.5 && pc < 10.5 ? rigR : P[P.length - 3] / halfLoa, ao);
           if (tholes) PV.push(tholes[vi * 3], tholes[vi * 3 + 1], tholes[vi * 3 + 2]);
           else if (yardPivots) PV.push(yardPivots[vi * 3], yardPivots[vi * 3 + 1], yardPivots[vi * 3 + 2]);
           else PV.push(vpivot.x, vpivot.y, vpivot.z);
@@ -351,10 +362,8 @@ export function bakeGltf(gltf: GLTF, nodes: ManifestNode[], opts: { lod?: boolea
  * others carry the no-emblem sentinel (-1), as their full sails print none.
  */
 export function lodSailCloth(P: number[], I: number[], SU: number[], EU: number[], verts: readonly number[], frame: EmblemFrame | null): void {
-  const on = new Set(verts), parent = new Map<number, number>();
-  for (const v of verts) parent.set(v, v);
-  const find = (a: number): number => { let r = a; while (parent.get(r) !== r) r = parent.get(r)!; parent.set(a, r); return r; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
+  const on = new Set(verts);
+  const { find, join } = vertexUnionFind(P.length / 3);
   const key = (v: number) => `${Math.round(P[v * 3] * 200)},${Math.round(P[v * 3 + 1] * 200)},${Math.round(P[v * 3 + 2] * 200)}`;
   const area = new Map<number, number>(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
   for (let k = 0; k + 2 < I.length; k += 3) {
@@ -448,9 +457,7 @@ const ROLL_SLIM = 0.22;
 /** Connected components of a mesh by index connectivity and shared world positions (5 mm quantization). */
 function meshComponents(geo: THREE.BufferGeometry, W: ArrayLike<number>): Map<number, number[]> {
   const nv = geo.attributes.position.count;
-  const parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const { find, join } = vertexUnionFind(nv);
   const seen = new Map<string, number>();
   for (let vi = 0; vi < nv; vi++) {
     const k = `${Math.round(W[vi * 3] * 200)},${Math.round(W[vi * 3 + 1] * 200)},${Math.round(W[vi * 3 + 2] * 200)}`;
@@ -808,9 +815,7 @@ function planHullSails(gltf: GLTF, fill?: number): Map<THREE.Mesh, SailMeshOut> 
  */
 function oarTholes(geo: THREE.BufferGeometry, mw: THREE.Matrix4): Float32Array {
   const pos = geo.attributes.position, nv = pos.count;
-  const parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const { find, join } = vertexUnionFind(nv);
   const W = new Float32Array(nv * 3), seen = new Map<string, number>();
   for (let vi = 0; vi < nv; vi++) {
     tmpV.fromBufferAttribute(pos, vi).applyMatrix4(mw);
@@ -870,9 +875,8 @@ function fitTube(W: Float32Array, verts: readonly number[]): TubeFit {
  */
 export function tubeRadii(geo: THREE.BufferGeometry, mw: THREE.Matrix4, want: (vi: number) => boolean): { r: Float32Array; n: Float32Array } | null {
   const pos = geo.attributes.position, nv = pos.count;
-  const W = new Float32Array(nv * 3), parent = new Int32Array(nv).map((_, i) => i);
-  const find = (a: number): number => { while (parent[a] !== a) { parent[a] = parent[parent[a]]; a = parent[a]; } return a; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[ra] = rb; };
+  const W = new Float32Array(nv * 3);
+  const { find, join } = vertexUnionFind(nv);
   const on: number[] = [];
   for (let vi = 0; vi < nv; vi++) {
     if (!want(vi)) continue;
@@ -994,17 +998,9 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
   const cloth = lodCloth(gltf);
   if (!cloth || !hull.emblem) return { cloth, emblem: null };
   gltf.scene.updateMatrixWorld(true);
-  const parent = new Map<string, string>();
-  const find = (a: string): string => {
-    let r = a;
-    while (parent.get(r) !== r) r = parent.get(r)!;
-    let cur = a;
-    while (parent.get(cur) !== r) { const next = parent.get(cur)!; parent.set(cur, r); cur = next; }
-    return r;
-  };
-  const join = (a: string, b: string): void => { const ra = find(a), rb = find(b); if (ra !== rb) parent.set(ra, rb); };
-  const points = new Map<string, Vec3>();
-  const triangles: Array<{ keys: [string, string, string]; pts: [Vec3, Vec3, Vec3]; area: number }> = [];
+  const pointIds = new Map<string, number>();
+  const points: Vec3[] = [];
+  const triangles: Array<{ keys: [number, number, number]; pts: [Vec3, Vec3, Vec3]; area: number }> = [];
   gltf.scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.isMesh) return;
@@ -1019,16 +1015,21 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
       const keys = vi.map((v) => {
         const p = new THREE.Vector3().fromBufferAttribute(pos, v).applyMatrix4(mw);
         const key = `${Math.round(p.x * 200)},${Math.round(p.y * 200)},${Math.round(p.z * 200)}`;
-        if (!points.has(key)) { points.set(key, [p.x, p.y, p.z]); parent.set(key, key); }
-        return key;
-      }) as [string, string, string];
-      join(keys[0], keys[1]); join(keys[1], keys[2]);
-      const p0 = points.get(keys[0])!, p1 = points.get(keys[1])!, p2 = points.get(keys[2])!;
+        const existing = pointIds.get(key);
+        if (existing != null) return existing;
+        const id = points.length;
+        pointIds.set(key, id);
+        points.push([p.x, p.y, p.z]);
+        return id;
+      }) as [number, number, number];
+      const p0 = points[keys[0]], p1 = points[keys[1]], p2 = points[keys[2]];
       triangles.push({ keys, pts: [p0, p1, p2], area: vLen(vCross(vSub(p1, p0), vSub(p2, p0))) / 2 });
     }
   });
   if (!triangles.length) return { cloth, emblem: null };
-  const comps = new Map<string, { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> }>();
+  const { find, join } = vertexUnionFind(points.length);
+  for (const { keys } of triangles) { join(keys[0], keys[1]); join(keys[1], keys[2]); }
+  const comps = new Map<number, { area: number; keys: Set<number>; tris: Array<[Vec3, Vec3, Vec3]> }>();
   for (const t of triangles) {
     const root = find(t.keys[0]);
     let c = comps.get(root);
@@ -1039,7 +1040,7 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
   const centre: Vec3 = hull.emblem.centre_m;
   const target = new THREE.Vector3(centre[0], centre[1], centre[2]), va = new THREE.Vector3(), vb = new THREE.Vector3();
   const vc = new THREE.Vector3(), cp = new THREE.Vector3(), tri = new THREE.Triangle();
-  let main: { area: number; keys: Set<string>; tris: Array<[Vec3, Vec3, Vec3]> } | null = null, bestDist = Infinity;
+  let main: { area: number; keys: Set<number>; tris: Array<[Vec3, Vec3, Vec3]> } | null = null, bestDist = Infinity;
   for (const c of comps.values()) {
     let dist = Infinity;
     for (const [a, b, q] of c.tris) {
@@ -1050,7 +1051,7 @@ export function deriveLodMetadata(gltf: GLTF, hull: ManifestHull): LodMetadata {
     if (dist < bestDist - 1e-6 || (Math.abs(dist - bestDist) <= 1e-6 && c.area > (main?.area ?? 0))) { bestDist = dist; main = c; }
   }
   if (!main) return { cloth, emblem: null };
-  const pts = [...main.keys].map((key) => points.get(key)!);
+  const pts = [...main.keys].map((key) => points[key]);
   if (pts.length < 4) return { cloth, emblem: null };
   let du: Vec3, dv: Vec3;
   if (hull.emblem.reads_from === "starboard") {
@@ -1097,19 +1098,36 @@ async function releaseSource(assets: AssetStore, url: string): Promise<void> {
   if (release) await release.call(assets, url);
 }
 
-function variantFor(h: ManifestHull, full: THREE.BufferGeometry | null, lod: THREE.BufferGeometry | null, top: number): HullVariant {
+function variantFor(h: ManifestHull, geometry: THREE.BufferGeometry): HullVariant {
   return {
-    id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m, full, lod,
-    ...hullAnchors(h), top, oars: h.nodes.some((n) => n.name === "oars"),
+    id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m,
+    full: h.lod ? null : geometry, lod: h.lod ? geometry : null, fullUploaded: false,
+    rigRadius: rigRadius(geometry), top: geometry.boundingBox!.max.y,
+    ...hullAnchors(h), oars: h.nodes.some((n) => n.name === "oars"),
   };
 }
 
 /** Load the manifest, the eager LOD hull pack and the shared props; full hulls stay deferred (null). */
 export async function loadKitLod(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
   const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
-  const bake = <T>(work: () => T): Promise<T> => preparation
-    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
-  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
+  const owned = new Set<THREE.BufferGeometry>();
+  const bake = async (work: () => THREE.BufferGeometry) => {
+    const geometry = preparation ? await preparation.submit(work, { signal: assets.signal }) : work();
+    owned.add(geometry);
+    return geometry;
+  };
+  // Wait for sibling bakes before cleanup, including when source release fails.
+  const collect = async <T>(jobs: Promise<T>[]) => {
+    const results = await Promise.allSettled(jobs);
+    return results.map((result) => {
+      if (result.status === "rejected") {
+        for (const geometry of owned) geometry.dispose();
+        throw result.reason;
+      }
+      return result.value;
+    });
+  };
+  const hullEntries = await collect(manifest.hulls.map(async (h) => {
     const isLod = !!h.lod;
     const url = KIT_BASE + (h.lod ?? h.file);
     const gltf = await assets.gltf(url);
@@ -1121,26 +1139,30 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
           cloth: meta?.cloth ?? null, emblem: meta?.emblem ?? null,
         });
       });
-      const top = geometry.boundingBox?.max.y ?? hullAnchors(h).masthead.y;
-      return [h.id, variantFor(h, isLod ? null : geometry, isLod ? geometry : null, top)] as const;
+      return [h.id, variantFor(h, geometry)] as const;
     } finally { await releaseSource(assets, url); }
   }));
-  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
+  const propEntries = await collect(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
     const url = KIT_BASE + p.file;
     const gltf = await assets.gltf(url);
     try {
       const geometry = await bake(() => bakeGltf(gltf, p.nodes));
-      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
+      const box = geometry.boundingBox!, sphere = geometry.boundingSphere!;
+      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes,
+        buoySize: box.max.y - box.min.y, buoyReach: sphere.center.length() + sphere.radius }] as const;
     } finally { await releaseSource(assets, url); }
   }));
   return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
 }
 
-export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number }
+export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number; rigRadius: number }
 
 /** Bake the deferred full hulls (kit-full.pack) one hull at a time, ready to replace the LOD placeholders. */
-export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService): Promise<Map<string, LoadedFullHull>> {
-  const pending = kit.manifest.hulls.filter((h) => kit.hulls.has(h.id) && !kit.hulls.get(h.id)!.full);
+export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService, current = () => true): Promise<Map<string, LoadedFullHull>> {
+  const pending = kit.manifest.hulls.filter((h) => {
+    const variant = kit.hulls.get(h.id);
+    return variant && !variant.fullUploaded && !variant.full;
+  });
   const out = new Map<string, LoadedFullHull>();
   const background = { signal: assets.signal, priority: "background" as const };
   const submit = <T>(work: () => T): Promise<T> => preparation
@@ -1149,11 +1171,27 @@ export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: Pr
     // One hull at a time: starting all 34 full GLBs together floods the parse queue and GPU upload frontier.
     for (const h of pending) {
       const url = KIT_BASE + h.file;
-      const gltf = await submit(() => assets.gltf(url));
-      try {
-        const geometry = await submit(() => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
-        out.set(h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 });
-      } finally { await releaseSource(assets, url); }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (!current()) throw new DOMException("Fleet disposed", "AbortError");
+        try {
+          const gltf = await submit(() => assets.gltf(url));
+          try {
+            if (!current()) throw new DOMException("Fleet disposed", "AbortError");
+            const full = await submit(() => {
+              const geometry = bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
+              return { geometry, top: geometry.boundingBox!.max.y, rigRadius: rigRadius(geometry) };
+            });
+            out.set(h.id, full);
+          } finally { await releaseSource(assets, url); }
+          break;
+        } catch (error) {
+          if (!current() || assets.signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
+          if (out.has(h.id) || attempt === 1) {
+            console.warn("[harbour] full hull upgrade incomplete", h.id, error);
+            break;
+          }
+        }
+      }
     }
     return out;
   } catch (error) {
@@ -1162,53 +1200,25 @@ export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: Pr
   }
 }
 
-/** Load the manifest and every GLB it lists, in parallel (legacy whole-kit helper; runtime boots via loadKitLod). */
-export async function loadKit(assets: AssetStore, preparation?: PreparationService): Promise<Kit> {
-  const manifest = await assets.json<KitManifest>(`${KIT_BASE}manifest.json`);
-  const bake = <T>(work: () => T): Promise<T> => preparation
-    ? preparation.submit(work, { signal: assets.signal }) : Promise.resolve().then(work);
-  const hullEntries = await Promise.all(manifest.hulls.map(async (h) => {
-    const fullUrl = KIT_BASE + h.file, lodUrl = h.lod ? KIT_BASE + h.lod : null;
-    const [full, lod] = await Promise.all([
-      assets.gltf(fullUrl),
-      lodUrl ? assets.gltf(lodUrl).catch(() => null) : Promise.resolve(null),
-    ]);
-    try {
-      const fg = await bake(() => bakeGltf(full, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
-      let lg: THREE.BufferGeometry | null = null;
-      try {
-        if (lod) {
-          lg = await bake(() => bakeGltf(lod, h.nodes, {
-            lod: true, loa: h.loa_m, cloth: fg.userData.cloth as Color3 | null, emblem: fg.userData.emblem as EmblemFrame | null,
-          }));
-        }
-      } catch (error) { fg.dispose(); throw error; }
-      return [h.id, variantFor(h, fg, lg, fg.boundingBox!.max.y)] as const;
-    } finally {
-      await releaseSource(assets, fullUrl);
-      if (lodUrl) await releaseSource(assets, lodUrl);
-    }
-  }));
-  const propEntries = await Promise.all(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
-    const url = KIT_BASE + p.file;
-    const gltf = await assets.gltf(url);
-    try {
-      const geometry = await bake(() => bakeGltf(gltf, p.nodes));
-      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
-    } finally { await releaseSource(assets, url); }
-  }));
-  return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
-}
-
 export interface WreckItem {
   id: string;
   loa: number;
   sits: "sand" | "water";
   /** Baked with its epitaph post (nameboard + lantern), and without it (the memorial's own wrecks). */
-  full: THREE.BufferGeometry;
+  full: THREE.BufferGeometry | null;
   bare: THREE.BufferGeometry | null;
+  hullTop: number;
+  bboxMaxY: number;
   /** The lantern centre in the item frame (glTF, origin = ground under it), if it has one. */
   light: THREE.Vector3 | null;
+}
+
+/** Draft uses the hull without its epitaph. Labels include the full post. */
+export function wreckMetrics({ full, bare }: { full: THREE.BufferGeometry; bare: THREE.BufferGeometry | null }) {
+  const hull = bare ?? full;
+  if (!full.boundingBox) full.computeBoundingBox();
+  if (!hull.boundingBox) hull.computeBoundingBox();
+  return { hullTop: hull.boundingBox!.max.y, bboxMaxY: full.boundingBox!.max.y };
 }
 
 /** Reject stale metadata before adding any deferred geometry to the live reserved batch. */
@@ -1241,16 +1251,16 @@ export async function loadWreckKit(assets: AssetStore, manifest: KitManifest, id
       catch (error) { full.dispose(); throw error; }
       const item: WreckItem = {
         id: it.id, loa: it.loa_m ?? 2, sits: it.sits === "water" ? "water" : "sand", light,
-        full, bare,
+        full, bare, ...wreckMetrics({ full, bare }),
       };
-      try { validateWreckCapacity(it, item.full, item.bare); }
-      catch (error) { item.full.dispose(); item.bare?.dispose(); throw error; }
+      try { validateWreckCapacity(it, full, bare); }
+      catch (error) { full.dispose(); bare?.dispose(); throw error; }
       out.set(it.id, item);
     } finally { await releaseSource(assets, url); }
   }));
   const failed = loaded.find((result) => result.status === "rejected");
   if (failed?.status === "rejected") {
-    for (const item of out.values()) { item.full.dispose(); item.bare?.dispose(); }
+    for (const item of out.values()) { item.full?.dispose(); item.bare?.dispose(); }
     throw failed.reason;
   }
   return out;

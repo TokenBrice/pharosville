@@ -9,7 +9,8 @@ import type { EngineContext, PreparationService } from "../engine/types";
 import type { HarbourModel } from "../model/types";
 import type { HarbourSim } from "../sim/sim";
 import type { KitManifest } from "./hull-kit";
-import { bakeGltf, loadWreckKit, validateWreckCapacity } from "./hull-kit";
+import { bakeGltf, loadKitLod, loadWreckKit, validateWreckCapacity } from "./hull-kit";
+import { rigRadius } from "./visibility";
 import { FleetSystem } from "./fleet-system";
 
 const manifest = manifestJson as unknown as KitManifest;
@@ -33,6 +34,90 @@ afterAll(() => {
   parsedResources.clear(); parsed.clear();
 });
 
+function sourceBytes(sources: Iterable<THREE.BufferGeometry | null>) {
+  let bytes = 0;
+  for (const g of sources) if (g) {
+    bytes += g.index?.array.byteLength ?? 0;
+    for (const attr of Object.values(g.attributes)) bytes += attr.array.byteLength;
+  }
+  return bytes;
+}
+
+describe("fleet batch ownership", () => {
+  it("releases every baked source after the full kit and cove uploads, retaining exact placement metrics", async () => {
+    const assets = { json: async () => manifest, gltf: parseWreck } as unknown as AssetStore;
+    const ctx = { scene: new THREE.Scene(), services: new Map(), assets } as unknown as EngineContext;
+    const system = new FleetSystem(), kit = await loadKitLod(assets);
+    Object.assign(system, { ctx, kit, material: new THREE.MeshStandardMaterial(), layout: { moorings: [] } });
+    // Only the test keeps the batch inputs, as independent references for every metric.
+    const copy = vi.spyOn(THREE.BatchedMesh.prototype, "setGeometryAt");
+    const dispose = vi.spyOn(THREE.BufferGeometry.prototype, "dispose");
+    try {
+      system["buildMesh"](ctx, 8);
+      await system["loadCove"]();
+      await system["loadFullKit"]();
+      const inputs = new Map(copy.mock.calls);
+      const source = (id: string) => inputs.get(system["geomIds"].get(id)!)!;
+      const items = system["coveStage"]["items"]!;
+      expect(items.size).toBe(manifest.wreck_kit!.items.length);
+      expect(sourceBytes(inputs.values())).toBeGreaterThan(20 * 1024 ** 2);
+      expect(new Set(dispose.mock.instances)).toEqual(new Set(inputs.values()));
+      expect(dispose).toHaveBeenCalledTimes(inputs.size);
+      expect(sourceBytes([
+        ...Array.from(kit.hulls.values()).flatMap(h => [h.lod, h.full]),
+        ...Array.from(kit.props.values(), p => p.geometry),
+        ...Array.from(items.values()).flatMap(it => [it.full, it.bare]),
+      ])).toBe(0);
+      for (const h of kit.hulls.values()) {
+        const lod = source(`${h.id}#lod`), full = source(h.id);
+        expect(h.fullUploaded).toBe(true);
+        expect(h.top).toBe(Math.max(lod.boundingBox!.max.y, full.boundingBox!.max.y));
+        expect(h.rigRadius).toBe(Math.max(rigRadius(lod), rigRadius(full)));
+      }
+      system["placeBuoys"]();
+      const buoy = source("mooring_buoy"), box = buoy.boundingBox!, sphere = buoy.boundingSphere!;
+      expect(system["buoySize"]).toBe(box.max.y - box.min.y);
+      expect(system["buoyReach"]).toBe(sphere.center.length() + sphere.radius);
+      for (const item of items.values()) {
+        const full = source(item.id), hull = source(`${item.id}#bare`) ?? full;
+        expect(item.bboxMaxY).toBe(full.boundingBox!.max.y);
+        expect(item.hullTop).toBe(hull.boundingBox!.max.y);
+      }
+    } finally {
+      copy.mockRestore(); dispose.mockRestore();
+      system.dispose(ctx);
+    }
+  }, 60_000);
+
+  it("retries only missing hulls after a partial upgrade has released its sources", async () => {
+    const [first, second] = manifest.hulls;
+    const subset = { hulls: [first, second], props: [] };
+    const gltf = vi.fn(parseWreck);
+    const assets = { json: async () => subset, gltf } as unknown as AssetStore;
+    const ctx = { scene: new THREE.Scene(), services: new Map(), assets } as unknown as EngineContext;
+    const system = new FleetSystem(), kit = await loadKitLod(assets);
+    Object.assign(system, { ctx, kit, material: new THREE.MeshStandardMaterial() });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      system["buildMesh"](ctx, 8);
+      gltf.mockImplementation(async url => {
+        if (url.endsWith(second.file)) throw new Error("missing full hull");
+        return parseWreck(url);
+      });
+      await system["loadFullKit"]();
+      expect(kit.hulls.get(first.id)).toMatchObject({ fullUploaded: true, full: null, lod: null });
+      expect(kit.hulls.get(second.id)).toMatchObject({ fullUploaded: false, full: null, lod: null });
+      gltf.mockClear().mockImplementation(parseWreck);
+      system["fullState"] = "wait";
+      await system["loadFullKit"]();
+      expect(gltf).toHaveBeenCalledExactlyOnceWith(`/harbour/kit/${second.file}`);
+      expect(kit.hulls.get(second.id)).toMatchObject({ fullUploaded: true, full: null, lod: null });
+    } finally {
+      warn.mockRestore(); system.dispose(ctx);
+    }
+  });
+});
+
 describe("reserved wreck geometry", () => {
   it("keeps generated counts current and exactly matches the installed GLTFLoader/bake layout", async () => {
     const assets = { gltf: parseWreck } as unknown as AssetStore;
@@ -41,9 +126,9 @@ describe("reserved wreck geometry", () => {
     expect(items.size).toBe(20); expect(submit.mock.calls.length).toBeGreaterThan(20);
     for (const item of manifest.wreck_kit!.items) {
       const loaded = items.get(item.id)!;
-      expect(() => validateWreckCapacity(item, loaded.full, loaded.bare)).not.toThrow();
-      expect(() => validateWreckCapacity({ ...item, capacity: { full: { vertices: 1, indices: 1 } } }, loaded.full, loaded.bare)).toThrow("capacity mismatch");
-      loaded.full.dispose(); loaded.bare?.dispose();
+      expect(() => validateWreckCapacity(item, loaded.full!, loaded.bare)).not.toThrow();
+      expect(() => validateWreckCapacity({ ...item, capacity: { full: { vertices: 1, indices: 1 } } }, loaded.full!, loaded.bare)).toThrow("capacity mismatch");
+      loaded.full!.dispose(); loaded.bare?.dispose();
     }
   });
 
@@ -54,7 +139,6 @@ describe("reserved wreck geometry", () => {
     const ctx = { scene: new THREE.Scene(), services, assets: { gltf: async () => gltf } } as unknown as EngineContext;
     const system = new FleetSystem(), f = system as unknown as {
       mesh: THREE.BatchedMesh; buildMesh(ctx: EngineContext, max: number): void; loadCove(): Promise<void>;
-      uniforms: { uFleetData: THREE.IUniform<THREE.Texture>; uFleetPaint: THREE.IUniform<THREE.Texture> };
     };
     const base = bakeGltf(gltf, item.nodes, { wreck: true });
     Object.assign(system, { ctx, material, kit: { manifest: { hulls: [], props: [], wreck_kit: { items: [item] } }, hulls: new Map([["base", { id: "base", full: base, lod: null }]]), props: new Map() } });
@@ -64,7 +148,7 @@ describe("reserved wreck geometry", () => {
     await f.loadCove();
     expect(resize).not.toHaveBeenCalled(); expect(f.mesh.geometry).toBe(geometry); expect(geometry.index).toBe(index);
     for (const [name, attribute] of Object.entries(attributes)) expect(geometry.attributes[name]).toBe(attribute);
-    f.mesh.dispose(); base.dispose(); material.dispose(); f.uniforms.uFleetData.value.dispose(); f.uniforms.uFleetPaint.value.dispose();
+    system.dispose(ctx);
   });
 
   it("stages fallback wreck matrices while hidden and keeps the previous complete scenery until publication", async () => {
@@ -77,26 +161,26 @@ describe("reserved wreck geometry", () => {
     const prep = { submit: <T>(work: (deadline: number) => T) => new Promise<T>((resolve, reject) => { jobs.push(() => { try { resolve(work(-Infinity)); } catch (error) { reject(error); } }); }) } as unknown as PreparationService;
     const ctx = { services: new Map<string, unknown>([["preparation", prep], ["ground", { heightAt: () => 1 }]]) } as unknown as EngineContext;
     const fleet = new FleetSystem(), internal = fleet as unknown as {
-      ensureData(count: number): void; wreckInst: Array<{ inst: number }>;
-      placeWrecks(model: HarbourModel, sim: HarbourSim): void; wreckAbort: AbortController;
+      ensureData(count: number): void; coveStage: { wrecks: Array<{ inst: number }>; abort: AbortController };
+      placeWrecks(model: HarbourModel, sim: HarbourSim): void;
       uniforms: { uFleetData: THREE.IUniform<THREE.Texture>; uFleetPaint: THREE.IUniform<THREE.Texture> };
     };
     const geometry = new THREE.BoxGeometry();
     Object.assign(fleet, { mesh, ctx, coveState: "done", geomIds: new Map([["wreck_a", 0], ["wreck_b", 1], ["wreck_c", 2]]),
       kit: { props: new Map(["wreck_a", "wreck_b", "wreck_c"].map((id) => [id, { geometry, loa: 10 }])) },
-      wreckInst: [{ inst: 0 }],
     });
+    internal.coveStage.wrecks = [{ inst: 0 }];
     internal.ensureData(100);
     const model = { boats: [], readings: { wrecks: [{ id: "dead", name: "Dead", symbol: "D", deathDate: "2020-01-01", peakMcap: 1000 }] } } as unknown as HarbourModel;
     const sim = { pose: { count: 0 }, layout: { wrecks: [0], loa: { large: 18 }, slots: [{ id: "wreck/a", x: 0, z: 0, cls: "large", heading: 0 }] } } as unknown as HarbourSim;
     const step = async () => { jobs.shift()?.(); for (let i = 0; i < 8; i++) await Promise.resolve(); };
     internal.placeWrecks(model, sim); await step();
-    expect(internal.wreckInst).toEqual([{ inst: 0 }]); expect(mesh.deleteInstance).not.toHaveBeenCalled();
+    expect(internal.coveStage.wrecks).toEqual([{ inst: 0 }]); expect(mesh.deleteInstance).not.toHaveBeenCalled();
     expect(mesh.setMatrixAt).toHaveBeenCalledOnce(); expect(visible.get(1)).toBe(false);
     await step();
-    expect(mesh.deleteInstance).toHaveBeenCalledExactlyOnceWith(0); expect(internal.wreckInst[0].inst).toBe(1); expect(visible.get(1)).toBe(true);
-    internal.placeWrecks(model, sim); await step(); internal.wreckAbort.abort(); await step();
-    expect(mesh.deleteInstance).toHaveBeenLastCalledWith(2); expect(internal.wreckInst[0].inst).toBe(1);
+    expect(mesh.deleteInstance).toHaveBeenCalledExactlyOnceWith(0); expect(internal.coveStage.wrecks[0].inst).toBe(1); expect(visible.get(1)).toBe(true);
+    internal.placeWrecks(model, sim); await step(); internal.coveStage.abort.abort(); await step();
+    expect(mesh.deleteInstance).toHaveBeenLastCalledWith(2); expect(internal.coveStage.wrecks[0].inst).toBe(1);
     internal.uniforms.uFleetData.value.dispose(); internal.uniforms.uFleetPaint.value.dispose(); geometry.dispose();
   });
 });

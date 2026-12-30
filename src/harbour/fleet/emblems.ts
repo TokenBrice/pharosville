@@ -57,7 +57,7 @@ export class EmblemAtlas {
     this.signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     const rowsLogos = logoRows(meta);
     this.logoSlots = rowsLogos * meta.cols;
-    this.capacity = Math.max(1, Math.min(meta.cols, rowsLogos + Math.ceil(extraSlots / meta.cols) + 1)) * meta.cols;
+    this.capacity = Math.max(1, Math.min(Math.floor(4096 / EMBLEM_SLOT_PX), rowsLogos + Math.ceil(extraSlots / meta.cols) + 1)) * meta.cols;
     this.rows = 1; // no unused logo backing store / upload before the first fleet install
     this.canvas = document.createElement("canvas");
     this.canvas.width = meta.cols * EMBLEM_SLOT_PX;
@@ -308,7 +308,7 @@ export class EmblemAtlas {
    * light. The symbol is the coin's identity; the brand colour stays on her cloth and flag.
    */
   private drawLetters(slot: number, c: EmblemCoin, g = this.g, S = EMBLEM_SLOT_PX, x0 = (slot % this.meta.cols) * S, y0 = Math.floor(slot / this.meta.cols) * S): void {
-    this.painted = true;
+    if (g === this.g) this.painted = true;
     const letters = monogram(c.symbol || c.id);
     const size = letters.length <= 1 ? 0.56 : letters.length === 2 ? 0.46 : letters.length === 3 ? 0.35 : 0.28;
     g.save();
@@ -321,7 +321,7 @@ export class EmblemAtlas {
   }
 
   /** Detached atlas delta: row copies/paint/upload finish before its single publication. */
-  async prepareCoins(coins: readonly EmblemCoin[], preparation?: PreparationService, request?: AbortSignal): Promise<{ slots: Map<string, number>; commit(): void; dispose(): void }> {
+  async prepareCoins(coins: readonly EmblemCoin[], preparation?: PreparationService, request?: AbortSignal): Promise<{ slots: Map<string, number>; canCommit?(): boolean; commit(): void; dispose(): void }> {
     this.signal.throwIfAborted();
     request?.throwIfAborted();
     this.pendingCoins?.controller.abort();
@@ -365,7 +365,7 @@ export class EmblemAtlas {
       fork.end();
       if (preparation) await preparation.stageTexture(fork.texture, { signal });
       signal.throwIfAborted();
-      return { slots, dispose, commit: () => {
+      return { slots, dispose, canCommit: () => !signal.aborted && this.pendingCoins?.controller === controller, commit: () => {
         signal.throwIfAborted();
         if (this.pendingCoins?.controller !== controller) throw new DOMException("Atlas superseded", "AbortError");
         this.slots.clear(); for (const [id, slot] of fork.slots) this.slots.set(id, slot);
@@ -385,7 +385,7 @@ export class EmblemAtlas {
     this.heroKey = key; this.heroAbort?.abort();
     const controller = this.heroAbort = new AbortController();
     const signal = AbortSignal.any([this.signal, controller.signal]);
-    if (!active.length) { this.heroSlots.value.set(-1, -1); this.heroUniform.value.dispose(); this.heroUniform.value = new THREE.Texture(); return; }
+    if (!active.length) { this.heroSlots.value.set(-1, -1); this.releaseHero(); this.heroUniform.value = new THREE.Texture(); return; }
     const canvas = document.createElement("canvas");
     canvas.width = HERO_TILE_PX * 2; canvas.height = HERO_TILE_PX;
     const g = canvas.getContext("2d")!, texture = new THREE.CanvasTexture(canvas);
@@ -422,17 +422,25 @@ export class EmblemAtlas {
       }
       if (preparation) await preparation.stageTexture(texture, { signal });
       signal.throwIfAborted();
-      const old = this.heroUniform.value;
-      this.heroUniform.value = texture; this.heroSlots.value.copy(slots); old.dispose();
-      const oldCanvas = old.image as HTMLCanvasElement | undefined;
-      if (oldCanvas?.getContext) oldCanvas.width = oldCanvas.height = 0;
-    } catch (error) { texture.dispose(); canvas.width = canvas.height = 0; if (!isAbort(error)) throw error; }
+      this.releaseHero();
+      this.heroUniform.value = texture; this.heroSlots.value.copy(slots);
+    } catch (error) {
+      texture.dispose(); canvas.width = canvas.height = 0;
+      if (this.heroAbort === controller) this.heroKey = "";
+      if (!isAbort(error)) throw error;
+    }
+  }
+
+  private releaseHero(): void {
+    const texture = this.heroUniform.value, canvas = texture.image as HTMLCanvasElement | undefined;
+    texture.dispose();
+    if (canvas?.getContext) canvas.width = canvas.height = 0;
   }
 
   dispose(): void {
     if (this.lifetime.signal.aborted) return;
     this.lifetime.abort();
-    this.heroUniform.value.dispose();
+    this.releaseHero();
     this.texture.dispose();
     this.canvas.width = this.canvas.height = 0;
   }

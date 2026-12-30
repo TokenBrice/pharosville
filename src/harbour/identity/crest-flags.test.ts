@@ -5,9 +5,11 @@ import { heliographStore } from "../lights/heliograph";
 import { createWorldUniforms } from "../engine/uniforms";
 import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
-import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
+import { scarletGuard, woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
+import { houseFlagFragment } from "../fleet/house-flags";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const site = { x: 3, y: 12, z: -7, rect: [0, 0, 1, 1] as [number, number, number, number], phase: 0.8, scale: 1.65 };
 
@@ -60,6 +62,13 @@ describe("crest flag placement cache", () => {
     expect(flags.count).toBe(2);
     crests.dispose(); texture.dispose();
   });
+});
+
+it("frees the flags' and topmasts' instance buffers with the meshes' own dispose (BUG-28)", () => {
+  const texture = new THREE.Texture(), crests = new CrestFlags(texture), freed: string[] = [];
+  for (const name of ["identity-crest-flags", "identity-crest-topmasts"]) (crests.group.getObjectByName(name) as THREE.InstancedMesh).addEventListener("dispose", () => freed.push(name));
+  crests.dispose(); texture.dispose();
+  expect(freed.sort()).toEqual(["identity-crest-flags", "identity-crest-topmasts"]);
 });
 
 // E03b flags at the town's scale (O6-I1, O1-I8, O2-I5; ruling V6)
@@ -180,7 +189,7 @@ describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backl
     expect(mrt).toBeGreaterThan(0);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeGreaterThan(mrt);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeLessThan(ink);
-    const apply = src.indexOf("c = wbScarletGuard(d / k) / e;");
+    const apply = src.indexOf("c = wbScarletGuard(d / k) * k / e;");
     expect(apply).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
     expect(apply).toBeLessThan(src.indexOf("gl_FragColor = vec4(c, 1.0);"));
     expect(src.lastIndexOf("#ifdef HB_WB_MRT", apply)).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
@@ -191,6 +200,24 @@ describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backl
     expect(v2).not.toMatch(/wbScarletGuard|uWbExposure/);
   });
 
+  it("keeps a highlight's scale past display white, as the house flags do (HDR parity)", () => {
+    const { src } = frag();
+    const tail = (code: string) => /wbScarletGuard\(d \/ k\)([^;]*);/.exec(code)![1]!.trim();
+    expect(tail(houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex }))).toBe(tail(src));
+    // the shader's own arithmetic about the guard, on the guard's CPU twin
+    const back = new Function("v", "k", "e", `return v ${tail(src)};`) as (v: number, k: number, e: number) => number;
+    const shade = (d: [number, number, number], e: number) => {
+      const k = Math.max(1, ...d);
+      return scarletGuard([d[0] / k, d[1] / k, d[2] / k]).map((v) => back(v, k, e) * e);
+    };
+    for (const e of [1, 0.6]) {
+      shade([2, 2, 2], e).forEach((v) => expect(v).toBeCloseTo(2, 6)); // neutral linen passes through
+      const red = shade([3, 0.4, 0.2], e), unit = scarletGuard([1, 0.4 / 3, 0.2 / 3]);
+      red.forEach((v, i) => expect(v).toBeCloseTo(unit[i]! * 3, 6)); // guarded, and still three times as bright
+      expect(Math.max(...red)).toBeGreaterThan(1);
+    }
+  });
+
   it.skipIf(!GLSLANG)("compiles v3 Full, v3 Lite and v2 under glslangValidator (GLSL ES 3.00)", () => {
     const PRE = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
 #define varying in
@@ -199,9 +226,9 @@ layout(location = 0) out highp vec4 pc_fragColor;
 #define texture2D texture
 `;
     const { src } = frag();
-    for (const [name, defs] of [["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${defs}${PRE}${src}`), name).toBe("");
-    }
+    expect(compileGlslBatch([["v3-full", "#define HB_WB_MRT\n#define HB_WB_INK_OUT\n"], ["v3-lite", "#define HB_WB_MRT\n"], ["v2", ""]].map(([name, defs]) => (
+      { name: `${name}.frag`, src: `#version 300 es\n${defs}${PRE}${src}` }
+    )))).toEqual(["", "", ""]);
   });
 });
 
@@ -289,13 +316,6 @@ describe("the Heliograph finials (P2-B)", () => {
   });
 
   it.skipIf(!GLSLANG)("compiles under glslangValidator (GLSL ES 3.00)", () => {
-    const VERT = `precision highp float;\nprecision highp int;
-uniform mat4 modelMatrix; uniform mat4 modelViewMatrix; uniform mat4 projectionMatrix; uniform mat4 viewMatrix;
-uniform mat3 normalMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;
-in vec3 position; in vec3 normal; in vec2 uv;
-`;
-    const FRAG = `precision highp float;\nprecision highp int;\nuniform mat4 viewMatrix; uniform vec3 cameraPosition; uniform bool isOrthographic;\n`;
-    expect(compileGlsl("helio.vert", `#version 300 es\n${VERT}${HELIO_VERT}`)).toBe("");
-    expect(compileGlsl("helio.frag", `#version 300 es\n${FRAG}${HELIO_FRAG}`)).toBe("");
+    expect(compileGlslProgram(`#version 300 es${GLSL3_VERT_PREFIX}${HELIO_VERT}`, `#version 300 es${GLSL3_FRAG_PREFIX}${HELIO_FRAG}`, { link: true })).toBe("");
   });
 });

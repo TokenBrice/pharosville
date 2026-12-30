@@ -4,18 +4,11 @@ import { pathToFileURL } from "node:url";
 
 import { discoverPharosApiConfig } from "./local-api-env.mjs";
 
-export {
-  DEFAULT_PHAROS_API_BASE,
-  PHAROS_SHARED_ENV_FILE,
-  discoverPharosApiConfig,
-  discoverLocalPharosApiKey,
-  loadWorktreeSharedPharosEnv,
-  parseLoosePharosEnvFile,
-  pharosApiEnvPaths,
-  resolveGitCommonDir,
-} from "./local-api-env.mjs";
-
 export function writeSharedPharosEnv(sharedEnvPath, apiBase, apiKey) {
+  for (const [name, value] of [["PHAROS_API_BASE", apiBase], ["PHAROS_API_KEY", apiKey]]) {
+    if (/[\r\n]/.test(value)) throw new Error(`${name} must not contain line breaks.`);
+  }
+
   const fileBody = [
     "# Shared local secret file for all linked pharosville worktrees.",
     "# Do not commit. Keep server-side only.",
@@ -54,5 +47,10 @@ function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  try {
+    main();
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
 }

@@ -3,18 +3,20 @@
  * CSP-safe AudioWorklet verification check.
  *
  * Builds a temporary entry importing both worklet URLs with a real
- * production-mode Vite build into outputs/.audio-worklet-spike-* (never touching
- * dist/), serves the result through scripts/perf/origin.mjs when PHAROS_API_KEY
+ * production-mode Vite build in the OS temp directory, or inspects the emitted
+ * assets in --dist <dir> without modifying them. Serves a probe through scripts/perf/origin.mjs when PHAROS_API_KEY
  * is configured (falling back to the exact public/_headers parser only when the
  * key is absent), and processes a +6 dBFS pulse and stereo impulse through an OfflineAudioContext in
  * the shared headless Chrome (connectShared + captureLock only; no browser launch).
  * Verifies Chromium here; cross-browser verification is manual.
  */
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 
 import { build } from "vite";
@@ -72,7 +74,49 @@ async function waitForServer(url, child, timeoutMs = 30_000) {
   throw new Error(`origin.mjs did not start serving ${url} within ${timeoutMs} ms`);
 }
 
+async function buildSpike(tempRoot, buildOutDir) {
+  const spikeEntry = join(tempRoot, "spike.js");
+  writeFileSync(
+    spikeEntry,
+    [
+      `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(join(workletDir, "limiter-url"))};`,
+      `import { AUDIO_REVERB_WORKLET_URL } from ${JSON.stringify(join(workletDir, "reverb-url"))};`,
+      "globalThis.__AUDIO_REVERB_WORKLET_URL__ = AUDIO_REVERB_WORKLET_URL;",
+      "globalThis.__AUDIO_LIMITER_WORKLET_URL__ = AUDIO_LIMITER_WORKLET_URL;",
+      "",
+    ].join("\n"),
+  );
+
+  // Mirror the production build settings from vite.config.ts without the
+  // app-shell plugins that require the full index.html/harbour-app bundle.
+  await build({
+    configFile: false,
+    root: repoRoot,
+    mode: "production",
+    publicDir: false,
+    logLevel: "error",
+    esbuild: { drop: ["debugger"], pure: ["console.warn", "console.debug"] },
+    resolve: {
+      alias: {
+        "@": resolve(repoRoot, "src"),
+        "@shared": resolve(repoRoot, "shared"),
+      },
+    },
+    build: {
+      target: "es2022",
+      outDir: buildOutDir,
+      emptyOutDir: true,
+      minify: "terser",
+      terserOptions: { compress: { passes: 2 } },
+      chunkSizeWarningLimit: 1000,
+      rollupOptions: { input: spikeEntry },
+    },
+  });
+}
+
 async function main() {
+  const { values: { dist } } = parseArgs({ options: { dist: { type: "string" } } });
+  if (dist !== undefined && !dist.trim()) throw new Error("--dist requires a build directory");
   const headersText = readFileSync(headersPath, "utf8");
   const staticFindings = validateStaticHeadersText(headersText);
   assert(staticFindings.length === 0, `public/_headers failed validation: ${staticFindings.join("; ")}`);
@@ -84,65 +128,61 @@ async function main() {
   const cspPolicy = rootHeaders.get("content-security-policy") ?? "";
   const permissionsPolicy = rootHeaders.get("permissions-policy") ?? "";
 
-  const outputsRoot = join(repoRoot, "outputs");
-  mkdirSync(outputsRoot, { recursive: true });
-  const tempRoot = mkdtempSync(join(outputsRoot, ".audio-worklet-spike-"));
+  const tempRoot = mkdtempSync(join(tmpdir(), "pv-audio-worklet-csp-"));
   const buildOutDir = join(tempRoot, "dist");
-  const spikeEntry = join(tempRoot, "spike.js");
-
   let server = null;
   let originChild = null;
   let release = null;
   let context = null;
   let page = null;
 
-  try {
-    const importDir = relative(tempRoot, workletDir).split(sep).join("/");
-    writeFileSync(
-      spikeEntry,
-      [
-        `import { AUDIO_LIMITER_WORKLET_URL } from ${JSON.stringify(importDir + "/limiter-url")};`,
-        `import { AUDIO_REVERB_WORKLET_URL } from ${JSON.stringify(importDir + "/reverb-url")};`,
-        "globalThis.__AUDIO_REVERB_WORKLET_URL__ = AUDIO_REVERB_WORKLET_URL;",
-        "globalThis.__AUDIO_LIMITER_WORKLET_URL__ = AUDIO_LIMITER_WORKLET_URL;",
-        "",
-      ].join("\n"),
-    );
+  let cleanupPromise;
+  const cleanup = () => cleanupPromise ??= (async () => {
+    // A disconnected CDP session must not strand the lock or the temporary origin.
+    await Promise.race([
+      (async () => {
+        await page?.close().catch(() => {});
+        await context?.close().catch(() => {});
+      })(),
+      new Promise((done) => setTimeout(done, 2500).unref()),
+    ]);
+    if (release) await release().catch(() => {});
+    await stopChild(originChild);
+    if (server?.listening) {
+      server.closeAllConnections();
+      await new Promise((done) => server.close(done));
+    }
+    rmSync(tempRoot, { recursive: true, force: true });
+    clearTimeout(hard);
+  })();
+  let interrupted = false;
+  const interrupt = (code) => {
+    if (interrupted) return;
+    interrupted = true;
+    // Bound teardown even if the browser connection has stalled.
+    setTimeout(() => {
+      originChild?.kill("SIGKILL");
+      rmSync(tempRoot, { recursive: true, force: true });
+      process.exit(code);
+    }, 7000).unref();
+    void cleanup().finally(() => process.exit(code));
+  };
+  const hard = setTimeout(() => interrupt(124), 15 * 60_000);
+  process.on("SIGINT", () => interrupt(130));
+  process.on("SIGTERM", () => interrupt(143));
 
-    // Mirror the production build settings from vite.config.ts without the
-    // app-shell plugins that require the full index.html/harbour-app bundle.
-    await build({
-      configFile: false,
-      root: repoRoot,
-      mode: "production",
-      publicDir: false,
-      logLevel: "error",
-      esbuild: { drop: ["debugger"], pure: ["console.warn", "console.debug"] },
-      resolve: {
-        alias: {
-          "@": resolve(repoRoot, "src"),
-          "@shared": resolve(repoRoot, "shared"),
-        },
-      },
-      build: {
-        target: "es2022",
-        outDir: buildOutDir,
-        emptyOutDir: true,
-        minify: "terser",
-        terserOptions: { compress: { passes: 2 } },
-        chunkSizeWarningLimit: 1000,
-        rollupOptions: { input: spikeEntry },
-      },
-    });
+  try {
+    if (!dist) await buildSpike(tempRoot, buildOutDir);
 
     const assetsDir = join(buildOutDir, "assets");
-    assert(existsSync(assetsDir), "Vite build did not emit an assets directory");
-    const assetNames = readdirSync(assetsDir);
+    const sourceDir = dist ? resolve(dist, "assets") : assetsDir;
+    assert(existsSync(sourceDir), "Vite build did not emit an assets directory");
+    const assetNames = readdirSync(sourceDir);
     const checkAsset = (pattern, processor) => {
       const matches = assetNames.filter((name) => pattern.test(name));
       assert(matches.length === 1, `Expected one emitted worklet for ${processor}, found ${matches.join(", ") || "(none)"}`);
       const name = matches[0];
-      const source = readFileSync(join(assetsDir, name), "utf8");
+      const source = readFileSync(join(sourceDir, name), "utf8");
       for (const token of ["import.meta", "data:", "blob:"]) {
         assert(!source.includes(token), `${name} must not contain ${token}`);
       }
@@ -153,19 +193,27 @@ async function main() {
       checkAsset(/^audio-limiter\.worklet-[A-Za-z0-9_-]+\.js$/, "pharos-lookahead-limiter"),
       checkAsset(/^audio-reverb\.worklet-[A-Za-z0-9_-]+\.js$/, "pharos-fdn-reverb"),
     ];
-    const mainAssetName = assetNames.find((name) => {
-      if (!name.endsWith(".js")) return false;
-      const source = readFileSync(join(assetsDir, name), "utf8");
-      return expectedUrls.every((url) => ['"', "'", "`"].some((q) => source.includes(q + url + q)));
-    });
-    assert(mainAssetName, "Could not find an entry chunk embedding both same-origin worklet URL literals");
-    const mainSource = readFileSync(join(assetsDir, mainAssetName), "utf8");
-    assert(
-      !/(?:data:|blob:)[^"'`\s]*audio-(?:limiter|reverb)\.worklet/.test(mainSource),
-      "Emitted entry chunk contains a data:/blob: audio worklet URL",
-    );
+    // Real builds may split the two URL literals across separate chunks. Verify both
+    // references, but never execute the app shell or write probe files into --dist.
+    const references = new Set();
+    let mainSource;
+    for (const name of assetNames) {
+      if (!name.endsWith(".js")) continue;
+      const source = readFileSync(join(sourceDir, name), "utf8");
+      assert(!/(?:data:|blob:)[^"'`\s]*audio-(?:limiter|reverb)\.worklet/.test(source),
+        `${name} contains a data:/blob: audio worklet URL`);
+      const urls = expectedUrls.filter((url) => ['"', "'", "`"].some((q) => source.includes(q + url + q)));
+      for (const url of urls) references.add(url);
+      if (urls.length === expectedUrls.length) mainSource = source;
+    }
+    assert(references.size === expectedUrls.length, "Missing same-origin worklet URL literals in emitted chunks");
+    if (dist) {
+      mkdirSync(assetsDir, { recursive: true });
+      for (const url of expectedUrls) copyFileSync(join(dist, url), join(buildOutDir, url));
+      mainSource = `[globalThis.__AUDIO_LIMITER_WORKLET_URL__, globalThis.__AUDIO_REVERB_WORKLET_URL__] = ${JSON.stringify(expectedUrls)};`;
+    }
+    assert(mainSource, "Missing spike entry chunk");
     const spikeEntryAsset = "spike-entry.js";
-    assert(mainAssetName !== spikeEntryAsset, `Unexpected entry chunk name collision: ${mainAssetName}`);
     writeFileSync(join(assetsDir, spikeEntryAsset), mainSource);
 
     const html = [
@@ -203,10 +251,16 @@ async function main() {
       originChild = spawn(
         process.execPath,
         [originScript, "--dist", buildOutDir, "--port", String(port)],
-        { cwd: repoRoot, stdio: "ignore", env: { ...process.env } },
+        { cwd: repoRoot, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env } },
       );
       origin = `http://127.0.0.1:${port}`;
-      await waitForServer(`${origin}/`, originChild);
+      let stderr = "";
+      originChild.stderr.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
+      try {
+        await waitForServer(`${origin}/`, originChild);
+      } catch (error) {
+        throw new Error(`${error.message}\n${stderr.trim().replaceAll(apiConfig.apiKey, "[redacted]")}`, { cause: error });
+      }
       console.log(`worklet CSP spike: server mode = scripts/perf/origin.mjs (PHAROS_API_KEY configured); serving ${buildOutDir}`);
     } else {
       server = createServer((request, response) => {
@@ -349,7 +403,9 @@ async function main() {
       for (let channel = 0; channel < rendered.numberOfChannels; channel += 1) {
         const data = rendered.getChannelData(channel);
         for (let frame = 0; frame < data.length; frame += 1) {
-          const magnitude = Math.abs(data[frame]);
+          const sample = data[frame];
+          if (!Number.isFinite(sample)) throw new Error(`Non-finite limiter output at ${channel}:${frame}`);
+          const magnitude = Math.abs(sample);
           if (magnitude > peak) peak = magnitude;
         }
       }
@@ -409,18 +465,10 @@ async function main() {
       `Worklet output peak ${render.peakDb.toFixed(3)} dBFS exceeds -1.4 dBFS (${render.peak.toFixed(6)} > ${maxAllowedPeak.toFixed(6)})`,
     );
     console.log(
-      `AudioWorklet CSP spike passed: ${servedUrls[1]} tail peak ${hall.peak.toFixed(4)}, r=${hall.correlation.toFixed(4)} · ${servedUrls[0]} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz · Chromium shared capture browser (Firefox/Safari verification runs in Phase 4)`,
+      `AudioWorklet CSP spike passed: ${servedUrls[1]} tail peak ${hall.peak.toFixed(4)}, r=${hall.correlation.toFixed(4)} · ${servedUrls[0]} peak ${render.peakDb.toFixed(3)} dBFS (${render.peak.toFixed(6)}) from +6.02 dBFS pulse at ${render.sampleRate} Hz · Chromium shared capture browser`,
     );
   } finally {
-    await page?.close().catch(() => {});
-    await context?.close().catch(() => {});
-    if (release) await release().catch(() => {});
-    if (originChild) await stopChild(originChild);
-    if (server?.listening) {
-      server.closeAllConnections?.();
-      await new Promise((resolveClose) => server.close(() => resolveClose()));
-    }
-    rmSync(tempRoot, { recursive: true, force: true });
+    await cleanup();
   }
 }
 

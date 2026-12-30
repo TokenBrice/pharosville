@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
@@ -10,7 +11,8 @@ import { ChartLettering, FRAG_SHIRO, SHIRO_NUKI } from "./lettering";
 import layout from "../data/layout.json";
 import crests from "../../../public/harbour/crests.json";
 import { furlAwning, FURL_DEPTH, nearestChain, OfficeDresser, officePlots } from "./offices";
-import { chainSlug, FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
+import { chainSlug } from "../model/classify";
+import { FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
 import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import type { ChartFont, CivicPlot, CrestAtlas, SeaZone } from "./types";
 
@@ -43,8 +45,8 @@ describe("harbour heraldry", () => {
     for (const p of piers.filter((x) => x.kind !== "grand")) {
       const mine = sites.filter((s) => s.chain === chainSlug(p.chain));
       expect(atlas.chains[chainSlug(p.chain)], p.chain).toBeTruthy();
-      // quay-only harbours have no dolphins at their ends: they get beacon posts
-      if (!p.segments.some((s) => s.kind === "thead")) expect(mine.some((s) => s.beacon), p.chain).toBe(true);
+      // every finger wharf ends in a pierhead post
+      expect(mine.some((s) => s.beacon), p.chain).toBe(true);
       expect(mine.filter((s) => !s.beacon).length, p.chain).toBeGreaterThan(3);
     }
   });
@@ -135,6 +137,75 @@ describe("T6 furled awning", () => {
   });
 });
 
+describe("what the heraldry frees and paints (BUG-28, BUG-51)", () => {
+  const atlas = crests as unknown as CrestAtlas;
+  const piers = (layout as unknown as { piers: MarkPier[] }).piers;
+  const plots = officePlots(civic);
+  /** An awning (vertex-coloured unless `plain`) standing on a chain's office plot. */
+  const awning = (chain: string, material: THREE.Material, plain = false) => {
+    const plot = plots.find((p) => p.chain === chain)!;
+    const geometry = new THREE.BoxGeometry(2, 1, 2);
+    if (!plain) geometry.setAttribute("color", new THREE.Float32BufferAttribute(new Float32Array(geometry.getAttribute("position").count * 3).fill(1), 3));
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.name = "awning"; mesh.position.set(plot.x, 3, plot.z); mesh.updateMatrixWorld(true);
+    return mesh;
+  };
+
+  it("frees the instance buffers of the marks and pilings with the meshes' own dispose", () => {
+    const marks = new PierMarks([{ x: 0, z: 0, y: 1.2, beacon: true, chain: Object.keys(atlas.chains)[0]! }], atlas.chains, { piers, deckY: 1.2, seaY: 0 });
+    const freed: string[] = [];
+    marks.mesh.addEventListener("dispose", () => freed.push("marks"));
+    marks.pilings!.addEventListener("dispose", () => freed.push("pilings"));
+    marks.dispose();
+    expect(freed.sort()).toEqual(["marks", "pilings"]);
+  });
+
+  it("paints the posts in the authored pigments, converted to linear once", () => {
+    const marks = new PierMarks([{ x: 0, z: 0, y: 0, beacon: true, chain: Object.keys(atlas.chains)[0]! }], atlas.chains);
+    const colours = marks.mesh.geometry.getAttribute("color");
+    const hexes = new Set(Array.from({ length: colours.count }, (_, i) => new THREE.Color().fromBufferAttribute(colours, i).getHex()));
+    const authored = [...readFileSync(new URL("./pier-marks.ts", import.meta.url), "utf8").matchAll(/0x([0-9a-f]{6})/gi)].map((m) => parseInt(m[1], 16));
+    for (const hex of hexes) expect(authored, `#${hex.toString(16)}`).toContain(hex);
+    marks.dispose();
+  });
+
+  it("furls every awning of a chain though the scene lists another chain's between them", async () => {
+    const [a, b] = plots.map((p) => p.chain), material = new THREE.MeshStandardMaterial({ vertexColors: true });
+    const scene = new THREE.Scene();
+    scene.add(awning(a, material), awning(b, material), awning(a, material));
+    const dresser = new OfficeDresser(atlas, new THREE.Texture(), plots);
+    await dresser.scan(scene);
+    const pos = (scene.getObjectByName("offices-awnings") as THREE.Mesh).geometry.getAttribute("position");
+    const rest = Array.from(pos.array), per = pos.count / 3;
+    dresser.setFurl(a, 1);
+    const moved = Array.from({ length: pos.count }, (_, i) => [0, 1, 2].some((k) => pos.array[i * 3 + k] !== rest[i * 3 + k]));
+    expect(moved.filter(Boolean).length).toBeGreaterThan(per); // more vertices than one awning has
+    dresser.setFurl(a, 0); dresser.setFurl(b, 1);
+    expect(Array.from({ length: pos.count }, (_, i) => [0, 1, 2].some((k) => Math.abs(pos.array[i * 3 + k] - rest[i * 3 + k]) > 1e-3)).filter(Boolean).length).toBeLessThanOrEqual(per);
+    dresser.dispose();
+  });
+
+  it("takes its merged meshes out of the scene, and frees every geometry and material it made but none of the offices' own", async () => {
+    const [a, b, c] = plots.map((p) => p.chain);
+    const scene = new THREE.Scene(), plain = new THREE.MeshStandardMaterial();
+    const panel = (chain: string, castShadow: boolean) => Object.assign(awning(chain, plain, true), { name: "crest_panel", castShadow });
+    const office = awning(a, plain, true), lone = panel(c, true); // neither shares its (material, shadow) group
+    scene.add(awning(a, new THREE.MeshStandardMaterial({ vertexColors: true })), office, panel(a, false), panel(b, false), lone);
+    const dresser = new OfficeDresser(atlas, new THREE.Texture(), plots);
+    await dresser.scan(scene);
+    const meshes: THREE.Mesh[] = [];
+    scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+    const merged = meshes.filter((m) => m.name.startsWith("offices-"));
+    expect(merged.map((m) => m.name).sort()).toEqual(["offices-awnings", "offices-merged-identity_crest_panel"]);
+    const freed = new Set<unknown>(), tinted = office.material as THREE.Material;
+    expect(tinted).not.toBe(plain);
+    for (const o of [...meshes.map((m) => m.geometry), tinted, plain]) o.addEventListener("dispose", () => freed.add(o));
+    dresser.dispose();
+    for (const m of merged) { expect(freed.has(m.geometry), m.name).toBe(true); expect(m.parent).toBeNull(); }
+    expect([lone.geometry, tinted, office.geometry, plain].map((o) => freed.has(o))).toEqual([true, true, false, false]);
+  });
+});
+
 describe("identity solids on the woodblock press (Decision #5)", () => {
   it("prints the pier posts and the crest panel as MRT solids, only while the press runs", () => {
     const atlas = crests as unknown as CrestAtlas;
@@ -184,16 +255,6 @@ describe("v3 chart lettering prints shiro-nuki (VIS-CART-02)", () => {
     const Y = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
     expect(Y(ink.uniforms.uInkDay.value)).toBeGreaterThan(0.75);
     expect(Y(ink.uniforms.uHaloCol.value)).toBeLessThan(0.02);
-    lit.dispose();
-  });
-
-  it("leaves the v2 lettering's dark print and faint knock-out untouched", () => {
-    const v2zone: SeaZone = { id: "the-roads", name: "The Roads", kind: "roads", polygon: [[-200, -200], [200, -200], [200, 200], [-200, 200]], labelAnchor: [0, 0], labelAngle: 0 };
-    const { lit, ink } = lettering(labelSpecs([v2zone]));
-    expect(ink.fragmentShader).not.toBe(FRAG_SHIRO);
-    expect(ink.fragmentShader).toContain("float dens = mix(mix(0.80, 0.52, smoothstep(0.0, 0.15, uNight)), 0.13, silver) * grain;");
-    expect(`#${(ink.uniforms.uInkDay.value as THREE.Color).getHexString()}`).toBe("#193b40");
-    expect(ink.uniforms.uHalo.value).toBe(0.04);
     lit.dispose();
   });
 });

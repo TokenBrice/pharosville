@@ -14,7 +14,10 @@
  * occupy where she crosses.
  */
 import airDrafts from "./hull-air-drafts.json";
+import hulls from "./hull-footprints.json";
+import { indexVariants, pickVariant } from "../fleet/variants";
 import type { BridgeSpanV3, BridgeV3, HarbourLayout, HullClass, Vec2 } from "../layout/types";
+import { CLASS_ORDER } from "../model/classify";
 import { hypot } from "./math";
 
 export const MAX_SWELL_M = 2.0;
@@ -44,11 +47,6 @@ const MEASURED = airDrafts as MeasuredHull[];
 const TITANS = MEASURED.filter((h) => h.id.startsWith("titan_"));
 const ORDINARY = MEASURED.filter((h) => !h.id.startsWith("titan_"));
 
-/** The kit hull's measured masthead above the waterline (m) at its authored size, or null. */
-export function measuredMasthead(id: string): number | null {
-  return MEASURED.find((h) => h.id === id)?.masthead_m ?? null;
-}
-
 export interface ProfileSource {
   loa: Record<HullClass, number>;
   /** Deck height (layout.deckY). */
@@ -57,29 +55,47 @@ export interface ProfileSource {
   mast: Record<HullClass, number>;
 }
 
-const CLASSES: readonly HullClass[] = ["flagship", "large", "medium", "small", "boat", "skiff"];
+/**
+ * Every ordinary rig the fleet can draw for a class. A family without a hull of that class flies its nearest one
+ * scaled up or down (fleet/variants pickVariant), so the class's own hulls are not always the tallest: the 10 m sprit
+ * drawn as a 26 m flagship stands 28.6 m, the flagship's own rig 24.9 m.
+ */
+const DRAWN = (() => {
+  const index = indexVariants(hulls), byId = new Map(hulls.map((h) => [h.id, h])), measured = new Map(MEASURED.map((h) => [h.id, h]));
+  return Object.fromEntries(CLASS_ORDER.map((cls) => [cls, ["usd", "eur", "gold", "fiat", "other"].flatMap((family) => {
+    // (the whole bucket pickVariant falls back to: a coin picks one of it by its id)
+    const h = byId.get(pickVariant(index, family, cls) ?? "");
+    return ((h && index[h.family]?.[h.class as HullClass]) ?? []).flatMap((id) => measured.get(id) ?? []);
+  })])) as Record<HullClass, MeasuredHull[]>;
+})();
 
 function classFor(L: ProfileSource, loa: number): HullClass {
-  for (const c of CLASSES) if (Math.abs(L.loa[c] - loa) < 1e-6) return c;
+  for (const c of CLASS_ORDER) if (Math.abs(L.loa[c] - loa) < 1e-6) return c;
   // the smallest class at least this long (a scaled hull), else the biggest
   let best: HullClass = "flagship";
-  for (const c of CLASSES) if (L.loa[c] >= loa - 1e-6 && L.loa[c] <= L.loa[best]) best = c;
+  for (const c of CLASS_ORDER) if (L.loa[c] >= loa - 1e-6 && L.loa[c] <= L.loa[best]) best = c;
   return best;
 }
 
 /**
  * A hull's air-draft profile from its drawn size (the sim's plan legs carry loa/beam, never the rig):
- * a Titan is matched by its exact authored size; an ordinary hull takes the tallest kit variant of its
- * class scaled to its length (so whichever rig she flies, she clears).
+ * a Titan is matched by its exact authored size; an ordinary hull by its scaled beam (footprint.ts), taking
+ * the tallest rig of that beam her class can be drawn with; a beam no rig has takes the tallest of the class's own hulls.
  */
 export function hullProfile(L: ProfileSource, loa: number, beam: number, cls?: HullClass): HullProfile {
   const titan = TITANS.find((h) => Math.abs(h.loa_m - loa) < 1e-6 && Math.abs(h.beam_m - beam) < 1e-6);
   const c = (titan?.class as HullClass | undefined) ?? cls ?? classFor(L, loa);
   const nominal = L.deckY + (L.mast[c] ?? loa * 0.85) * (loa / (L.loa[c] || loa));
   if (titan) return { loa, beam, airDraft: Math.max(nominal, titan.masthead_m), bit: PROFILE_TITAN, titan: true };
+  const drawn = DRAWN[c].filter((h) => Math.abs(h.beam_m * (loa / h.loa_m) - beam) < 1e-6);
   let measured = 0;
-  for (const h of ORDINARY) if (h.class === c) measured = Math.max(measured, h.masthead_m * (loa / h.loa_m));
+  for (const h of drawn.length ? drawn : ORDINARY.filter((o) => o.class === c)) measured = Math.max(measured, h.masthead_m * (loa / h.loa_m));
   return { loa, beam, airDraft: Math.max(nominal, measured), bit: PROFILE_CLASS_BITS[c] ?? PROFILE_ALL, titan: false };
+}
+
+/** The profile of every ordinary hull the fleet can draw for a class, at the class's length. */
+export function drawnProfiles(L: ProfileSource, cls: HullClass): Array<{ id: string; profile: HullProfile }> {
+  return DRAWN[cls].map((h) => ({ id: h.id, profile: hullProfile(L, L.loa[cls], h.beam_m * (L.loa[cls] / h.loa_m), cls) }));
 }
 
 /** Vertical lift of the deck edge at the most heel (m). */

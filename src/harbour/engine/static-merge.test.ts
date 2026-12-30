@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { describe, expect, it } from "vitest";
-import { deferPatternDecode, mergeStaticMeshes } from "./static-merge";
+import { deferPatternDecode, mergeStaticMeshes, setBounds } from "./static-merge";
 import { dequantizeForPatterns } from "../world/materials";
 import { mergeStatic, worldGeometry } from "../civic/assemble";
 
@@ -233,5 +233,15 @@ describe("fused static decoding", () => {
       expect(fused.meshes[0].geometry.attributes[name].array).toEqual(ref.meshes[0].geometry.attributes[name].array);
     }
     expect(fused.meshes[0].matrix).toEqual(ref.meshes[0].matrix);
+  });
+});
+
+describe("setBounds", () => {
+  it("bounds quantized positions in decoded metres", () => {
+    const g = quantized(64, 7), plain = new THREE.BufferGeometry(), p = g.attributes.position;
+    plain.setAttribute("position", new THREE.Float32BufferAttribute(Array.from({ length: p.count }, (_, i) => [p.getX(i), p.getY(i), p.getZ(i)]).flat(), 3));
+    setBounds(g); setBounds(plain);
+    expect(g.boundingSphere!.radius).toBeCloseTo(plain.boundingSphere!.radius, 5);
+    expect(g.boundingSphere!.radius).toBeLessThan(2);
   });
 });

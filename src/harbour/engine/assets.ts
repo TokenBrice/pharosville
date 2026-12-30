@@ -17,6 +17,11 @@ export function assetUrl(url: string): string { return registry.urls[url] ?? url
 export class AssetStore {
   /** Engine opens this frontier after a complete fleet render or a bounded boatless wait. */
   decorationsReady = false;
+  /**
+   * Frontier 2, after decorationsReady: opened by the engine once the deferred life/identity systems settled and the
+   * governor's quality ladder calibrated, so late optional work queues behind a harbour that already runs steadily.
+   */
+  vigilReady = false;
   private readonly gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   private readonly textureLoader = new THREE.TextureLoader();
   /** Reference-counted so one consumer's release can never dispose resources another caller still uses. */
@@ -210,7 +215,9 @@ export class AssetStore {
   texture(url: string, srgb = true): Promise<THREE.Texture> {
     if (this.disposed || this.signal.aborted) return Promise.reject(this.signal.reason ?? new DOMException("AssetStore disposed", "AbortError"));
     url = assetUrl(url);
-    let p = this.textures.get(url);
+    // one texture per colour space: the first caller's must not decide the other's
+    const key = srgb ? url : `${url}|linear`;
+    let p = this.textures.get(key);
     if (!p) {
       const loaded = transport(this.signal, async (signal) => {
         const res = await fetch(url, { signal });
@@ -230,11 +237,11 @@ export class AssetStore {
       const entry: Promise<THREE.Texture> = loaded.catch((cause: unknown) => {
         // Evict a rejected decode so a later owner can retry the same URL (S14-3).
         // Only evict this exact promise: a stale rejection must not remove a newer retry's entry.
-        if (this.textures.get(url) === entry) this.textures.delete(url);
+        if (this.textures.get(key) === entry) this.textures.delete(key);
         throw isAbort(cause) ? cause : new BootFailure("loading", { cause }, cause instanceof Error ? cause.message : "loading");
       });
       p = entry;
-      this.textures.set(url, entry);
+      this.textures.set(key, entry);
     }
     return p;
   }

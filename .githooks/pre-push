@@ -1,25 +1,71 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Git exports GIT_DIR & co. to hooks run from a linked worktree; left set, they
+# redirect every nested `git -C <fixture>` in the gates to this repository.
+# shellcheck disable=SC2046 # one variable name per word is the point
+unset $(git rev-parse --local-env-vars)
 
 needs_release_gate=0
 needs_changed_gate=0
+refused=0
 updates=()
+head_sha="$(git rev-parse --verify --quiet HEAD || true)"
+dirty="$(git status --porcelain --untracked-files=no)"
 
-while read -r local_ref local_sha remote_ref remote_sha; do
-  updates+=("$local_ref $local_sha $remote_ref $remote_sha")
+refuse() {
+  echo "pre-push: refused: $1" >&2
+  refused=1
+}
 
-  if [[ "$local_sha" == "0000000000000000000000000000000000000000" ]]; then
+# The gates validate this checkout, not the pushed commits, so the two must match.
+check_pushed_tree() {
+  local report="$1" local_sha="$2" remote_ref="$3"
+  if [[ "$local_sha" != "$head_sha" ]]; then
+    "$report" "$remote_ref receives ${local_sha:0:12}, but the gate validates HEAD (${head_sha:0:12}). Check out the pushed commit first."
+  fi
+  if [[ -n "$dirty" ]]; then
+    "$report" "tracked files are modified, so the gate would not validate what $remote_ref receives. Commit or set aside the changes first."
+  fi
+}
+
+warn() {
+  echo "pre-push: warning: $1" >&2
+}
+
+# The local ref is whatever the pusher typed (`:/fix bug` is legal), so only the last three fields are
+# space-free. scripts/pharosville/validate-changed.mjs parses the same way.
+sha_pattern='[0-9a-f]{40}([0-9a-f]{24})?'
+update_pattern="^[[:space:]]*([^[:space:]].*) ($sha_pattern) ([^[:space:]]+) ($sha_pattern)[[:space:]]*\$"
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" =~ [^[:space:]] ]] || continue
+  if [[ ! "$line" =~ $update_pattern ]]; then
+    refuse "cannot parse update '$line'."
+    continue
+  fi
+  local_sha="${BASH_REMATCH[2]}" remote_ref="${BASH_REMATCH[4]}"
+  updates+=("$line")
+
+  if [[ "$remote_ref" == refs/tags/v[0-9]* && "${PHAROSVILLE_ALLOW_MANUAL_TAG_PUSH:-}" != "1" ]]; then
+    refuse "$remote_ref is a release tag. .github/workflows/release.yml publishes those after a green main deploy (docs/pharosville/RELEASES.md). Set PHAROSVILLE_ALLOW_MANUAL_TAG_PUSH=1 to override."
     continue
   fi
 
-  if [[ "$remote_ref" == refs/heads/* ]]; then
-    if [[ "$remote_ref" == "refs/heads/main" ]]; then
-      needs_release_gate=1
-    else
-      needs_changed_gate=1
-    fi
+  if [[ "$local_sha" =~ ^0+$ ]]; then
+    continue
+  fi
+
+  if [[ "$remote_ref" == "refs/heads/main" ]]; then
+    needs_release_gate=1
+    check_pushed_tree refuse "$local_sha" "$remote_ref"
+  elif [[ "$remote_ref" == refs/heads/* ]]; then
+    needs_changed_gate=1
+    check_pushed_tree warn "$local_sha" "$remote_ref"
   fi
 done
+
+if [[ "$refused" == "1" ]]; then
+  exit 1
+fi
 
 if [[ "$needs_release_gate" == "1" ]]; then
   echo "Running PharosVille deploy gate before pushing main..."

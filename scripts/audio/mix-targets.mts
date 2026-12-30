@@ -72,9 +72,10 @@ export interface MixTarget {
   goal: string;
   value: number | string | null | undefined;
   pass: boolean | null;
+  subset?: true;
 }
 
-type AddTarget = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => void;
+type AddTarget = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null, ...requires: string[]) => void;
 const finite = (v: number | null | undefined): v is number => v != null && Number.isFinite(v);
 const r1 = (x: number) => Math.round(x * 10) / 10;
 const r3 = (x: number) => Math.round(x * 1000) / 1000;
@@ -112,11 +113,8 @@ function laptopLossOf(row: MixRow): number | null | undefined {
   return undefined;
 }
 
-interface OverCalmLimits {
-  breeze: number; warning: number; storm: number; rough: number; stormRough: number;
-}
-/** Locked danger ceilings over calm: breeze +4, warning +8, storm +9, rough +6, storm-rough +10. */
-const OVER_CALM: OverCalmLimits = { breeze: 4, warning: 8, storm: 9, rough: 6, stormRough: 10 };
+/** Locked danger ceilings over calm, in LU. */
+const OVER_CALM = { breeze: 4, warning: 8, storm: 9, rough: 6, "storm-rough": 10 };
 /** Scenes that carry the music programme: laptop/mono-fold losses gate here. */
 const MUSIC_PROGRAM_SCENES = new Set(["music-on", "program"]);
 /** Sustained musical tones (music-only and the D–A beam breaths) are not sirens. */
@@ -132,22 +130,20 @@ const hasMusicStem = (scene: string, row: MixRow): boolean =>
 function addCoreGates(
   scenes: Record<string, MixRow>,
   target: AddTarget,
+  selected: ReadonlySet<string>,
 ): void {
   const calm = scenes.calm?.integrated;
-  for (const s of ["breeze", "warning", "storm", "rough"] as const) {
-    if (scenes[s] && calm != null) {
-      const v = scenes[s].integrated;
-      const over = v == null ? null : Number(v) - calm;
-      target(`${s}-over-calm`, `≤ calm + ${OVER_CALM[s]} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= OVER_CALM[s]);
-    }
+  for (const [scene, limit] of Object.entries(OVER_CALM)) {
+    if (!selected.has(scene) && !selected.has("calm")) continue;
+    const value = scenes[scene]?.integrated;
+    const over = finite(value) && finite(calm) ? value - calm : null;
+    const goal = scene === "storm-rough" ? "both storms at once ≤ calm" : "≤ calm";
+    target(`${scene}-over-calm`, `${goal} + ${limit} LU`, over == null ? null : r1(over), finite(over) && over <= limit, scene, "calm");
   }
-  if (scenes["storm-rough"] && calm != null) {
-    const v = scenes["storm-rough"].integrated;
-    const over = v == null ? null : Number(v) - calm;
-    target("storm-rough-over-calm", `both storms at once ≤ calm + ${OVER_CALM.stormRough} LU`, over == null ? null : r1(over), over != null && Number.isFinite(over) && over <= OVER_CALM.stormRough);
+  if (selected.has("storm-near") || selected.has("storm")) {
+    const near = scenes["storm-near"]?.integrated, storm = scenes.storm?.integrated;
+    target("storm-near-over-storm", "LU over storm (reported)", finite(near) && finite(storm) ? r1(near - storm) : null, null, "storm-near", "storm");
   }
-  const near = scenes["storm-near"]?.integrated, storm = scenes.storm?.integrated;
-  if (near != null && storm != null) target("storm-near-over-storm", "LU over storm (reported)", r1(near - storm), null);
   if (scenes["storm-near"]) target("storm-near-clap", "one near clap scheduled", scenes["storm-near"].nearClaps, scenes["storm-near"].nearClaps === 1);
   if (scenes.stale) {
     const horn = scenes.stale.hornOverFloor;
@@ -165,12 +161,13 @@ function addCoreGates(
   }
 }
 
-function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget): void {
+function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget, selected: ReadonlySet<string>): void {
   const calm = scenes.calm?.integrated ?? null;
-  target("calm-loudness", "calm −39 ± 2.5 LUFS", calm == null ? null : r1(calm), calm != null && Number.isFinite(calm) && calm >= -41.5 && calm <= -36.5);
-  const onsetRow = [scenes.first10s, scenes.calm, ...Object.values(scenes)].find((r) => r && onsetOf(r).firstOnsetSec !== undefined);
-  const onset = onsetOf(onsetRow).firstOnsetSec;
-  target("arrival-onset", "arrival onset ≤ 4.0 s", onset == null ? null : r3(onset), onset != null && onset <= 4.0);
+  target("calm-loudness", "calm −39 ± 2.5 LUFS", calm == null ? null : r1(calm), calm != null && Number.isFinite(calm) && calm >= -41.5 && calm <= -36.5, "calm");
+  const musicArrival = scenes["first10s-with-music"] || (selected.has("first10s-with-music") && !selected.has("first10s"));
+  const arrival = !scenes.first10s && musicArrival ? "first10s-with-music" : "first10s";
+  const onset = onsetOf(scenes[arrival]).firstOnsetSec;
+  target("arrival-onset", "arrival onset ≤ 4.0 s", onset == null ? null : r3(onset), onset != null && onset <= 4.0, arrival);
   for (const [s, row] of Object.entries(scenes)) {
     // stationary musical notes are expected in the music-only render, not sirens
     if (!isSirenExempt(s)) {
@@ -212,18 +209,18 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget): voi
       target(`${s}-pocket-share`, "350–900 Hz ambience energy share ≤ 0.15", value, ok);
     }
   }
-  if (scenes.calm && scenes.storm) {
-    const calmFatigue = scenes.calm.fatigueShareDb, stormFatigue = scenes.storm.fatigueShareDb;
+  if (selected.has("calm") || selected.has("storm")) {
+    const calmFatigue = scenes.calm?.fatigueShareDb, stormFatigue = scenes.storm?.fatigueShareDb;
     // compare the raw unrounded delta; only the displayed value is rounded
     const delta = calmFatigue != null && stormFatigue != null && Number.isFinite(calmFatigue) && Number.isFinite(stormFatigue)
       ? stormFatigue - calmFatigue
       : null;
-    target("fatigue-storm-delta", "storm 2.5–4.5 kHz share ≤ calm + 3 dB", delta == null ? null : r1(delta), delta != null && Number.isFinite(delta) && delta <= 3);
+    target("fatigue-storm-delta", "storm 2.5–4.5 kHz share ≤ calm + 3 dB", delta == null ? null : r1(delta), delta != null && Number.isFinite(delta) && delta <= 3, "storm", "calm");
   }
   const lra = scenes["music-on"]?.lra;
-  target("program-lra", "LRA 3 … 10 LU", lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= 10);
+  target("program-lra", "LRA 3 … 10 LU", lra == null ? null : r1(lra), lra != null && lra >= 3 && lra <= 10, "music-on");
   const storm = scenes.storm?.integrated;
-  target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60);
+  target("storm-non-mute", "storm audibly present (non-muted)", storm == null ? null : r1(storm), storm != null && Number.isFinite(storm) && storm > -60, "storm");
   if (scenes["storm-rough"]) {
     const sr = scenes["storm-rough"].integrated;
     target("storm-rough-non-mute", "storm-rough audibly present (non-muted)", sr == null ? null : r1(sr), sr != null && Number.isFinite(sr) && sr > -60);
@@ -231,21 +228,21 @@ function addStagedCommon(scenes: Record<string, MixRow>, target: AddTarget): voi
 }
 
 function addMusicCommon(scenes: Record<string, MixRow>, target: AddTarget): void {
-  const stemRow = scenes["music-on"] ?? scenes["music-alone"] ?? scenes.calm;
+  const stemRow = scenes["music-on"];
   const stem = stemRow?.stemSnr;
   const activeDiff = stemRow?.activeDiff ?? stem?.activeDiff ?? null;
-  target("music-ambience-active-lu", "active Layer B ≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4);
+  target("music-ambience-active-lu", "active Layer B ≥ +4 LU", activeDiff == null ? null : r1(activeDiff), activeDiff != null && Number.isFinite(activeDiff) && activeDiff >= 4, "music-on");
   const activeShare = stem?.activeShare ?? null;
-  target("music-ambience-active-share", "≥ 70 % of active Layer B windows ≥ ambience + 3 LU", activeShare == null ? null : r3(activeShare), activeShare != null && Number.isFinite(activeShare) && activeShare >= 0.7);
-  const musicRow = scenes["music-alone"] ?? scenes["music-on"];
+  target("music-ambience-active-share", "≥ 70 % of active Layer B windows ≥ ambience + 3 LU", activeShare == null ? null : r3(activeShare), activeShare != null && Number.isFinite(activeShare) && activeShare >= 0.7, "music-on");
+  const musicRow = scenes["music-alone"];
   const mFlat = musicRow?.flatness;
-  target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22);
+  target("music-flatness", "100–4k flatness ≤ 0.22 (music)", mFlat == null ? null : r3(mFlat), mFlat != null && Number.isFinite(mFlat) && mFlat <= 0.22, "music-alone");
   // A DANGER storm must never silence the music: the post-fader music stem stays finite and > -50 LUFS.
   const stormMusicStem = scenes["storm-music"]?.stems?.music;
   const stormMusicRaw = typeof stormMusicStem === "number" && Number.isFinite(stormMusicStem) ? stormMusicStem : null;
   target(
     "storm-music-stem-audible", "storm music stem > −50 LUFS (never muted)",
-    stormMusicRaw == null ? null : r1(stormMusicRaw), stormMusicRaw != null && stormMusicRaw > -50,
+    stormMusicRaw == null ? null : r1(stormMusicRaw), stormMusicRaw != null && stormMusicRaw > -50, "storm-music",
   );
 }
 
@@ -273,14 +270,14 @@ function addP3FullGates(
   const mInt = m && finite(m.integrated) ? m.integrated : null;
   const uMusic = u?.stems?.music, mMusic = m?.stems?.music;
   if (uInt == null || mInt == null || !audible(uMusic) || !audible(mMusic)) {
-    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", null, false);
+    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", null, false, "unavailable", "music-on");
   } else {
     const integratedDiff = Math.abs(uInt - mInt);
     const stemDiff = Math.abs(uMusic - mMusic);
     const uCentroid = u?.centroid, mCentroid = m?.centroid;
     const centroidDiff = finite(uCentroid) && finite(mCentroid) ? Math.abs(uCentroid - mCentroid) : null;
     const pass = integratedDiff >= 1.5 || stemDiff >= 1.5 || (centroidDiff != null && centroidDiff >= 25);
-    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", r1(integratedDiff), pass);
+    target("unavailable-differs-from-calm", "unavailable veil differs from music-on (≥1.5 LU or ≥25 Hz centroid)", r1(integratedDiff), pass, "unavailable", "music-on");
   }
   const recovery = scenes["recovery-one-third"];
   if (recovery) {
@@ -297,27 +294,27 @@ function addP3FullGates(
 function addGardenGates(scenes: Record<string, MixRow>, target: AddTarget): void {
   const on = scenes["music-on"], alone = scenes["music-alone"], arrival = scenes["first10s-with-music"];
   const mix = on?.perceptual, music = alone?.perceptual, calm = scenes.calm;
-  const check = (id: string, goal: string, value: number | null | undefined, pass: (v: number) => boolean) =>
-    target(id, goal, finite(value) ? value : null, finite(value) && pass(value));
+  const check = (scene: string, id: string, goal: string, value: number | null | undefined, pass: (v: number) => boolean) =>
+    target(id, goal, finite(value) ? value : null, finite(value) && pass(value), scene);
   const between = (lo: number, hi: number) => (v: number) => v >= lo && v <= hi;
-  check("program-loudness", "program −20 ± 1.5 LUFS", on?.integrated, between(-21.5, -18.5));
-  check("music-alone-audible", "music-alone > −50 LUFS", alone?.integrated, (v) => v > -50);
-  check("music-alone-lra", "music-alone LRA 3 … 12 LU", alone?.lra, between(3, 12));
-  check("music-on-rms-range", "400 ms RMS p90 − p10 3 … 12 dB", mix?.p90MinusP10, between(3, 12));
-  check("music-alone-quiet-share", "≤ 5 % of frames below p90 − 20 dB", music?.fracBelowP90_20, between(0, 0.05));
-  check("music-alone-attack", "p99 attack rise ≤ 3.2 dB", music?.attackRiseP99Db, between(0, 3.2));
-  check("music-on-corr-20-120", "20–120 Hz correlation ≥ 0.55", mix?.stereoBands?.["20-120"]?.corr, between(0.55, 1));
+  check("music-on", "program-loudness", "program −20 ± 1.5 LUFS", on?.integrated, between(-21.5, -18.5));
+  check("music-alone", "music-alone-audible", "music-alone > −50 LUFS", alone?.integrated, (v) => v > -50);
+  check("music-alone", "music-alone-lra", "music-alone LRA 3 … 12 LU", alone?.lra, between(3, 12));
+  check("music-on", "music-on-rms-range", "400 ms RMS p90 − p10 3 … 12 dB", mix?.p90MinusP10, between(3, 12));
+  check("music-alone", "music-alone-quiet-share", "≤ 5 % of frames below p90 − 20 dB", music?.fracBelowP90_20, between(0, 0.05));
+  check("music-alone", "music-alone-attack", "p99 attack rise ≤ 3.2 dB", music?.attackRiseP99Db, between(0, 3.2));
+  check("music-on", "music-on-corr-20-120", "20–120 Hz correlation ≥ 0.55", mix?.stereoBands?.["20-120"]?.corr, between(0.55, 1));
   for (const band of ["250-500", "500-1k", "1k-2k", "2k-4k"]) {
-    check(`music-on-corr-${band}`, `${band} Hz correlation −0.15 … 0.65`, mix?.stereoBands?.[band]?.corr, between(-0.15, 0.65));
+    check("music-on", `music-on-corr-${band}`, `${band} Hz correlation −0.15 … 0.65`, mix?.stereoBands?.[band]?.corr, between(-0.15, 0.65));
   }
   const air = on?.stems?.air, dry = on?.stems?.music;
-  check("music-on-air-minus-music", "air − music −14 … −4 LU", finite(air) && finite(dry) ? air - dry : null, between(-14, -4));
-  check("music-alone-60-120", "60–120 Hz −18 … −6 dB", music?.bandsDb?.["60-120"], between(-18, -6));
-  check("music-alone-120-250", "120–250 Hz −15 … −5 dB", music?.bandsDb?.["120-250"], between(-15, -5));
-  check("music-alone-active-flatness", "active flatness 0.0005 … 0.03", music?.activeFlatness, between(0.0005, 0.03));
-  check("calm-2k-4k", "2–4 kHz ≤ −22 dB", calm?.perceptual?.bandsDb?.["2k-4k"], (v) => v <= -22);
-  check("arrival-music-audible", "arrival music stem > −50 LUFS", arrival?.stems?.music, (v) => v > -50);
-  check("arrival-first-phrase", "first music phrase by 3.5 s", arrival?.phrases?.[0], between(0, 3.5));
+  check("music-on", "music-on-air-minus-music", "air − music −14 … −4 LU", finite(air) && finite(dry) ? air - dry : null, between(-14, -4));
+  check("music-alone", "music-alone-60-120", "60–120 Hz −18 … −6 dB", music?.bandsDb?.["60-120"], between(-18, -6));
+  check("music-alone", "music-alone-120-250", "120–250 Hz −15 … −5 dB", music?.bandsDb?.["120-250"], between(-15, -5));
+  check("music-alone", "music-alone-active-flatness", "active flatness 0.0005 … 0.03", music?.activeFlatness, between(0.0005, 0.03));
+  check("calm", "calm-2k-4k", "2–4 kHz ≤ −22 dB", calm?.perceptual?.bandsDb?.["2k-4k"], (v) => v <= -22);
+  check("first10s-with-music", "arrival-music-audible", "arrival music stem > −50 LUFS", arrival?.stems?.music, (v) => v > -50);
+  check("first10s-with-music", "arrival-first-phrase", "first music phrase by 3.5 s", arrival?.phrases?.[0], between(0, 3.5));
 
   for (const name of ["stroll-garden", "night-summer"]) {
     const other = scenes[name];
@@ -329,7 +326,7 @@ function addGardenGates(scenes: Record<string, MixRow>, target: AddTarget): void
       return finite(db) && finite(value) && Math.max(db, value) > -45 && Math.abs(db - value) >= 3;
     }).length;
     target(`${name}-differs-from-calm`, "≥ 2 bands differ by ≥ 3 dB or loudness differs by ≥ 2.5 LU",
-      delta == null ? null : `${changed} bands, ${r1(delta)} LU`, delta != null && (changed >= 2 || delta >= 2.5));
+      delta == null ? null : `${changed} bands, ${r1(delta)} LU`, delta != null && (changed >= 2 || delta >= 2.5), name, "calm");
   }
 }
 
@@ -337,16 +334,25 @@ export function mixTargets(scenes: Record<string, MixRow>, options: MixTargetOpt
   const stage: MixStage = options.stage ?? "p4-garden";
   if (!Object.hasOwn(STAGE_REQUIRED_SCENES, stage)) throw new Error(`unknown mix stage ${String(stage)}`);
   const T: MixTarget[] = [];
-  const target = (id: string, goal: string, value: MixTarget["value"], pass: boolean | null) => T.push({ id, goal, value, pass });
+  const required = options.requiredScenes ?? STAGE_REQUIRED_SCENES[stage];
+  // An empty requirement list disables presence checks in meter tests. CLI subsets are nonempty.
+  const selected = new Set(required);
+  const target: AddTarget = (id, goal, value, pass, ...requires) => {
+    if (selected.size && requires.some((scene) => !selected.has(scene))) {
+      T.push({ id, goal, value: null, pass: null, subset: true });
+    } else {
+      T.push({ id, goal, value, pass });
+    }
+  };
 
   if (Object.keys(scenes).length === 0) target("scenes-empty", "at least one rendered scene present", null, false);
-  const required = options.requiredScenes ?? STAGE_REQUIRED_SCENES[stage];
   for (const name of required) {
     if (!Object.hasOwn(scenes, name) || scenes[name] == null) target(`${name}-missing`, "required scene present", null, false);
   }
 
-  addCoreGates(scenes, target);
-  addStagedCommon(scenes, target);
+  const scope = selected.size ? selected : new Set(Object.keys(scenes));
+  addCoreGates(scenes, target, scope);
+  addStagedCommon(scenes, target, scope);
   addMusicCommon(scenes, target);
   addP3FullGates(scenes, target);
   addGardenGates(scenes, target);

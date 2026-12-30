@@ -9,7 +9,7 @@ const harness = vi.hoisted(() => ({
     constructor(readonly ac: AudioContext) {}
     pause = vi.fn(); resume = vi.fn(); dispose = vi.fn(async () => {});
     fadeIn = vi.fn(); fadeOut = vi.fn(); trim = vi.fn(() => 0);
-    musicIn = vi.fn(() => ({})); cue = vi.fn(); setPhraseActive = vi.fn();
+    musicIn = vi.fn(() => ({})); panelCue = vi.fn(); setPhraseActive = vi.fn();
     engine = { voices: {} };
   }),
   Music: vi.fn(class {
@@ -67,7 +67,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     expect(amb.pause).not.toHaveBeenCalled();
     expect(ac.suspend).not.toHaveBeenCalled();
     ctl.cue("open");
-    expect(amb.cue).toHaveBeenCalledWith("open");
+    expect(amb.panelCue).toHaveBeenCalledWith("open", expect.any(Number), undefined);
     vi.doMock("./music", () => ({ Music: harness.Music, daySeed: () => 7 }));
     ctl.retry();
     await vi.dynamicImportSettled();
@@ -162,7 +162,7 @@ describe("sound recovery follows the current opted-in owner", () => {
     expect(ctl.playing).toBe(false);
     expect(amb.pause).toHaveBeenCalled();
     ctl.cue("open");
-    expect(amb.cue).not.toHaveBeenCalled();
+    expect(amb.panelCue).not.toHaveBeenCalled();
     const paused = ctl.snapshot, calls = changed.mock.calls.length;
     ac.change(state);
     expect(ctl.snapshot).toBe(paused);
@@ -393,6 +393,39 @@ describe("the soft stop keeps one context per mount", () => {
     await vi.dynamicImportSettled();
     expect(Context.instances).toHaveLength(2);
     expect(ctl.playing).toBe(true);
+  });
+
+  it("rings once per visit even across the ten-minute close: the next feeder is handed the same latches", async () => {
+    const { CLOSE_AFTER_MS } = await import("./controller");
+    const ctl = await controller();
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    ctl.toggle();
+    await vi.advanceTimersByTimeAsync(CLOSE_AFTER_MS);
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    const calls = harness.Feeder.mock.calls as unknown as unknown[][];
+    expect(calls).toHaveLength(2);
+    expect(calls[0]![3]).toMatchObject({ rang: false });
+    expect(calls[1]![3]).toBe(calls[0]![3]);
+  });
+
+  it("builds the ambience at the stored volume and mode, and says 'unavailable' when its beds cannot be made", async () => {
+    localStorage.setItem("harbour.sound.v2", JSON.stringify({ volume: 0 }));
+    const ctl = await controller();
+    ctl.setVolume(0);
+    ctl.setVolume(NaN);
+    ctl.setMode("music");
+    await vi.dynamicImportSettled();
+    const options = (harness.Ambience.mock.calls as unknown as unknown[][])[0]![1] as { volumeStep: number; modeGates: object; onBedsFailed(): void };
+    expect(options).toMatchObject({ volumeStep: 0, modeGates: { ambience: false, music: true } });
+    expect(ctl.snapshot.status).toBe("playing");
+    options.onBedsFailed();
+    expect(ctl.snapshot.status).toBe("unavailable");
+    ctl.retry();
+    await vi.dynamicImportSettled();
+    expect(ctl.snapshot.status).toBe("playing");
+    expect(harness.Ambience).toHaveBeenCalledTimes(2);
   });
 
   it("disposing during the soft stop closes at once and cancels the pending trim and close", async () => {

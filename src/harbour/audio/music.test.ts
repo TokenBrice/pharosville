@@ -579,13 +579,18 @@ describe("Ink & Air: the music engine (Phase 2A)", () => {
     const requeue = vi.spyOn(m.director, "requeue");
     const stops = ahead.map((h) => vi.spyOn(h!, "stop"));
     const nowStop = vi.spyOn(now!, "stop");
+    vi.useFakeTimers();
     m.pause();
     for (const s of stops) expect(s).toHaveBeenCalled();
-    expect(nowStop).not.toHaveBeenCalled();
+    // the bowl already ringing fades within 30 ms, so nothing bleeds through the pause or rings on after it
+    expect(nowStop).toHaveBeenCalled();
     expect(requeue.mock.calls[0]![0]).toEqual([]);
-    expect(pool.laneCount("ceremonial") + pool.laneCount("music")).toBe(1);
+    vi.advanceTimersByTime(100);
+    expect(pool.laneCount("ceremonial") + pool.laneCount("music")).toBe(0);
     const held = (m as unknown as { held: Set<unknown> }).held;
-    expect(held.size).toBe(1);
+    expect(held.size).toBe(0);
+    // and a cue asked for while paused is refused, not queued on the held clock
+    for (const h of [m.triggerBaren(11), m.triggerOneThird(11), m.triggerBonsho(11), m.triggerRin(11)]) expect(h).toBeFalsy();
   });
 
   it("bakes bank by bank: one failing bank never abandons the banks after it; a disposed music holds 0 B", async () => {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { classifyProbe, classifyProxyOutcome, hasStaleWarning, proxyOutcomeRecords, type ProxyEvidence } from "./_outcomes";
+import { hasStaleWarning } from "../../shared/lib/warning-header";
+import { backgroundOutcomeRecords, classifyProbe, classifyProxyOutcome, failureEvidence, proxyOutcomeRecords, type ProxyEvidence } from "./_outcomes";
 
 const upstream = (status: number): ProxyEvidence => ({ source: "upstream", status, upstreamStatus: status });
 
@@ -28,6 +29,14 @@ describe("proxy outcome classification", () => {
     ]);
     expect(Object.keys(records[0]!).sort()).toEqual(["endpoint", "event", "latencyBucket", "outcome", "release", "sampleRate", "statusClass"]);
     expect(records[0]).toMatchObject({ endpoint: "stablecoinReserves", latencyBucket: "gte8s", release: expect.stringMatching(/^v\d+\.\d+\.\d+$/) });
+  });
+
+  it.each([
+    ["timeout", undefined, "timeout", "5xx"], ["fetch-error", undefined, "fetch-error", "5xx"], ["invalid-json", 200, "fetch-error", "5xx"],
+    ["invalid-response", 302, "fetch-error", "5xx"], ["uncacheable", 200, "fetch-error", "5xx"], ["http", 503, "upstream-5xx", "5xx"], ["http", 429, "upstream-4xx", "4xx"],
+  ] as const)("counts a background %s (%s) as %s, always and without a visitor response", (kind, status, outcome, statusClass) => {
+    expect(backgroundOutcomeRecords("chains", failureEvidence(kind, status), 5))
+      .toEqual([expect.objectContaining({ event: "PHAROSVILLE_PROXY_OUTCOME", endpoint: "chains", outcome, statusClass, sampleRate: 1 })]);
   });
 
   it("samples only normal successes/hits at exactly one percent", () => {
@@ -66,5 +75,11 @@ describe("external probe fixtures", () => {
   it("does not mistake Warning text or 1100 for the stale code", () => {
     expect(hasStaleWarning('199 - "110 is not a warning code here"')).toBe(false);
     expect(hasStaleWarning('1100 - "misc"')).toBe(false);
+    expect(hasStaleWarning('199 - "updated, 110 observations"')).toBe(false);
+    expect(hasStaleWarning('199 - "an \\", 110 - \\" escape"')).toBe(false);
+    expect(hasStaleWarning('199 - "unterminated, 110 -')).toBe(false);
+    expect(hasStaleWarning('299 - "code 110", 110 - "Response is stale"')).toBe(true);
+    expect(hasStaleWarning("110")).toBe(true);
+    for (const empty of [null, undefined, ""]) expect(hasStaleWarning(empty)).toBe(false);
   });
 });

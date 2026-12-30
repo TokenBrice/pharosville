@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { ActiveCue, BalanceMode, CueStatus, OutputMode, SoundController, SoundMode, SoundSnapshot, SoundStatus } from "./controller";
-import { DATA_CUE_CLAUSES, SOUND_DECORATIVE } from "./legend";
+import type { BalanceMode, OutputMode, SoundController, SoundMode, SoundSnapshot, SoundStatus } from "./controller";
+import { DATA_CUE_CLAUSES, SOUND_DECORATIVE, type ActiveCue, type CueId, type CueStatus } from "./legend";
 import "./sound-popover.css";
 
 const MODES: ReadonlyArray<[SoundMode, string]> = [
@@ -9,13 +9,13 @@ const MODES: ReadonlyArray<[SoundMode, string]> = [
 const BALANCES: ReadonlyArray<[BalanceMode, string]> = [["music", "Music"], ["balanced", "Balanced"], ["sea", "Sea"]];
 const OUTPUTS: ReadonlyArray<[OutputMode, string]> = [["speakers", "Speakers"], ["headphones", "Headphones"], ["mono", "Mono"]];
 /** The field guide: each By ear clause, then the live data cues it explains (the decorative clause has none). */
-const GUIDE: ReadonlyArray<[string, string[]]> = [...new Set(Object.values(DATA_CUE_CLAUSES)), SOUND_DECORATIVE]
-  .map((c) => [c, Object.keys(DATA_CUE_CLAUSES).filter((id) => DATA_CUE_CLAUSES[id] === c)]);
-const CUE_NAME: Readonly<Record<string, string>> = {
+const GUIDE: ReadonlyArray<[string, CueId[]]> = [...new Set(Object.values(DATA_CUE_CLAUSES)), SOUND_DECORATIVE]
+  .map((c) => [c, (Object.keys(DATA_CUE_CLAUSES) as CueId[]).filter((id) => DATA_CUE_CLAUSES[id] === c)]);
+const CUE_NAME: Readonly<Partial<Record<CueId, string>>> = {
   "storm-weight": "Storm weight", "recovery-one-third": "Recovery bloom", "stale-veil": "Sea veil", kento: "Kentō drift",
   "ship-depeg-sawari": "Depeg buzz", "cove-death": "Cove bell", "cove-anniversary": "Anniversary bell",
 };
-const cueName = (id: string) => CUE_NAME[id] ?? (id[0]!.toUpperCase() + id.slice(1)).replace(/-/g, " ");
+const cueName = (id: CueId) => CUE_NAME[id] ?? (id[0]!.toUpperCase() + id.slice(1)).replace(/-/g, " ");
 const CUE_STATUS: Record<CueStatus, string> = {
   sounding: "sounding", "quiet-calm": "quiet, calm", "silent-stale": "silent, stale", "silent-unavailable": "silent, unavailable", muted: "muted",
 };
@@ -30,7 +30,6 @@ export interface SoundPopoverProps {
   ctl: SoundController;
   snap: SoundSnapshot;
   reduced: boolean;
-  onClose: (refocus?: boolean) => void;
 }
 
 function step(e: KeyboardEvent, len: number, i: number): number | null {

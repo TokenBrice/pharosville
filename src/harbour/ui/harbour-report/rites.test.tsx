@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { reportFixture } from "../../__fixtures__/report";
 import { StoreContext } from "../hooks";
 import type { HarbourUIStore, UIState } from "../store";
-import { AudioRite, type RitePerformance } from "./AudioRite";
+import type { RitePerformance } from "./rite-context";
+import { AudioRite } from "./AudioRite";
 import { DayBook } from "../DayBook";
 import { browserObservation, READING_KEY, serializeObservation } from "./digest";
 
@@ -109,4 +110,15 @@ describe("the Day book's Sounding Stone and the Watch Slip", () => {
     expect(slip.textContent).toContain("PSI 91.0 → 91.0 (+0.0)");
     expect(fold.getAttribute("aria-expanded")).toBe("true");
   });
+});
+
+it("reports an unavailable AudioContext on first play and replay", async () => {
+  vi.stubGlobal("AudioContext", class { constructor() { throw new DOMException("disabled", "NotSupportedError"); } });
+  const { store } = harness(), r = rite();
+  render(<StoreContext.Provider value={store}><AudioRite label="Hear it" start={r.start} /></StoreContext.Provider>);
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole("button", { name: "Hear it" }));
+    expect(await screen.findByText(/Web Audio is not available/)).toBeTruthy();
+  }
+  expect(r.start).not.toHaveBeenCalled();
 });

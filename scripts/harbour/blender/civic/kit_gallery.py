@@ -4,7 +4,7 @@ house and one sample stoa office built only from the kit, rendered with the line
     blender -b --factory-startup -P scripts/harbour/blender/civic/kit_gallery.py -- [--state golden|night|both]
         [--only roofs,house,...] [--samples 32] [--pct 100]
 
-Writes agents/2026-10-15-classical-town/p1/kit-gallery-<state>.jpg (3 x 3 tiles, labelled with triangle counts).
+Writes outputs/harbour/civic/kit-gallery/kit-gallery-<state>.jpg (3 x 3 tiles, labelled with triangle counts).
 """
 import sys, os, math, random, subprocess
 sys.dont_write_bytecode = True
@@ -31,7 +31,7 @@ SAMPLES = int(arg('--samples', '32'))
 PCT = int(arg('--pct', '100'))
 ONLY = [k for k in arg('--only', '').split(',') if k]
 YAW, PITCH = -24.0, 34.0
-OUT = os.path.join(ROOT, 'agents', '2026-10-15-classical-town', 'p1')
+OUT = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'kit-gallery')
 SCR = os.path.join(ROOT, 'outputs', 'classical-town', 'p1')
 os.makedirs(OUT, exist_ok=True); os.makedirs(SCR, exist_ok=True)
 reset_scene()

@@ -1,10 +1,10 @@
 import { useRef, useState } from "react";
 import { datedObservations, hourlyObservations, validObservationDate } from "@shared/lib/dated-observations";
-import { money } from "./format";
+import { formatUtcMs, money } from "./format";
 import { grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN, type FlowHour } from "./flow-copy";
 
-export interface PsiObservation { date: number; score: number; methodologyVersion?: string | null }
-export const utcObservation = (seconds: number): string => new Date(seconds * 1000).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "");
+interface PsiObservation { date: number; score: number; methodologyVersion?: string | null }
+export const utcObservation = (seconds: number): string => !validObservationDate(seconds) ? "Unavailable" : formatUtcMs(seconds * 1000, "plain");
 /** A daily series (every observation at 00:00 UTC) is labelled by its dates alone; any other keeps its times. */
 const observationLabel = (daily: boolean) => (seconds: number): string => daily ? utcObservation(seconds).slice(0, 10) : utcObservation(seconds);
 export const psiObservations = (rows: readonly { date: number; score?: unknown; methodologyVersion?: string | null }[]): PsiObservation[] => datedObservations(rows).filter((r): r is PsiObservation => typeof r.score === "number" && Number.isFinite(r.score)).slice(-30);
@@ -79,7 +79,7 @@ export function flowObservations(hourly: readonly FlowHour[]): Array<{ date: num
 }
 
 /** Mint, burn and net together, in words: a missing hour, a zero hour and a partially valued hour each say so. */
-export function hourReading(h: FlowHour | null): string {
+function hourReading(h: FlowHour | null): string {
   if (!h) return "Missing hourly observation.";
   const complete = h.valuation === "complete";
   const net = h.valuation === "partial" || h.netUsd == null ? NET_UNAVAILABLE : !complete ? VALUATION_UNKNOWN
@@ -90,7 +90,7 @@ export function hourReading(h: FlowHour | null): string {
 const SCRUB: Record<string, (i: number, n: number) => number> = { ArrowLeft: (i) => i - 1, ArrowRight: (i) => i + 1, Home: () => 0, End: (_, n) => n - 1 };
 
 /** Hourly bars on a graduated rule; one hour column holds the tab stop and the arrow keys scrub it hour by hour. */
-export function FlowChart({ hourly, side }: { hourly: FlowHour[]; side?: "mint" | "burn" }) {
+function FlowChart({ hourly, side }: { hourly: FlowHour[]; side?: "mint" | "burn" }) {
   const rows = flowObservations(hourly);
   const [hoverDate, setHoverDate] = useState<number | null>(null);
   const cols = useRef<Array<SVGGElement | null>>([]);

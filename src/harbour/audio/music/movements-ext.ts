@@ -264,22 +264,22 @@ const SS_KYU: readonly Cell[] = [
 
 export const EXT_MOVEMENTS: readonly MovementSpec[] = [
   {
-    tonicMidiPc: 9, leadVoice: "feltTine",
+    tonicMidiPc: 9,
     id: "pine-wind-mole", title: "Pine Wind on the Mole", subtitle: "Single-Mallet 5/4", moods: ["dawn", "noon"],
     bpm: 64, maRangeSec: [1.6, 3.4], chapterSec: [180, 300], weight: 1, jo: PW_JO, ha: PW_HA, kyu: PW_KYU,
   },
   {
-    tonicMidiPc: 7, leadVoice: "feltTine",
+    tonicMidiPc: 7,
     id: "eight-ports", title: "Eight Ports", subtitle: "Midday 6/8", moods: ["noon"],
     bpm: 70, maRangeSec: [1.5, 3.2], chapterSec: [180, 320], weight: 1, jo: EP_JO, ha: EP_HA, kyu: EP_KYU,
   },
   {
-    tonicMidiPc: 5, leadVoice: "bambooFlute",
+    tonicMidiPc: 5,
     id: "bokashi-hour", title: "Bokashi Hour", subtitle: "Golden-Hour Rubato", moods: ["dusk"],
     bpm: 56, maRangeSec: [2.0, 4.2], chapterSec: [180, 320], weight: 1, rubato: 0.06, jo: BH_JO, ha: BH_HA, kyu: BH_KYU,
   },
   {
-    tonicMidiPc: 3, leadVoice: "bambooFlute",
+    tonicMidiPc: 3,
     id: "snow-stillness", title: "Snow Stillness", subtitle: "Open Fourths & Frost", moods: ["winter"],
     bpm: 40, maRangeSec: [3.8, 6.8], chapterSec: [180, 300], weight: 1, forbidFalls: SS_FORBID_FALLS,
     jo: SS_JO, ha: SS_HA, kyu: SS_KYU,

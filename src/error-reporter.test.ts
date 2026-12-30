@@ -11,7 +11,7 @@ describe("bounded diagnostic queue", () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);
   });
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
   it("serializes nearby failures across the server throttle", async () => {
     const { reportClientError } = await loadReporter();
@@ -92,6 +92,86 @@ describe("bounded diagnostic queue", () => {
     window.dispatchEvent(new Event("pagehide"));
     await vi.runAllTimersAsync();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  const visibility = (state: DocumentVisibilityState) => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue(state);
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+
+  it.each(["pagehide", "hidden"])("lets a POST already in flight finish on %s", async (how) => {
+    const { reportClientError, installClientErrorReporter } = await loadReporter();
+    installClientErrorReporter();
+    fetchMock.mockImplementation(() => new Promise<Response>(() => {}));
+    reportClientError("render", { code: "boot-failure" });
+    await vi.advanceTimersByTimeAsync(0);
+    const init = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(init.keepalive).toBe(true);
+    if (how === "hidden") visibility("hidden"); else window.dispatchEvent(new Event("pagehide"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(init.signal!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(5_000); // its own time limit still applies
+    expect(init.signal!.aborted).toBe(true);
+    visibility("visible");
+  });
+
+  it("holds unsent reports while the page is hidden and sends them when it is shown again (OD-13)", async () => {
+    const { reportClientError, installClientErrorReporter } = await loadReporter();
+    installClientErrorReporter();
+    reportClientError("render", { code: "context-loss" });
+    reportClientError("render", { code: "boot-failure" });
+    await vi.advanceTimersByTimeAsync(0);
+    visibility("hidden");
+    reportClientError("network", { code: "asset-load" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    visibility("visible");
+    await vi.runAllTimersAsync();
+    expect(bodies().map((body) => body.code)).toEqual(["context-loss", "boot-failure", "asset-load"]);
+  });
+
+  it("keeps the throttle through a quick tab switch, and drops the held queue on pagehide", async () => {
+    const { reportClientError, installClientErrorReporter } = await loadReporter();
+    installClientErrorReporter();
+    reportClientError("render", {}); reportClientError("network", {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    visibility("hidden"); visibility("visible");
+    await vi.advanceTimersByTimeAsync(8_999); expect(fetchMock).toHaveBeenCalledTimes(1);
+    visibility("hidden"); window.dispatchEvent(new Event("pagehide")); visibility("visible");
+    await vi.runAllTimersAsync(); expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps an oversized Retry-After instead of overflowing the timer into a retry storm", async () => {
+    const { reportClientError } = await loadReporter();
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "999999999" } }));
+    reportClientError("render", {});
+    await vi.advanceTimersByTimeAsync(3_599_999); expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1); expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("spends one report on anonymous faults, ignores foreign aborts and leaves room for a boot failure", async () => {
+    const listeners = new Map<string, (event: unknown) => void>();
+    vi.spyOn(window, "addEventListener").mockImplementation((type, listener) => { listeners.set(type, listener as (event: unknown) => void); });
+    const { reportClientError, installClientErrorReporter } = await loadReporter();
+    installClientErrorReporter();
+    vi.mocked(window.addEventListener).mockRestore();
+    expect(() => listeners.get("error")!(new Event("error"))).not.toThrow();
+    for (let i = 0; i < 5; i++) {
+      listeners.get("error")!({ message: "Script error.", filename: "" });
+      listeners.get("unhandledrejection")!({ reason: `text ${i}` });
+      listeners.get("unhandledrejection")!({ reason: new DOMException("stop", "AbortError") });
+    }
+    reportClientError("render", { code: "boot-failure" });
+    await vi.runAllTimersAsync();
+    expect(bodies().map((body) => body.code)).toEqual(["uncaught", "rejection", "boot-failure"]);
+  });
+
+  it("writes no local history on a clean boot", async () => {
+    const write = vi.spyOn(Storage.prototype, "setItem");
+    const { installClientErrorReporter, readClientErrorHistory } = await loadReporter();
+    installClientErrorReporter();
+    expect(readClientErrorHistory()).toEqual([]);
+    expect(write).not.toHaveBeenCalled();
   });
 });
 

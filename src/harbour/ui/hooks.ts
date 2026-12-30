@@ -10,11 +10,6 @@ export function useStore(): HarbourUIStore {
   return s;
 }
 
-export function useUI(): UIState {
-  const s = useStore();
-  return useSyncExternalStore(s.subscribe, s.getSnapshot, s.getSnapshot);
-}
-
 /** Subscribe to one slice; the component re-renders only when that slice changes (by identity). */
 export function useUISlice<T>(select: (s: UIState) => T): T {
   const s = useStore();
@@ -47,8 +42,9 @@ export function usePresence(open: boolean, ms = 200): [boolean, boolean] {
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open) {
-      const r = requestAnimationFrame(() => requestAnimationFrame(() => setEntered(true)));
-      return () => cancelAnimationFrame(r);
+      let inner: number | undefined;
+      const outer = requestAnimationFrame(() => { inner = requestAnimationFrame(() => setEntered(true)); });
+      return () => { cancelAnimationFrame(outer); if (inner != null) cancelAnimationFrame(inner); };
     }
     const t = setTimeout(() => { setMounted(false); setEntered(false); }, ms);
     return () => clearTimeout(t);

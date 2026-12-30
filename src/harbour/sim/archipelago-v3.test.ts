@@ -7,7 +7,8 @@ import { bridgeClearanceAt, hullProfile, inZone, pathUnderBridges, requiredClear
 import { footprint } from "./footprint";
 import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, type SimLayout } from "./layout-graph";
 import { clearance, hullClearance } from "./obstacles";
-import { buildPlan, CYCLE_S, type Plan } from "./plan";
+import { buildPlan } from "./plan";
+import { CYCLE_S, type Plan } from "./plan-core";
 import { buildPlanLegPath, pathClear, pathKey, planPathRequests, reservePlanHolds } from "./plan-paths";
 import { buildLegPath } from "./routes";
 import { HarbourSim, PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "./sim";
@@ -37,7 +38,6 @@ describe("v3 archipelago fixture", () => {
 
 describe("multi-island obstacles", () => {
   it("rasterises every island and the bridge piers, never the open arch, inside the navigation domain", () => {
-    expect(L.v3).toBe(true);
     expect(L.field?.edges).toBeTruthy();
     for (const isl of layout.islands!) {
       expect(L.hard(isl.center[0], isl.center[1]), isl.id).toBeLessThan(0);
@@ -186,7 +186,7 @@ describe("conflict reservations and the 6-hour replay", () => {
         const req = planPathRequests(sailing, now, (key) => built.has(key));
         return [...req.now, ...req.soon].map((r): [string, ReturnType<typeof buildPlanLegPath>["path"], boolean] => {
           const key = pathKey(...r);
-          const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(SLp, base, ...r);
+          const result = ((r[3] & 0x7f) === 0 ? planned.get(key) : undefined) ?? buildPlanLegPath(SLp, ...r);
           built.add(key); return [key, result.path, result.bad];
         });
       };

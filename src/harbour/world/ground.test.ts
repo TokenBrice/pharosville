@@ -70,6 +70,24 @@ describe("ground render target ownership", () => {
   });
 });
 
+describe("IslandSystem teardown", () => {
+  it("frees its AO heights and dev sea, and puts the shared defaults back", () => {
+    const island = new IslandSystem(), scene = new THREE.Scene();
+    const previous = new THREE.Texture(), texture = new THREE.Texture(), uniform = { value: texture };
+    const ctx = { scene, services: new Map() as Services } as unknown as EngineContext;
+    const inner = island as unknown as { ao: unknown; fallbackSea: THREE.Mesh<THREE.BufferGeometry, THREE.Material>; addFallbackSea(ctx: EngineContext): void };
+    inner.ao = { uniform, texture, previous };
+    inner.addFallbackSea(ctx);
+    const sea = inner.fallbackSea, freed = vi.fn();
+    for (const owned of [texture, sea.geometry, sea.material]) (owned as THREE.EventDispatcher<{ dispose: object }>).addEventListener("dispose", freed);
+    expect(scene.background).not.toBeNull();
+    island.dispose(ctx);
+    expect(freed).toHaveBeenCalledTimes(3);
+    expect(uniform.value).toBe(previous);
+    expect(scene.background).toBeNull(); expect(scene.children).toHaveLength(0);
+  });
+});
+
 describe("asynchronous ground fence", () => {
   it.each([false, true])("restores renderer/parent before waiting and holds the target until its fence settles (abort %s)", async (abort) => {
     const controller = new AbortController(), parent = new THREE.Group(), root = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1));

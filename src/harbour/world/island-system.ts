@@ -21,6 +21,8 @@ export class IslandSystem implements WorldSystem {
   private ground: GroundService | null = null;
   /** v3: the root is the archipelago's (ArchipelagoSystem owns and removes it). */
   private borrowed = false;
+  /** The AO heights this system baked, and the shared default they replaced. */
+  private ao: { uniform: THREE.IUniform<THREE.Texture>; texture: THREE.Texture; previous: THREE.Texture } | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
     const layout = ctx.services.get("layout");
@@ -44,7 +46,9 @@ export class IslandSystem implements WorldSystem {
     graphicsValidity(ctx)?.assertValid();
     ctx.services.set("ground", ground);
     const [minX, minZ, maxX, maxZ] = boundsXZ;
-    mats.ao.uAOTex.value = aoHeightTexture(ground, 512);
+    const uniform = mats.ao.uAOTex, texture = aoHeightTexture(ground, 512);
+    this.ao = { uniform, texture, previous: uniform.value };
+    uniform.value = texture;
     mats.ao.uAOBounds.value.set(minX, maxZ, 1 / (maxX - minX), 1 / (maxZ - minZ));
     this.addFallbackSea(ctx);
   }
@@ -80,7 +84,17 @@ export class IslandSystem implements WorldSystem {
     if (this.root && !this.borrowed) ctx.scene.remove(this.root);
     this.borrowed = false;
     this.root = null;
-    if (this.fallbackSea) { ctx.scene.remove(this.fallbackSea); this.fallbackSea.geometry.dispose(); }
+    if (this.fallbackSea) {
+      ctx.scene.remove(this.fallbackSea);
+      this.fallbackSea.geometry.dispose(); (this.fallbackSea.material as THREE.Material).dispose();
+      this.fallbackSea = null;
+    }
+    if (ctx.scene.background === this.fallbackBg) ctx.scene.background = null;
+    if (this.ao) {
+      if (this.ao.uniform.value === this.ao.texture) this.ao.uniform.value = this.ao.previous;
+      this.ao.texture.dispose();
+      this.ao = null;
+    }
     // Engine disposes systems in reverse registration order: lights has released its pillar sampler.
     this.ground?.dispose();
     this.ground = null;

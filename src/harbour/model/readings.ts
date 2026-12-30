@@ -2,8 +2,8 @@ import { completeSupply, sameBuckets } from "./supply";
 import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import { hourlyObservations, validObservationDate } from "@shared/lib/dated-observations";
 import type { DeadStablecoin } from "@shared/types/market";
-import type { CemeteryScenery } from "../ui/static-data";
-import { causeFamily } from "./obituary";
+import type { CemeteryScenery } from "./static-data";
+import { causeFamily } from "./cemetery-classify";
 import {
   isTokenizedFund,
   type Boat,
@@ -23,26 +23,6 @@ import {
   type TideFactsReading,
   type WeatherReading,
 } from "./types";
-
-/*
- * The sea state's peg coverage, declared here (module augmentation) rather than in types.ts, which is a transitive
- * source of the versioned sim seeds (data/sim-seeds.json `algorithms`): a type-only field must not invalidate them.
- * Fold into types.ts at the next seed-digest republish.
- */
-declare module "./types" {
-  interface SeaStateReading {
-    /** Share of live-core supply with a peg observation or a confirmed depeg (1 = full coverage); absent when unknown. */
-    coverage?: number;
-    /** Share of live-core supply with neither a peg observation nor a confirmed depeg (1 − coverage). */
-    unobservedShare?: number;
-    /** Confirmed off-peg share (every unobserved coin on peg); equals offPegShare. */
-    minOffPegShare?: number;
-    /** Confirmed plus unobserved share (every unobserved coin off peg). */
-    maxOffPegShare?: number;
-    /** [minOffPegShare, maxOffPegShare] spans a sea-state threshold: `step` is withheld (null), never calm. */
-    uncertain?: boolean;
-  }
-}
 
 const PSI_BANDS = new Set<string>(Object.keys(PSI_SWEEP_DURATION));
 export const DEWS_LEVEL: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
@@ -65,7 +45,6 @@ export function psiReading(stability: StabilityPayload | null, truth: EndpointTr
     band,
     avg24h: cur?.avg24h ?? null,
     sweepSec: lit && band ? PSI_SWEEP_DURATION[band] : null,
-    reach: lit && score != null ? Math.min(1, Math.max(0, score / 100)) : null,
     lamp: !lit || !band ? null : band === "BEDROCK" || band === "STEADY" ? "white"
       : band === "TREMOR" || band === "FRACTURE" ? "amber" : "red",
     stale: truth.state === "stale",
@@ -110,6 +89,13 @@ export function seaStateReading(boats: Boat[], pegAvailable: boolean, truth: End
   return { offPegShare: min, step: uncertain ? null : minStep, stale, ...bounds, uncertain };
 }
 
+/** The one law of a continuous DEWS level 0..4: cloud cover and mean wind (0..1). Writes `out` when given one (no allocation). */
+export function weatherForLevel(level: number, out: { cloud: number; wind: number } = { cloud: 0, wind: 0 }): { cloud: number; wind: number } {
+  out.cloud = Math.min(1, 0.15 + level * 0.22);
+  out.wind = Math.min(1, 0.2 + level * 0.2);
+  return out;
+}
+
 /** Weather: supply-weighted DEWS band over the supply that has a reading; withholds CALM when missing supply could lift the band. */
 export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: EndpointTruth): WeatherReading {
   const stale = truth.state === "stale";
@@ -144,11 +130,12 @@ export function weatherReading(boats: Boat[], stressAvailable: boolean, truth: E
     const maxLevel = (acc + (tot - seen) * 4) / tot;
     if (Math.round(maxLevel) > 0) return { ...unknown, coverage, observedKey };
   }
+  const { cloud, wind } = weatherForLevel(level);
   return {
     level,
     band,
-    cloudCover: Math.min(1, 0.15 + level * 0.22),
-    wind: Math.min(1, 0.2 + level * 0.2),
+    cloudCover: cloud,
+    wind,
     coverage,
     observedKey,
     stale,

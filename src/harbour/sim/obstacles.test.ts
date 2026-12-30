@@ -6,7 +6,7 @@ import {
 } from "./archipelago";
 import { buildSimLayout } from "./layout-graph";
 import {
-  buildObstacleField, clearance, coastDistance, copyObstacleFieldData,
+  buildObstacleField, clearance, coastDistance, copyObstacleFieldData, hullClearance,
   restoreKeepOffField, restoreObstacleField, type CoastGrid, type ObstacleField,
 } from "./obstacles";
 import { loadCoast } from "./test-coast";
@@ -208,5 +208,23 @@ describe("pier deck buckets", () => {
       expect(L.hard(4, z), String(z)).toBe(-2);
       expect(L.hard(4, z + 10), String(z)).toBe(8);
     }
+  });
+});
+
+describe("non-finite poses", () => {
+  it("never read as clear, while water outside the grids still does", async () => {
+    const layout = layoutJson as unknown as HarbourLayout, coast = await realCoast(), f = buildSimLayout(layout, coast).field!;
+    expect(clearance(f, 1e6, 0)).toBe(1e3);
+    expect(coastDistance(coast, 1e6, 0)).toBeGreaterThan(0);
+    for (const [x, z] of [[NaN, 0], [0, NaN], [Infinity, 0], [0, -Infinity]]) {
+      expect(clearance(f, x, z)).toBe(-Infinity);
+      expect(coastDistance(coast, x, z)).toBe(-Infinity);
+      expect(hullClearance(() => 50, x, z, 0, 13, 4)).toBe(-Infinity);
+    }
+    expect(hullClearance(() => 50, 0, 0, NaN, 13, 4)).toBe(-Infinity);
+    expect(hullClearance(() => NaN, 0, 0, 0, 13, 4)).toBe(-Infinity);
+    // one unreadable station among clear ones
+    expect(hullClearance((_x, z) => (z > 5 ? NaN : 50), 0, 0, 0, 13, 4)).toBe(-Infinity);
+    expect(hullClearance(() => 50, 0, 0, 0, 13, 4)).toBe(50);
   });
 });

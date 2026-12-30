@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import type { BridgeV3, HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { GroundService } from "../world/ground";
 import type { OceanService } from "../ocean/ocean-system";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
 import { runIdleSteps } from "../engine/idle-steps";
 import { CrestFlags } from "./crest-flags";
 import { labelSpecs, lineWidth, placeLabelSteps, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";
@@ -155,12 +155,10 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
   const viewAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1.6;
   const canFit = Array.isArray(full.landmarks) && !!full.camera;
   const hero = canFit ? heroPoints(full as HarbourLayout) : [];
-  const foot = canFit ? footPoints(full as HarbourLayout) : [];
   const view = (raw: Preset, want: PlaceView["want"]): PlaceView => {
     const base = { target: [...raw.target] as [number, number, number], distance: raw.distance, fovDeg: raw.fovDeg, pitchDeg: raw.pitchDeg, yawDeg: raw.yawDeg };
-    const p = canFit ? fitPresetToAspect(base, viewAspect, hero, foot) : base;
-    const camAspect = full.version === 3 ? viewAspect : THREE.MathUtils.clamp(viewAspect, 1.25, 2);
-    const cam = new THREE.PerspectiveCamera(p.fovDeg, camAspect, 1, 10000);
+    const p = canFit ? fitPresetToAspect(base, viewAspect, hero) : base;
+    const cam = new THREE.PerspectiveCamera(p.fovDeg, viewAspect, 1, 10000);
     const yaw = THREE.MathUtils.degToRad(p.yawDeg), pitch = THREE.MathUtils.degToRad(p.pitchDeg);
     const t = new THREE.Vector3(p.target[0], p.target[1], p.target[2]);
     cam.position.set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)).multiplyScalar(p.distance).add(t);
@@ -188,13 +186,13 @@ export function fittedLabelViews(layout: IdentityLayout, aspect: number): PlaceV
  * The v3 Atlas's fit at `aspect`: fitted overview distance / authored overview distance (≥ 1; 1 when nothing is
  * fitted). A narrow window backs the Atlas far out (600×720: ~2,240 m for the authored 1,280 m), past the lettering's
  * far fade; the lettering reads its fade on the fit-normalised distance (letteringDistance) so the fitted Atlas still
- * prints its names. v2 keeps its raw distance (1).
+ * prints its names. Any other layout keeps its raw distance (1).
  */
 export function atlasFitScale(layout: IdentityLayout, aspect: number): number {
   const full = layout as unknown as Partial<HarbourLayout> & { camera?: { presets?: Record<string, { target: [number, number, number]; distance: number; fovDeg: number; pitchDeg: number; yawDeg: number }> } };
   const overview = full.camera?.presets?.overview;
   if (full.version !== 3 || !overview || !Array.isArray(full.landmarks) || !(Number.isFinite(aspect) && aspect > 0)) return 1;
-  const fitted = fitPresetToAspect({ ...overview, target: [...overview.target] as [number, number, number] }, aspect, heroPoints(full as HarbourLayout), footPoints(full as HarbourLayout));
+  const fitted = fitPresetToAspect({ ...overview, target: [...overview.target] as [number, number, number] }, aspect, heroPoints(full as HarbourLayout));
   return Math.max(1, fitted.distance / overview.distance);
 }
 
@@ -202,6 +200,9 @@ export function atlasFitScale(layout: IdentityLayout, aspect: number): number {
 export function letteringDistance(rigDistance: number, fitScale: number): number {
   return rigDistance / Math.max(1, fitScale);
 }
+
+/** The offices that have not appeared after this many looks (about 3.5 min) are not coming: stop walking the scene. */
+const MAX_OFFICE_SCANS = 120;
 
 /** Rows of the height field pooled per step of sightGridSteps. */
 const SIGHT_ROWS_PER_STEP = 32;
@@ -265,6 +266,8 @@ export class IdentitySystem implements WorldSystem {
   private scanning = false;
   private disposed = false;
   private readonly light = new THREE.Color();
+  /** The Far Ports' buoy lights in the shared store. */
+  private readonly buoys: number[] = [];
   private labels: LabelSpec[] = [];
   private fitLayout: IdentityLayout | null = null;
   private fitAspect = NaN;
@@ -319,11 +322,10 @@ export class IdentitySystem implements WorldSystem {
       const piers = (layout as { piers?: MarkPier[] }).piers ?? [];
       if (ground && piers.length) {
         yield;
-        const ocean = ctx.services.get("ocean");
         const sea = layout.seaLevel ?? 0;
         // (a finger wharf's timber deck is narrower than a ground texel: its posts stand on the layout's deck height)
         const deckY = (layout as { deckY?: number }).deckY ?? sea + 1.2;
-        const sites = markSites(piers, ocean ? (x, z) => ocean.coastAt(x, z) > -5 : undefined)
+        const sites = markSites(piers)
           .map((m) => ({ ...m, y: m.deck ? Math.max(ground.heightAt(m.x, m.z), deckY) : ground.heightAt(m.x, m.z) }))
           .filter((m) => m.y > sea + 0.4);
         if (sites.length) { this.marks = new PierMarks(sites, atlas.chains, { piers, deckY, seaY: sea }); ctx.scene.add(this.marks.mesh); }
@@ -344,8 +346,8 @@ export class IdentitySystem implements WorldSystem {
         const [a, b] = [L[0], L[L.length - 1]];
         const dx = b[0] - a[0], dz = b[1] - a[1], len = Math.hypot(dx, dz) || 1;
         const ex = (dx / len) * 9, ez = (dz / len) * 9;
-        lights.add("riding", [a[0] - ex, 1.4, a[1] - ez], ri % 2 ? "#FFC85A" : "#FFE6A8");
-        lights.add("riding", [b[0] + ex, 1.4, b[1] + ez], ri % 2 ? "#FFE6A8" : "#FFC85A");
+        this.buoys.push(lights.add("riding", [a[0] - ex, 1.4, a[1] - ez], ri % 2 ? "#FFC85A" : "#FFE6A8"),
+          lights.add("riding", [b[0] + ex, 1.4, b[1] + ez], ri % 2 ? "#FFE6A8" : "#FFC85A"));
       });
     }
   }
@@ -361,7 +363,7 @@ export class IdentitySystem implements WorldSystem {
       this.lettering.fitScale.value = this.fitScale;
     }
     const u = ctx.uniforms;
-    if (this.dresser && !this.scanning && !this.dresser.complete && (this.scanIn -= frame.delta) <= 0) {
+    if (this.dresser && !this.scanning && !this.dresser.complete && this.scans < MAX_OFFICE_SCANS && (this.scanIn -= frame.delta) <= 0) {
       // the offices arrive whenever their placer has loaded them: look twice a second, then less often
       this.scanIn = this.scans++ < 60 ? 0.5 : 3;
       this.scanning = true;
@@ -429,6 +431,8 @@ export class IdentitySystem implements WorldSystem {
     if (this.flags) { ctx.scene.remove(this.flags.group); this.flags.dispose(); }
     this.dresser?.dispose();
     if (this.marks) { ctx.scene.remove(this.marks.mesh); this.marks.dispose(); }
+    const lights = ctx.services.get("lights");
+    for (const id of this.buoys.splice(0)) lights?.remove(id);
     ctx.services.delete("identity");
   }
 }

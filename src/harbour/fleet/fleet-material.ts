@@ -25,7 +25,6 @@ const fleetUniformRegistry = new WeakMap<THREE.Material, FleetUniforms>();
 /** The v3 archipelago opts this harbour's fleet into the woodblock press (before the fleet builds its material). */
 export function enableWoodblockFleet(mats: HarbourMaterials, opts: WoodblockFleetOptions = {}): void { woodblockFleets.set(mats, opts); }
 export function disableWoodblockFleet(mats: HarbourMaterials): void { woodblockFleets.delete(mats); }
-export function woodblockFleetFor(mats: HarbourMaterials): WoodblockFleetOptions | undefined { return woodblockFleets.get(mats); }
 
 /** The fleet uniforms behind a fleet colour material (the sail reflections read pose/paint through them). */
 export function fleetUniformsOf(material: THREE.Material | THREE.Material[] | null | undefined): FleetUniforms | undefined {
@@ -84,6 +83,9 @@ export interface FleetUniforms {
 }
 
 const FALLBACK_HULL_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
+
+/** Engine teardown: free the stand-in in the renderer going away; the next one uploads it again (as sun-shadow's placeholders). */
+export function releaseFleetPlaceholder(): void { FALLBACK_HULL_SDF.dispose(); FALLBACK_HULL_SDF.needsUpdate = true; }
 
 export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, fleet: FleetUniforms): { material: THREE.MeshStandardMaterial; depth: THREE.MeshDepthMaterial } {
   const kit = mats.kit();

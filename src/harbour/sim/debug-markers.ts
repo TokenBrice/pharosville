@@ -3,10 +3,9 @@
  * can be checked in the real runtime before (or alongside) the fleet renderer. Not art.
  */
 import * as THREE from "three";
+import { LOA } from "../model/classify";
 import type { HarbourSim } from "./sim";
 import { PH_ANCHORED, PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "./sim";
-
-const LOA: Record<string, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
 export class SimDebugMarkers {
   private mesh: THREE.InstancedMesh | null = null;
@@ -28,7 +27,7 @@ export class SimDebugMarkers {
     const mesh = this.mesh!;
     for (let i = 0; i < n; i++) {
       const b = sim.model.boats[i];
-      const loa = LOA[b.hullClass] ?? 8;
+      const loa = LOA[b.hullClass];
       this.e.set(0, pose.heading[i], -pose.heel[i]);
       this.q.setFromEuler(this.e);
       this.v.set(pose.position[i * 3], 0.9, pose.position[i * 3 + 2]);

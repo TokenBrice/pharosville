@@ -39,9 +39,9 @@ body:
     id: state
     attributes:
       label: Scene state
-      description: Include time mode, reduced motion, zoom/camera position, selected ship, or matching Playwright snapshot if known.
+      description: Describe the failing case, including time mode, zoom, camera position, and selected ship if known.
   - type: textarea
     id: media
     attributes:
       label: Screenshot or video
-      description: Drag screenshots, videos, or annotated captures here.
+      description: Attach screenshots or videos. For local captures, use `npm run preview` (`scripts/harbour/shot.mjs`) on a real GPU and include the capture command.

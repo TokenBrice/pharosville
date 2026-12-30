@@ -14,15 +14,16 @@ import { PREPARATION_DEFINES, type EngineContext, type TierPreparationScope } fr
 import type { WorldUniforms } from "../engine/uniforms";
 import { sceneParams } from "../readings/scene-params";
 import { NO_SHADOW } from "./sun-shadow";
-import { removeStaticDepth } from "./depth-prepass";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { swayUniforms } from "./sway";
 import { prepareWindowGeometry } from "./shaders/window-geometry";
 import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
 import { beamLightUniforms } from "../beam/beam-light-glsl";
+import { stormOf } from "../weather/director";
 import { DEWS_AIZURI_SAT, hexToOklab, oklabToLinear, WOODBLOCK_MOODS, type WoodblockMoodPalette } from "./woodblock-palette";
 import {
+  WOODBLOCK_OBJECT_IDS,
   scarletGuard, WB_KIRA, WB_SCARLET_GUARD, WB_WINDOW_TINT, woodblockGlobals, woodblockMood, woodblockObjectId,
   type EmissiveRole, type WoodblockKind,
 } from "./shaders/woodblock";
@@ -293,8 +294,12 @@ export class WoodblockMaterials implements TierPreparationScope {
   /** The live beam uniforms every program reads (bound once, by reference, on the first update). */
   private beam: BeamUniforms | null = null;
 
+  /** The unlit lamp pool, when no real one was passed in. */
+  private readonly ownPool: THREE.DataTexture | undefined;
+
   constructor(world: WorldUniforms, pool?: PoolLike) {
-    const black = pool?.uPoolTex ?? { value: Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true }) };
+    if (!pool) this.ownPool = Object.assign(new THREE.DataTexture(new Uint8Array(4), 1, 1), { needsUpdate: true });
+    const black = pool?.uPoolTex ?? { value: this.ownPool! };
     this.shared = {
       uSunDir: world.uSunDir,
       uNight: world.uNight,
@@ -340,16 +345,18 @@ export class WoodblockMaterials implements TierPreparationScope {
 
   /** A woodblock program for one source material on one object (cached; per-material uniforms only differ). */
   surface(kind: WoodblockKind, opts: WoodblockSurfaceOptions = {}): THREE.ShaderMaterial {
-    const key = `${kind}|${opts.key ?? ""}|${opts.base?.getHexString() ?? "-"}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? 0}|${opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}|${opts.veg ? 1 : 0}|${opts.gc ? 1 : 0}`;
+    // P1-13: a window always prints WB_WINDOW_TINT (never the GLB's own emissive or the cream fallback)
+    const emissive = kind === "emissive"
+      ? { color: opts.role === "window" ? new THREE.Color(WB_WINDOW_TINT) : opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" as const }
+      : undefined;
+    // full linear components: a hex string clamps HDR colours and merges near ones into one cached material
+    const rgb = (c: THREE.Color | undefined): string => (c ? `${c.r},${c.g},${c.b}` : "-");
+    const key = `${kind}|${opts.key ?? ""}|${rgb(opts.base)}|${opts.map?.uuid ?? "-"}|${opts.alphaCut ?? "-"}|${opts.objectId ?? (opts.gc ? WOODBLOCK_OBJECT_IDS.groundcover : 0)}|${emissive ? `${emissive.role}:${rgb(emissive.color)}` : opts.role ?? "-"}|${opts.side ?? "-"}|${opts.objectAttr ? 1 : 0}|${opts.patternAttr ? 1 : 0}|${opts.veg ? 1 : 0}|${opts.gc ? 1 : 0}`;
     let m = this.materials.get(key);
     if (!m) {
       m = createWoodblockSurface({
         kind, shared: this.shared, base: opts.base, map: opts.map ?? null, alphaCut: opts.alphaCut, objectId: opts.objectId,
-        // P1-13: a window always prints WB_WINDOW_TINT (never the GLB's own emissive or the cream fallback)
-        emissive: kind === "emissive"
-          ? { color: opts.role === "window" ? new THREE.Color(WB_WINDOW_TINT) : opts.emissive ?? new THREE.Color("#ffd9a0"), role: opts.role ?? "lantern" }
-          : undefined,
-        lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
+        emissive, lite: this.lite, side: opts.side, objectAttr: opts.objectAttr, patternAttr: opts.patternAttr,
         // hb_wb_terrain shares the world season (uFoliage) for its winter lawns
         veg: opts.veg || opts.gc || kind === "terrain" ? this.vegUniforms : undefined,
         gc: opts.gc ? this.gcUniforms : undefined,
@@ -399,9 +406,8 @@ export class WoodblockMaterials implements TierPreparationScope {
   }
 
   /**
-   * Assigns woodblock programs across a loaded cell. Returns the number of meshes converted. Converted meshes leave
-   * the legacy StaticDepthRegistry; `preserveCastShadow` keeps an explicit castShadow = false opt-out (emissive
-   * meshes never cast).
+   * Assigns woodblock programs across a loaded cell. Returns the number of meshes converted.
+   * `preserveCastShadow` keeps an explicit castShadow = false opt-out (emissive meshes never cast).
    */
   apply(root: THREE.Object3D, opts?: { legacyColors?: boolean; preserveCastShadow?: boolean }): number {
     let n = 0;
@@ -438,7 +444,6 @@ export class WoodblockMaterials implements TierPreparationScope {
       });
       // (the GLB's own materials stay with the AssetStore that owns the imported buffers)
       mesh.material = material;
-      removeStaticDepth(mesh);
       mesh.castShadow = opts?.preserveCastShadow ? kind !== "emissive" && mesh.castShadow : kind !== "emissive";
       mesh.receiveShadow = false;   // the woodblock programs sample the key shadow themselves
       n++;
@@ -477,7 +482,7 @@ export class WoodblockMaterials implements TierPreparationScope {
     const W = ctx.uniforms;
     const sky = ctx.services.get("sky");
     const cover = sky?.shared.uWeatherSea.value.x ?? 0;
-    const storm = smooth(cover, 0.38, 0.75);
+    const storm = stormOf(cover);
     const stale = ctx.services.get("readings")?.fog ?? 0;
     const night = W.uNight.value;
     const weights = moodWeights({ night, sunY: W.uSunDir.value.y, hour: ctx.timeOfDay.hour, storm, stale });
@@ -541,6 +546,7 @@ export class WoodblockMaterials implements TierPreparationScope {
     if (this.materials.size) this.materialGeneration++;
     for (const m of this.materials.values()) m.dispose();
     this.materials.clear();
+    this.ownPool?.dispose();
     // P1-A the press is gone: its hour plate stops reaching the contact shadows and the post (a v2 harbour keeps grey)
     Object.assign(woodblockMood.weights, { dawn: 0, noon: 1, dusk: 0, blueHour: 0, night: 0, storm: 0, stale: 0 });
     woodblockMood.stale = 0;

@@ -1,9 +1,32 @@
-/** Number formatting for the chart voice. Pure. U+2212 for minus, thin spaces where a typesetter would. */
-import type { ReportedSupply } from "../model/types";
+/** Formatting for the chart voice. U+2212 for minus, thin spaces where a typesetter would. */
+import type { Boat, ReportedSupply } from "../model/types";
 
 export const MINUS = "−";
 
-export const gradeName = (grade: string | null | undefined): string => !grade || grade === "NR" ? "Not rated" : grade;
+/** Display a UTC timestamp without fractional seconds. Missing or unrepresentable dates stay unverified. */
+export function formatUtcMs(ms: number | null | undefined, mode: "seconds" | "minutes" | "plain" = "seconds", fallback = "unverified"): string {
+  if (ms == null || !Number.isFinite(ms) || Math.abs(ms) > 8.64e15) return fallback;
+  const stamp = new Date(ms).toISOString().replace("T", " ").slice(0, -5);
+  return mode === "plain" ? stamp : (mode === "minutes" ? stamp.slice(0, -3) : stamp) + " UTC";
+}
+
+/** Save a generated file and allow the browser to claim its object URL before revoking it. */
+export function saveBlob(blob: Blob, file: string): string {
+  const a = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  a.href = url;
+  a.download = file;
+  try { a.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 4000); }
+  return file;
+}
+
+export function supplyChange(now: number | null, previous: number | null | undefined): number | null {
+  if (now == null || previous == null || previous <= 0) return null;
+  const change = now / previous - 1;
+  return Number.isFinite(change * 100) ? change : null;
+}
+
+export const change7d = (b: Pick<Boat, "supply" | "supplyPrevWeek">) => supplyChange(b.supply, b.supplyPrevWeek);
 
 const sign = (n: number, plus = true) => (n < 0 ? MINUS : plus && n > 0 ? "+" : "");
 
@@ -69,33 +92,8 @@ export function age(sec: number | null | undefined): string {
   return `${Math.round(sec / 86400)} d`;
 }
 
-const CURRENCY: Record<string, string> = {
-  USD: "US dollar", EUR: "euro", GBP: "pound sterling", CHF: "Swiss franc", JPY: "yen", CNY: "yuan", CNH: "offshore yuan",
-  SGD: "Singapore dollar", AUD: "Australian dollar", CAD: "Canadian dollar", BRL: "real", TRY: "lira", KRW: "won",
-  MXN: "peso", IDR: "rupiah", PHP: "Philippine peso", RUB: "rouble", ZAR: "rand", NGN: "naira", HKD: "Hong Kong dollar",
-  GOLD: "gold", XAU: "gold", SILVER: "silver", XAG: "silver", VAR: "a floating basket", ETH: "ether", BTC: "bitcoin",
-};
-
-/** "peggedUSD" → "US dollar". Unknown codes stay as their code. */
-export function pegName(pegType: string): string {
-  const code = pegType.replace(/^pegged/i, "").toUpperCase();
-  return CURRENCY[code] ?? code;
-}
-
-export const RIG_NAME: Record<string, string> = {
-  usd: "square rig", eur: "Greek merchantman", gold: "galley", fiat: "hippos", other: "sprit boat",
-};
-
-export const HULL_NAME: Record<string, string> = {
-  flagship: "grain ship", large: "merchantman", medium: "corbita", small: "coaster", boat: "coaster", skiff: "fishing skiff",
-};
-
-/** What a boat sails as: the peg family picks the silhouette (fleet/variants.ts), the supply class its size. */
-export function vesselKind(rig: string, hullClass: string): string {
-  if (rig === "gold") return hullClass === "large" || hullClass === "flagship" ? "trireme" : "bireme";
-  if (rig !== "usd" && RIG_NAME[rig]) return RIG_NAME[rig];
-  return HULL_NAME[hullClass] ?? hullClass;
-}
+// The vessel vocabulary belongs to the lazy detail panels, outside the startup number formatters.
+export { causeName, pegName, vesselKind } from "./vessel-labels";
 
 /** "2022-05" → "May 2022". */
 export function monthYear(s: string): string {
@@ -104,5 +102,3 @@ export function monthYear(s: string): string {
   const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
   return `${names[Number(m[2]) - 1] ?? ""} ${m[1]}`.trim();
 }
-
-export const causeName = (cause: string) => cause.replace(/-/g, " ");

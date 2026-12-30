@@ -10,8 +10,9 @@ import { SEA_STATES } from "../ocean/waves";
 import { NEUTRAL_SEA, type Ambience } from "./ambience";
 import { lampWaveUniforms } from "../lights/lamp-wave";
 import { TITANS } from "../fleet/titans";
-import { ANNIVERSARY_MA_SEC, BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, type FeederHooks } from "./feed";
+import { BEAM_LOOKAHEAD_SEC, DEATH_BONSHO_GAP_SEC, Feeder, weatherInputs, type FeederHooks, type FeederVisitState } from "./feed";
 import { cueStatuses, FOLLOW_RADIUS } from "./feed";
+import { ANNIVERSARY_MA_SEC } from "./engine/mix";
 import { SHIP_CLASS_HZ } from "./engine/ui-foley";
 import { DATA_CUE_CLAUSES } from "./legend";
 
@@ -24,7 +25,7 @@ const anniversaryDate = (): string => {
   return `${today.getFullYear() - 2}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
 };
 
-function world(layout?: unknown, hooks?: FeederHooks) {
+function world(layout?: unknown, hooks?: FeederHooks, visit?: FeederVisitState) {
   const services = new Map<string, unknown>() as Services;
   const ctx = {
     services,
@@ -40,7 +41,7 @@ function world(layout?: unknown, hooks?: FeederHooks) {
     set, cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass,
     cameraGlide, lampChime, oneThird, ac: { currentTime: 0 },
   } as unknown as Ambience;
-  const feeder = new Feeder(ctx, amb, hooks);
+  const feeder = new Feeder(ctx, amb, hooks, visit);
   return { services, feeder, set, ctx, amb, spies: { cancelBeam, anniversary, passing, prepare, thunder, coveBell, launchBell, conch, beamPass, cameraGlide, lampChime, oneThird } };
 }
 
@@ -951,7 +952,7 @@ describe("sound feed: Phase 3B rituals", () => {
     };
     try {
       expect(at(10, -1.5).nextBeamAt).toBeNull();
-      expect(at(10.25, -1.25).nextBeamAt).toBeNull();
+      expect(at(10.25, -1.25).nextBeamAt).toBeCloseTo(11.5, 6);                // the second reading already times the turn
       expect(at(10.5, -1.0).nextBeamAt).toBeCloseTo(11.5, 6);
       expect(at(10.75, -0.75).nextBeamAt).toBeCloseTo(11.5, 6);
       expect(spies.beamPass).not.toHaveBeenCalled();                           // BEAM_AHEAD 0.5 still gates scheduling
@@ -964,9 +965,12 @@ describe("sound feed: Phase 3B rituals", () => {
       services.set("motion", { reduced: true } as unknown as ServiceMap["motion"]);
       expect(at(11.5, -0.5).nextBeamAt).toBeNull();
       services.set("motion", { reduced: false } as unknown as ServiceMap["motion"]);
+      // a held beam that turns again locks on at the next reading, not one later
+      expect(at(11.75, -0.5).nextBeamAt).toBeNull();
+      expect(at(12, -0.25).nextBeamAt).toBeCloseTo(12.25, 6);
       // unlit PSI lamp: null
       readings.psi.lit = false;
-      expect(at(11.75, -0.5).nextBeamAt).toBeNull();
+      expect(at(12.25, 0).nextBeamAt).toBeNull();
     } finally { feeder.dispose(); }
   });
 
@@ -1247,7 +1251,48 @@ describe("sound feed: Phase 3B rituals", () => {
       expect(w2.spies.lampChime).toHaveBeenCalledTimes(1);
       expect(typeof w2.spies.lampChime.mock.calls[0]![0]).toBe("number");
       w2.feeder.dispose();
+
+      // the Kindling: with every bearing still waiting for the beam, no lamp has caught at this glow yet
+      const bins = lampWaveUniforms.uLampSweep.value;
+      const w3 = world(layout);
+      try {
+        for (const v of bins) v.set(0.9, 0.9, 0.9, 0.9);
+        w3.services.set("lights", { wave } as unknown as ServiceMap["lights"]);
+        const u3 = w3.ctx.uniforms as unknown as { uWindowGlow: { value: number } };
+        u3.uWindowGlow = { value: 0.5 };
+        w3.feeder.feed(0);
+        u3.uWindowGlow.value = 0.56;
+        w3.feeder.feed(0);
+        expect(w3.spies.lampChime).not.toHaveBeenCalled();
+      } finally { for (const v of bins) v.set(0, 0, 0, 0); w3.feeder.dispose(); }
     } finally { lampWaveUniforms.uLampArrive.value = prevArrive; w.feeder.dispose(); }
+  });
+
+  it("reads a weather level that is not a number as no reading, and answers a malformed strike with finite thunder", () => {
+    for (const bad of [NaN, Infinity]) {
+      const inputs = weatherInputs({ state: { level: bad, rain: bad, snow: bad, wind: bad, windNow: bad, wetness: bad } } as never, undefined, 0.3, 0.2);
+      expect(inputs.dewsKnown).toBe(false);
+      for (const [k, v] of Object.entries(inputs)) if (typeof v === "number") expect(Number.isFinite(v), k).toBe(true);
+      const w = world();
+      (w.feeder as unknown as { strike(e: object): void }).strike({ azimuth: bad, distanceKm: bad, intensity: bad, thunderDelaySec: bad });
+      expect(w.spies.thunder.mock.calls[0]!.every(Number.isFinite)).toBe(true);
+      w.feeder.dispose();
+    }
+  });
+
+  it("the anniversary rings once per visit, also for the feeder built after the audio was released", () => {
+    const visit: FeederVisitState = { rang: false, conchAt: -Infinity, lastDeathAt: -Infinity };
+    let rings = 0;
+    for (let k = 0; k < 2; k++) {
+      const w = world(undefined, undefined, visit);
+      w.services.set("model", { boats: [], readings: { wrecks: [{ id: "gone", deathDate: anniversaryDate() }] } } as unknown as ServiceMap["model"]);
+      age(w.feeder);
+      w.feeder.feed(0);
+      rings += w.spies.anniversary.mock.calls.length;
+      w.feeder.dispose();
+    }
+    expect(rings).toBe(1);
+    expect(visit.rang).toBe(true);
   });
 });
 

@@ -1,3 +1,5 @@
+import { ToroNagashi } from "./toro-nagashi";
+import type { HoverLantern } from "./hover-lantern";
 import type { ServiceMap, Services } from "../engine/services";
 import * as THREE from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -58,7 +60,7 @@ function model(boats: Boat[], wrecks: HarbourModel["readings"]["wrecks"] = []): 
 function fixture(withTitan = false) {
   const geometry = new THREE.BoxGeometry(10, 8, 2);
   const variant = (id: string, family: string, cls: string, loa: number): HullVariant => ({
-    id, family, cls, loa, beam: 2, full: geometry, lod: geometry, top: 8,
+    id, family, cls, loa, beam: 2, full: geometry, lod: geometry, top: 8, rigRadius: Math.sqrt(42), fullUploaded: false,
     bowCleat: new THREE.Vector3(4, 1, 0), sternCleat: new THREE.Vector3(-4, 1, 0), masthead: new THREE.Vector3(0, 8, 0),
     sternLantern: new THREE.Vector3(-4, 2, 0), oars: false,
   });
@@ -68,7 +70,7 @@ function fixture(withTitan = false) {
   if (withTitan) for (const [id, loa] of [["titan_usdt", 32], ["titan_usdc", 28.5], ["titan_xaut", 22]] as const) hulls.set(id, variant(id, "titan", "flagship", loa));
   const kit: Kit = {
     manifest: { hulls: [], props: [] }, hulls,
-    props: new Map(["wreck_a", "wreck_b", "wreck_c", "mooring_buoy"].map((id) => [id, { geometry, loa: 10, nodes: [] }])),
+    props: new Map(["wreck_a", "wreck_b", "wreck_c", "mooring_buoy"].map((id) => [id, { geometry, loa: 10, nodes: [], buoySize: 8, buoyReach: Math.sqrt(42) }])),
   };
   const ctx = { scene: new THREE.Scene(), services: new Map<string, unknown>() as Services } as unknown as EngineContext;
   const material = new THREE.MeshStandardMaterial();
@@ -556,6 +558,9 @@ describe("fleet upload ownership", () => {
     expect(texture.updateRanges).toEqual([{ start: 1024, count: 1024 }]);
     const before = fleet.data.slice();
     fleet.ensureData(600);
+    fleet.writeData(500, 1, 0, 0, 1, 1, 1, 0);
+    fleet.uploadData();
+    expect(fleet.uniforms.uFleetData.value.updateRanges).toContainEqual({ start: 0, count: 1024 });
     expect(fleet.data.slice(0, before.length)).toEqual(before);
     expect(fleet.uniforms.uFleetData.value.version).toBeGreaterThan(0);
     fleet.uniforms.uFleetData.value.dispose();
@@ -574,4 +579,67 @@ describe("fleet upload ownership", () => {
     expect(fenders.mesh.instanceMatrix.version).toBe(version);
     fenders.dispose();
   });
+});
+
+it("stages the final phase, adopts updated bounds and skips unchanged lens rows", async () => {
+  const f = fixture(), rows = [coin("a"), coin("b")];
+  let version = 0;
+  f.ctx.services.set("preparation", {
+    submit: async (work: (deadline: number) => void) => work(Infinity),
+    stageTexture: async (texture: THREE.DataTexture) => {
+      expect(f.fleet.paint[PT + 11]).toBe(1);
+      version = texture.version;
+    },
+  } as unknown as PreparationService);
+  const pending = await f.system.prepareFleet(model(rows), undefined, 1);
+  f.usd.top = 17;
+  f.usd.rigRadius = 19;
+  pending.commit(); pending.dispose();
+  expect(f.fleet.uniforms.uFleetPaint.value.version).toBe(version);
+  for (const boat of f.fleet.boats) {
+    expect(boat.top).toBe(17 * boat.scale);
+    expect(boat.visualRadius).toBe(19 * boat.scale);
+  }
+  f.system.setChartLens("grade");
+  const inkVersion = f.fleet.uniforms.uFleetPaint.value.version;
+  f.clear();
+  await f.install(model(rows));
+  expect(f.paint).not.toHaveBeenCalled();
+  expect(f.fleet.uniforms.uFleetPaint.value.version).toBe(inkVersion);
+});
+
+it("clears motion, glow and stencil when a scenery instance reuses a boat ID", async () => {
+  const f = fixture();
+  await f.install(model([coin("a")]));
+  const { mesh, data } = f.fleet, b = f.fleet.boats[0];
+  data.fill(1, b.inst * 16 + 8, b.inst * 16 + 16);
+  mesh.deleteInstance(b.inst);
+  const id = (f.system as unknown as { addInstance(g: number): number }).addInstance(b.geomWreck);
+  expect(id).toBe(b.inst);
+  expect([...data.subarray(id * 16 + 8, id * 16 + 16)]).toEqual(Array(8).fill(0));
+});
+
+it("frees all four instance buffers, owned lights, placeholders and fleet services", () => {
+  const system = new FleetSystem(), u = createWorldUniforms(), scene = new THREE.Scene();
+  const remove = vi.fn(), lights = { add: vi.fn().mockReturnValueOnce(1).mockReturnValueOnce(2), remove };
+  const services = new Map<string, unknown>([["lights", lights], ["cove", {}]]);
+  const ctx = { services, scene } as unknown as EngineContext;
+  const fenders = new Fenders(), flags = new HouseFlags(u, { texture: new THREE.Texture(), grid: new THREE.Vector4() } as unknown as EmblemAtlas, 4);
+  const toro = new ToroNagashi({ x: 0, z: 0, y: 0, rx: 1, rz: 1 });
+  scene.add(fenders.mesh, flags.mesh, toro.mesh, toro.reflectMesh);
+  const fleet = system as unknown as { hoverLantern: HoverLantern; coveStage: object; uniforms: { uEmblems: THREE.IUniform<THREE.Texture>; uBoards: THREE.IUniform<THREE.Texture> } };
+  const disposals = [fenders.mesh, flags.mesh, toro.mesh, toro.reflectMesh, fleet.uniforms.uEmblems.value, fleet.uniforms.uBoards.value].map((obj) => {
+    const spy = vi.fn();
+    (obj as THREE.EventDispatcher<{ dispose: object }>).addEventListener("dispose", spy);
+    return spy;
+  });
+  Object.assign(system, { fenders, flags });
+  Object.assign(fleet.coveStage, { lights: [3, 4], glow: 5 });
+  for (const id of ["a", "b"]) fleet.hoverLantern.update(ctx, { id, cx: 0, cy: 0, cz: 0, top: 1 }, 0.1);
+  toro.dispose();
+  system.dispose(ctx);
+  for (const spy of disposals) expect(spy).toHaveBeenCalledOnce();
+  expect(remove.mock.calls.flat().sort()).toEqual([1, 2, 3, 4, 5]);
+  expect([...services.keys()]).toEqual(["lights"]);
+  expect(scene.children).toEqual([]);
 });

@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
+import type { Boat } from "../model/types";
 import { OCEAN_DISP_GLSL } from "../ocean/shaders/ocean-disp";
 import { NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { nightCapped } from "./fleet-system";
+import { nightCapped } from "./selection-marks";
 
 /**
  * The route as a chart line (12-M3): when a circuit boat is selected, today's rounds under the plan are
@@ -39,7 +40,7 @@ export interface Itinerary {
   backing?: boolean;
 }
 
-/** Points per custody arc (a gentle quadratic bow, as the store's fund → coin backing arcs). */
+/** Points per custody arc (a gentle quadratic bow, as `backingItinerary`'s fund → coin arcs). */
 export const CUSTODY_ARC_STEPS = 15;
 /**
  * P2-A reverse custody threads (fundMeta.backedIds, the stablecoins register): from a selected core stablecoin to every
@@ -68,6 +69,43 @@ export function custodyItinerary(coreId: string, funds: readonly string[], pose:
     }
     legs.push({ pts, current: true });
     ports.push([fx, fz]);
+  }
+  return legs.length ? { legs, ports, backing: true } : null;
+}
+
+const BACKING_ARC_STEPS = 15;
+
+/** Gentle curved backing arcs on the water from a selected tokenized fund to each live backed core stablecoin. */
+export function backingItinerary(
+  fund: Boat,
+  pose: { ids: readonly string[]; position: ArrayLike<number> },
+  allowId?: (id: string) => boolean,
+): Itinerary | null {
+  const backedIds = fund.fundMeta?.backedIds;
+  if (!backedIds?.length) return null;
+  const fi = pose.ids.indexOf(fund.id);
+  if (fi < 0) return null;
+  const fx = pose.position[fi * 3], fz = pose.position[fi * 3 + 2];
+  const legs: Itinerary["legs"] = [];
+  const ports: Itinerary["ports"] = [];
+  for (const id of backedIds) {
+    if (allowId && !allowId(id)) continue;
+    const bi = pose.ids.indexOf(id);
+    if (bi < 0) continue;
+    const bx = pose.position[bi * 3], bz = pose.position[bi * 3 + 2];
+    const dx = bx - fx, dz = bz - fz, dist = Math.hypot(dx, dz);
+    if (dist < 0.5) continue;
+    const bow = Math.min(24, dist * 0.12) * (legs.length % 2 === 0 ? 1 : -1);
+    const cx = (fx + bx) * 0.5 - (dz / dist) * bow;
+    const cz = (fz + bz) * 0.5 + (dx / dist) * bow;
+    const pts = new Float32Array((BACKING_ARC_STEPS + 1) * 2);
+    for (let k = 0; k <= BACKING_ARC_STEPS; k++) {
+      const t = k / BACKING_ARC_STEPS, u = 1 - t;
+      pts[k * 2] = u * u * fx + 2 * u * t * cx + t * t * bx;
+      pts[k * 2 + 1] = u * u * fz + 2 * u * t * cz + t * t * bz;
+    }
+    legs.push({ pts, current: true });
+    ports.push([bx, bz]);
   }
   return legs.length ? { legs, ports, backing: true } : null;
 }
@@ -186,9 +224,18 @@ export class RouteLine {
   private drawT = 0;
   private k = 0;
 
+  private height = 0;
+  private observer?: ResizeObserver;
+
+  resize(): void { this.height = this.ctx.renderer.domElement.clientHeight || globalThis.innerHeight || 1; }
+
   private fallbackSdf: THREE.DataTexture | null = null;
 
   constructor(private readonly ctx: EngineContext, private readonly read: (id: string) => Itinerary | null) {
+    if (typeof ResizeObserver !== "undefined" && ctx.renderer?.domElement) {
+      this.observer = new ResizeObserver(() => this.resize());
+      this.observer.observe(ctx.renderer.domElement);
+    }
     const oc = ctx.services?.get("ocean")?.shared;
     if (!oc) {
       this.fallbackSdf = Object.assign(new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1), { needsUpdate: true });
@@ -246,7 +293,8 @@ export class RouteLine {
     u.uK.value = this.k;
     u.uStitch.value = this.backing ? 1 : 0;
     u.uBoatS.value = this.backing ? -1e6 : boat ? this.placeOf(boat[0], boat[1]) : 0;
-    const cam = this.ctx.camera, h = this.ctx.renderer.domElement.clientHeight || innerHeight;
+    if (!this.height) this.resize();
+    const cam = this.ctx.camera, h = this.height;
     const dist = cam.position.distanceTo(this.ctx.rig.target);
     u.uPixel.value.set(2 / (h * cam.aspect), 2 / h);
     u.uDash.value = DASH_PX * dist * 2 / (h * cam.projectionMatrix.elements[5]);
@@ -328,5 +376,5 @@ export class RouteLine {
     this.mesh = null;
   }
 
-  dispose(): void { this.disposeMesh(); this.mat.dispose(); this.fallbackSdf?.dispose(); }
+  dispose(): void { this.observer?.disconnect(); this.disposeMesh(); this.mat.dispose(); this.fallbackSdf?.dispose(); }
 }

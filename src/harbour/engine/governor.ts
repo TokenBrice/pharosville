@@ -4,6 +4,10 @@ interface QuerySlot extends CompletedGpuSample { q: WebGLQuery | null; disjoint:
 const QUERY_CAPACITY = 4;
 const SAMPLE_CAPACITY = 256;
 const TARGET_SECONDS = 0.0167;
+/** `?dpr=` floor: below it the backing store (and uResolution) rounds towards zero. */
+const MIN_PINNED_DPR = 0.25;
+/** Batches awaited for one transition before the current tier is retained. */
+const PREPARED_ATTEMPTS = 3;
 
 /**
  * Vigil cadence (opt-in, default off): an idle, visible harbour renders at a steady 30 Hz; any activity (input,
@@ -83,7 +87,7 @@ export class QualityGovernor implements QualityService {
   constructor(private readonly gl: WebGL2RenderingContext, private readonly apply: (s: QualitySettings, dpr: number) => void, measureGpu = true) {
     const q = new URLSearchParams(location.search);
     const p = Number.parseFloat(q.get("dpr") ?? "");
-    this.pinnedDpr = Number.isFinite(p) && p > 0 ? Math.min(2, p) : null;
+    this.pinnedDpr = Number.isFinite(p) && p > 0 ? Math.max(MIN_PINNED_DPR, Math.min(2, p)) : null;
     this.pinnedTier = parseTier(q.get("quality"));
     this.deviceDpr = devicePixelRatio;
     this.ladder = ladderFor(this.deviceDpr);
@@ -261,9 +265,14 @@ export class QualityGovernor implements QualityService {
     const transition = async () => {
       // Overrides and emergency reductions await only their requested preset;
       // the engine shares this with post-reveal warming, without publishing intermediate tiers.
-      await this.preparation?.(TIERS[this.ladder[next].tier], controller.signal);
-      if (controller.signal.aborted || this.disposed) return;
-      this.commit(next);
+      const target = TIERS[this.ladder[next].tier];
+      for (let attempt = 0; attempt < PREPARED_ATTEMPTS; attempt++) {
+        await this.preparation?.(target, controller.signal);
+        if (controller.signal.aborted || this.disposed) return;
+        // the world can change between the batch completing and this continuation: never commit a stale batch
+        if (!this.prepared || this.prepared(target)) { this.commit(next); return; }
+      }
+      throw new Error("Target tier preparation repeatedly superseded");
     };
     void transition().catch((error: unknown) => {
       if (!controller.signal.aborted) console.error("[harbour] quality preparation failed; retaining current tier", error);
@@ -298,14 +307,19 @@ export class QualityGovernor implements QualityService {
     this.active = slot;
   }
 
+  /** Close the frame's GPU interval (idempotent), before any work that must not be measured or resized under it. */
+  endQuery(): void {
+    if (this.disposed || !this.ext || !this.active) return;
+    this.gl.endQuery(this.ext.TIME_ELAPSED_EXT);
+    this.queryN++;
+    this.active = null;
+  }
+
+  /** Decide on the finished frame. May publish a new rung at once (clearing the canvas): call it after the frame's readers. */
   end(delta: number): void {
     if (this.disposed) return;
+    this.endQuery();
     const { gl, ext } = this;
-    if (ext && this.active) {
-      gl.endQuery(ext.TIME_ELAPSED_EXT);
-      this.queryN++;
-      this.active = null;
-    }
     if (ext) {
       // A disjoint invalidates all in-flight intervals, even ones whose result is not available yet.
       if (gl.getParameter(ext.GPU_DISJOINT_EXT)) {

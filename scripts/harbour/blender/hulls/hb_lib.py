@@ -1,6 +1,6 @@
 """Harbour hulls - shared palette + a tiny mesh builder with a furled twin.
 
-Style C "Northern Light" contract (see agents/.../p1/style-c/palette.json):
+Style C "Northern Light" contract (palette: ../island/nl_common.py):
   hb_opaque  COLOR_0 rgb = albedo (per face, +/-3% jitter), COLOR_0 alpha = pattern id / 16
              optional corner attribute _BRAND (1 = paint this corner with the instance brand colour;
              COLOR_0 then holds a fallback brand colour so an unaware shader still looks right)

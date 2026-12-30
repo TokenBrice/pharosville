@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { StrictMode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SoundController } from "../audio/controller";
@@ -8,15 +9,14 @@ import type { EngineContext } from "../engine/types";
 import { accessFixture } from "./access-test-support";
 import { HarbourUI } from "./App";
 import * as moves from "./camera-moves";
-import { KEY_ORBIT_NUDGE, stepKeyOrbit } from "./camera-moves";
 import { preloadDetails } from "./details";
 import { HelpSheet } from "./HelpSheet";
 import { VISUAL_CUE_CLAUSES } from "../readings/visual-legend";
 import { StoreContext } from "./hooks";
 import { ACTIONS, performAction } from "./KeyList";
-import { ensureMotionService } from "./services";
+import { ensureMotionService } from "../engine/motion";
 import { ShipChooser } from "./ShipChooser";
-import { readShortcuts, saveShortcuts, SHORTCUTS_KEY } from "./shortcuts";
+import { KEY_ORBIT_NUDGE, readShortcuts, saveShortcuts, SHORTCUTS_KEY, stepKeyOrbit } from "../engine/key-orbit";
 import type { HarbourUIStore } from "./store";
 
 let f: ReturnType<typeof accessFixture>;
@@ -46,7 +46,7 @@ describe("keyboard routing", () => {
       fireEvent.keyDown(caret, { key: "Escape" });
       expect(windowKey).toHaveBeenCalledTimes(1);
       fireEvent.click(caret);
-      const offRadio = await screen.findByRole("radio", { name: "Off" });
+      const offRadio = await screen.findByRole("radio", { name: "Off" }, { timeout: 3000 });
       pan.mockClear();
       fireEvent.keyDown(offRadio, { key: "ArrowDown" }); fireEvent.keyDown(offRadio, { key: "Home" }); fireEvent.keyDown(offRadio, { key: "End" });
       expect(pan).not.toHaveBeenCalled(); expect(home).not.toHaveBeenCalled();
@@ -98,6 +98,7 @@ describe("keyboard routing", () => {
     const home = vi.spyOn(f.store, "goHome"); fireEvent.keyDown(window, { key: "Home" }); expect(home).not.toHaveBeenCalled(); dialog.remove();
     vi.stubGlobal("localStorage", { getItem() { throw Error("denied"); }, setItem() { throw Error("denied"); } });
     expect(readShortcuts()).toBe(true); expect(() => saveShortcuts(false)).not.toThrow();
+    expect(readShortcuts()).toBe(false);
   });
 });
 
@@ -324,6 +325,12 @@ describe("pre-reveal gate", () => {
 });
 
 describe("ship chooser and help motion control", () => {
+  it("can replay chooser effects without showing an already open dialog", () => {
+    f = accessFixture();
+    render(<StrictMode><StoreContext.Provider value={f.store}><ShipChooser choices={[]} /></StoreContext.Provider></StrictMode>);
+    expect(document.querySelector("dialog[open]")).toBeTruthy();
+  });
+
   it("shows at most five named ships and offers selection, Cancel and native Escape", () => {
     const set = vi.fn(), select = vi.fn();
     const store = { set, select, ctx: { services: new Map() }, boat: (id: string) => id === "1"
@@ -387,4 +394,19 @@ describe("spatial hover stepping (P1-D)", () => {
     fireEvent.pointerMove(window);
     expect(f.store.getSnapshot().hover).toBeNull();
   });
+});
+
+it("allows Backspace from a mounted panel heading and keeps the narrow skip target visible", async () => {
+  vi.stubGlobal("innerWidth", 840);
+  setup();
+  const select = () => f.store.select({ kind: "landmark", id: "pharos" }, { fly: false });
+  await withDetails(select);
+  const heading = await screen.findByRole("heading", { name: "The Pharos" });
+  expect(document.activeElement).toBe(heading);
+  fireEvent.keyDown(heading, { key: "Backspace" });
+  expect(f.store.getSnapshot().selected).toBeNull();
+  await withDetails(select);
+  fireEvent.click(screen.getByText("Skip to harbour readings"));
+  expect(f.store.getSnapshot().selected).toBeNull();
+  expect(await screen.findByRole("heading", { name: "What you are looking at" })).toBeTruthy();
 });

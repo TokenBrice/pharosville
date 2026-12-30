@@ -1,8 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { dewRime } from "./dew";
+import { describe, expect, it, vi } from "vitest";
+import { fallbackSeasonWeights, seasonForMonth, snowShareFor } from "../season/calendar";
 import { buildBolt, jagged } from "./lightning";
 import {
-  FRONT_MIN, FRONT_SEC, moonbowLight, RAINBOW_SEC, recoveryLine, seasonForMonth, stormTrend, showerEnvelope, snowShare, targetsForLevel, WeatherDirector, weightsForSeason, type DirectorInput,
+  FRONT_MIN, FRONT_SEC, moonbowLight, RAINBOW_SEC, recoveryLine, stormOf, stormTrend, showerEnvelope, targetsForLevel, WeatherDirector, type DirectorInput,
 } from "./director";
 
 const input = (level: number | null, band: DirectorInput["band"], extra: Partial<DirectorInput> = {}): DirectorInput =>
@@ -98,8 +98,8 @@ describe("weather grammar: storminess is data", () => {
   });
 
   it("snow vs rain is the season's; the intensity is the band's", () => {
-    expect(snowShare(weightsForSeason("winter"))).toBe(1);
-    expect(snowShare(weightsForSeason("summer"))).toBe(0);
+    expect(snowShareFor([0, 0, 0, 1])).toBe(1);
+    expect(snowShareFor([0, 1, 0, 0])).toBe(0);
     const d = new WeatherDirector();
     d.step(0.1, input(4, "DANGER", { snowShare: 1 }));
     expect(d.state.snow).toBeCloseTo(1);
@@ -319,6 +319,14 @@ describe("W07 moonbow and the recovery line", () => {
   });
 });
 
+describe("storm grade", () => {
+  it("is zero at WATCH and full by WARNING, monotone in between", () => {
+    expect(stormOf(targetsForLevel(1).cloud)).toBe(0);
+    expect(stormOf(targetsForLevel(3).cloud)).toBe(1);
+    expect(stormOf(0.565)).toBeCloseTo(0.5, 12);
+  });
+});
+
 describe("calendar fallback", () => {
   it("months map to seasons, flipped south of the equator", () => {
     expect(seasonForMonth(1, false)).toBe("winter");
@@ -327,6 +335,16 @@ describe("calendar fallback", () => {
     expect(seasonForMonth(10, false)).toBe("autumn");
     expect(seasonForMonth(1, true)).toBe("summer");
     expect(seasonForMonth(7, true)).toBe("winter");
+  });
+
+  it("gives one whole season's weights: the ?season= / ?month= override, else the date's month", () => {
+    const get = (q: Record<string, string>) => (k: string) => q[k] ?? null, june = new Date(2026, 5, 15);
+    vi.spyOn(Date.prototype, "getTimezoneOffset").mockReturnValue(0);
+    expect(fallbackSeasonWeights(get({}), june)).toEqual([0, 1, 0, 0]);
+    expect(fallbackSeasonWeights(get({ month: "1" }), june)).toEqual([0, 0, 0, 1]);
+    expect(fallbackSeasonWeights(get({ month: "13" }), june)).toEqual([0, 1, 0, 0]);
+    expect(fallbackSeasonWeights(get({ month: "1", season: "autumn" }), june)).toEqual([0, 0, 1, 0]);
+    vi.restoreAllMocks();
   });
 });
 
@@ -401,6 +419,46 @@ describe("P3-03 honest recovery: stale-gated, and never sound-only at night", ()
     expect(e.state.rainbow).toBe(0);
   });
 
+  it("drops the bow, its line and its share of the sunbreaks on the frame the observed membership changes", () => {
+    const d = storm();
+    run(d, 180, input(1, "WATCH", { still: true, coverageKey: "a,b" }));
+    expect(d.state.recovery).not.toBeNull();
+    expect(d.state.rainbow).toBeGreaterThan(0.5);
+    const breaks = d.state.breaks;
+    d.step(0.1, input(1, "WATCH", { still: true, coverageKey: "a", time: 241 }));
+    expect(d.state.recovery).toBeNull();
+    expect(d.state.rainbow).toBe(0);
+    expect(d.state.breaks).toBeLessThan(breaks - 0.5);
+  });
+
+  it("never reads a storm first reported by a new membership over calm weather as a recovery", () => {
+    const d = new WeatherDirector();
+    run(d, 5, input(0, "CALM", { still: true, coverageKey: "a" }));
+    d.step(0.1, input(3, "WARNING", { still: true, coverageKey: "a,b", time: 5 }));
+    expect(d.state.band).toBe("CALM");
+    expect(d.state.recovery).toBeNull();
+    expect(d.rainbowRemaining).toBe(0);
+  });
+
+  it("retires a front already crossing when motion is reduced, and eases on from the weather shown", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(0, "CALM"));
+    run(d, 35, input(4, "DANGER", { time: 100 }));
+    expect(d.state.front!.progress).toBeCloseTo(0.5, 1);
+    const shown = d.state.level!;
+    d.step(0.1, input(4, "DANGER", { still: true, time: 135 }));
+    expect(d.state.front).toBeNull();
+    expect(Math.abs(d.state.level! - shown)).toBeLessThan(0.05);
+    run(d, 120, input(4, "DANGER", { still: true, time: 136 }));
+    expect(d.state.level).toBeCloseTo(4, 1);
+    // a dev-pinned front still holds for captures
+    const pinned = new WeatherDirector();
+    pinned.step(0.1, input(0, "CALM"));
+    pinned.step(0.1, input(4, "DANGER"));
+    pinned.step(0.1, input(4, "DANGER", { still: true, frontPin: 0.5 }));
+    expect(pinned.state.front!.progress).toBe(0.5);
+  });
+
   it("keeps the storm's own sunbreaks when the readings go stale (only the recovery's share is cut)", () => {
     const d = new WeatherDirector();
     run(d, 120, input(4, "DANGER", { still: true }));
@@ -432,24 +490,5 @@ describe("P3-03 honest recovery: stale-gated, and never sound-only at night", ()
     const s = storm({ sunUp: 0, night: 1 });
     run(s, 120, input(1, "WATCH", { still: true, sunUp: 0, night: 1, stale: true }));
     expect(s.state.rainbow).toBe(0);
-  });
-});
-
-describe("W12 dew and rime: decorative mornings, never mist", () => {
-  const AUTUMN = [0, 0, 1, 0], WINTER = [0, 0, 0, 1], SUMMER = [0, 1, 0, 0];
-
-  it("dew on spring/autumn dawns, burning off as the sun climbs; none in summer or by day", () => {
-    expect(dewRime(AUTUMN, 0.05, 7.4, 7, 10, 0)[0]).toBeGreaterThan(0.6);
-    expect(dewRime(AUTUMN, 0.5, 7.4, 7, 10, 0)[0]).toBe(0);
-    expect(dewRime(AUTUMN, 0.05, 13, 7, 10, 0)[0]).toBe(0);
-    expect(dewRime(SUMMER, 0.05, 6.2, 6, 20, 0)[0]).toBe(0);
-    expect(dewRime(AUTUMN, 0.05, 7.4, 7, 10, 0.8)[0]).toBe(0);   // rain is not dew
-  });
-
-  it("rime on cold winter dawns, melted by 10:00, never when mild", () => {
-    expect(dewRime(WINTER, 0.1, 8, 7.5, 1, 0)[1]).toBeGreaterThan(0.9);
-    expect(dewRime(WINTER, 0.4, 10.5, 7.5, 1, 0)[1]).toBe(0);
-    expect(dewRime(WINTER, 0.1, 8, 7.5, 6, 0)[1]).toBe(0);
-    expect(dewRime(AUTUMN, 0.1, 8, 7.5, 1, 0)[1]).toBe(0);
   });
 });

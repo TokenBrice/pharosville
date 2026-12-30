@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MOMENT_DURATION_MS } from "../model/moments";
 import * as THREE from "three";
 import type { EngineContext } from "../engine/types";
@@ -25,7 +25,7 @@ it("ends an active flare immediately on reduction and does not replay it on resu
   const ctx = { services: new Map<string, unknown>([["motion", motion], ["events", { current }]]), uniforms: { uNight: { value: 1 } } } as unknown as EngineContext;
   Object.assign(stage, { flare, flareMat: material });
   stage.update({ delta: 0.1, elapsed: 0.55, nowMs: 550 }, ctx);
-  expect(flare.visible).toBe(true); expect(material.opacity).toBeGreaterThan(0.8);
+  expect(flare.visible).toBe(true); expect(material.color.r).toBeGreaterThan(0);
   motion.reduced = true; stage.update({ delta: 0.1, elapsed: 0.6, nowMs: 600 }, ctx);
   expect(flare.visible).toBe(false);
   motion.reduced = false; stage.update({ delta: 0.1, elapsed: 2.75, nowMs: 2750 }, ctx);
@@ -71,7 +71,21 @@ describe("VIS-SYNC-01 the v3 reef beacon (the depeg flare is live on the real la
     expect(flare).toBeDefined();
     stage.update({ delta: 0.1, elapsed: 0.55, nowMs: 550 }, ctx);
     expect(flare.visible).toBe(true);
-    expect((flare.material as THREE.SpriteMaterial).opacity).toBeGreaterThan(0.8);
+    const mat = flare.material, tex = mat.map as THREE.DataTexture;
+    expect(mat.blendEquation).toBe(THREE.MaxEquation);
+    const { data, width, height } = tex.image;
+    if (!data) throw new Error("Missing glow texture data");
+    for (const i of [0, width - 1, width * (height - 1), width * height - 1]) {
+      expect(Array.from(data.slice(i * 4, i * 4 + 4))).toEqual([0, 0, 0, 0]);
+    }
+    const y = () => 0.2126 * mat.color.r + 0.7152 * mat.color.g + 0.0722 * mat.color.b;
+    const peak = NIGHT_LUMINANCE_LADDER.civicDataFire * WB_FINISHED_BEACON;
+    expect(y()).toBeCloseTo(peak, 6);
+    for (const ms of [825, 1100]) {
+      stage.update({ delta: 0.1, elapsed: ms / 1000, nowMs: ms }, ctx);
+      expect(mat.opacity).toBe(1);
+      expect(y()).toBeCloseTo(peak * flareAt(ms / 1000), 6);
+    }
     stage.update({ delta: 0.1, elapsed: 7, nowMs: 7000 }, ctx);
     expect(flare.visible).toBe(false);
     stage.dispose(ctx);
@@ -142,6 +156,18 @@ describe("P2-B the complete Market Liturgy", async () => {
     expect(M.coveAt(M.COVE_S)).toBe(0);
   });
 
+  it("scales both opposing fires to the data-fire rung in RGB", () => {
+    const s = setup(moment("flow-hour", { sides: "both" }), { night: 1 });
+    for (const [name, ms] of [["mint", 3200], ["burn", 3800]] as const) {
+      s.at(ms);
+      const mat = (s.scene.getObjectByName(`moments-${name}-fire`) as THREE.Sprite).material;
+      const { r, g, b } = mat.color;
+      expect(0.2126 * r + 0.7152 * g + 0.0722 * b).toBeCloseTo(NIGHT_LUMINANCE_LADDER.civicDataFire * WB_FINISHED_BEACON, 6);
+      expect(mat.opacity).toBe(1);
+    }
+    s.stage.dispose(s.ctx);
+  });
+
   it("stages each kind's rite on the real layout, and only the side(s) of the flows that surged", () => {
     const burn = setup(moment("flow-hour", { sides: "burn" }));
     burn.at(2000);
@@ -160,7 +186,10 @@ describe("P2-B the complete Market Liturgy", async () => {
     const rec = setup(moment("recovery"));
     rec.at(3000);
     expect(rec.shown("moments-chidori-lift")).toBe(true);
+    const disposed = vi.fn();
+    rec.stage["plovers"]!.addEventListener("dispose", disposed);
     rec.stage.dispose(rec.ctx);
+    expect(disposed).toHaveBeenCalledOnce();
     const psi = setup(moment("psi-band"));
     psi.at(2000);
     expect(psi.shown("moments-pharos-collar")).toBe(true);

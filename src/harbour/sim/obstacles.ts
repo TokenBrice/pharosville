@@ -63,11 +63,11 @@ export function restoreKeepOffField(data: ObstacleFieldData): ObstacleField {
 export interface CoastGrid { data: Uint8Array; size: number; bounds: [number, number, number, number] }
 export const COAST_RANGE = 128;
 
-/** Signed coast distance (m, > 0 = sea), bilinear; open sea outside the grid. */
+/** Signed coast distance (m, > 0 = sea), bilinear; open sea outside the grid; never clear at a non-finite point. */
 export function coastDistance(c: CoastGrid, x: number, z: number): number {
   const n = c.size, b = c.bounds;
   const u = ((x - b[0]) / (b[2] - b[0])) * n - 0.5, v = ((z - b[1]) / (b[3] - b[1])) * n - 0.5;
-  if (u < 0 || v < 0 || u >= n - 1 || v >= n - 1) return COAST_RANGE / 2;
+  if (!(u >= 0 && v >= 0 && u < n - 1 && v < n - 1)) return Number.isFinite(u) && Number.isFinite(v) ? COAST_RANGE / 2 : -Infinity;
   const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j, k = j * n + i, d = c.data;
   const r = (d[k] * (1 - fu) + d[k + 1] * fu) * (1 - fv) + (d[k + n] * (1 - fu) + d[k + n + 1] * fu) * fv;
   return (r / 255 - 0.5) * COAST_RANGE;
@@ -263,10 +263,10 @@ function rasteriseArchipelago(layout: HarbourLayout, mask: Uint8Array, f: Obstac
   f.domain = dom;
 }
 
-/** Bilinear clearance (metres) at (x, z); far outside the grid counts as open water. */
+/** Bilinear clearance (metres) at (x, z); far outside the grid counts as open water, a non-finite point as none. */
 export function clearance(f: ObstacleField, x: number, z: number): number {
   const u = (x - f.minX) / f.cell - 0.5, v = (z - f.minZ) / f.cell - 0.5;
-  if (u < 0 || v < 0 || u >= f.nx - 1 || v >= f.nz - 1) return 1e3;
+  if (!(u >= 0 && v >= 0 && u < f.nx - 1 && v < f.nz - 1)) return Number.isFinite(u) && Number.isFinite(v) ? 1e3 : -Infinity;
   const i = Math.floor(u), j = Math.floor(v), fu = u - i, fv = v - j, k = j * f.nx + i, d = f.dist;
   return (d[k] * (1 - fu) + d[k + 1] * fu) * (1 - fv) + (d[k + f.nx] * (1 - fu) + d[k + f.nx + 1] * fu) * fv;
 }
@@ -295,29 +295,34 @@ function hullStations(nk: number): Float64Array {
  * deck; a distance field, so nothing between two outline points reaches in deeper than 0.75 m past what
  * they read). `out`, when given, receives the outline point that is worst off.
  * When `out` is omitted and `stopBelow` is given, returns immediately once a station reads below it.
+ * A non-finite pose, or a `hard` that reads NaN, is never clear: -Infinity.
  */
 export function hullClearance(hard: (x: number, z: number) => number, x: number, z: number, h: number, loa: number, beam: number, out?: Float64Array, stopBelow = -Infinity): number {
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(h)) { if (out) { out[0] = x; out[1] = z; } return -Infinity; }
   const fx = Math.sin(h), fz = Math.cos(h);
   const fxl = fx * loa, fzl = fz * loa;
   const nk = Math.max(8, Math.ceil(loa / 1.5));
   const st = hullStations(nk);
   const early = !out && stopBelow > -Infinity;
-  let worst = Infinity, wx = x, wz = z;
+  let worst = Infinity, wx = x, wz = z, unread = false;
   for (let k = 0; k <= nk; k++) {
     const t = st[k * 2], w = beam * st[k * 2 + 1];
     const cx = x + fxl * t, cz = z + fzl * t;
     const fzw = fz * w, fxw = fx * w;
     let px = cx + fzw, pz = cz - fxw, c = hard(px, pz);
+    if (c !== c) unread = true;
     if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = px; wz = pz; }
     if (k === 0 || k === nk) {
       c = hard(cx, cz);
+      if (c !== c) unread = true;
       if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = cx; wz = cz; }
     }
     px = cx - fzw; pz = cz + fxw; c = hard(px, pz);
+    if (c !== c) unread = true;
     if (c < worst) { worst = c; if (early && c < stopBelow) return c; wx = px; wz = pz; }
   }
   if (out) { out[0] = wx; out[1] = wz; }
-  return worst;
+  return unread ? -Infinity : worst;
 }
 
 /** Open-water speed factor: 1 near land and structures (harbour speed), up to 1.5 well offshore (sea speed). */

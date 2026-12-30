@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, it } from "vitest";
-import type { MotionService } from "../ui/services";
+import type { MotionService } from "./motion";
 import type { ServiceMap, Services } from "./services";
 
 it("preserves native Map operations and optional late services", () => {

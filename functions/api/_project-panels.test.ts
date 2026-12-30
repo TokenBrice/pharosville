@@ -5,7 +5,7 @@ import { PHAROSVILLE_PANEL_ENDPOINT_KEYS, panelEndpointPath, allowedPanelEndpoin
 import { PHAROSVILLE_PANEL_SCHEMAS } from "../../shared/types/pharosville-panels";
 import { PHAROSVILLE_SMOKE_PANEL_ENDPOINTS, PHAROSVILLE_PANEL_BLOCKED_404_PATHS } from "../../shared/lib/pharosville-smoke-matrix";
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
-import { panelEndpointProjector } from "./_project-panels";
+import { isPanelEnvelope, panelEndpointProjector } from "./_project-panels";
 
 describe("on-demand panel contract", () => {
   it.each(PHAROSVILLE_PANEL_ENDPOINT_KEYS)("projects upstream-schema-fed %s without mutation or healthy defaults", (key) => {
@@ -30,6 +30,12 @@ describe("on-demand panel contract", () => {
     expect(panelEndpointProjector("stablecoinReserves")({ liveAt: null, reserves: null, sync: null, provenance: null, metadata: null, displayUrl: null, evidenceUrls: null }))
       .toEqual({ liveAt: null, reserves: null, sync: null, provenance: null, metadata: null, displayUrl: null, evidenceUrls: null });
     expect(panelEndpointProjector("dexLiquidity")({ [PANEL_COIN_ID]: null, _meta: null })).toEqual({ [PANEL_COIN_ID]: null, _meta: null });
+  });
+
+  it.each(PHAROSVILLE_PANEL_ENDPOINT_KEYS)("recognises %s by its own envelope only", (key) => {
+    const fixture = panelUpstreamFixtures()[key];
+    expect(isPanelEnvelope(key, fixture)).toBe(true);
+    for (const other of [null, [], "text", {}, { error: "maintenance" }, { message: "maintenance" }]) expect(isPanelEnvelope(key, other)).toBe(false);
   });
 
   it("drops unsafe links and unrelated upstream fields", () => {

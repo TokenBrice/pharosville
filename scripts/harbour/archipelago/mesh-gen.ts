@@ -15,7 +15,7 @@ import { WOODBLOCK_TOKENS as ink } from "../../../src/harbour/world/woodblock-pa
 import {
   ARCH_RIBS, axis, box, cells, strip, coveRecess, GARDEN_FALL, GARDEN_TIERS, heptaDeck, local, marinas, noise, PHAROS, PHAROS_FORECOURT, PHAROS_PLATEAU,
   REEF_STACKS, reefStackOutline, SHIPYARD, SLIP_INLET, starRadius, TERRACE, type World,
-  bannerMasts, CANOPUS, GARDEN_LAMPS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, RETIRED_MASTS, type Archetype,
+  bannerMasts, CANOPUS, GARDEN_LAMPS, MAST_HEIGHT, outerLand, PLAZA_STEP, plazaCourse, pointIn, RETIRED_MASTS, type Archetype,
 } from "./world";
 import { COVE_PINE_POCKETS, COVE_POCKET_Y, coveAt, coveBoulders, coveMesh, inPinePocket, propFootprint, slotFootprint, type CoveProp, type CoveSlotSpec } from "./cove";
 import { encodeHBGC, GROUNDCOVER_FILE, scatterGroundCover, Surface, type ScatterResult } from "./groundcover";
@@ -126,14 +126,6 @@ function densify(p: Vec2[], max: number): Vec2[] {
 }
 function byAngle(p: Vec2[], [cx, cz]: Vec2) {
   return [...p].sort((a, b) => Math.atan2(a[1] - cz, a[0] - cx) - Math.atan2(b[1] - cz, b[0] - cx));
-}
-function inside(poly: Vec2[], [x, z]: Vec2) {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-  }
-  return c;
 }
 const rect = (x0: number, z0: number, x1: number, z1: number): Vec2[] => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
 const centroid = (p: Vec2[]): Vec2 => [p.reduce((s, q) => s + q[0], 0) / p.length, p.reduce((s, q) => s + q[1], 0) / p.length];
@@ -422,7 +414,7 @@ export class Mesher {
     for (let j = 0, z = Math.min(...zs) + row / 2; z < Math.max(...zs); z += row, j++)
       for (let x = Math.min(...xs) + (j % 2 ? pitch / 2 : 0); x < Math.max(...xs); x += pitch) {
         const q: Vec2 = [x + 0.18 * pitch * Math.sin(1.7 * z + 0.3 * x), z + 0.18 * pitch * Math.sin(1.3 * x - 0.2 * z)];
-        if (!inside(outer, q) || inners.some(h => inside(h, q)) || !open(q[0], q[1])) continue;
+        if (!pointIn(outer, q) || inners.some(h => pointIn(h, q)) || !open(q[0], q[1])) continue;
         if (lineDist(q, outer) < 0.55 * pitch || inners.some(h => lineDist(q, h) < 0.55 * pitch)) continue;
         steiner.push([q[0], y(q[0], q[1]), q[1]]);
       }
@@ -1122,7 +1114,7 @@ function strollGarden(m: Mesher, w: World): GardenPlan {
     let d = walls ? Math.min(lineDist(q, lawnRing), lineDist(q, bank)) : Infinity;
     if (walls) for (const t of plans) d = Math.min(d, lineDist(q, t.L) - 1.3);
     for (const path of GARDEN_PATHS) d = Math.min(d, lineDist(q, path, false) - PATH_WIDTH / 2 - 0.6);
-    for (const rc of rects) d = Math.min(d, inside(rc, q) ? 0 : lineDist(q, rc));
+    for (const rc of rects) d = Math.min(d, pointIn(rc, q) ? 0 : lineDist(q, rc));
     for (const [sx, sz, sr] of spots) d = Math.min(d, Math.hypot(x - sx, z - sz) - sr);
     return Math.max(0, d);
   };
@@ -1140,7 +1132,7 @@ function strollGarden(m: Mesher, w: World): GardenPlan {
   };
   // the lawn: one rolling cap round the lagoon (its stations only where no terrace stands over it)
   m.begin(0, "terrain").smoothed();
-  capTwice(r[1], [bankTop], (x, z) => !inside(plans[0].L, [x, z]), LAWN, ROLL_AMP[0], (x, z, y) => swardAt(x, z, y - LAWN - LAWN_LIFT - 0.25));
+  capTwice(r[1], [bankTop], (x, z) => !pointIn(plans[0].L, [x, z]), LAWN, ROLL_AMP[0], (x, z, y) => swardAt(x, z, y - LAWN - LAWN_LIFT - 0.25));
   const tierCourses = [
     (a: Vec2, b: Vec2): [string, string] => near(a, b, 10) ? [BAS.deep, BAS.mid] : [P.ashlarDeep, P.ashlar],
     (a: Vec2, b: Vec2): [string, string] => near(a, b, 10) ? [BAS.mid, BAS.lit] : [P.ashlar, P.limeShade],
@@ -1154,9 +1146,9 @@ function strollGarden(m: Mesher, w: World): GardenPlan {
     const ground = [T1, T2, T3][k], above = plans[k + 1]?.L;
     m.begin(0, "terrain").smoothed();
     tierDraw(m, t, splits[k], tierCourses[k], k < 2 ? curb : undefined, ring =>
-      capTwice(ring, [], (x, z) => !above || !inside(above, [x, z]), ground, ROLL_AMP[k + 1],
+      capTwice(ring, [], (x, z) => !above || !pointIn(above, [x, z]), ground, ROLL_AMP[k + 1],
         (x, z, y) => k === 2 ? mixHex(swardAt(x, z, y - ground - LAWN_LIFT - 0.2), P.mossDeep, 0.35) : swardAt(x, z, y - ground - LAWN_LIFT - 0.22)), true,
-      q => landings.some(r => inside(r, q)));
+      q => landings.some(r => pointIn(r, q)));
   }
 
   // the plunge rocks either side of the fall (P4-02: stratified mossy-basalt iwakura standing out of the pool), and ishi
@@ -1719,7 +1711,7 @@ function acropolis(m: Mesher, w: World, eth: ReturnType<typeof marinas>[number])
   for (const [k, [ring, y0, y1]] of ([[L, FLOOR.quay, FLOOR.lower - 0.8], [U, FLOOR.lower, FLOOR.upper - 0.8], [C, FLOOR.upper, FLOOR.crown - 1.4]] as Array<[Vec2[], number, number]>).entries())
     for (let i = 0; i < ring.length; i++) {
       const a = ring[i], b = ring[(i + 1) % ring.length], l = Math.hypot(b[0] - a[0], b[1] - a[1]), n: Vec2 = [(b[1] - a[1]) / l, -(b[0] - a[0]) / l];
-      if (l >= 7 && (n[0] < -0.6 || n[1] > 0.6)) lit += blindArcade(m, a, b, n, y0, y1, 50 + 17 * k + i, p => skips.some(r => inside(r, p)));
+      if (l >= 7 && (n[0] < -0.6 || n[1] > 0.6)) lit += blindArcade(m, a, b, n, y0, y1, 50 + 17 * k + i, p => skips.some(r => pointIn(r, p)));
     }
   for (const pav of STILT_PAVILIONS) stiltPavilion(m, pav, FLOOR.lower + 0.2, 66);
   m.begin(1, "arch");
@@ -2078,7 +2070,7 @@ function outerIsland(m: Mesher, w: World, port: ReturnType<typeof marinas>[numbe
   const mast = bannerMasts(w).find(b => b.chain === spec.chain)?.position, plazaRing = plazaCourse(plaza, 4);
   const officeRing = box([ox, oz], office.rotationY, office.footprint[0] + 12, office.footprint[1] + 12);
   const level = (x: number, z: number) => Math.min(lineDist([x, z], crown.map((p): Vec2 => [p[0], p[2]])),
-    inside(plazaRing, [x, z]) ? 0 : lineDist([x, z], plazaRing), inside(officeRing, [x, z]) ? 0 : lineDist([x, z], officeRing),
+    pointIn(plazaRing, [x, z]) ? 0 : lineDist([x, z], plazaRing), pointIn(officeRing, [x, z]) ? 0 : lineDist([x, z], officeRing),
     mast ? Math.hypot(x - mast[0], z - mast[1]) - 5 : Infinity);
   // the core cap (OUTER_DROP under the ring) and the lawn are the same Delaunay triangles: the lawn subdivides each one,
   // its stations rolling 6-56 cm over the cap's own plane, so the core never shows through on a sloping crown
@@ -2990,7 +2982,7 @@ function plantIslands(m: Mesher, g: Ground, w: World, keepOut: (p: Vec2) => bool
     for (let j = 0, z = min[2]; z <= max[2]; z += row, j++) for (let x = min[0] + (j % 2) * S / 2; x <= max[0]; x += S) {
       seed++;
       const p: Vec2 = [x + 0.3 * S * noise(seed, 1), z + 0.3 * S * noise(seed, 2)];
-      if (!island.land.some(l => inside(l.outer, p) && !l.holes.some(h => inside(h, p))) || keepOut(p)) continue;
+      if (!island.land.some(l => pointIn(l.outer, p) && !l.holes.some(h => pointIn(h, p))) || keepOut(p)) continue;
       // bare ground gates; the tree stands on the visible skin over it
       const y = g.seat(p[0], p[1]);
       if (!(y > 0.9)) continue;
@@ -3087,7 +3079,7 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
     sites.push([SUMMIT_HERO.x, SUMMIT_HERO.z, HERO_CLEAR]);
     heroes++;
   }
-  sites.push([SUMMIT_OUTCROP.c[0], SUMMIT_OUTCROP.c[1], SUMMIT_OUTCROP.clear]);
+  sites.push([SUMMIT_OUTCROP.c[0], SUMMIT_OUTCROP.c[1], SUMMIT_OUTCROP.clear]); // a boulder: clearance only, not a tree
   // 3D miegakure Passage-framing hero pines (real parallax, rain-in-front, night lighting — replaces deleted DOM SVG stickers)
   for (const fp of PASSAGE_FRAMING_HERO_PINES) {
     const fy = g.seat(fp.x, fp.z);
@@ -3097,7 +3089,7 @@ function heroPines(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => boolean, h
     sites.push([fp.x, fp.z, HERO_CLEAR]);
     heroes++;
   }
-  return { canopy, sites, heroes };
+  return { canopy, sites, heroes, trees: sites.length - 1 };
 }
 
 /** The forum's planter beds: sanctuary cypress flames on the axis and at alternate beds, terrace olives between (instanced). */
@@ -3149,7 +3141,7 @@ export function emitFoliage(m: Mesher, g: Ground, w: World, keep: (p: Vec2) => b
   const planted = plantIslands(m, g, w, q => keep(q) || hero.sites.some(s => Math.hypot(q[0] - s[0], q[1] - s[1]) < s[2]), TREE_SPACING, flora);
   const canopy = [...hero.canopy, ...planted.canopy];
   forumTrees(flora);
-  const trees = planted.trees + hero.sites.length + FORUM.beds.length + covePocketPines(g, keep, flora);
+  const trees = planted.trees + hero.trees + FORUM.beds.length + covePocketPines(g, keep, flora);
   // the Koi Lagoon: blue Nile lotus on the water, tall papyrus on the banks
   m.begin(0, "foliage");
   for (let i = 0; i < 34; i++) {
@@ -3366,8 +3358,8 @@ export async function generateMeshes(w: World, dir: string) {
       : hermBeacon(m, g, b.chain === "Ethereum" ? 1 : 2, b.position, harbours.find(h => h.port.chain === b.chain)!.port.facing)),
     ...harbourObelisks(m, g, harbours[0]),
   ];
-  const nearBuilt = (q: Vec2) => plazas.some(p => inside(p, q)) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)
-    || w.civic.some(p => inside(box([p.position[0], p.position[2]], p.rotationY, p.footprint[0] + 10, p.footprint[1] + 10), q));
+  const nearBuilt = (q: Vec2) => plazas.some(p => pointIn(p, q)) || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 3)
+    || w.civic.some(p => pointIn(box([p.position[0], p.position[2]], p.rotationY, p.footprint[0] + 10, p.footprint[1] + 10), q));
   for (const h of harbours.slice(1)) if (h.port.isle!.archetype === "thera-caldera") seats.push(...cycladicHouses(m, g, h, nearBuilt));
   const stones = placeIwakura(m, g, w, garden, harbours, nearBuilt);
   const builtSeats = [...seats];
@@ -3390,7 +3382,7 @@ export async function generateMeshes(w: World, dir: string) {
     // the monument plazas (with 3 m of ma round their stepped courses)
     ...plazas,
   ];
-  const keep = (q: Vec2) => polys.some(p => inside(p, q))
+  const keep = (q: Vec2) => polys.some(p => pointIn(p, q))
     || seats.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 1.5)
     || w.lights.some(l => (l.kind === "lamp" || l.kind === "arch_lamp") && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 3)
     || Math.hypot(q[0] - KOI_C[0], (q[1] - KOI_C[1]) * 1.5) < 23.5 || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 7
@@ -3441,18 +3433,18 @@ function groundCover(m: Mesher, w: World, g: Ground, garden: GardenPlan, polys: 
   const cove = w.zones.wreckCove! as unknown as { slots: CoveSlotSpec[]; memorialArc: Array<{ position: Vec3 }>; props: CoveProp[] };
   const coveFeet = [...cove.slots.map(s => slotFootprint(s, 2)), ...cove.props.map(p => propFootprint(p, 1.5))];
   const flights = GARDEN_FLIGHTS.map(([top, dir, wd, n, tr]) => strip(top, [top[0] + dir[0] * n * tr, top[1] + dir[1] * n * tr], wd + 1.6).outer);
-  const hard = (q: Vec2) => polys.some(p => inside(p, q)) || flights.some(p => inside(p, q))
+  const hard = (q: Vec2) => polys.some(p => pointIn(p, q)) || flights.some(p => pointIn(p, q))
     || built.some(s => Math.hypot(q[0] - s.p[0], q[1] - s.p[1]) < s.r + 0.5)
     || w.lights.some(l => (l.kind === "lamp" || l.kind === "arch_lamp") && Math.hypot(q[0] - l.position[0], q[1] - l.position[2]) < 2)
     || Math.hypot(q[0] - PAVILION[0], q[1] - PAVILION[1]) < 6.5 || Math.hypot(q[0] - GARDEN_FALL.top[0], q[1] - 69) < 4.5
-    || coveFeet.some(p => inside(p, q)) || cove.memorialArc.some(a => Math.hypot(q[0] - a.position[0], q[1] - a.position[2]) < 2.5)
+    || coveFeet.some(p => pointIn(p, q)) || cove.memorialArc.some(a => Math.hypot(q[0] - a.position[0], q[1] - a.position[2]) < 2.5)
     || COVE_ROCKS.some(({ c, r }) => Math.hypot(q[0] - c[0], q[1] - c[1]) < r + 0.4);
   const coasts = w.islands.flatMap(i => i.land.map(l => {
     const xs = l.outer.map(p => p[0]), zs = l.outer.map(p => p[1]);
     return { ring: l.outer, box: [Math.min(...xs), Math.min(...zs), Math.max(...xs), Math.max(...zs)] };
   }));
   const ashore = (q: Vec2) => coasts.some(({ ring, box: [x0, z0, x1, z1] }) =>
-    q[0] > x0 && q[0] < x1 && q[1] > z0 && q[1] < z1 && inside(ring, q) && lineDist(q, ring) > 1.2);
+    q[0] > x0 && q[0] < x1 && q[1] > z0 && q[1] < z1 && pointIn(ring, q) && lineDist(q, ring) > 1.2);
   const water = (q: Vec2) => Math.hypot((q[0] - KOI_C[0]) / 18, (q[1] - KOI_C[1]) / 12) < 1.01 || !ashore(q);
   // the battered wall feet, every ~2 m, and the rims' sharp turns
   const walls: Array<{ p: Vec2; out: Vec2; top: number }> = [], corners: Vec2[] = [];
@@ -3500,17 +3492,17 @@ function groundCover(m: Mesher, w: World, g: Ground, garden: GardenPlan, polys: 
       .map(({ ring }) => lineDist(q, ring))),
     allow: (arch, q, cls) => {
       if (arch !== "flowers" && arch !== "coastal") return true;
-      const id = w.islands.find(i => i.land.some(l => inside(l.outer, q)))?.id;
+      const id = w.islands.find(i => i.land.some(l => pointIn(l.outer, q)))?.id;
       // the cove is a graveyard of wrecks and epitaph boards: scree, maquis and grass, never wildflowers
       if (arch === "flowers") return id !== "wreck-cove";
       // the Stroll Garden's suhama strands stay clean raked sand: its sea-sage only on the turf verge above them (and
       // the iris round the Koi Lagoon)
       if (id !== "stroll-garden") return true;
       if (Math.hypot((q[0] - KOI_C[0]) / 18, (q[1] - KOI_C[1]) / 12) < 1.4) return true;
-      return cls === "sward" && inside(garden.lawn, q) && lineDist(q, garden.lawn) < 2.8;
+      return cls === "sward" && pointIn(garden.lawn, q) && lineDist(q, garden.lawn) < 2.8;
     },
     weight: q => {
-      const id = w.islands.find(i => i.land.some(l => inside(l.outer, q)))?.id;
+      const id = w.islands.find(i => i.land.some(l => pointIn(l.outer, q)))?.id;
       return id === "stroll-garden" ? 1.45 : id === "civic-acropolis" ? 0.8 : id === "pharos-crag" ? 0.9 : 0.95;
     }, corners, cheeks, pathEdges, reeds, trunks,
     stones: [...GARDEN_BOULDERS.map(([x, z, r]): Vec3 => [x, z, r]), ...stones.map(s => [s.p[0], s.p[1], s.r] as Vec3)],

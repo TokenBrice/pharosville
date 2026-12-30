@@ -318,25 +318,25 @@ describe("PharosVille social card route", () => {
       expect(description).not.toContain("&#39;");
     });
 
-    it("returns the asset response untouched when there is no selection", async () => {
+    it("returns the pinned day asset untouched when there is no selection", async () => {
       vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
-      const { assetResponse, context } = makeContext("https://pharosville.pharos.watch/");
+      const { assetResponse, context } = makeContext("https://pharosville.pharos.watch/?t=12");
       expect(await onRequest(context)).toBe(assetResponse);
     });
 
-    it("returns the asset response untouched for an unknown or malformed selection", async () => {
+    it("returns the pinned day asset untouched for an unknown or malformed selection", async () => {
       vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
       for (const selection of ["bogus", "", "ship.not-a-real-coin", '"><script>alert(1)</script>', "dock.ethereum"]) {
         const { assetResponse, context } = makeContext(
-          `https://pharosville.pharos.watch/?sel=${encodeURIComponent(selection)}`,
+          `https://pharosville.pharos.watch/?t=12&sel=${encodeURIComponent(selection)}`,
         );
         expect(await onRequest(context), selection).toBe(assetResponse);
       }
     });
     it("passes inherited names through like unknown selections", async () => {
       vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
-      const unknown = makeContext("https://pharosville.pharos.watch/?sel=not-a-landmark");
-      const inherited = makeContext("https://pharosville.pharos.watch/?sel=constructor");
+      const unknown = makeContext("https://pharosville.pharos.watch/?t=12&sel=not-a-landmark");
+      const inherited = makeContext("https://pharosville.pharos.watch/?t=12&sel=constructor");
 
       const unknownResponse = await onRequest(unknown.context);
       const inheritedResponse = await onRequest(inherited.context);
@@ -390,7 +390,7 @@ describe("PharosVille social card route", () => {
       }
     });
 
-    it("does not read request headers, so a crawler and a visitor get identical bytes", async () => {
+    it("gives a crawler and a visitor identical bytes regardless of user agent", async () => {
       vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
       const url = `https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`;
       const asCrawler = new Request(url, { headers: { "user-agent": "Twitterbot/1.0" } });
@@ -402,10 +402,10 @@ describe("PharosVille social card route", () => {
       expect(await render(asCrawler)).toBe(await render(asVisitor));
     });
 
-    it("leaves non-GET and non-HTML responses alone", async () => {
+    it("leaves POST and non-HTML responses alone", async () => {
       vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
-      const head = makeContext(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`, { method: "HEAD" });
-      expect(await onRequest(head.context)).toBe(head.assetResponse);
+      const post = makeContext(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`, { method: "POST" });
+      expect(await onRequest(post.context)).toBe(post.assetResponse);
 
       const notHtml = new Response("{}", { headers: { "content-type": "application/json" } });
       const request = new Request(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`);
@@ -417,7 +417,7 @@ describe("PharosVille social card route", () => {
       const { context } = makeContext(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`);
       const response = await onRequest(context);
       expect(response.headers.get("x-frame-options")).toBe("DENY");
-      expect(response.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+      expect(response.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
       expect(response.status).toBe(200);
     });
   });
@@ -437,6 +437,8 @@ describe("E28 night key art on the shell route", () => {
         "content-length": String(SHELL_HTML.length),
         "content-security-policy": "default-src 'self'; frame-ancestors 'none'",
         "content-type": "text/html; charset=utf-8",
+        "accept-ranges": "bytes",
+        vary: "Accept-Encoding",
         etag: '"5f2c0a"',
         "last-modified": "Mon, 09 Nov 2026 00:00:00 GMT",
         "x-frame-options": "DENY",
@@ -459,7 +461,7 @@ describe("E28 night key art on the shell route", () => {
     expect(html).not.toMatch(/poster-(?:960|1600)\./);
     expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("content-security-policy")).toBe("default-src 'self'; frame-ancestors 'none'");
-    expect(response.headers.get("cache-control")).toBe("public, max-age=0, must-revalidate");
+    expect(response.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
     expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
     // its own validator, and nothing that could revalidate it against the day body
     expect(response.headers.get("etag")).toBe('"5f2c0a-night"');
@@ -485,15 +487,27 @@ describe("E28 night key art on the shell route", () => {
 
     // by day the asset route's own conditional handling is untouched: a night validator simply does not match there
     const nightCachedByDay = nightContext("https://pharosville.pharos.watch/", { at: DAY_IN_BELGRADE, headers: { "if-none-match": '"5f2c0a-night"' } });
-    expect(await onRequest(nightCachedByDay.context)).toBe(nightCachedByDay.assetResponse);
+    const day = await onRequest(nightCachedByDay.context);
+    expect(day.headers.get("etag")).toBe('"5f2c0a"');
+    expect(await day.text()).toBe(SHELL_HTML);
     expect(nightCachedByDay.seen[0]!.headers.get("if-none-match")).toBe('"5f2c0a-night"');
   });
 
-  it("keeps the asset response untouched by day, for an unknown or missing zone and for HEAD", async () => {
-    for (const opts of [{ at: DAY_IN_BELGRADE }, { timezone: "Not/AZone" }, { timezone: undefined }, { timezone: "" }, { method: "HEAD" }]) {
+  it("streams the plain day asset privately for unpinned visits, including unknown clocks", async () => {
+    for (const opts of [{ at: DAY_IN_BELGRADE }, { timezone: "Not/AZone" }, { timezone: undefined }, { timezone: "" }]) {
       const { assetResponse, context } = nightContext("https://pharosville.pharos.watch/", opts);
-      expect(await onRequest(context), JSON.stringify(opts)).toBe(assetResponse);
+      const day = await onRequest(context);
+      expect(day.body).toBe(assetResponse.body);
+      expect(day.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
+      expect(day.headers.get("vary")).toBe("Accept-Encoding");
+      expect(await day.text()).toBe(SHELL_HTML);
     }
+    const unpinned = nightContext("https://pharosville.pharos.watch/?t=nonsense");
+    const night = await onRequest(unpinned.context);
+    expect(night.headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
+    expect(await night.text()).toContain('data-pv-hour="night"');
+    const cached = nightContext("https://pharosville.pharos.watch/", { at: DAY_IN_BELGRADE, asset: new Response(null, { status: 304 }) });
+    expect((await onRequest(cached.context)).headers.get("cache-control")).toBe("private, max-age=0, must-revalidate");
   });
 
   it("follows a pinned ?t= as the harbour's clock does", async () => {
@@ -506,34 +520,116 @@ describe("E28 night key art on the shell route", () => {
   it("never writes a request value into the page", async () => {
     const hostile = '"><script>alert(1)</script>';
     const zone = nightContext("https://pharosville.pharos.watch/", { timezone: hostile });
-    expect(await onRequest(zone.context)).toBe(zone.assetResponse);
+    expect(await (await onRequest(zone.context)).text()).toBe(SHELL_HTML);
     const query = nightContext(`https://pharosville.pharos.watch/?t=22&season=${encodeURIComponent(hostile)}&month=${encodeURIComponent(hostile)}`);
     const html = await (await onRequest(query.context)).text();
     expect(html).not.toContain("alert(1)");
     expect(html.match(/<script\b/g)).toEqual(SHELL_HTML.match(/<script\b/g));
   });
 
-    it("passes a non-HTML or failed asset response through at night", async () => {
-    const json = new Response("{}", { headers: { "content-type": "application/json" } });
-    const a = nightContext("https://pharosville.pharos.watch/", { asset: json });
-    expect(await onRequest(a.context)).toBe(json);
-    const missing = new Response("gone", { status: 404, headers: { "content-type": "text/html" } });
-    const b = nightContext("https://pharosville.pharos.watch/", { asset: missing });
-      expect(await onRequest(b.context)).toBe(missing);
-    });
+  it("passes non-HTML and failed assets through, cancelling unread bodies on HEAD", async () => {
+    for (const [status, type] of [[200, "application/json"], [404, "text/html"]] as const) {
+      const url = "https://pharosville.pharos.watch/?t=22";
+      const asset = new Response("original", { status, headers: { "content-type": type } });
+      expect(await onRequest(nightContext(url, { asset }).context)).toBe(asset);
+      const head = await onRequest(nightContext(url, { asset, method: "HEAD" }).context);
+      expect(head.status).toBe(status);
+      expect(head.body).toBeNull();
+      expect(asset.bodyUsed).toBe(true);
+    }
+  });
 
-    it("passes a conditional 304 HTML response through without running the social-card rewriter", async () => {
-      vi.stubGlobal("HTMLRewriter", class { constructor() { throw new Error("HTMLRewriter must not transform a 304"); } });
-      const asset = new Response(null, { status: 304, statusText: "Not Modified", headers: { "content-type": "text/html; charset=utf-8", etag: '"5f2c0a"' } });
-      const request = new Request(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`);
-      const day = await onRequest({ next: async () => asset, request });
-      expect(day).toBe(asset);
-      expect(day.status).toBe(304);
-      const night = nightContext(`https://pharosville.pharos.watch/?sel=ship.${A_KNOWN_SHIP.id}`, { headers: { "if-none-match": '"5f2c0a-night"' } });
-      const notModified = await onRequest(night.context);
-      expect(notModified.status).toBe(304);
-      expect(await notModified.text()).toBe("");
-    });
+  it.each(["?t=22", "?t=12&sel=ship.usdc-circle", "?t=22&coin=USDC", "?place=lighthouse"])(
+    "fetches a whole asset for %s and gives HEAD the same headers as GET without rewriting the body",
+    async (query) => {
+      vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
+      const url = `https://pharosville.pharos.watch/${query}`;
+      const headers = {
+        range: "bytes=0-99", "if-range": '"5f2c0a"', "if-none-match": '"5f2c0a"', "if-match": '"5f2c0a"',
+        "if-modified-since": "Mon, 09 Nov 2026 00:00:00 GMT", "if-unmodified-since": "Mon, 09 Nov 2026 00:00:00 GMT",
+      };
+      const get = nightContext(url, { headers });
+      const response = await onRequest(get.context);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("etag")).not.toBe('"5f2c0a"');
+      expect(response.headers.get("cache-control")).toBe(`${query.includes("t=") ? "public" : "private"}, max-age=0, must-revalidate`);
+      expect(response.headers.get("vary")).toBe("Accept-Encoding");
+      for (const key of ["last-modified", "content-length", "accept-ranges"]) expect(response.headers.has(key)).toBe(false);
+      const html = await response.text();
+      expect(html.includes('data-pv-hour="night"')).toBe(!query.includes("t=12"));
+      if (query !== "?t=22") expect(html).toContain("Shared ");
+
+      vi.stubGlobal("HTMLRewriter", class { constructor() { throw new Error("Unexpected rewriter"); } });
+      const head = nightContext(url, { method: "HEAD", headers });
+      const probe = await onRequest(head.context);
+      expect(probe.status).toBe(response.status);
+      expect([...probe.headers]).toEqual([...response.headers]);
+      expect(probe.body).toBeNull();
+      expect(head.assetResponse.bodyUsed).toBe(true);
+      for (const { seen } of [get, head]) {
+        expect(seen).toHaveLength(1);
+        expect(seen[0].method).toBe("GET");
+        for (const key of Object.keys(headers)) expect(seen[0].headers.has(key), key).toBe(false);
+      }
+      for (const method of ["GET", "HEAD"]) {
+        const matched = nightContext(url, { method, headers: { "if-none-match": `"other", W/${probe.headers.get("etag")}` } });
+        const cached = await onRequest(matched.context);
+        expect(cached.status).toBe(304);
+        expect(cached.body).toBeNull();
+        expect([...cached.headers]).toEqual([...probe.headers]);
+        expect(matched.assetResponse.bodyUsed).toBe(true);
+      }
+    },
+  );
+
+  it("separates social validators by copy, selection, alias and poster, even with the same base asset", async () => {
+    vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
+    const tags = new Set<string>();
+    for (const query of ["sel=ship.usdc-circle&t=12", "sel=ship.usdt-tether&t=12", "ship=USDC&t=12", "coin=USDC&t=12", "coin=USDC&t=22"]) {
+      const { context } = nightContext(`https://pharosville.pharos.watch/?${query}`, { headers: { "if-none-match": '"5f2c0a", "5f2c0a-night"' } });
+      const response = await onRequest(context);
+      expect(response.status).toBe(200);
+      const etag = response.headers.get("etag")!;
+      expect(etag).toMatch(/^"5f2c0a-card-[0-9a-f]+(-night)?"$/);
+      tags.add(etag);
+      await response.text();
+    }
+    expect(tags.size).toBe(5);
+    const pair = socialCards.core["usdc-circle"];
+    const name = pair[1];
+    try {
+      pair[1] = "Updated name";
+      const changed = nightContext("https://pharosville.pharos.watch/?coin=USDC&t=12", { method: "HEAD" });
+      expect(tags.has((await onRequest(changed.context)).headers.get("etag")!)).toBe(false);
+    } finally { pair[1] = name; }
+  });
+
+  it.each([
+    ['"other", "release,42-night"', 304], ['W/"release,42-night"', 304], ["*", 304],
+    ['"release,42"', 200], ["garbage*token", 200], ['"other", *', 200], ['"*" ', 200],
+  ])("compares quoted opaque tags and standalone wildcards in %s", async (condition, status) => {
+    const cancel = vi.fn();
+    const asset = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new TextEncoder().encode(SHELL_HTML)); },
+      pull(controller) { controller.close(); },
+      cancel,
+    }), { headers: { "content-type": "text/html", etag: 'W/"release,42"' } });
+    const { context } = nightContext("https://pharosville.pharos.watch/?t=22", { asset, headers: { "if-none-match": condition } });
+    const response = await onRequest(context);
+    expect(response.status).toBe(status);
+    expect(response.headers.get("etag")).toBe('W/"release,42-night"');
+    expect(cancel).toHaveBeenCalledTimes(status === 304 ? 1 : 0);
+    await response.text();
+  });
+
+  it("drops a malformed asset validator and skips the rewriter on a downstream 304", async () => {
+    const url = "https://pharosville.pharos.watch/?coin=USDC&t=12";
+    const malformed = new Response(SHELL_HTML, { headers: { "content-type": "text/html", etag: 'bad"' } });
+    const probe = await onRequest(nightContext(url, { asset: malformed, method: "HEAD" }).context);
+    expect(probe.headers.has("etag")).toBe(false);
+    const asset = new Response(null, { status: 304, headers: { "content-type": "text/html" } });
+    expect(await onRequest(nightContext(url, { asset }).context)).toBe(asset);
+  });
 
   it("combines with a social card: the night poster and the ship's text", async () => {
     vi.stubGlobal("HTMLRewriter", FakeHtmlRewriter);
@@ -564,6 +660,14 @@ describe("P2-C alias-aware welcome cards", () => {
     }
   });
 
+  it.each([
+    ["?ship=ship.usdc-circle", "ship.usdc-circle"], ["?coin=ship.usdc-circle", "ship.usdc-circle"],
+    ["?chain=chain.ethereum", "chain.ethereum"], ["?chain=kaia", "chain.klaytn"], ["?chain=op-mainnet", "chain.optimism"],
+    ["?place=place.pharos", "place.pharos"], ["?place=lighthouse", "place.pharos"], ["?place=place.passage", "place.the-roads"],
+  ])("uses the shared alias codec for %s", (query, sel) => {
+    expect(socialCardForAlias(q(query))?.sel).toBe(sel);
+  });
+
   it("names the exact destination and says truthfully what the link does below the gate", () => {
     const card = socialCardForAlias(q("?coin=USDC"))!;
     expect(card.sel).toBe("ship.usdc-circle");
@@ -579,7 +683,7 @@ describe("P2-C alias-aware welcome cards", () => {
     expect(html).toContain('data-pv-sel="ship.usdc-circle"');
     expect(html).toContain("Shared coin link: USD Coin (USDC).");
     expect(metaContent(html, 'meta[property="og:url"]')).toBe("https://pharosville.pharos.watch/?sel=ship.usdc-circle");
-    const odd = makeContext(`https://pharosville.pharos.watch/?coin=${encodeURIComponent("<b>x</b>")}`);
+    const odd = makeContext(`https://pharosville.pharos.watch/?t=12&coin=${encodeURIComponent("<b>x</b>")}`);
     expect(await onRequest(odd.context)).toBe(odd.assetResponse);
   });
 });

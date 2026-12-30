@@ -37,6 +37,12 @@ export const PEG_CURRENCY_VALUES = [
   "MXN",
   "UAH",
   "ARS",
+  "VND",
+  "HKD",
+  "INR",
+  "PLN",
+  "CZK",
+  "AED",
   "GOLD",
   "SILVER",
   "VAR",
@@ -302,6 +308,12 @@ export type FilterTag =
   | "mxn-peg"
   | "uah-peg"
   | "ars-peg"
+  | "vnd-peg"
+  | "hkd-peg"
+  | "inr-peg"
+  | "pln-peg"
+  | "czk-peg"
+  | "aed-peg"
   | "silver-peg"
   | "var-peg"
   | "other-peg"

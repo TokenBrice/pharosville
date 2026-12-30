@@ -7,7 +7,7 @@ import { PLACE_NAME } from "./places";
 import type { PickHit } from "./services";
 import type { HarbourUIStore } from "./store";
 
-export type SlipMode = "still" | "names";
+type SlipMode = "still" | "names";
 
 /** What each mode's slip says, and its way out. */
 const SLIPS: Record<SlipMode, { label: string; line?: string; act: string; key?: string; name?: string }> = {
@@ -16,7 +16,7 @@ const SLIPS: Record<SlipMode, { label: string; line?: string; act: string; key?:
 };
 
 /** The staged moment's subject, for Look: its ship, the landmark that stages it, or none. */
-export function momentSubject(store: HarbourUIStore, m: StagedMoment): { hit: PickHit; name: string } | null {
+function momentSubject(store: HarbourUIStore, m: StagedMoment): { hit: PickHit; name: string } | null {
   const e = m.event;
   const place = (id: string) => ({ hit: { kind: "landmark" as const, id }, name: PLACE_NAME[id] ?? id });
   if (e.kind === "psi-band") return place("pharos");
@@ -28,7 +28,7 @@ export function momentSubject(store: HarbourUIStore, m: StagedMoment): { hit: Pi
 }
 
 /** The Day book's own sentence for a moment (DayBook.tsx prints the same words after its time). */
-export const momentLine = (m: StagedMoment): string => dayBookLine(m.event, "").trim();
+const momentLine = (m: StagedMoment): string => dayBookLine(m.event, "").trim();
 
 /** The moment being staged now (the events service, model/event-hub.ts), or null. */
 function useMoment(store: HarbourUIStore): StagedMoment | null {
@@ -100,8 +100,8 @@ export function Slip({ helpOpen }: { helpOpen?: boolean }) {
 }
 
 /** How long the first-visit whisper stays before it fades by itself. */
-export const WHISPER_MS = 9000;
-export const WHISPER_LINE = "Drag to explore · Scroll to the Atlas · Click any sail or beacon · W for Eight Views, M for music.";
+const WHISPER_MS = 9000;
+const WHISPER_LINE = "Drag to explore · Scroll to the Atlas · Click any sail or beacon · W for Eight Views, M for music.";
 const WHISPER_TOUCH = "Drag to explore · Pinch to the Atlas · Tap any sail or beacon · Open Eight Views for a tour.";
 /** Once a page: a dismissed whisper never returns (a size-gate remount included). */
 let whispered = false;
@@ -155,9 +155,9 @@ export function Whisper() {
     const off = () => setPhase((p) => (p === "on" ? "fading" : p));
     const key = (e: KeyboardEvent) => { if (e.key === "Escape" || e.key === "m" || e.key === "M") off(); };
     const timer = setTimeout(off, WHISPER_MS);
-    const epoch = store.ctx.rig?.inputEpoch;
+    const epoch = store.ctx?.rig?.inputEpoch;
     // a drag or zoom on the canvas bumps the rig's input epoch: let go on the next frame (never set state in it)
-    const stopFrames = store.onFrame(() => { if (store.ctx.rig?.inputEpoch !== epoch) queueMicrotask(off); });
+    const stopFrames = store.onFrame(() => { if (store.ctx?.rig?.inputEpoch !== epoch) queueMicrotask(off); });
     addEventListener("pointerdown", off, true);
     addEventListener("wheel", off, { capture: true, passive: true });
     addEventListener("keydown", key, true);

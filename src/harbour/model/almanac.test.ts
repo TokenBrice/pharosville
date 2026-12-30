@@ -41,6 +41,13 @@ describe("the Watch Almanac", () => {
     expect(watchAlmanac(day(2026, 1, 15)).dry).toBe(0);
   });
 
+  it("counts calendar days: every hour of a date reads the same year phase, through both DST changes and a leap year", () => {
+    for (const [y, m, d] of [[2026, 3, 29], [2026, 3, 30], [2026, 7, 1], [2026, 10, 25], [2026, 10, 26], [2028, 12, 31]] as const) {
+      const at = (h: number, min: number) => watchAlmanac(new Date(y, m - 1, d, h, min)).dry;
+      expect(at(0, 5), `${y}-${m}-${d}`).toBe(at(23, 55));
+    }
+  });
+
   it("groups exact-date anniversaries once per coin and keeps month-only wrecks apart (never a faked day)", () => {
     const wrecks = [
       { id: "a", symbol: "AAA", deathDate: "2022-12-20" },

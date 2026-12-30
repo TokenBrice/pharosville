@@ -2,7 +2,7 @@ import type { EngineContext } from "../engine/types";
 import { assetUrl } from "../engine/assets";
 import { abortable, transport } from "../engine/transport";
 import { isAbort } from "../engine/failure";
-import { buildSdfMipChain, decodeSdfBytes, type SdfMipLevel } from "./sdf-codec";
+import { buildSdfMipChain, decodeSdfBytes, type SdfDecodeReply, type SdfMipLevel } from "./sdf-codec";
 
 /** The baked sea SDF image, rows from minZ: RGBA bytes, and its R (coast distance) channel alone. */
 export interface SdfImage {
@@ -19,17 +19,6 @@ export interface SdfCoast {
   readonly coast: Uint8Array;
   readonly width: number;
   readonly height: number;
-}
-
-interface SdfDecodeReply {
-  id: number;
-  phase?: "coast" | "mips";
-  error?: string;
-  data?: Uint8Array;
-  coast?: Uint8Array;
-  width?: number;
-  height?: number;
-  mips?: SdfMipLevel[];
 }
 
 interface DecodeJob {
@@ -70,7 +59,7 @@ function decodeSdfInWorker(
     const id = 1;
     let settled = false;
     let recovering = false;
-    let coast: Uint8Array | null = null;
+    let coast: SdfCoast | null = null;
     const finish = (error: Error | null, image: SdfImage | null) => {
       if (settled) return;
       settled = true;
@@ -85,7 +74,10 @@ function decodeSdfInWorker(
       if (signal.aborted) { finish(abortError(), null); return; }
       void fallback().then((image) => {
         if (settled) return;
-        finish(null, image && coast ? { ...image, coast } : image);
+        // keep the array the sim already reads, but only while it is this image's own field (a refetch may differ)
+        const same = image && coast && coast.width === image.width && coast.height === image.height
+          && coast.coast.every((v, i) => v === image.coast[i]);
+        finish(null, same ? { ...image, coast: coast!.coast } : image);
       }, (error: unknown) => {
         if (settled) return;
         finish(signal.aborted ? abortError() : error instanceof Error ? error : new Error(String(error)), null);
@@ -99,14 +91,14 @@ function decodeSdfInWorker(
       if (reply.error) { recover(); return; }
       if (reply.phase === "coast") {
         if (!reply.coast || reply.width == null || reply.height == null) { recover(); return; }
-        coast = reply.coast;
-        onCoast({ coast, width: reply.width, height: reply.height });
+        coast = { coast: reply.coast, width: reply.width, height: reply.height };
+        onCoast(coast);
         return;
       }
       if (reply.phase === "mips") {
         const { data, mips, width, height } = reply;
         if (!coast || !data || !mips || width == null || height == null) { recover(); return; }
-        finish(null, { data, coast, width, height, mipmaps: [{ data, width, height }, ...mips] });
+        finish(null, { data, coast: coast.coast, width, height, mipmaps: [{ data, width, height }, ...mips] });
         return;
       }
       recover();

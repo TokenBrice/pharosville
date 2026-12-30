@@ -223,3 +223,22 @@ it("turns a worker decode error into the missing-SDF null fallback", async () =>
   await expect(loadSdfImage(ctx, "/harbour/sea-sdf.bin.br")).resolves.toBeNull();
   assets.dispose();
 });
+
+it.each([["size", 1, 1], ["bytes", 2, 2]])("drops the early coast when the refetched map differs in %s", async (_, w, h) => {
+  const rgba = new Uint8Array([255, 0, 10, 255, 1, 200, 30, 255, 2, 40, 250, 255, 3, 5, 6, 255]);
+  const other = new Uint8Array([9, 8, 7, 255, 6, 5, 4, 255, 3, 2, 1, 255, 0, 1, 2, 255]).slice(0, w * h * 4);
+  const bodies = [encode(rgba, 2, 2), encode(other, w, h)];
+  vi.stubGlobal("fetch", vi.fn(async () => { const body = bodies.shift()!; return { ok: true, arrayBuffer: async () => body }; }));
+  fakeWorker((worker, message, transfer) => {
+    const decoded = decodeSdfBytes(message.buffer);
+    structuredClone({ buffer: message.buffer }, { transfer });
+    void Promise.resolve().then(() => {
+      worker.onmessage?.({ data: { id: message.id, phase: "coast", coast: decoded.coast, width: 2, height: 2 } });
+      worker.onerror?.({ message: "worker crashed", preventDefault() {} });
+    });
+  });
+  const assets = new AssetStore(), ctx = { assets } as EngineContext;
+  const image = await loadSdfImage(ctx, "/harbour/sea-sdf.bin.br"), decoded = decodeSdfBytes(encode(other, w, h));
+  expect(image).toEqual({ ...decoded, mipmaps: buildSdfMipChain(decoded.data, w, h) });
+  assets.dispose();
+});

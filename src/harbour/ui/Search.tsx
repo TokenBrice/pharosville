@@ -6,11 +6,12 @@ import { money, supplyFigure } from "./format";
 import { touchFirst, usePresence, useStore, useUISlice } from "./hooks";
 import { parseSearch, searchCoins, type Searchable } from "./search";
 import { hasObservations, isCompactCurrent, readingSentence, sourceTruth } from "./source-state";
-import { placeName, plotFor, seaZones, ZONE_PANEL } from "./places";
+import { seaZones } from "../layout/geometry";
+import { placeName, plotFor, ZONE_PANEL } from "./places";
 import { getLayout, type PickHit } from "./services";
 import { PHASE_NAME, yardCoins } from "./yard";
 import { deadRecords } from "../model/obituary";
-import { crestInk, portolanPorts, shortPort } from "./PortolanStrip";
+import { crestInk, portolanPorts, SET_PIECES, shortPort } from "./PortolanStrip";
 
 /** The civic and sea destinations after the eight ports in the empty Search (each a panel id). */
 const DESTINATION_PLACES = ["pharos", "shoals", "storm-mast", "wreck-cove"] as const;
@@ -20,18 +21,30 @@ const COMPACT = "(max-width: 960px)";
 /** The bottom corners (Ports, the instruments row): a 14 px inset and a 38 px row at most; the card stops 12 px above. */
 const BOTTOM_CORNERS = 52;
 
+function readViewport() {
+  const v = typeof window !== "undefined" ? window.visualViewport : null;
+  const top = v?.offsetTop ?? 0, height = v?.height ?? innerHeight;
+  return {
+    left: v?.offsetLeft ?? 0,
+    top,
+    width: v?.width ?? innerWidth,
+    height: Math.min(height, innerHeight - BOTTOM_CORNERS - top),
+    compact: typeof matchMedia === "function" && matchMedia(COMPACT).matches,
+  };
+}
+
 interface Item extends Searchable { hit: PickHit; logo: string | null; color: string; note: string; tag?: string; desc?: string; boat?: Boat }
 
 /** '/' search: a compact chart-paper field over coins, harbours and landmarks; ↑/↓ choose, Enter sails there. */
 export function Search({ onClose }: { onClose: () => void }) {
   const searchOpen = useUISlice((s) => s.searchOpen);
   const model = useUISlice((s) => s.model);
-  const [mounted, shown] = usePresence(searchOpen, 180);
+  const [mounted, entered] = usePresence(searchOpen, 180);
   if (!mounted) return null;
-  return <SearchBox shown={shown && searchOpen} model={model} onClose={onClose} />;
+  return <SearchBox shown={searchOpen} entered={entered} model={model} onClose={onClose} />;
 }
 
-function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourModel | null; onClose: () => void }) {
+function SearchBox({ shown, entered, model, onClose }: { shown: boolean; entered: boolean; model: HarbourModel | null; onClose: () => void }) {
   const store = useStore();
   const [q, setQ] = useState("");
   const [active, setActive] = useState(0);
@@ -83,6 +96,10 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
       out.push({ id: `lm:${id}`, symbol: name, name: name.replace(/^The /, ""), supply: null,
         hit: { kind: "landmark", id }, logo: null, color: "var(--rule)", note: zoneIds.has(id) || isReserveZone ? "sea zone" : "landmark" });
     }
+    for (const [id, { name }] of Object.entries(SET_PIECES)) {
+      if (out.some((item) => item.id === "lm:" + id)) continue;
+      out.push({ id: "lm:" + id, symbol: name, name, supply: null, hit: { kind: "landmark", id }, logo: null, color: "var(--rule)", note: "landmark" });
+    }
     return out;
   }, [model, store]);
   // the empty field's curated list: the eight chain harbours round the arc (live vessels and supply), then the civic
@@ -98,9 +115,13 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
       out.push({ id: `dest:${id}`, symbol: placeName(L, id), name: placeName(L, id), supply: null, hit: { kind: "landmark", id }, logo: null, color: "var(--rule)",
         desc: "", note: id === "shoals" || id === "wreck-cove" ? "sea zone" : "landmark" });
     }
+    for (const [id, { name }] of Object.entries(SET_PIECES)) {
+      if (out.some((item) => item.id === "lm:" + id)) continue;
+      out.push({ id: "lm:" + id, symbol: name, name, supply: null, hit: { kind: "landmark", id }, logo: null, color: "var(--rule)", note: "landmark" });
+    }
     return out;
   }, [model, store]);
-  const [viewport, setViewport] = useState(() => ({ left: 0, top: 0, width: innerWidth, height: innerHeight, compact: false }));
+  const [viewport, setViewport] = useState(readViewport);
   const browsing = !q.trim();
   const parsed = useMemo(() => parseSearch(q), [q]);
   const filterNotes = useMemo(() => {
@@ -131,21 +152,18 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
   useEffect(() => {
     const v = window.visualViewport;
     // the visual viewport (a pinch, an on-screen keyboard) bounds the card; so do the bottom corners, while they show in it
-    const update = () => {
-      const top = v?.offsetTop ?? 0, height = v?.height ?? innerHeight;
-      setViewport({ left: v?.offsetLeft ?? 0, top, width: v?.width ?? innerWidth, height: Math.min(height, innerHeight - BOTTOM_CORNERS - top),
-        compact: typeof matchMedia === "function" && matchMedia(COMPACT).matches });
-    };
+    const update = () => setViewport(readViewport());
     update(); v?.addEventListener("resize", update); v?.addEventListener("scroll", update); addEventListener("resize", update);
     return () => { v?.removeEventListener("resize", update); v?.removeEventListener("scroll", update); removeEventListener("resize", update); };
   }, []);
 
   const choose = (i: number) => {
+    if (!shown) return;
     const r = results[i];
     if (r) store.select(r.hit);
   };
   return (
-    <div className="hb-search hb-paper hb-fade" data-shown={shown} data-anchor={viewport.compact ? "corner" : undefined} role="dialog" aria-label="Find a coin"
+    <div className="hb-search hb-paper hb-fade" data-shown={entered && shown} inert={!shown} data-anchor={viewport.compact ? "corner" : undefined} role="dialog" aria-label="Find a coin"
       style={{ left: viewport.left + (viewport.compact ? 12 : viewport.width / 2), top: viewport.top + 12, maxWidth: viewport.width - 24, maxHeight: Math.max(0, viewport.height - 24) }}>
       <div className="hb-search-field">
         <svg width="17" height="17" viewBox="0 0 17 17" aria-hidden="true"><circle cx="7" cy="7" r="5.2" fill="none" stroke="currentColor" strokeWidth="1.3" /><path d="M11 11l4.5 4.5" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" /></svg>
@@ -162,8 +180,9 @@ function SearchBox({ shown, model, onClose }: { shown: boolean; model: HarbourMo
           autoComplete="off"
           spellCheck={false}
           onKeyDown={(e) => {
-            if (e.key === "ArrowDown") { e.preventDefault(); setActive((a) => Math.max(0, Math.min(results.length - 1, a + 1))); }
-            else if (e.key === "ArrowUp") { e.preventDefault(); setActive((a) => Math.max(0, Math.min(results.length - 1, a - 1))); }
+            if (e.nativeEvent.isComposing || !shown) return;
+            if (e.key === "ArrowDown") { e.preventDefault(); setActive(Math.max(0, Math.min(results.length - 1, activeIndex + 1))); }
+            else if (e.key === "ArrowUp") { e.preventDefault(); setActive(Math.max(0, Math.min(results.length - 1, activeIndex - 1))); }
             else if (e.key === "Enter") { e.preventDefault(); choose(activeIndex); }
             else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); onClose(); }
           }}

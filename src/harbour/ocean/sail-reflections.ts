@@ -157,11 +157,6 @@ export function reflectionOpacity(atlasMix: number, night: number, strength = RE
   const a = strength * reflectionContrast(atlasMix) * (1 + (REFLECTION_NIGHT_ALPHA - 1) * Math.min(1, Math.max(0, night)));
   return Math.min(REFLECTION_MAX_ALPHA, a) * (1 - smooth(REFLECTION_ATLAS_FADE[0], REFLECTION_ATLAS_FADE[1], atlasMix));
 }
-/** CPU twin of the sail band's pigment value by day (before dusk / night tinting) at an Atlas mix. */
-export function reflectionSailValue(atlasMix: number): number {
-  return 0.56 * (1 + REFLECTION_SAIL_LIFT * (reflectionContrast(atlasMix) - 1));
-}
-
 /** Oval count for a seed in [0, 1). */
 export function ovalCount(seed: number): number {
   const [lo, hi] = REFLECTION_OVALS;
@@ -169,9 +164,8 @@ export function ovalCount(seed: number): number {
   return Math.min(hi, lo + Math.floor(s * (hi - lo + 1)));
 }
 
-/** 1×1 stand-ins until bindSea hands over the ocean's own textures (no sea: a flat, undamped plane). */
-const FALLBACK_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
-const FALLBACK_WAKE = Object.assign(new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1), { needsUpdate: true });
+/** A 1×1 stand-in until bindSea hands over the ocean's own texture (no sea: a flat, undamped plane). */
+const standIn = (rgba: readonly number[]) => Object.assign(new THREE.DataTexture(new Uint8Array(rgba), 1, 1), { needsUpdate: true });
 
 const toward = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), origin = new THREE.Vector3();
 
@@ -203,14 +197,17 @@ export function sailReflectionMatrix(out: THREE.Matrix4, s: StreakShape, cam: TH
   return len;
 }
 
-/** Nearest-first selection of at most `max` candidates by squared horizontal distance to the camera. */
-export function nearestReflections<T extends { x: number; z: number }>(items: readonly T[], cam: THREE.Vector3, max = MAX_SAIL_REFLECTIONS): T[] {
-  if (items.length <= max) return items.slice();
-  return items
-    .map((it) => ({ it, d: (it.x - cam.x) ** 2 + (it.z - cam.z) ** 2 }))
-    .sort((a, b) => a.d - b.d)
-    .slice(0, max)
-    .map((e) => e.it);
+/**
+ * Nearest-first selection of at most `max` candidates by squared horizontal distance to the camera, written to `out`
+ * (which may be `items` itself: the frame path selects in place, without allocating).
+ */
+export function nearestReflections<T extends { x: number; z: number }>(items: readonly T[], cam: THREE.Vector3, max = MAX_SAIL_REFLECTIONS, out: T[] = []): T[] {
+  if (out !== items) { out.length = 0; for (const it of items) out.push(it); }
+  if (out.length <= max) return out;
+  const { x, z } = cam;
+  out.sort((a, b) => (a.x - x) ** 2 + (a.z - z) ** 2 - ((b.x - x) ** 2 + (b.z - z) ** 2));
+  out.length = max;
+  return out;
 }
 
 export const SAIL_REFLECTION_VERT = /* glsl */ `
@@ -348,6 +345,8 @@ export class SailReflectionSystem implements TierPreparationScope {
   private readonly sail: THREE.InstancedBufferAttribute;
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
+  /** Owned per system: a module-lifetime texture would keep a dispose listener (and its renderer) for every mount. */
+  private readonly standIns = [standIn([255, 0, 0, 255]), standIn([0, 0, 0, 0])] as const;
 
   /** `seaTime`: the ocean's sea clock (the crest phase's t); a private still clock when absent. */
   constructor(max = MAX_SAIL_REFLECTIONS, seaTime: THREE.IUniform<number> = { value: 0 }) {
@@ -374,11 +373,11 @@ export class SailReflectionSystem implements TierPreparationScope {
         // the sea (bindSea: the ocean's shared uniforms); the legacy flat plane until then
         uSeaRide: { value: 0 },
         uSea: { value: new THREE.Vector4(0, 0, 0, 0) },
-        uSdf: { value: FALLBACK_SDF },
+        uSdf: { value: this.standIns[0] as THREE.Texture },
         uSdfBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
         uSceneCenter: { value: new THREE.Vector2(0, 0) },
         uMainlandFade: { value: 0 },
-        uWakeLive: { value: FALLBACK_WAKE },
+        uWakeLive: { value: this.standIns[1] as THREE.Texture },
         uLiveBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
         uRibbonsOn: { value: 0 },
         uWbShoals: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -476,13 +475,21 @@ export class SailReflectionSystem implements TierPreparationScope {
     return !mrt;
   }
 
-  /** Writes the nearest sails (≤ capacity) for this camera. Returns the instance count. */
   /** Bound helper so ocean-system can keep `sail-reflections` lazy-split (type-only import). */
   readonly solarDusk = solarDusk;
 
-  /** `dusk`: the shared solar dusk (solarDusk), 0 when absent. */
+  /** This frame's streaks (scratch: rewritten by every update). */
+  private readonly chosen: SailReflectionInput[] = [];
+
+  /**
+   * Writes the nearest sails (≤ capacity) for this camera. Returns the instance count. `dusk`: the shared solar dusk
+   * (solarDusk), 0 when absent.
+   */
   update(items: readonly SailReflectionInput[], cam: THREE.Vector3, night: number, dusk = 0): number {
-    const chosen = nearestReflections(items.filter((s) => s.set > 0.05 && s.mast > 0.5), cam, this.capacity);
+    const chosen = this.chosen;
+    chosen.length = 0;
+    for (const s of items) if (s.set > 0.05 && s.mast > 0.5) chosen.push(s);
+    nearestReflections(chosen, cam, this.capacity, chosen);
     const sail = this.sail.array as Float32Array;
     let n = 0;
     for (const s of chosen) {
@@ -508,6 +515,7 @@ export class SailReflectionSystem implements TierPreparationScope {
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.mesh.dispose();
+    for (const tex of this.standIns) tex.dispose();
   }
 }
 
@@ -517,6 +525,13 @@ export interface FleetSailTextures { paint: THREE.DataTexture; data: THREE.DataT
 const box = new THREE.Box3(), pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3(), bow = new THREE.Vector3();
 
 const readMatrix = new THREE.Matrix4();
+
+/** Sail records a shorter frame let go, kept for the next longer one. */
+const spareSails: SailReflectionInput[] = [];
+function trimSails(out: SailReflectionInput[], n: number): SailReflectionInput[] {
+  while (out.length > n) spareSails.push(out.pop()!);
+  return out;
+}
 
 /** Pooled: `out` entries are reused frame to frame (no per-sail allocation once the fleet is seen). */
 export function readFleetSails(mesh: THREE.BatchedMesh, tex: FleetSailTextures, out: SailReflectionInput[] = []): SailReflectionInput[] {
@@ -544,13 +559,12 @@ export function readFleetSails(mesh: THREE.BatchedMesh, tex: FleetSailTextures, 
     const p = (i * tex.paintTexels + 4) * 4;
     const mode = paint[p + 3];
     const r = mode > 0.5 ? paint[p] : 0.78, g = mode > 0.5 ? paint[p + 1] : 0.72, b = mode > 0.5 ? paint[p + 2] : 0.6;
-    const e = out[n] ?? (out[n] = { x: 0, z: 0, mast: 0, width: 0, fx: 1, fz: 0, beam: 1, r: 0, g: 0, b: 0, set: 0, seed: 0 });
+    const e = out[n] ?? (out[n] = spareSails.pop() ?? { x: 0, z: 0, mast: 0, width: 0, fx: 1, fz: 0, beam: 1, r: 0, g: 0, b: 0, set: 0, seed: 0 });
     e.x = pos.x; e.z = pos.z; e.mast = mast; e.width = width; e.fx = bow.x; e.fz = bow.z; e.beam = beam;
     e.r = r; e.g = g; e.b = b; e.set = set; e.seed = (i * 0.6180339) % 1;
     n++;
   }
-  out.length = n;
-  return out;
+  return trimSails(out, n);
 }
 
 /** The fleet's BatchedMesh name (fleet-system.ts). */
@@ -565,6 +579,6 @@ export function readSceneFleetSails(scene: THREE.Scene, out: SailReflectionInput
     if (mesh) fleetMeshes.set(scene, mesh); else fleetMeshes.delete(scene);
   }
   const uniforms = mesh?.isBatchedMesh ? fleetUniformsOf(mesh.material) : undefined;
-  if (!mesh || !uniforms) { out.length = 0; return out; }
+  if (!mesh || !uniforms) return trimSails(out, 0);
   return readFleetSails(mesh, { paint: uniforms.uFleetPaint.value, data: uniforms.uFleetData.value, paintTexels: FLEET_PAINT_TEXELS, dataTexels: FLEET_DATA_TEXELS }, out);
 }

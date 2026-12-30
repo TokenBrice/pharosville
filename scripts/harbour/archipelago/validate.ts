@@ -13,27 +13,27 @@ import {
   buildOcclusionBVH, deserializeOcclusionBVH, raycastOcclusionBVH, segmentOccludedByBVH, sweepSphereOcclusionBVH, type OcclusionBVH,
 } from "../../../src/harbour/engine/bvh";
 import type { BridgeSpanV3, HullClass, Vec2, Vec3 } from "../../../src/harbour/layout/types";
-import { bridgeClearanceAt, pathUnderBridges, requiredClearance, type HullProfile } from "../../../src/harbour/sim/bridges";
+import { bridgeClearanceAt, drawnProfiles, pathUnderBridges, requiredClearance, type HullProfile } from "../../../src/harbour/sim/bridges";
 import airDrafts from "../../../src/harbour/sim/hull-air-drafts.json";
 import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits, type SimLayout } from "../../../src/harbour/sim/layout-graph";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { pinePrototypes } from "../../../src/harbour/world/garden/trees";
-import { parseVegetationInstances, VEG_PROTOTYPE_NAMES, type ParsedVegetationInstances } from "../../../src/harbour/world/vegetation-system";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES, type ParsedVegetationInstances } from "../../../src/harbour/world/hbvg-codec";
 import {
   axis, BANNER_CLOTH, bannerMasts, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN,
-  PHAROS_PLATEAU, PHAROS_TOP, plazaCourse, ports, REEF_STACKS, reefStackOutline, strip, WAREHOUSE, type World,
+  PHAROS_PLATEAU, PHAROS_TOP, plazaCourse, pointIn, ports, REEF_STACKS, reefStackOutline, strip, WAREHOUSE, type World,
 } from "./world";
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
-import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
+import { FLORA_FILE, FORECOURT, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
 import { GC_ARCHETYPES, GROUNDCOVER_FILE } from "./groundcover";
-import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
+import { decodeGroundCover } from "../../../src/harbour/world/hbgc-codec";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
   BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
   propFootprint, restY, SHELF_FLOOR, slotEnvelope, slotFootprint, slotPostMargin, TAIL_RANK, type CoveProp, type CoveSlotSpec,
 } from "./cove";
-import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
 import { formFor, heroForm, heroSpread, isHero, KIT_PLAN, TIER_SPREAD } from "../../../src/harbour/fleet/wreck-forms";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {
@@ -58,21 +58,9 @@ function segmentDistance([ax, az]: Vec2, [bx, bz]: Vec2, [px, pz]: Vec2) {
   return Math.hypot(ax + t * dx - px, az + t * dz - pz);
 }
 
-function inside(poly: Vec2[], [x, z]: Vec2) {
-  if (poly.length < 3) return false;
-  let sign = 0;
-  for (let i = 0; i < poly.length; i++) {
-    const [ax, az] = poly[i], [bx, bz] = poly[(i + 1) % poly.length];
-    const c = Math.sign((bx - ax) * (z - az) - (bz - az) * (x - ax));
-    if (c && sign && c !== sign) return false;
-    if (c) sign = c;
-  }
-  return true;
-}
-
-/** Gap between two convex polygons (a point is a 1-gon); negative when they overlap. */
+/** Gap between two simple polygons (a point is a 1-gon), convex or not; negative when they overlap. */
 export function polygonGap(a: Vec2[], b: Vec2[]) {
-  if (a.some(p => inside(b, p)) || b.some(p => inside(a, p))) return -1;
+  if (a.some(p => pointIn(b, p)) || b.some(p => pointIn(a, p))) return -1;
   let d = Infinity;
   const edges = (p: Vec2[]) => p.length === 1 ? [[p[0], p[0]]] : p.map((q, i) => [q, p[(i + 1) % p.length]]);
   for (const [p, q] of edges(a)) for (const [s, t] of edges(b)) {
@@ -155,11 +143,11 @@ function underside(span: BridgeSpanV3, s: number) {
   throw Error("Outside certified arch");
 }
 
-/** Every measured hull profile the fleet can draw: each class's tallest kit rig and every Titan at its true size. */
+/** Every measured hull profile the fleet can draw: each class's rigs, scaled fallbacks included, and every Titan at its true size. */
 export function hullProfiles(w: World): Array<{ id: string; profile: HullProfile }> {
   const L = { loa: w.hull.loa, deckY: w.deckY, mast: w.hull.mastAboveDeck };
   return [
-    ...w.hull.classes.map(cls => ({ id: cls, profile: profileFor(L, w.hull.loa[cls], envelope(cls).beam, cls) })),
+    ...w.hull.classes.flatMap(cls => drawnProfiles(L, cls).map(({ id, profile }) => ({ id: `${cls}/${id}`, profile }))),
     ...airDrafts.filter(h => h.id.startsWith("titan_"))
       .map(h => ({ id: h.id, profile: profileFor(L, h.loa_m, h.beam_m, h.class as HullClass) })),
   ];
@@ -474,18 +462,18 @@ export function checkWreckCove(w: World) {
     const seg = [e.path[i - 1], e.path[i]] as Vec2[];
     for (const r of [...rings, ...feet]) {
       const gap = ringGap(r, seg, true, false) - e.widthM / 2;
-      assert(gap > 6 && !pointInRing(r, seg[0]), `Wreck Cove in fairway ${e.id} (${gap.toFixed(1)} m)`);
+      assert(gap > 6 && !pointIn(r, seg[0]), `Wreck Cove in fairway ${e.id} (${gap.toFixed(1)} m)`);
       fairway = Math.min(fairway, gap);
     }
   }
   for (const other of w.islands) if (other !== island) for (const l of other.land)
-    assert(ringGap(rings[0], l.outer) > 20 && !pointInRing(l.outer, rings[0][0]) && !pointInRing(rings[0], l.outer[0]), "Wreck Cove crowds " + other.id);
-  for (const f of feet) assert(pointInRing(cove.polygon, [(f[0][0] + f[2][0]) / 2, (f[0][1] + f[2][1]) / 2]), "Wreck outside the cove's zone");
+    assert(ringGap(rings[0], l.outer) > 20 && !pointIn(l.outer, rings[0][0]) && !pointIn(rings[0], l.outer[0]), "Wreck Cove crowds " + other.id);
+  for (const f of feet) assert(pointIn(cove.polygon, [(f[0][0] + f[2][0]) / 2, (f[0][1] + f[2][1]) / 2]), "Wreck outside the cove's zone");
   const { target: [tx, ty, tz], distance, pitchDeg } = w.camera.presets.passage, pitch = pitchDeg * Math.PI / 180;
   const eye: Vec3 = [tx, ty + Math.sin(pitch) * distance, tz + Math.cos(pitch) * distance];
   for (const p of w.zones.shoals!.slots) for (let i = 0; i <= 512; i++) {
     const t = i / 512, q: Vec2 = [eye[0] + (p[0] - eye[0]) * t, eye[2] + (p[2] - eye[2]) * t];
-    if (rings.some(r => pointInRing(r, q))) assert(eye[1] + (p[1] - eye[1]) * t > island.maxElevation + 0.5, "Wreck Cove hides a Shoals hull");
+    if (rings.some(r => pointIn(r, q))) assert(eye[1] + (p[1] - eye[1]) * t > island.maxElevation + 0.5, "Wreck Cove hides a Shoals hull");
   }
   return {
     slots: slots.length, sand: slots.filter(s => s.sits === "sand").length, water: slots.filter(s => s.sits === "water").length,
@@ -518,14 +506,6 @@ export function registerPosts(slots: CoveSlotSpec[], arc: ReadonlyArray<{ rank: 
     out.push({ id: dead[m.rank - 1].id, rank: m.rank, item: "wreck_cove_epitaph", x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? 2.2, water: false });
   return out;
 }
-function pointInRing(poly: Vec2[], [x, z]: Vec2) {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-  }
-  return c;
-}
 /** The Acropolis forum's stonework, planters and stoa as plan rectangles. */
 export function forumRects(): Vec2[][] {
   const r = ([x0, z0, x1, z1]: number[]): Vec2[] => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
@@ -545,6 +525,27 @@ export function checkForum(w: World) {
       least = Math.min(least, gap);
     }
   }
+  return least;
+}
+
+/** Least share of the western forecourt left as open paving. */
+export const FORECOURT_OPEN_MIN = 0.65;
+/** The western forecourt's runner, basin and parterres stay 1 m clear of every civic plinth and leave its court open. */
+export function checkForecourt(w: World) {
+  const { court, runner, basin: { c, size }, parterres } = FORECOURT, basin = [c[0] - size / 2, c[1] - size / 2, c[0] + size / 2, c[1] + size / 2];
+  const area = ([x0, z0, x1, z1]: number[]) => (x1 - x0) * (z1 - z0), dressing = [basin, ...parterres];
+  let least = Infinity;
+  for (const plot of w.civic) {
+    const [px, , pz] = plot.position, plinth = box([px, pz], plot.rotationY, plot.footprint[0] + 4, plot.footprint[1] + 4);
+    for (const [x0, z0, x1, z1] of [...runner, ...dressing]) {
+      const gap = polygonGap([[x0, z0], [x1, z0], [x1, z1], [x0, z1]], plinth);
+      assert(gap >= 1, `Western forecourt clips the ${plot.id} plinth (${gap.toFixed(2)} m)`);
+      least = Math.min(least, gap);
+    }
+  }
+  for (const r of dressing) assert(r[0] >= court[0] && r[1] >= court[1] && r[2] <= court[2] && r[3] <= court[3], "Forecourt dressing outside its court");
+  const open = 1 - dressing.reduce((sum, r) => sum + area(r), 0) / area(court);
+  assert(open >= FORECOURT_OPEN_MIN, `Western forecourt only ${(100 * open).toFixed(1)}% open`);
   return least;
 }
 
@@ -787,7 +788,7 @@ export function canopyCoverage(coast: CoastGrid, terrain: OcclusionBVH, solid: O
   }
   let ground = 0, covered = 0;
   for (let x = -759; x < 760; x += 2) for (let z = -759; z < 760; z += 2) {
-    if (coastDistance(coast, x, z) > -2 || skip.some(r => pointInRing(r, [x, z]))) continue;
+    if (coastDistance(coast, x, z) > -2 || skip.some(r => pointIn(r, [x, z]))) continue;
     const t = down(terrain, x, z), s = down(solid, x, z);
     if (t < 1 || s > t + 0.05) continue;
     ground++;
@@ -837,7 +838,7 @@ export function checkFlora(parsed: ParsedVegetationInstances, bvh: OcclusionBVH,
     const shore = coastDistance(coast, t.x, t.z);
     assert(shore < 0.75 && t.y > 0.8, `Flora off the land (${shore.toFixed(2)} m, y ${t.y.toFixed(2)}) ${at}`);
     // footprints first: no terrace-edge allowance ever excuses a tree on a civic plinth or a monument plaza
-    for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [t.x, t.z]), `Flora on ${id}: ${at}`);
+    for (const { id, poly } of [...civic, ...plazas]) assert(!pointIn(poly, [t.x, t.z]), `Flora on ${id}: ${at}`);
     const ground = down(bvh, t.x, t.z);
     // a trunk within 6 cm of a terrace edge can land on either side of the quantised wall (as in the BVH / render
     // check), but it must still be seated on one of them: some ground sample beside it within FLORA_SEAT
@@ -953,7 +954,16 @@ export function cellTriangles(doc: Document, name: string) {
   return Float32Array.from(out);
 }
 
+/** The URLs the runtime loads are exactly the installed files: a layout that lists no cells mounts no islands. */
+export function checkRuntimeUrls(w: World) {
+  assert.deepEqual(w.archipelago.cells, cells.map(id => `/harbour/${id}.glb`), "Runtime cell list");
+  assert.equal(w.archipelago.occlusionBvh, "/harbour/occlusion.bvh", "Runtime occlusion BVH");
+  assert.equal(w.sea.sdf, "/harbour/sea-sdf.webp", "Runtime sea SDF");
+  assert.equal(w.sea.fairways, "/harbour/fairways.png", "Runtime fairways");
+}
+
 export async function checkAssets(dir: string, png: string, w: World) {
+  checkRuntimeUrls(w);
   const file = (name: string) => join(dir, name);
   const coast = await readCoast(png, w);
   const raw = (path: string) => sharp(path).ensureAlpha().raw().toBuffer();
@@ -986,7 +996,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   const flora = readFlora(await readFile(file(FLORA_FILE)));
   const waterline = checkWaterline(bvh, w);
   const civicSamples = checkCivic(bvh, w, coast);
-  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), farPorts = checkFarPorts(w), wreckCove = checkWreckCove(w);
+  const reefClearance = checkReefStacks(w), forumClearance = checkForum(w), forecourtClearance = checkForecourt(w), farPorts = checkFarPorts(w), wreckCove = checkWreckCove(w);
   const monumentClearance = checkMonuments(bvh, w, coast), bannerMastCount = checkBannerMasts(w, coast), portPigments = checkPortPigments();
   for (const light of w.lights) if (light.color) checkColor(light.color);
   const solid: Float32Array[] = [], terrain: Float32Array[] = [], foliage: Float32Array[] = [], skin: Float32Array[] = [], visible: Float32Array[] = [];
@@ -1060,7 +1070,7 @@ export async function checkAssets(dir: string, png: string, w: World) {
   }
   return { ...capacity, triangles, airMargin, tightest, gltfErrors: 0, bytes, glbBytes: total, bvhBytes: binary.byteLength, kinds, civicSamples, rays,
     canopy: +canopy.toFixed(4), groundM2: ground, waterline, reefStacks: REEF_STACKS.length, reefClearance: +reefClearance.toFixed(2),
-    forumClearance: +forumClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
+    forumClearance: +forumClearance.toFixed(2), forecourtClearance: +forecourtClearance.toFixed(2), farPorts, portMonuments: w.archipelago.portMonuments!.length,
     flora: floraSeats.count, floraSeat: floraSeats.seat, floraBytes: (await readFile(file(FLORA_FILE))).byteLength,
     groundcover: { ...groundcover, bytes: coverBytes.byteLength },
     monumentClearance: +monumentClearance.toFixed(2), bannerMasts: bannerMastCount, portPigments, wreckCove, parity };
@@ -1173,7 +1183,7 @@ export function checkGroundCover(bytes: Uint8Array, skin: OcclusionBVH, w: World
       assert(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), "Non-finite ground cover " + at);
       const shore = coastDistance(coast, x, z);
       assert(shore < 0.75 && y > 0.5, `Ground cover off the land (${shore.toFixed(2)} m, y ${y.toFixed(2)}) ${at}`);
-      for (const { id, poly } of [...civic, ...plazas]) assert(!inside(poly, [x, z]), `Ground cover on ${id}: ${at}`);
+      for (const { id, poly } of [...civic, ...plazas]) assert(!pointIn(poly, [x, z]), `Ground cover on ${id}: ${at}`);
       const ground = down(skin, x, z), off = Math.abs(ground - y);
       if (off >= GROUNDCOVER_SEAT) {
         const side = edgeSamples(skin, x, z).reduce((best, v) => Math.min(best, Math.abs(v - y)), Infinity);

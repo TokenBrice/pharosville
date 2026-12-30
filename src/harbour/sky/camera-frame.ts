@@ -13,7 +13,7 @@ export class SkyCameraFrame {
     resolution: new THREE.Vector2(), fov: 0, aspect: 0,
   };
   /** bandInFrame: the pretend horizon band's top edge shows in the frame (the legacy card would be visible on v1/v2). */
-  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0, bandInFrame: false };
+  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, bandInFrame: false };
   private readonly tmp = new THREE.Vector3();
 
   syncLayout(layout: HarbourLayout | undefined): void {
@@ -63,12 +63,9 @@ export class SkyCameraFrame {
     const depr = Math.atan(camY / R);
     // The top ray can point above horizontal in a low camera. Keep its signed angle and the usual overscan.
     const yTop = camY - R * Math.tan(pitch - vfov / 2 - 0.06);
-    const rightX = Math.cos(fwdAz), rightZ = Math.sin(fwdAz);
-    const lateral = rig.target.x * rightX + rig.target.z * rightZ;
     const geometry = this.geometry;
     geometry.fwdAz = fwdAz; geometry.vfov = vfov; geometry.halfH = halfH; geometry.pitch = pitch;
-    geometry.R = R; geometry.depr = depr; geometry.rightX = rightX; geometry.rightZ = rightZ;
-    geometry.lateralDeg = (lateral / 1) * (180 / Math.PI);
+    geometry.R = R; geometry.depr = depr;
     geometry.bandInFrame = yTop > 0;
     return true;
   }

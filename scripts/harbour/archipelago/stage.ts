@@ -1,27 +1,33 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { simSeedKey } from "../../../src/harbour/sim/seeds";
-import { compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
+import { COMPILER_OUTPUTS, compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
 import { generateMeshes } from "./mesh-gen";
 import { bakeMaps, readCoast } from "./sdf-gen";
 import { checkAssets } from "./validate";
-import { buildWorld, cells, type World } from "./world";
+import { buildWorld, type World } from "./world";
 
 export const root = fileURLToPath(new URL("../../../", import.meta.url));
 const data = "src/harbour/data", pub = "public/harbour", assets = "assets/harbour";
 export const layout = data + "/layout.json", manifest = assets + "/archipelago-manifest.json";
 const seeds = data + "/sim-seeds.json";
 const png = assets + "/sea-sdf.png";
-const payload = [
-  ...cells.flatMap(id => [id + ".glb", id + ".glb.gz"]),
-  "occlusion.bvh", "archipelago-flora.bin", "archipelago-groundcover.bin", "sea-sdf.webp", "fairways.png",
-].map(p => pub + "/" + p).concat(png);
-const files = [...payload, seeds, layout];
-const targets = [...files, manifest];
+/** Everything a publish installs, in order; the manifest is last. */
+export const targets = COMPILER_OUTPUTS;
+assert.deepEqual(targets.slice(-3), [seeds, layout, manifest], "The seeds, the layout and the manifest install last");
+const payload = targets.slice(0, -3);
+/**
+ * Encodings whose bytes depend on the runtime's zlib or libwebp (Node 26's zlib 1.4 deflates the same GLB differently):
+ * installed and backed up like the rest, but never hashed into the world digest or the manifest. checkAssets() proves
+ * them instead by content: each .glb.gz inflates to its .glb, and sea-sdf.webp decodes to the pixels of sea-sdf.png.
+ */
+const derived = new Set(payload.filter(p => p.endsWith(".glb.gz") || p.endsWith(".webp")));
+const canonical = payload.filter(p => !derived.has(p));
+const files = [...canonical, seeds, layout];
 const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const encode = (data: unknown) => JSON.stringify(data) + "\n";
 const json = async (file: string) => JSON.parse(await readFile(file, "utf8"));
@@ -61,7 +67,7 @@ async function sourceHash() {
 async function digest(dir: string, world: World) {
   const clean = { ...world, archipelago: { ...world.archipelago, digest: "" } };
   const seed = await json(join(dir, seeds));
-  return hash(encode([clean, { ...seed, key: "" }, await snapshot(dir, payload)]));
+  return hash(encode([clean, { ...seed, key: "" }, await snapshot(dir, canonical)]));
 }
 
 function simulate(dir: string, check = false) {
@@ -130,25 +136,113 @@ async function replace(temp: string | null, path: string) {
   else await rm(path, { force: true });
 }
 
-// Cross-directory installs use atomic sibling renames, manifest last, and
-// reverse-order restoration. As in the Blender build, readers must be stopped.
+interface LockOwner { pid: number; token: string; startedAt: string; stage: string; mode: "publish" | "rollback" }
+
+function alive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/** Take the lock with its owner already inside: a rename onto a held (non-empty) lock fails, so no lock is ever anonymous. */
+async function acquire(lock: string, owner: LockOwner) {
+  const claim = lock + "." + randomUUID();
+  await mkdir(claim);
+  try {
+    await write(join(claim, "owner.json"), owner);
+    await rename(claim, lock);
+  } catch (error) {
+    await rm(claim, { recursive: true, force: true });
+    if (!["ENOTEMPTY", "EEXIST"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+    const held: LockOwner = await json(join(lock, "owner.json"));
+    if (alive(held.pid)) throw Error(`Another ${held.mode} is running (pid ${held.pid}, since ${held.startedAt})`, { cause: error });
+    return held;
+  }
+  return null;
+}
+
+/** Swap just the owner, never leaving a gap in which an ordinary publisher could acquire the lock.
+ * The exclusive claim becomes owner.json in the same rename that releases the claim. */
+async function takeOver(lock: string, dead: LockOwner, owner: LockOwner) {
+  const claim = lock + ".recovery.lock", path = join(lock, "owner.json");
+  const handle = await open(claim, "wx");
+  try {
+    try {
+      const held: LockOwner = await json(path);
+      // Compare the entire record so interrupted pre-token publications can still be recovered.
+      assert.deepEqual(held, dead, "Publish lock owner changed during recovery");
+      assert(!alive(held.pid), "Publish lock owner is alive");
+      await handle.writeFile(encode(owner));
+    } finally {
+      await handle.close();
+    }
+    await rename(claim, path);
+  } catch (error) {
+    await rm(claim, { force: true });
+    throw error;
+  }
+}
+
+/**
+ * Undo a publish or rollback whose process died part-way: every installed target must be exactly the file from before
+ * or after that publish (a third content is someone's edit, and is refused), and each goes back to the one before.
+ */
+async function recover(stage: string, install: string, before: Snapshot, after: Snapshot) {
+  const now = await snapshot(install), previous = join(stage, "previous");
+  const edited = targets.filter(name => now[name] !== before[name] && now[name] !== after[name]);
+  assert(!edited.length, "Installed files changed since the interrupted publish: " + edited.join(", "));
+  const moved = targets.filter(name => now[name] !== before[name]);
+  const kept = await snapshot(previous, moved);
+  for (const name of moved) assert.equal(kept[name], before[name], "Backup changed " + name);
+  for (const name of moved.reverse()) await replace(await prepare(install, name, await read(previous, name), before[name]), join(install, name));
+  assert.deepEqual(await snapshot(install), before, "Recovery verification");
+  // the dead run's own copies beside the targets (prepare()'s names; nothing else is touched)
+  for (const folder of new Set(targets.map(name => dirname(join(install, name))))) {
+    const names = targets.map(name => basename(name));
+    for (const entry of await readdir(folder).catch(() => [] as string[])) {
+      const at = entry.search(/\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/);
+      if (at > 0 && names.includes(entry.slice(0, at))) await rm(join(folder, entry), { force: true });
+    }
+  }
+}
+
+/**
+ * Cross-directory installs use atomic sibling renames, manifest last, and reverse-order restoration. As in the Blender
+ * build, readers must be stopped. A publisher killed part-way leaves its lock and a mix of old and new targets: rolling
+ * back the same stage restores them (recover) and frees the lock; anything else refuses until then.
+ */
 export async function installStage(stage: string, rollback: boolean, install = root) {
   stage = await realpath(stage);
   install = await realpath(install);
   assert(stage !== install);
   const lock = join(install, ".archipelago-publish.lock");
-  await mkdir(lock);
+  const owner: LockOwner = { pid: process.pid, token: randomUUID(), startedAt: new Date().toISOString(), stage, mode: rollback ? "rollback" : "publish" };
+  const dead = await acquire(lock, owner);
+  if (dead) {
+    if (!rollback || dead.stage !== stage)
+      throw Error(`An interrupted ${dead.mode} (pid ${dead.pid}) left the installed world half switched. Restore it first: npm run world:rollback -- --stage ${dead.stage}`);
+    await takeOver(lock, dead, owner);
+  }
   const temps: string[] = [];
+  let stuck = false;
   try {
     const previous = join(stage, "previous");
     const { before, after }: { before: Snapshot; after: Snapshot } = await json(join(stage, "publication.json"));
-    const [from, to, source] = rollback ? [after, before, previous] : [before, after, stage];
-    if (!rollback) {
-      await checkStage(stage);
-      await mkdir(previous);
+    if (dead) {
+      stuck = true;
+      await recover(stage, install, before, after);
+      stuck = false;
+      return;
     }
+    const [from, to, source] = rollback ? [after, before, previous] : [before, after, stage];
+    if (!rollback) await checkStage(stage);
     assert.deepEqual(await snapshot(source), to, "Source changed");
     assert.deepEqual(await snapshot(install), from, "Installed files changed");
+    // `install` is proven to be `before`, so a backup left by an earlier refused or undone publish is simply rewritten
+    if (!rollback) await mkdir(previous, { recursive: true });
     const pending = [];
     for (const name of targets) {
       const backup = await read(install, name);
@@ -171,12 +265,24 @@ export async function installStage(stage: string, rollback: boolean, install = r
       }
       assert.deepEqual(await snapshot(install), to, "Install verification");
     } catch (error) {
-      for (const { name, backup } of done.reverse())
-        await replace(await prepare(install, name, backup, from[name]), join(install, name));
+      stuck = true;
+      for (const { name, backup } of done.reverse()) {
+        const restored = await prepare(install, name, backup, from[name]);
+        if (restored) temps.push(restored);
+        await replace(restored, join(install, name));
+      }
+      stuck = false;
       throw error;
     }
+  } catch (error) {
+    if (stuck) throw Error(`${(error as Error).message}. The installed world is half switched and the lock is kept. Once this is fixed, run: npm run world:rollback -- --stage ${stage}`, { cause: error });
+    throw error;
   } finally {
     await Promise.all(temps.map(t => rm(t, { force: true })));
-    await rm(lock, { recursive: true });
+    if (!stuck) {
+      const held: LockOwner = await json(join(lock, "owner.json"));
+      assert(held.pid === owner.pid && held.token === owner.token, "Publish lock owner changed before release");
+      await rm(lock, { recursive: true });
+    }
   }
 }

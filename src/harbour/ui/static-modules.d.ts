@@ -1,11 +1,11 @@
 declare module "virtual:pharosville-cemetery" {
-  import type { CemeteryScenery } from "@/harbour/ui/static-data";
+  import type { CemeteryScenery } from "@/harbour/model/static-data";
   const rows: CemeteryScenery[];
   export default rows;
 }
 
 declare module "virtual:pharosville-cemetery-narratives" {
-  import type { CemeteryEntry } from "@/harbour/ui/static-data";
+  import type { CemeteryEntry } from "@/harbour/model/static-data";
   const rows: CemeteryEntry[];
   export default rows;
 }

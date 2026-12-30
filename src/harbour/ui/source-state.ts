@@ -1,6 +1,14 @@
+import type { HarbourUIStore } from "./store";
 import { useSyncExternalStore } from "react";
+import { asDewsBand, DEWS_LEVEL } from "../model/readings";
 import { isTokenizedFund, type EndpointKey, type EndpointTruth, type HarbourModel, type HarbourPayloads } from "../model/types";
 import { truthCopy, type ReadingName } from "./truth-copy";
+
+/** Individual stress signals, independent of the supply-weighted weather. */
+export function isAlertBand(value: string | null | undefined): boolean {
+  const band = asDewsBand(value);
+  return band != null && DEWS_LEVEL[band] >= DEWS_LEVEL.ALERT;
+}
 
 export const READING_NAMES: Record<EndpointKey, ReadingName> = {
   stablecoins: "Supply", chains: "Chain comparisons", stability: "PSI", pegSummary: "Peg readings",
@@ -9,12 +17,12 @@ export const READING_NAMES: Record<EndpointKey, ReadingName> = {
 const ABSENT: EndpointTruth = { state: "unavailable", reason: "no-observation", ageSec: null, serverStatus: null };
 
 /** A peg or stress observation is still useful when its USD weight is unknown. */
-function coverage(model: HarbourModel | null, key: EndpointKey) {
+function coverage(model: HarbourModel | null, key: EndpointKey, includeConfirmed = false) {
   if (!model || (key !== "pegSummary" && key !== "stress")) return null;
   let total = 0, observed = 0, count = 0, incomplete = false;
   for (const b of model.boats) {
     if (b.state === "wrecked" || isTokenizedFund(b)) continue;
-    const seen = key === "pegSummary" ? b.pegDeviationBps != null && Number.isFinite(b.pegDeviationBps) : b.dews != null;
+    const seen = key === "pegSummary" ? (includeConfirmed && b.activeDepeg) || (b.pegDeviationBps != null && Number.isFinite(b.pegDeviationBps)) : b.dews != null;
     if (seen) count++;
     if (b.supply == null) { incomplete = true; continue; }
     total += b.supply;
@@ -47,7 +55,7 @@ export function isCompactCurrent(model: HarbourModel | null, key: EndpointKey): 
 }
 
 /** Partial observations must stay distinguishable from complete coverage after rounding. */
-export function coveragePercent(share: number): number {
+function coveragePercent(share: number): number {
   return share === 1 ? 100 : Math.min(99.99, Number((share * 100).toFixed(2)));
 }
 
@@ -58,7 +66,8 @@ export function coverageLabel(share: number): string {
 }
 
 export function readingSentence(model: HarbourModel | null, key: EndpointKey): string {
-  const observed = coverage(model, key);
+  // A confirmed depeg supports the observation sentence, even when a numeric deviation is unavailable for sound.
+  const observed = coverage(model, key, true);
   const share = observed?.share;
   const truth = sourceTruth(model, key);
   const partial = !!observed?.count && share != null && share < 1;
@@ -79,8 +88,21 @@ export function observedEmpty(model: HarbourModel | null, reading: "shoals" | "a
     ? truthCopy({ kind: "observed-empty", reading }) : readingSentence(model, key);
 }
 
-export function qualificationCopy(payloads: HarbourPayloads | undefined): string {
-  return truthCopy({ kind: "psi-qualification", ...payloads?.stability?.data?.current?.inputDegradation });
+export function qualificationCopy(model: HarbourModel | null): string {
+  const psi = model?.readings.psi;
+  return psi?.lit && psi.qualified && sourceTruth(model, "stability").state === "current"
+    ? truthCopy({ kind: "psi-qualification", ...psi.inputDegradation }) : "";
+}
+
+export function modelPayloads(store: HarbourUIStore): Readonly<HarbourPayloads> | undefined {
+  const services = store.ctx?.services;
+  return services?.get("model-payloads") ?? services?.get("feed")?.payloads;
+}
+
+/** Older stores expose only the live feed. Withhold rows received after the installed model. */
+export function installedData<K extends EndpointKey>(store: HarbourUIStore, model: HarbourModel | null, key: K) {
+  const snap = modelPayloads(store)?.[key];
+  return snap && model?.truth[key]?.receivedAtMs === snap.fetchedAtMs ? snap.data : undefined;
 }
 
 // Visible disclosures share one clock; no route/model rebuilds or timer when the last one closes.
@@ -97,11 +119,7 @@ function subscribeClock(fn: () => void): () => void {
 }
 /** Never report a clock older than the timestamp guard's own: a payload arriving between 60 s ticks must not look
  *  future-dated to report/digest reads (`truth.ts`), which flipped currentSource false for up to a minute. */
-function clampedClock(tick: number): number {
-  const current = Date.now();
-  return current > tick ? current : tick;
-}
-export const useReadingNow = (): number => {
+export const useReadingNow = (minMs = 0): number => {
   const tick = useSyncExternalStore(subscribeClock, () => clockNow, () => clockNow);
-  return clampedClock(tick);
+  return Math.max(tick, minMs);
 };

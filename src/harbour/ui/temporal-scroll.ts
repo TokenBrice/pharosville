@@ -17,6 +17,14 @@ export function archiveStamp(sec: number): string {
   return `ARCHIVE · ${utcDay(sec)} UTC`;
 }
 
+/** Warm archival proof paper with a complete light-ink token set (holds >= 7:1 contrast even in Night palette). */
+export const ARCHIVE_PROOF_STYLE = {
+  background: "#efe4cc", color: "#221d16",
+  "--paper": "#efe4cc", "--paper-2": "#e6d8bc", "--paper-3": "#dccaa8", "--face": "#f7efe1",
+  "--ink": "#221d16", "--ink-2": "#3b342a", "--ink-3": "#504639", "--brass-ink": "#58421b",
+  "--rule": "#8a7a5f", "--neat": "#5b4a7a", "--edge": "#7d6d52", "--link": "#22466b", "--focus": "#5b4a7a",
+} as React.CSSProperties;
+
 /** Archival inks (muted, never the live PSI inks, never scarlet): indigo-teal through umber to sumi. */
 export const ARCHIVE_INK: Readonly<Record<ConditionBand, string>> = {
   BEDROCK: "#3d6b6a",
@@ -63,7 +71,7 @@ export function playStep(i: number, n: number): { index: number; done: boolean }
 /** Stepping cadence (ms per day): slower and transition-free under reduced motion. */
 export const PLAY_MS = { normal: 900, reduced: 1800 } as const;
 
-export interface ComponentRow { key: keyof PsiComponentsReading; label: string; pts: number }
+interface ComponentRow { key: keyof PsiComponentsReading; label: string; pts: number }
 /** A day's components as points moved (deductions negative, the trend signed); [] when not recorded. */
 export function componentRows(c: PsiComponentsReading | null): ComponentRow[] {
   if (!c) return [];

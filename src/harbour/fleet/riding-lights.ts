@@ -203,6 +203,7 @@ export class RidingLights {
     this.mat.uniforms.uSea.value = sea;
     this.object.visible = glow > 0.002 && this.n > 0;
     this.geo.setDrawRange(0, this.n);
+    if (!this.n) return;
     for (const name of ["position", "aColor", "aInfo"]) {
       const at = this.geo.getAttribute(name) as THREE.BufferAttribute;
       at.clearUpdateRanges(); at.addUpdateRange(0, this.n * at.itemSize); at.needsUpdate = true;

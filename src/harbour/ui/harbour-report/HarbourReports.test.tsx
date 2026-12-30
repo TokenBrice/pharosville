@@ -146,3 +146,19 @@ describe("admitted idle recorder", () => {
     stop();
   });
 });
+
+it("cancels pending work and clears the frozen baseline on removal in another tab", () => {
+  const f = reportFixture(), h = harness(f);
+  localStorage.setItem(READING_KEY, serializeObservation(browserObservation(f.model, f.payloads, now)!));
+  const cancel = vi.fn();
+  vi.stubGlobal("requestIdleCallback", () => 99);
+  vi.stubGlobal("cancelIdleCallback", cancel);
+  const stop = recorder.recordReading(h.store);
+  expect(recorder.readingSession().getSnapshot().prior).toBeTruthy();
+  localStorage.removeItem(READING_KEY);
+  dispatchEvent(new StorageEvent("storage", { key: READING_KEY, newValue: null }));
+  expect(recorder.readingSession().getSnapshot().prior).toBeNull();
+  expect(recorder.readingSession().canSave()).toBe(false);
+  expect(cancel).toHaveBeenCalledWith(99);
+  stop();
+});

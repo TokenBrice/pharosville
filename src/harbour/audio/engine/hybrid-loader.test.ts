@@ -371,3 +371,60 @@ describe("hybrid sample store", () => {
     expect(ready.length).toBe(8);
   });
 });
+
+describe("hybrid sample store: live sources and the ledger", () => {
+  const preloaded = (ledger: Ledger, onEvict?: (id: string) => void) => {
+    const predecoded = new Map([["a", buffer()], ["b", buffer()]]);
+    const store = createHybridLoader(context(), ledger, { manifest: take, predecoded, ...(onEvict ? { onEvict } : {}) });
+    store.materialize(["a", "b"]);
+    return store;
+  };
+
+  it("keeps an evicted sample on the ledger until its last reader lets go, and says it was evicted", () => {
+    const ledger = new Ledger(), evicted: string[] = [], store = preloaded(ledger, (id) => evicted.push(id));
+    expect(ledger.bytes).toBe(1280);
+    const one = store.acquire!("a")!, two = store.acquire!("a")!;
+    expect(store.acquire!("nope")).toBeNull();
+    store.evict("a");
+    expect(evicted).toEqual(["a"]);
+    expect(store.get("a")).toBeNull();
+    expect([store.bytes, ledger.bytes]).toEqual([1280, 1280]);
+    one(); one(); // (idempotent)
+    expect(ledger.bytes).toBe(1280);
+    two();
+    expect([store.bytes, ledger.bytes]).toEqual([640, 640]);
+  });
+
+  it("under pressure gives up an idle sample before a sounding one, and claims room only when bytes came back", () => {
+    const ledger = new Ledger(), stops = new Map<string, () => void>();
+    const store = preloaded(ledger, (id) => stops.get(id)?.());
+    const free = store.acquire!("a")!; // the older of the two, but it sounds
+    expect(store.evictOldest!()).toBe(true);
+    expect([store.get("a"), store.get("b")].map(Boolean)).toEqual([true, false]);
+    expect(store.evictOldest!()).toBe(false); // its reader has not stopped: nothing freed yet
+    expect(ledger.bytes).toBe(640);
+    free();
+    expect(ledger.bytes).toBe(0);
+    // and when the owner stops the reads in onEvict, the room is there at once
+    const again = preloaded(new Ledger(), (id) => stops.get(id)?.());
+    for (const id of ["a", "b"]) stops.set(id, again.acquire!(id)!);
+    expect(again.evictOldest!()).toBe(true);
+    expect(again.bytes).toBe(640);
+  });
+
+  it("shares one decoder per format, and decodes on the live context when no more may be made", async () => {
+    let made = 0;
+    vi.stubGlobal("OfflineAudioContext", class {
+      constructor(readonly ch: number, readonly len: number, readonly sampleRate: number) { if (made > 0) throw new Error("too many contexts"); made++; }
+      decodeAudioData = async () => buffer();
+    });
+    const live = vi.fn(async () => buffer()), other = sample("d", { sampleRate: 24000 });
+    const store = createHybridLoader(context(live), new Ledger(), {
+      fetch: async (url) => (url === HYBRID_MANIFEST_URL ? Response.json(manifest(a, b, c, other)) : mp3()),
+    });
+    await store.request(["a", "b", "c", "d"]);
+    expect(made).toBe(1);
+    expect(live).toHaveBeenCalledTimes(1);
+    expect(["a", "b", "c", "d"].every((id) => store.get(id))).toBe(true);
+  });
+});

@@ -37,7 +37,7 @@ status. Optional endpoint arrivals do not repeatedly restart a broken worker.
 Worker loss after an install instead holds the installed payloads with honest
 aging, without replacing the fleet or planning on the frame.
 
-**NFS-055 approved trial:** if stablecoins remains pending, the poster holds for
+**Pending readings.** If stablecoins remains pending, the poster holds for
 2000 ms from this mount's first completed-render callback (not navigation, engine
 construction or init completion). The first boatless completed frame at/after that
 deadline starts the usual crossfade, with “Waiting for the fleet’s readings.”
@@ -49,8 +49,7 @@ pending-only deadline. A later success/failure updates arrival copy if it is sti
 mounted, without restarting the fade. The existing UI's unavailable-data state
 remains the truth surface once the arrival shell is gone.
 
-Poster fade is **500 ms** (Decision #4, down from 1100 ms; `poster.ts`
-`POSTER_FADE_MS`), shared by the arrival card's fade and the HUD's rise
+Poster fade is **500 ms** (`poster.ts` `POSTER_FADE_MS`), shared by the arrival card's fade and the HUD's rise
 (`--t-reveal`); the existing reduced-motion 400 ms opacity fade remains in force.
 Its removal fallback is 700 ms, and the shell unmounts 600 ms after crossfade
 start. The poster is registered (`wake.ts posterRegistration`) through the
@@ -63,14 +62,13 @@ The denied welcome enables analytics only after a paint opportunity. There is no
 app-owned Cloudflare beacon injector; CDN-injected scripts are outside this runtime's
 ownership.
 
-**NFS-036 approved trial:** `systems.ts` registers lightweight life/identity wrappers
+**Deferred life and identity.** `systems.ts` registers lightweight life/identity wrappers
 under the original names and in the original positions. Dynamic imports begin only
 when Engine calls their already-deferred init slots after the first frame; identity
 still follows completed life init. The wrappers forward lifecycle calls and propagate
 import/init errors to Engine's existing handler. `?defer=0` still initializes these
 same slots during boot. People, gulls and sea labels can therefore appear later
-while their chunks load; these changes require arrival-filmstrip/operator acceptance,
-not merely matching settled scenery.
+while their chunks load.
 
 Deferred life/identity preparation retries transient material-disposal aborts up
 to three times per added root. Continued supersession warns and retains the
@@ -97,6 +95,6 @@ Targeted regression coverage: `admission.test.ts`, `reveal.test.ts`,
 `scripts/check-viewport-gate.mjs`. Real-browser integration must additionally
 exercise zoom, interrupted/failed/slow imports, font completion,
 crossfade/readmission, pending→success/error/empty data and first-action
-keyboard/focus behavior. Show matched normal/reduced-motion arrival filmstrips,
-including wakes, rigging, labels and late life/identity scenery. Unit tests do not
-establish GPU timing, temporal equivalence or operator approval of the two trials.
+keyboard/focus behavior. Judge a changed arrival from matched normal and
+reduced-motion filmstrips; unit tests do not establish GPU timing or temporal
+equivalence.

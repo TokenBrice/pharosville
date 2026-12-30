@@ -82,13 +82,17 @@ export class Bunting {
 
   isDressed(id: string): boolean { return (this.dressed.get(id)?.up ?? false); }
 
+  private readonly want = new Set<string>();
+
   /** Once a frame before the hulls (once the readings are in): the maidens, the launch book, the dressing clock. */
   sync(maidens: readonly string[], nowMs: number, dt: number, reduced: boolean, camera: THREE.Vector3): void {
     if (reduced) this.launched.clear();
     this.maidens = maidens;
     this.cam.copy(camera);
     for (const [id, until] of this.launched) if (nowMs > until) this.launched.delete(id);
-    const want = new Set<string>(this.maidens);
+    const want = this.want;
+    want.clear();
+    for (const id of this.maidens) want.add(id);
     for (const id of this.launched.keys()) want.add(id);
     for (const [id, d] of this.dressed) d.up = want.has(id);
     for (const id of want) {

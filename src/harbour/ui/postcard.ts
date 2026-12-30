@@ -7,11 +7,11 @@ import { presentationCopy, type PresentationStatus } from "./presentation";
 import { readingSentence, sourceTruth, READING_NAMES } from "./source-state";
 import type { PickHit } from "./services";
 import { truthCopy } from "./truth-copy";
-import { money, titleCase } from "./format";
+import { formatUtcMs, money, titleCase } from "./format";
 import { alertCoins } from "./watch";
 
 /** The print's decorative light, named from the scene clock (never a reading). */
-export type LightMood = "Dawn" | "Noon" | "Golden Dusk" | "Night";
+type LightMood = "Dawn" | "Noon" | "Golden Dusk" | "Night";
 
 export interface PostcardReceipt {
   readonly capturedAtMs: number;
@@ -111,7 +111,7 @@ export function postcardCaption(receipt: PostcardReceipt) {
   // each line with its own gap flag: a stale or missing feed prints in the stale ink on its own line (P3-09), never
   // a calm receipt, and never the whole receipt dimmed for one feed
   const rows: Array<[string, boolean]> = [
-    [`Picture captured ${d.toISOString().replace("T", " ").replace(/\.\d{3}Z$/, " UTC")}.`, false],
+    [`Picture captured ${formatUtcMs(receipt.capturedAtMs)}.`, false],
     [`Decorative scene time: ${pad(Math.floor(mins / 60) % 24)}:${pad(mins % 60)} local.`, false],
     [psiLine ?? "PSI: unavailable.", !psiLine || receipt.sources.stability?.state !== "current"],
     [marketLine(receipt), receipt.activeAlerts == null || receipt.offPegCount == null || receipt.trackedSupplyUsd == null],
@@ -137,7 +137,7 @@ export function plateNumber(receipt: Pick<PostcardReceipt, "fleetRevision" | "ca
 }
 
 /** The plate's paper follows the print's decorative light, as the overlay's does: low-sun dusk (and dawn) paper, night paper. */
-export type PrintPalette = "day" | "dusk" | "night";
+type PrintPalette = "day" | "dusk" | "night";
 export const printPalette = (mood: LightMood): PrintPalette => mood === "Night" ? "night" : mood === "Noon" ? "day" : "dusk";
 
 /** A soft, irregular paper edge: the deckle of hand-made washi (seeded, so every print is the same sheet). */
@@ -182,7 +182,7 @@ export function printScale(frameWidth: number, maxPx: number = PRINT_MAX_PX): nu
 }
 
 /** Wrap words, splitting a long canonical URL only when it cannot fit a line. */
-function wrap(c: CanvasRenderingContext2D, text: string, width: number): string[] {
+export function wrap(c: CanvasRenderingContext2D, text: string, width: number): string[] {
   const lines: string[] = [];
   let line = "";
   for (const word of text.split(/\s+/)) {
@@ -289,7 +289,8 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
   const serif = printSerif();
   try { await Promise.all([document.fonts?.load(`${titlePx}px ${serif}`), document.fonts?.load(`italic ${freshPx}px ${serif}`)]); } catch { /* the fallback serif will do */ }
   const out = document.createElement("canvas");
-  const c = out.getContext("2d")!;
+  const c = out.getContext("2d");
+  if (!c) throw new Error("Postcard canvas unavailable");
   const sealPx = Math.round(Math.max(40, 92 * k));
   const textW = Math.max(w * 0.5, w - 2 * (sealPx + m * 0.5));
   c.font = `italic ${freshPx}px ${serif}`;
@@ -306,25 +307,30 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
   const ty = m + h + off * 2 + Math.round(m * 0.6) + titlePx;
   const barTop = ty + (titles.length - 1) * titleHeight + Math.round(freshPx * 0.8);
   const textTop = barTop + (paired ? lineHeight + Math.round(freshPx * 0.6) : 0);
-  out.width = w + m * 2;
-  out.height = Math.max(textTop + lines.length * lineHeight, ty + sealPx) + m;
+  const sheetWidth = w + m * 2;
+  const sheetHeight = Math.max(textTop + lines.length * lineHeight, ty + sealPx) + m;
+  // Include the deckle and colophon in the tiled press's canvas budget, in either orientation.
+  const fit = opts.maxPx ? Math.min(1, opts.maxPx / Math.max(sheetWidth, sheetHeight)) : 1;
+  out.width = Math.round(sheetWidth * fit);
+  out.height = Math.round(sheetHeight * fit);
+  if (fit < 1) c.scale(fit, fit);
   // washi: a deckle edge on a transparent ground, a faint bokashi toward the edge, then fine horizontal chain lines
-  deckle(c, out.width, out.height, Math.max(2, 3 * k));
+  deckle(c, sheetWidth, sheetHeight, Math.max(2, 3 * k));
   c.fillStyle = ink.paper;
   c.fill();
   c.save();
   c.clip();
-  const tone = c.createRadialGradient(out.width / 2, out.height / 2, Math.min(out.width, out.height) * 0.35, out.width / 2, out.height / 2, Math.hypot(out.width, out.height) / 2);
+  const tone = c.createRadialGradient(sheetWidth / 2, sheetHeight / 2, Math.min(sheetWidth, sheetHeight) * 0.35, sheetWidth / 2, sheetHeight / 2, Math.hypot(sheetWidth, sheetHeight) / 2);
   tone.addColorStop(0, `${ink.chain}00`); tone.addColorStop(1, `${ink.chain}66`);
   c.fillStyle = tone;
-  c.fillRect(0, 0, out.width, out.height);
+  c.fillRect(0, 0, sheetWidth, sheetHeight);
   c.restore();
   c.save();
   c.globalAlpha = 0.35;
   c.strokeStyle = ink.chain; c.lineWidth = Math.max(1, k * 0.5);
   c.beginPath();
   const pitch = Math.max(4, Math.round(5 * k));
-  for (let y = pitch; y < out.height; y += pitch) { c.moveTo(m * 0.25, y + 0.5); c.lineTo(out.width - m * 0.25, y + 0.5); }
+  for (let y = pitch; y < sheetHeight; y += pitch) { c.moveTo(m * 0.25, y + 0.5); c.lineTo(sheetWidth - m * 0.25, y + 0.5); }
   c.stroke();
   c.restore();
   // the plate: the frame scaled smoothly to print resolution
@@ -343,7 +349,7 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
   c.stroke();
   // the colophon: the title, the ruled bar (capture stamp left, scene time right), then the receipt (the mood framed as
   // a small badge)
-  const cx = out.width / 2;
+  const cx = sheetWidth / 2;
   c.textAlign = "center"; c.textBaseline = "alphabetic";
   c.fillStyle = ink.ink;
   c.font = `${titlePx}px ${serif}`;
@@ -369,12 +375,12 @@ export async function composePostcard(frame: HTMLCanvasElement, cap: ReturnType<
     c.fillStyle = gap ? ink.stale : ink.note;
     c.fillText(text, cx, y);
   });
-  seal(c, out.width - m - sealPx, out.height - m - sealPx, sealPx, ink.seal, ink.sealCut);
-  const spot = { x: m + sealPx / 2, y: out.height - m - sealPx / 2, r: sealPx * 0.46 };
+  seal(c, sheetWidth - m - sealPx, sheetHeight - m - sealPx, sealPx, ink.seal, ink.sealCut);
+  const spot = { x: m + sealPx / 2, y: sheetHeight - m - sealPx / 2, r: sealPx * 0.46 };
   emboss(c, spot, -Math.PI * 0.75, 0.08, cap.palette);
   if (plate) {
     c.font = `italic ${Math.round(freshPx * 0.8)}px ${serif}`; c.textAlign = "left"; c.fillStyle = ink.note;
-    c.fillText(plate, m, out.height - Math.round(m * 0.5));
+    c.fillText(plate, m, sheetHeight - Math.round(m * 0.5));
   }
-  return Object.assign(out, { emboss: spot });
+  return Object.assign(out, { emboss: { x: spot.x * fit, y: spot.y * fit, r: spot.r * fit } });
 }

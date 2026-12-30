@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 /** Steady real-GPU matrix. All browser work goes through scripts/harbour/shot.mjs and its shared lock. */
 import os from "node:os";
-import { evaluateSteady } from "./steady-gate.mjs";
+import { evaluateSteady, validateSteadyOptions } from "./steady-gate.mjs";
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { CHROME_PATH } from "../harbour/shared-browser.mjs";
+import { CHROME_PATH } from "../harbour/chrome-path.mjs";
+import { maxLoadCeiling, median } from "./perf-utils.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export async function runShot(args, base) {
@@ -27,13 +28,8 @@ export async function runShot(args, base) {
   return JSON.parse(await readFile(`${base}.json`, "utf8"));
 }
 
-export function median(values) {
-  const sorted = values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
-  return sorted.length ? (sorted[Math.floor((sorted.length - 1) / 2)] + sorted[Math.floor(sorted.length / 2)]) / 2 : null;
-}
-
-async function main() {
-  const { values: a } = parseArgs({ options: {
+export async function runFrame(args, capture = runShot) {
+  const { values: a } = parseArgs({ args, options: {
     help: { type: "boolean" }, origin: { type: "string", default: "http://127.0.0.1:4180/" }, out: { type: "string", default: "outputs/perf/frame" },
     views: { type: "string", default: "heart,overview" }, hours: { type: "string", default: "12.5,22" }, seasons: { type: "string", default: "summer,winter" },
     weather: { type: "string", default: "CALM,DANGER" }, dews: { type: "string" }, profiles: { type: "string", default: "standard,igpu" }, dprs: { type: "string", default: "1,2" },
@@ -46,7 +42,7 @@ async function main() {
   } });
   if (a.help) {
     console.log(`Usage: node scripts/perf/frame.mjs [options]
-  --assert                    require quiet RTX 3×30s, p95 ≤16.7 ms, complete raw evidence
+  --assert                    require --snapshot, quiet RTX 3×30s, p95 ≤16.7 ms, complete raw evidence
   --cpu-throttle 4             additionally CPU submission p95 ≤8 ms, zero post-fleet Long Tasks
   --baseline FILE --max-gpu-ratio 0.7  matched GPU p95 comparison (Lite ≥30% reduction)
   --origin URL                 production-faithful origin (default http://127.0.0.1:4180/)
@@ -58,7 +54,7 @@ async function main() {
   --snapshot FILE             {weather} in FILE selects a matching CALM/DANGER replay in built matrices
   --multi-draw-disabled --live-clock
   --prof 1|gpu|none --timerless --machine contended|quiet --width 1600 --height 1000
-  --probes baseline,island-fragment-flat,ocean-fragment-flat,island-vertex-work,ocean-vertex-work,island-fragment-work,ocean-fragment-work
+  --probes baseline,ocean-fragment-flat,ocean-vertex-work,ocean-fragment-work
   --init-script FILE --ready-timeout 120
 All runs are uncapped and sequential. Medians are medians of run summaries, not pooled frames.
 GPU sums are completed submission intervals, NOT presentation/FPS. Sample counts and pending/disjoint
@@ -68,22 +64,28 @@ Fragment-flat keeps geometry and authored discard coverage, removing color/mater
 Vertex-work/fragment-work add 32 dependent ALU iterations with a runtime-zero output weight (same
 pixels/density). Compare these diagnostic sensitivity slopes with baseline; not shipping art variants.
 Production ignores DEV weather overrides: requested vs effective weather is checked, never assumed.`);
-    return;
+    return 0;
   }
+  validateSteadyOptions(a);
   const list = (s) => s.split(",").map((v) => v.trim()).filter(Boolean);
   const views = list(a.views), hours = list(a.hours), seasons = list(a.seasons), weather = list(a.dews ?? a.weather), profiles = list(a.profiles), dprs = list(a.dprs), probes = list(a.probes);
+  if ([views, hours, seasons, weather, profiles, dprs, probes].some((items) => !items.length)) throw new Error("Empty frame matrix dimension");
   if (![a.runs, a.seconds, a.width, a.height, a["ready-timeout"]].every((v) => Number(v) > 0) || !Number.isInteger(Number(a.runs))) throw new Error("runs/dimensions/durations must be positive (runs an integer)");
   if (!["contended", "quiet"].includes(a.machine) || !["1", "gpu", "none"].includes(a.prof) || !["auto", "high", "medium", "low"].includes(a.quality)) throw new Error("invalid machine, profiler, or quality");
   if (profiles.some((v) => !["standard", "igpu"].includes(v)) || dprs.some((v) => !["1", "2"].includes(v)) || views.some((v) => !["heart", "overview", "closest"].includes(v))) throw new Error("invalid profile, DPR, or view");
-  const allowedProbes = ["baseline", "island-fragment-flat", "ocean-fragment-flat", "island-vertex-work", "ocean-vertex-work", "island-fragment-work", "ocean-fragment-work"];
+  const allowedProbes = ["baseline", "ocean-fragment-flat", "ocean-vertex-work", "ocean-fragment-work"];
   if (probes.some((v) => !allowedProbes.includes(v))) throw new Error("unknown source probe");
   if (![a["cpu-throttle"], a["max-gpu-ratio"]].every((v) => Number.isFinite(Number(v)) && Number(v) > 0)) throw new Error("Invalid CPU throttle/GPU ratio");
   const out = resolve(a.out);
   await mkdir(out, { recursive: true });
-  const init = (a["multi-draw-disabled"] ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === "WEBGL_multi_draw" ? null : original.call(this, name); }; })();` : "") + (a["init-script"] ? await readFile(resolve(a["init-script"]), "utf8") : "") + (a.timerless ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === 'EXT_disjoint_timer_query_webgl2' ? null : original.call(this, name); }; })();` : "");
+  const init = [
+    a["multi-draw-disabled"] ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === "WEBGL_multi_draw" ? null : original.call(this, name); }; })();` : "",
+    a["init-script"] ? await readFile(resolve(a["init-script"]), "utf8") : "",
+    a.timerless ? `;(() => { const original = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function(name) { return name === 'EXT_disjoint_timer_query_webgl2' ? null : original.call(this, name); }; })();` : "",
+  ].filter(Boolean).join("\n");
   const initFile = resolve(out, "capture-init.js");
   if (init) await writeFile(initFile, init);
-  const summary = { meta: { tool: "frame", date: new Date().toISOString(), origin: a.origin, machine: a.machine, warmupMs: Number(a.settle), cpuThrottle: Number(a["cpu-throttle"]), maxLoad: Math.min(4, os.availableParallelism() * 0.75), loadavgStart: os.loadavg(), contended: false, uncapped: !a.paced, paced: !!a.paced, apiLatency: a.snapshot ? "replayed" : "live", prof: a.prof, timerless: !!a.timerless, quality: a.quality, displayDprs: dprs, thermal: "not recorded", browser: "shared Chrome; GPU identity in each run", notes: "No CI GPU pass implied. Compare quiet same-state runs only." }, scenarios: [] };
+  const summary = { meta: { tool: "frame", date: new Date().toISOString(), origin: a.origin, machine: a.machine, warmupMs: Number(a.settle), cpuThrottle: Number(a["cpu-throttle"]), maxLoad: maxLoadCeiling(os.availableParallelism()), loadavgStart: os.loadavg(), contended: false, uncapped: !a.paced, paced: !!a.paced, apiLatency: a.snapshot ? "replayed" : "live", prof: a.prof, timerless: !!a.timerless, quality: a.quality, displayDprs: dprs, thermal: "not recorded", browser: "shared Chrome; GPU identity in each run", notes: "No CI GPU pass implied. Compare quiet same-state runs only." }, scenarios: [] };
   let failure;
   outer: for (const profile of profiles) for (const dpr of dprs) for (const view of views) for (const hour of hours) for (const season of seasons) for (const state of weather) for (const probe of probes) {
     const id = `${profile}-d${dpr}-${view}-t${hour}-${season}-${state}-${probe}`;
@@ -97,7 +99,7 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
       const base = resolve(out, id, `run-${run}`);
       try {
         const loadavgBefore = os.loadavg();
-        const report = await runShot(["--url", url.href, "--cpu-throttle", a["cpu-throttle"], ...(a.paced ? ["--paced"] : ["--uncapped"]), ...(a.snapshot ? ["--snapshot", a.snapshot.replaceAll("{weather}", state)] : []), ...(profile === "igpu" ? ["--igpu"] : []), "--dpr", dpr, "--width", a.width, "--height", a.height, "--seconds", a.seconds, "--wait", a.wait, "--ready-timeout", a["ready-timeout"], "--eval", evaluate, "--eval-wait", "0", ...(init ? ["--init-script-file", initFile] : [])], base);
+        const report = await capture(["--url", url.href, "--cpu-throttle", a["cpu-throttle"], ...(a.paced ? ["--paced"] : ["--uncapped"]), ...(a.snapshot ? ["--snapshot", a.snapshot.replaceAll("{weather}", state)] : []), ...(profile === "igpu" ? ["--igpu"] : []), "--dpr", dpr, "--width", a.width, "--height", a.height, "--seconds", a.seconds, "--wait", a.wait, "--ready-timeout", a["ready-timeout"], "--eval", evaluate, "--eval-wait", "0", ...(init ? ["--init-script-file", initFile] : [])], base);
         const loadavgAfter = os.loadavg();
         summary.meta.contended ||= [...loadavgBefore, ...loadavgAfter].some((n) => n > summary.meta.maxLoad);
         scenario.runs.push({ provenance: report.provenance, timing: report.timing, cpuProfile: report.cpuProfile, longTasks: report.longTasks, rawGpuSamples: report.gpuPasses?.samples ?? report.gpuSamples, firstFleetMs: (report.marks ?? report.load?.marks)?.["pv:first-fleet-frame"], loadavgBefore, loadavgAfter, run, file: `${id}/run-${run}.json`, fps: report.fps, p50Ms: report.p50, p95Ms: report.p95, maxMs: report.max, elapsedMs: report.timing.elapsedMs, gpu: report.gpu, gpuTotal: report.gpuPasses?.total ?? report.gpuSampleDistribution, gpuSamples: report.gpuPasses?.sampledFrames ?? report.gpuSampleDistribution.samples, pendingQueries: report.gpuPasses?.currentPendingQueries ?? report.governorDrain?.pendingQueries ?? report.stats?.gpuPendingQueries ?? 0, disjointPolls: report.gpuPasses?.disjointPolls ?? 0, disjointSamples: report.governorDrain?.disjointSamples ?? 0, stats: report.stats, extraActivity: report.stats?.extraActivity ?? null, setup: report.evalResult, steadyProgramsCreated: report.stats.programs - report.evalResult.programs, consoleErrors: report.consoleErrors });
@@ -114,10 +116,11 @@ Production ignores DEV weather overrides: requested vs effective weather is chec
     const gate = evaluateSteady(summary, baseline, Number(a["max-gpu-ratio"]));
     Object.assign(summary, gate);
     await writeFile(resolve(out, "summary.json"), JSON.stringify(summary, null, 2));
-    process.exitCode = gate.exitCode;
   }
   console.log(`Frame matrix: ${resolve(out, "summary.json")} (${a.machine})`);
-  if (failure) throw failure;
+  if (failure) console.error(failure.message);
+  if (a.assert) return summary.exitCode;
+  return failure ? failure.exitCode ?? 1 : 0;
 }
 
 /** Source probe must insert actual GLSL, once, outside the shipping material recipes. */
@@ -139,10 +142,9 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
   if (closest) { e.ctx.rig.goalDistance = e.ctx.rig.minDistance; e.ctx.rig.distance = e.ctx.rig.minDistance; e.ctx.rig.update(0); }
   let probeMaterials = 0;
   if (probe !== "baseline") {
-    const ocean = probe.startsWith("ocean-");
     const selected = new Map();
     e.ctx.scene.traverse((object) => {
-      if (!object.isMesh || (ocean ? object.name !== "ocean" : !/^island(?:_|-merged-|$)/i.test(object.name))) return;
+      if (!object.isMesh || object.name !== "ocean") return;
       const clone = (source) => {
         if (selected.has(source)) return selected.get(source);
         const material = source.clone();
@@ -152,9 +154,7 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
           original.call(source, shader, renderer);
           if (probe.endsWith("fragment-flat")) {
             const before = shader.fragmentShader;
-            shader.fragmentShader = ocean
-              ? before.replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(0.35, 0.45, 0.5, 1.0);")
-              : before.replace("#include <opaque_fragment>", "gl_FragColor = vec4(0.35, 0.45, 0.5, diffuseColor.a);");
+            shader.fragmentShader = before.replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(0.35, 0.45, 0.5, 1.0);");
             if (shader.fragmentShader === before) throw new Error(`Source contract changed for ${probe}`);
           } else {
             const vertex = probe.endsWith("vertex-work"), key = vertex ? "vertexShader" : "fragmentShader";
@@ -180,4 +180,7 @@ async function prepareFrame({ settle, closest, probe, requestedWeather }, probeS
   return { programs: e.ctx.renderer.info.programs?.length ?? 0, quality: window.__harbourStats.quality, effectiveDpr: window.__harbourStats?.dpr ?? e.ctx.renderer.getPixelRatio(), displayDpr: e.ctx.renderer.getPixelRatio(), weather: weather ? { ...weather.state } : null, season: e.ctx.services.get("season")?.season, renderedRevision: window.__harbourStats.renderedRevision, renderedBoats: window.__harbourStats.renderedBoats, probe, probeMaterials };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch((error) => { console.error(error.message); process.exitCode = error.exitCode ?? 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  try { process.exitCode = await runFrame(process.argv.slice(2)); }
+  catch (error) { console.error(error.message); process.exitCode = error.exitCode ?? 1; }
+}

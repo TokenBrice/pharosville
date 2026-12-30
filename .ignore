@@ -1,0 +1,23 @@
+# Search hygiene for ripgrep (`rg`). Git tracking is unaffected.
+# Use `rg --no-ignore <pattern>` (or pass an explicit file path) to search excluded files.
+
+# Dependency lockfile
+/package-lock.json
+
+# Static binary, raster, SVG, 3D, audio, and font media
+/public/logos/
+/public/harbour/
+/assets/harbour/
+/public/fonts/
+/public/chains/
+/public/og-card.png
+/public/favicon.svg
+/docs/pharosville/media/
+
+# Giant single-line or compiler-generated JSON artifacts (>70 KB/line)
+/src/harbour/data/sim-seeds.json
+/src/harbour/data/layout.json
+/tests/fixtures/overlap-*.json
+
+# Generated SHA-256 shader-recipe hash lockfile
+/src/harbour/engine/shader-identity.json

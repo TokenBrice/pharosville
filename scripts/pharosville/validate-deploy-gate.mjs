@@ -5,8 +5,9 @@ import { readFile, mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
-import { CHROME_PATH } from "../harbour/shared-browser.mjs";
+import { CHROME_PATH } from "../harbour/chrome-path.mjs";
 import { STATIC_CHECKS, runStaticChecks } from "../run-static-checks.mjs";
+import { collectChangedPaths } from "./validate-changed.mjs";
 
 // Deliberately BROADER than CI. The runners have no GPU, so CI gates on the
 // DOM/accessibility contract (`test:visual:dist:ci`); the full visual lane can
@@ -16,9 +17,11 @@ export const DEPLOY_GATE_COMMANDS = [
   ["npm", ["run", "typecheck"]],
   ["npm", ["run", "lint"]],
   ["npm", ["test"]],
+  ["npm", ["run", "test:world"]],
   [process.execPath, ["scripts/run-static-checks.mjs"]],
   ["npm", ["run", "build"]],
   ["npm", ["run", "check:bundle-size"]],
+  ["npm", ["run", "check:asset-registry"]],
   ["npm", ["run", "test:visual:dist"]],
   ["npm", ["run", "test:visual:dist:accessibility:firefox"]],
 ];
@@ -29,8 +32,8 @@ const PERF_TRIPWIRES = [
   [process.execPath, ["scripts/pharosville/validate-deploy-gate.mjs", "--perf-only"]],
 ];
 
-/** Paths whose change can alter the harbour's sound: sources, audio-wired UI, smoke/perf scripts, Vite split, headers, budgets. */
-const AUDIO_CHANGE_PATTERN = /^(?:src\/harbour\/audio\/|scripts\/audio\/|vite\.config\.ts|public\/_headers|scripts\/bundle-budgets\.mjs|src\/harbour\/ui\/KeyList\.tsx|src\/harbour\/ui\/Slip\.tsx|src\/harbour\/ui\/CornerMark\.tsx|scripts\/harbour\/arrival-smoke\.mjs|scripts\/harbour\/links-smoke\.mjs|scripts\/perf\/soak-scenarios\.mjs)/;
+/** Paths whose change can alter the harbour's sound: sources, recordings, audio-wired UI, smoke/perf scripts, Vite split, headers, budgets. */
+const AUDIO_CHANGE_PATTERN = /^(?:src\/harbour\/audio\/|scripts\/audio\/|public\/harbour\/audio\/|scripts\/vite\/|vite\.config\.ts|public\/_headers|scripts\/bundle-budgets\.mjs|src\/harbour\/ui\/KeyList\.tsx|src\/harbour\/ui\/Slip\.tsx|src\/harbour\/ui\/CornerMark\.tsx|src\/harbour\/ui\/harbour-report\/AudioRitePlayer\.tsx|scripts\/harbour\/arrival-smoke\.mjs|scripts\/harbour\/links-smoke\.mjs|scripts\/perf\/soak-scenarios\.mjs)/;
 /** The fast 1-seed p4-garden audio gate: truth/ritual scenes plus music, arrival, garden, night and storm. */
 export const AUDIO_GATE_SCENES = [
   "calm", "music-on", "music-alone", "unavailable", "stale-kento", "recovery-one-third", "lamp-wave",
@@ -39,6 +42,32 @@ export const AUDIO_GATE_SCENES = [
 
 /** A missing real GPU is not a pass, and must never be reported as one. */
 const PREVIEW_SKIP_EXIT_CODE = 78;
+
+/** The audio arm: the worklets load under the shipped CSP (from `dist` when that build exists), then the mix gate. */
+export const AUDIO_GATE_STEPS = [
+  { script: "scripts/audio/check-worklet-csp.mjs", args: ({ dist }) => (dist && existsSync(dist) ? ["--dist", dist] : []) },
+  { script: "scripts/audio/mix-report.mjs", args: ({ reportPath }) => [
+    "--stage", "p4-garden",
+    "--hybrid",
+    "--scenes", AUDIO_GATE_SCENES.join(","),
+    "--out", reportPath,
+  ] },
+];
+
+/** The real-GPU arm, in the order it runs. */
+export const GPU_TRIPWIRE_STEPS = [
+  { name: "load", script: "scripts/perf/load.mjs", args: ({ origin, out, baselinePath }) => [
+    "--url", `${origin}?t=12&view=heart&intro=0`,
+    "--config", "fast4g", "--arm", "cold", "--runs", "3", "--ready-timeout", "90",
+    "--baseline", baselinePath, "--out", resolve(out, "load.json"),
+  ] },
+  { name: "arrival", script: "scripts/harbour/arrival-smoke.mjs", args: ({ origin, out }) => [
+    "--url", origin, "--out", resolve(out, "arrival"),
+  ] },
+  { name: "links", script: "scripts/harbour/links-smoke.mjs", args: ({ origin, out }) => [
+    "--url", origin, "--out", resolve(out, "links"),
+  ] },
+];
 
 /**
  * The one line that says what this run actually proved.
@@ -82,38 +111,15 @@ export function evaluateHarbourLoad(current, baseline) {
     limitMs, deltaPercent: 100 * (metric.median / reference.median - 1) };
 }
 
-function gitLines(cwd, args, { trim = true } = {}) {
-  try {
-    const lines = execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })
-      .split(/\r?\n/).filter((line) => line.length > 0);
-    return trim ? lines.map((line) => line.trim()).filter(Boolean) : lines;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * True when the branch or working tree touches a file that can change the harbour's sound.
- * A non-git directory returns false cleanly so the audio arm skips; a committed checkout
- * whose base refs are missing fails closed to true rather than silently skipping the gate.
+ * True when the branch or working tree touches a file that can change the harbour's sound; a rename counts on both
+ * sides. A non-git directory returns false so the audio arm skips; a checkout whose base refs are missing returns true
+ * rather than silently skipping the gate.
  */
 export function hasAudioChanges(cwd = process.cwd()) {
-  const status = gitLines(cwd, ["status", "--porcelain", "--untracked-files=all"], { trim: false });
-  if (status === null) return false;
-  const committed = [
-    ["diff", "--name-only", "origin/main...HEAD"],
-    ["diff", "--name-only", "main...HEAD"],
-    ["diff", "--name-only", "origin/main..HEAD"],
-    ["diff", "--name-only", "main..HEAD"],
-  ].map((args) => gitLines(cwd, args)).find((lines) => lines !== null) ?? null;
-  if (committed === null && gitLines(cwd, ["rev-parse", "--verify", "HEAD"]) !== null) {
-    // Shallow clone or detached branch with no main/origin/main ref: fail closed.
-    return true;
-  }
-  const working = status
-    .map((line) => line.slice(3).trim().replace(/^.* -> /, "").replace(/^"|"$/g, ""))
-    .filter(Boolean);
-  return [...(committed ?? []), ...working].some((path) => AUDIO_CHANGE_PATTERN.test(path));
+  if (spawnSync("git", ["rev-parse", "--git-dir"], { cwd, stdio: "ignore" }).status !== 0) return false;
+  const paths = collectChangedPaths({ cwd });
+  return paths === null || paths.some((path) => AUDIO_CHANGE_PATTERN.test(path));
 }
 
 const isCi = () => (process.env.CI && process.env.CI !== "false") || process.env.GITHUB_ACTIONS === "true";
@@ -122,9 +128,8 @@ async function probeRealGpu() {
   if (!existsSync(CHROME_PATH)) return { available: false, reason: "Operator real-GPU Chrome is unavailable." };
   const { captureLock, connectShared } = await import("../harbour/shared-browser.mjs");
   const release = await captureLock();
-  let page;
+  let browser, page;
   try {
-    let browser;
     try { browser = await connectShared(); }
     catch { return { available: false, reason: "Operator real-GPU browser could not start/connect." }; }
     const context = browser.contexts()[0] ?? await browser.newContext();
@@ -139,7 +144,11 @@ async function probeRealGpu() {
     return { available: !!gpu && !/swiftshader|llvmpipe|software|unknown|^none$/i.test(gpu),
       reason: gpu ? `WebGL2 renderer: ${gpu}` : "No identifiable real-GPU WebGL2 context." };
   } finally {
-    try { await page?.close(); } finally { await release(); }
+    // Closing a CDP client disconnects it; the shared Chrome keeps running.
+    try {
+      await page?.close().catch(() => {});
+      await browser?.close().catch(() => {});
+    } finally { await release(); }
   }
 }
 
@@ -153,7 +162,7 @@ function runPerfCommand(cwd, script, args) {
   });
 }
 
-async function runAudioGate({ cwd, out, force = false }) {
+export async function runAudioGate({ cwd, out, dist, force = false }, { run = runPerfCommand, chromePath = CHROME_PATH } = {}) {
   if (!force && !hasAudioChanges(cwd)) {
     console.log("SKIP_AUDIO_UNCHANGED: no audio-scoped diff or working-tree change; audio gate skipped.");
     return 0;
@@ -162,23 +171,56 @@ async function runAudioGate({ cwd, out, force = false }) {
     console.log("SKIP_AUDIO_CI: audio checks are manual before release; PR CI stays 100% pure Node.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
-  if (!existsSync(CHROME_PATH)) {
+  if (!existsSync(chromePath)) {
     console.log("SKIP_AUDIO_NO_CHROME: Operator real-GPU Chrome is absent; the audio gate was NOT measured.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
   await mkdir(out, { recursive: true });
   const reportPath = resolve(out, "audio-gate.json");
-  const code = await runPerfCommand(cwd, "scripts/audio/mix-report.mjs", [
-    "--stage", "p4-garden",
-    "--hybrid",
-    "--scenes", AUDIO_GATE_SCENES.join(","),
-    "--out", reportPath,
-  ]);
-  if (code !== 0) {
-    throw new Error(`Audio gate (mix-report.mjs) exited ${code}; report: ${reportPath}`);
+  for (const { script, args } of AUDIO_GATE_STEPS) {
+    const code = await run(cwd, script, args({ dist, reportPath }));
+    if (code !== 0) throw new Error(`Audio gate (${script}) exited ${code}; report: ${reportPath}`);
   }
-  console.log(`PASS_AUDIO: fast 1-seed audio gate passed (limiterMode === "worklet" on every scene).`);
+  console.log(`PASS_AUDIO: worklet CSP check and fast 1-seed audio gate passed (limiterMode === "worklet" on every scene).`);
   return 0;
+}
+
+/** Reads the load capture just written, records the comparison and returns 0 or 1. */
+async function judgeLoad({ out, baselinePath }) {
+  const [current, baseline] = await Promise.all([resolve(out, "load.json"), baselinePath]
+    .map(async (path) => JSON.parse(await readFile(path, "utf8"))));
+  const result = evaluateHarbourLoad(current, baseline);
+  await writeFile(resolve(out, "tripwire.json"), JSON.stringify({
+    status: result.pass ? "PASS" : "FAIL", baseline: baselinePath, ...result,
+    contended: current.meta.machine.contended,
+    caveat: baseline.meta?.machine?.contended
+      ? "Baseline is contended reference evidence. This short regression tripwire does not establish quiet-machine release confidence."
+      : "Short 3-run regression tripwire against quiet n=5 baseline; release confidence still uses full quiet multi-config runs.",
+  }, null, 2) + "\n");
+  console.log(`${result.pass ? "PASS_PERF" : "FAIL_PERF"}: first-fleet median ${result.medianMs.toFixed(1)} ms; `
+    + `baseline ${result.baselineMs.toFixed(1)} ms +15% = ${result.limitMs.toFixed(1)} ms `
+    + `(${result.deltaPercent.toFixed(1)}%); static bytes passed${current.meta.machine.contended ? " [CONTENDED]" : ""}.`);
+  return result.pass ? 0 : 1;
+}
+
+/**
+ * Runs GPU_TRIPWIRE_STEPS and folds their codes together with `priorCode`: a failure beats a skip, a skip beats a pass.
+ * A step that breaks throws; a load capture without a real GPU ends the arm, since the later steps need one too.
+ */
+export async function runGpuTripwireSteps(context, { priorCode = 0, run = runPerfCommand, judge = judgeLoad } = {}) {
+  const codes = [priorCode];
+  for (const { name, script, args } of GPU_TRIPWIRE_STEPS) {
+    const code = await run(context.cwd, script, args(context));
+    if (code !== 0 && code !== PREVIEW_SKIP_EXIT_CODE) throw new Error(`Harbour ${name} tripwire exited ${code}`);
+    codes.push(code);
+    if (name !== "load") continue;
+    if (code === PREVIEW_SKIP_EXIT_CODE) {
+      console.log("SKIP_PERF_NO_GPU: load capture refused to measure a non-real-GPU frame.");
+      break;
+    }
+    codes.push(await judge(context));
+  }
+  return codes.includes(1) ? 1 : codes.includes(PREVIEW_SKIP_EXIT_CODE) ? PREVIEW_SKIP_EXIT_CODE : 0;
 }
 
 async function runHarbourPerfTripwire({ cwd, dist, port, out, forceAudio = false }) {
@@ -190,7 +232,7 @@ async function runHarbourPerfTripwire({ cwd, dist, port, out, forceAudio = false
     console.log("SKIP_PERF_CI: GPU checks are manual before release; CI measures static bytes only.");
     return PREVIEW_SKIP_EXIT_CODE;
   }
-  const audioCode = await runAudioGate({ cwd, out, force: forceAudio });
+  const audioCode = await runAudioGate({ cwd, out, dist, force: forceAudio });
   const gpu = await probeRealGpu();
   if (!gpu.available) {
     console.log(`SKIP_PERF_NO_GPU: ${gpu.reason}`);
@@ -210,7 +252,10 @@ async function runHarbourPerfTripwire({ cwd, dist, port, out, forceAudio = false
         process.stdout.write(chunk);
         log += chunk.toString();
         if (log.includes(`Performance origin ready http://127.0.0.1:${port}/`)) {
-          clearTimeout(timer); ready();
+          clearTimeout(timer);
+          origin.stdout.off("data", onData);
+          origin.stdout.resume(); // keep draining, or a full pipe would stall the origin
+          ready();
         }
       };
       origin.stdout.on("data", onData);
@@ -219,41 +264,10 @@ async function runHarbourPerfTripwire({ cwd, dist, port, out, forceAudio = false
         clearTimeout(timer); reject(new Error(`Performance origin exited ${code ?? signal}`));
       });
     });
-    const summaryPath = resolve(out, "load.json");
-    const baselinePath = resolve(cwd, "scripts/perf/baselines/branch-load.json");
-    const loadCode = await runPerfCommand(cwd, "scripts/perf/load.mjs", [
-      "--url", `http://127.0.0.1:${port}/?t=12&view=heart&intro=0`,
-      "--config", "fast4g", "--arm", "cold", "--runs", "3", "--ready-timeout", "90",
-      "--baseline", baselinePath, "--out", summaryPath,
-    ]);
-    if (loadCode === PREVIEW_SKIP_EXIT_CODE) {
-      console.log("SKIP_PERF_NO_GPU: load capture refused to measure a non-real-GPU frame.");
-      return PREVIEW_SKIP_EXIT_CODE;
-    }
-    if (loadCode !== 0) throw new Error(`Harbour load tripwire exited ${loadCode}`);
-    const [current, baseline] = await Promise.all([summaryPath, baselinePath]
-      .map(async (path) => JSON.parse(await readFile(path, "utf8"))));
-    const result = evaluateHarbourLoad(current, baseline);
-    await writeFile(resolve(out, "tripwire.json"), JSON.stringify({
-      status: result.pass ? "PASS" : "FAIL", baseline: baselinePath, ...result,
-      contended: current.meta.machine.contended,
-      caveat: baseline.meta?.machine?.contended
-        ? "Baseline is contended reference evidence. This short regression tripwire does not establish quiet-machine release confidence."
-        : "Short 3-run regression tripwire against quiet n=5 baseline; release confidence still uses full quiet multi-config runs.",
-    }, null, 2) + "\n");
-    console.log(`${result.pass ? "PASS_PERF" : "FAIL_PERF"}: first-fleet median ${result.medianMs.toFixed(1)} ms; `
-      + `baseline ${result.baselineMs.toFixed(1)} ms +15% = ${result.limitMs.toFixed(1)} ms `
-      + `(${result.deltaPercent.toFixed(1)}%); static bytes passed${current.meta.machine.contended ? " [CONTENDED]" : ""}.`);
-    const arrivalCode = await runPerfCommand(cwd, "scripts/harbour/arrival-smoke.mjs", [
-      "--url", `http://127.0.0.1:${port}/`, "--out", resolve(out, "arrival"),
-    ]);
-    if (arrivalCode !== 0 && arrivalCode !== PREVIEW_SKIP_EXIT_CODE) throw new Error(`Harbour arrival smoke exited ${arrivalCode}`);
-    const linksCode = await runPerfCommand(cwd, "scripts/harbour/links-smoke.mjs", [
-      "--url", `http://127.0.0.1:${port}/`, "--out", resolve(out, "links"),
-    ]);
-    if (linksCode !== 0 && linksCode !== PREVIEW_SKIP_EXIT_CODE) throw new Error(`Harbour links smoke exited ${linksCode}`);
-    return !result.pass ? 1
-      : [arrivalCode, linksCode, audioCode].includes(PREVIEW_SKIP_EXIT_CODE) ? PREVIEW_SKIP_EXIT_CODE : 0;
+    return await runGpuTripwireSteps({
+      cwd, out, origin: `http://127.0.0.1:${port}/`,
+      baselinePath: resolve(cwd, "scripts/perf/baselines/branch-load.json"),
+    }, { priorCode: audioCode });
   } finally {
     process.removeListener("SIGINT", stopOrigin);
     process.removeListener("SIGTERM", stopOrigin);
@@ -307,6 +321,19 @@ function announceVerdict(perfOutcome) {
   console.log(`\n${verdict}`);
 }
 
+const USAGE = [
+  "Usage: npm run validate:deploy-gate -- [options]",
+  "",
+  "  (default)       every pre-deploy check, then the real-GPU load, arrival and links tripwires",
+  "  --audio         run the audio arm even when nothing audio-scoped changed",
+  "  --audio-only    run only the audio arm",
+  "  --perf-only     run only the byte, audio and GPU tripwires against an existing build",
+  "  --dist <dir>    build to measure with --perf-only (default: dist) or --audio-only (default: a throwaway worklet build)",
+  "  --port <n>      port for the local performance origin (default: 4180)",
+  "  --out <dir>     report directory (default: outputs/perf/deploy-gate)",
+  "  -h, --help      show this help",
+].join("\n");
+
 async function runDeployGate(cwd = process.cwd(), { forceAudio = false } = {}) {
   console.log("Running local deploy gate equivalent to .github/workflows/deploy-cloudflare.yml pre-deploy jobs.");
   for (const [command, args] of DEPLOY_GATE_COMMANDS) {
@@ -324,13 +351,19 @@ async function runDeployGate(cwd = process.cwd(), { forceAudio = false } = {}) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
-    "perf-only": { type: "boolean" }, dist: { type: "string", default: "dist" },
+    "perf-only": { type: "boolean" }, dist: { type: "string" },
     port: { type: "string", default: "4180" }, out: { type: "string", default: "outputs/perf/deploy-gate" },
     audio: { type: "boolean" }, "audio-only": { type: "boolean" },
+    help: { type: "boolean", short: "h" },
   } });
-  if (values["audio-only"]) {
+  if (values.help) {
+    console.log(USAGE);
+  } else if (values["audio-only"]) {
     try {
-      const code = await runAudioGate({ cwd: process.cwd(), out: resolve(values.out), force: true });
+      const code = await runAudioGate({
+        cwd: process.cwd(), out: resolve(values.out), force: true,
+        dist: values.dist === undefined ? undefined : resolve(values.dist),
+      });
       process.exit(code);
     } catch (error) {
       console.error(`FAIL_AUDIO: ${error.message}`);
@@ -341,7 +374,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("--port must be 1–65535");
     try {
       const code = await runHarbourPerfTripwire({
-        cwd: process.cwd(), dist: resolve(values.dist), port, out: resolve(values.out),
+        cwd: process.cwd(), dist: resolve(values.dist ?? "dist"), port, out: resolve(values.out),
         forceAudio: values.audio === true,
       });
       // Disconnect this client's CDP transport without shutting down the shared browser.

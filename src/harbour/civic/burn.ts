@@ -195,11 +195,14 @@ export class BurnFurnace {
         if (free >= 0) this.coinT[free] = 0;
       }
     }
+    if (!moving || dt === 0) return;
+    let changed = false;
     const [a, b] = this.chute;
     for (let i = 0; i < COINS; i++) {
       let ct = this.coinT[i];
-      if (ct < 0) { this.coins.setMatrixAt(i, this.zero); continue; }
-      if (moving) ct = this.coinT[i] = ct + dt;
+      if (ct < 0) continue;
+      changed = true;
+      ct = this.coinT[i] = ct + dt;
       // 1.6 s down the trough, then a 0.5 s fall into the bowl
       if (ct < 1.6) this.v.copy(a).lerp(b, ct / 1.6).setY(a.y + (b.y - a.y) * (ct / 1.6) + 0.12);
       else if (ct < 2.1) { const f = (ct - 1.6) / 0.5; this.v.copy(b).lerp(this.bowl, f); this.v.y = b.y + (this.bowl.y + 0.8 - b.y) * f * f; }
@@ -207,7 +210,7 @@ export class BurnFurnace {
       this.q.setFromEuler(this.e.set(ct * 9, ct * 3, 0));
       this.coins.setMatrixAt(i, this.m4.compose(this.v, this.q, this.s.set(1, 1, 1)));
     }
-    this.coins.instanceMatrix.needsUpdate = true;
+    if (changed) this.coins.instanceMatrix.needsUpdate = true;
   }
 
   /** v3: the firelight in the smoke's belly stays well under the fire itself (Law 4). */
@@ -215,6 +218,7 @@ export class BurnFurnace {
 
   dispose(): void {
     this.flames.dispose(); this.embers.dispose(); this.smoke.dispose(); this.glowMat.dispose(); this.grateMat?.dispose();
+    this.coins.dispose();
     this.coins.geometry.dispose(); (this.coins.material as THREE.Material).dispose();
   }
 }

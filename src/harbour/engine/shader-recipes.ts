@@ -4,10 +4,11 @@ import { EffectPass, FXAAEffect } from "postprocessing";
 import { HarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { createWorldUniforms } from "./uniforms";
 import { seasonWeights } from "../season/calendar";
-import { createFleetMaterials, type FleetUniforms } from "../fleet/fleet-material";
-import { createSelectionRingMaterial } from "../fleet/fleet-system";
+import { createFleetMaterials, disableWoodblockFleet, enableWoodblockFleet, type FleetUniforms } from "../fleet/fleet-material";
+import { createSelectionRingMaterial } from "../fleet/selection-marks";
 import { HouseFlags } from "../fleet/house-flags";
-import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
+import { CrestFlags } from "../identity/crest-flags";
+import { OCEAN_VERT, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { WAKE_DECAY_RGBA_FRAG, WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG } from "../ocean/wake";
 import { WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG } from "../ocean/wake-collars";
 import { WAKE_RIBBON_VERT, WAKE_RIBBON_FRAG } from "../ocean/wake-ribbons";
@@ -17,22 +18,25 @@ import { RAINBOW_VERT, RAINBOW_FRAG } from "../weather/rainbow";
 import { FSR_VERT, FSR_EASU_FRAG, FSR_RCAS_FRAG } from "./shaders/fsr1";
 import { FULLSCREEN_VERT } from "../ocean/gpu-bake";
 import { BeamEffect, BeamSystem, ShimmerEffect, HALO_VERT, HALO_FRAG } from "../beam/beam-system";
-import { FLAME_VERT, FLAME_FRAG, EMBER_VERT, EMBER_FRAG, GLOW_VERT, GLOW_FRAG, PLUME_VERT, PLUME_FRAG } from "../beam/fire";
+import { FLAME_VERT, FLAME_FRAG, GLOW_VERT, GLOW_FRAG, PLUME_VERT, PLUME_FRAG } from "../beam/fire";
 import { FLAME_FRAG_WOODBLOCK } from "../beam/shaders/flame";
 import { createInkRibbonMaterial, createInkRibbonUniforms } from "../beam/shaders/ink-ribbon";
 import { CIVIC_FLAME_VERT, FLAME_FRAG_WOODBLOCK as CIVIC_FLAME_FRAG_WOODBLOCK } from "../civic/fx";
-import { SCRUB_FRAG } from "./post";
+import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
+import { HarbourBloomEffect, SCRUB_FRAG, WB_BLOOM } from "./post";
 import { chainedKitMaterial, posedDepthMaterial } from "../life/figure-kit";
 import { createKigoDriftMaterial } from "../life/kigo-drift";
 import { CONTACT_FRAG, CONTACT_VERT } from "../world/contact-shadows";
-import { createGroundCoverMaterial } from "../world/groundcover-shader";
+import { createWoodblockRockDepthMaterial } from "../world/groundcover-shader";
+import { LighthouseSystem } from "../world/lighthouse-system";
 import { WoodblockMaterials } from "../world/woodblock-materials";
 import { WoodblockSkyDome } from "../sky/woodblock-sky";
-import { HiddenKeylinePass, WoodblockCompositePass, WoodblockMRTPass } from "./woodblock-post";
+import { HiddenKeylinePass, WoodblockCompositePass, WoodblockFinishEffect, WoodblockMRTPass, WoodblockPaperEffect } from "./woodblock-post";
+import type { EngineContext } from "./types";
 import { SailReflectionSystem } from "../ocean/sail-reflections";
 import { Waterfalls } from "../world/waterfalls";
 import { createKoiLagoonMaterial } from "../world/koi-lagoon";
-import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/wreck-cove";
+import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/toro-nagashi";
 import type { WaterfallAnchorV3 } from "../layout/types";
 import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 
@@ -42,6 +46,13 @@ export interface ShaderRecipe {
   geometry: GeometryMode;
   material: THREE.Material;
 }
+/** The private LighthouseSystem step that builds the v3 PSI lens program, and the material it leaves. */
+interface LensBuilder {
+  bindLensGlass(mats: WoodblockMaterials, root: THREE.Object3D, beam: BeamUniforms): void;
+  lensMat: THREE.ShaderMaterial | null;
+  lensGlass: THREE.Mesh | null;
+}
+
 export interface CalendarRecipe { day: number; key: string }
 
 /** SeasonSystem resolves whole calendar days; southern days are a permutation of these same 365 days. */
@@ -85,45 +96,22 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
       u.uSeasonPhase.value = (calendar.day - 1) / 365; u.uFoliage.value.set(...seasonWeights(calendar.day)); mats.setLite(lite);
       const signature = shaderFeatureKey(mats.featureIdentity());
       // All production kit callers use the default fallback pattern 0; COLOR_0 selects authored patterns at runtime.
-      for (const geometry of ["static", "instanced"] as const) {
-        emit(`kit/${signature}/${geometry}/colour`, mats.kit(), geometry);
-        emit(`kit/${signature}/${geometry}/depth`, mats.kitDepth(), geometry);
-      }
-      for (const geometry of ["static", "instanced"] as const) emit(`kit/${signature}/${geometry}/predepth`, mats.kitDepth(true), geometry);
-      emit(`veg/${signature}/instanced/colour`, mats.vegSolid(), "instanced");
-      emit(`veg/${signature}/instanced/depth`, mats.vegDepth(), "instanced");
-      emit(`veg/${signature}/instanced/predepth`, mats.vegDepth(true), "instanced");
-      emit(`fleet/${signature}/batched/colour`, ship.material, "batched");
+      // The colour programs are the press's own (`woodblock/kit`, `woodblock/fleet` below); the shadow twin is shared.
+      for (const geometry of ["static", "instanced"] as const) emit(`kit/${signature}/${geometry}/depth`, mats.kitDepth(), geometry);
     }
     emit("fleet/batched/depth", ship.depth, "batched");
     for (const [name, material] of Object.entries({ window: mats.window(), emissive: mats.emissive(), lens: mats.lens({ value: 1 }), glass: mats.glass() })) {
       emit(`world/${name}`, material);
     }
     const hooks = { vertexHead: "", vertexPose: "", fragmentHead: "// fixture head", emissive: "// fixture emission", uniforms: {} };
-    const life = chainedKitMaterial(mats, "identity", hooks), lifeDepth = posedDepthMaterial("identity", hooks);
-    emit("life/colour", life, "instanced"); emit("life/depth", lifeDepth, "instanced"); life.dispose(); lifeDepth.dispose();
-    const gc = createGroundCoverMaterial(mats);
-    try {
-      for (const lite of [false, true]) {
-        mats.setLite(lite);
-        emit(`groundcover/${lite ? "low" : "full"}/colour`, gc.colorMat);
-      }
-      emit("groundcover/rock-depth", gc.rockDepthMat);
-    } finally {
-      gc.colorMat.dispose();
-      gc.rockDepthMat.dispose();
-    }
+    const lifeDepth = posedDepthMaterial("identity", hooks);
+    emit("life/depth", lifeDepth, "instanced"); lifeDepth.dispose();
     const flags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1);
     emit("fleet/flags", flags.mesh.material as THREE.Material, "instanced"); flags.dispose();
     const raw = (id: string, vertexShader: string, fragmentShader: string) => {
       const material = new THREE.ShaderMaterial({ vertexShader, fragmentShader });
       emit(id, material); material.dispose();
     };
-    for (const lite of [false, true]) {
-      const material = new THREE.ShaderMaterial({ vertexShader: OCEAN_VERT, fragmentShader: OCEAN_FRAG, defines: lite ? { HB_LITE: "" } : {} });
-      material.customProgramCacheKey = () => `hb_ocean_${Number(lite)}`;
-      emit(`ocean/${lite ? "low" : "full"}`, material); material.dispose();
-    }
     raw("ocean/wake-decay-rgba", FULLSCREEN_VERT, WAKE_DECAY_RGBA_FRAG);
     raw("ocean/wake-stationary", WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG);
     raw("ocean/wake-collar", WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG);
@@ -134,7 +122,7 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     raw("post/fsr-rcas", FSR_VERT, FSR_RCAS_FRAG);
     raw("beam/halo", HALO_VERT, HALO_FRAG);
     for (const [name, vertex, fragment] of [
-      ["flame", FLAME_VERT, FLAME_FRAG], ["ember", EMBER_VERT, EMBER_FRAG], ["glow", GLOW_VERT, GLOW_FRAG], ["plume", PLUME_VERT, PLUME_FRAG],
+      ["flame", FLAME_VERT, FLAME_FRAG], ["glow", GLOW_VERT, GLOW_FRAG], ["plume", PLUME_VERT, PLUME_FRAG],
     ]) raw(`beam/${name}`, vertex, fragment);
     // P2-10 v3 sculpted hono flames: the Pharos fire (its v2 vertex stage) and the Burn / Mint fire
     raw("woodblock/flame-pharos", FLAME_VERT, FLAME_FRAG_WOODBLOCK);
@@ -170,6 +158,15 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
         wbMats.setLite(lite);
         for (const [name, material, geometry] of surfaces) emit(`woodblock/${name}/${lite ? "low" : "full"}`, material, geometry);
       }
+      // the Pharos PSI lens patches a surface of its own (hb_pharos_lens_wb), so it follows the surfaces above
+      const pharos = new LighthouseSystem() as unknown as LensBuilder;
+      pharos.bindLensGlass(wbMats, new THREE.Group(), getBeamUniforms({ services: new Map() } as unknown as EngineContext));
+      try {
+        for (const lite of [false, true]) {
+          wbMats.setLite(lite);
+          emit(`woodblock/pharos-lens/${lite ? "low" : "full"}`, pharos.lensMat!);
+        }
+      } finally { pharos.lensGlass!.geometry.dispose(); }
     } finally { wbMats.dispose(); }
     for (const lite of [false, true]) {
       // Mirrors OceanSystem's woodblock material: HB_LITE arrives through onBeforeCompile at draw time.
@@ -200,6 +197,17 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     } finally { mrt.dispose(); }
     const keyline = new HiddenKeylinePass();
     try { emit("woodblock-post/keyline", keyline.material); } finally { keyline.dispose(); }
+    // the two merged passes PostChain.enableWoodblock installs: beacon bloom + finish, and FXAA + washi
+    const wbBloom = new HarbourBloomEffect({ luminanceThreshold: WB_BLOOM.threshold, mipmapBlur: true });
+    wbBloom.blendMode.blendFunction = WB_BLOOM.blend;
+    for (const [name, pass] of [
+      ["bloom-finish", new EffectPass(wbCamera, wbBloom, new WoodblockFinishEffect(texture))],
+      ["fxaa-paper", new EffectPass(wbCamera, new FXAAEffect(), new WoodblockPaperEffect(texture))],
+    ] as const) {
+      try { pass.recompile(); emit(`woodblock-post/${name}`, pass.fullscreenMaterial); } finally { pass.dispose(); }
+    }
+    const wbRockDepth = createWoodblockRockDepthMaterial();
+    emit("woodblock/groundcover/rock-depth", wbRockDepth); wbRockDepth.dispose();
     const sail = new SailReflectionSystem();
     try {
       for (const lite of [false, true]) {
@@ -236,12 +244,29 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     // Last, so the press's MRT state it needs never leaks into an earlier recipe.
     const wbFlags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1,
       undefined, { distress: ALARM_SCARLET_BAND.distressFlagHex });
+    const crests = new CrestFlags(texture, u);
     mats.setWoodblockMrt(true);
     try {
       for (const lite of [false, true]) {
         mats.setLite(lite);
         emit(`woodblock/house-flags/${lite ? "low" : "full"}`, wbFlags.mesh.material as THREE.Material, "instanced");
+        emit(`woodblock/crest-flags/${lite ? "low" : "full"}`, (crests.group.getObjectByName("identity-crest-flags") as THREE.InstancedMesh).material as THREE.Material, "instanced");
       }
-    } finally { mats.setWoodblockMrt(false); wbFlags.dispose(); }
+      // Decision #5: the programs v3 ships for every lit solid. The kit, the fleet and the figures write Pass A
+      enableWoodblockFleet(mats, { shoals: [0, 0, 60] });
+      const wbShip = createFleetMaterials(mats, u, fleet), wbLife = chainedKitMaterial(mats, "identity", hooks);
+      try {
+        for (const lite of [false, true]) {
+          mats.setLite(lite);
+          emit(`woodblock/life/${lite ? "low" : "full"}`, wbLife, "instanced");
+        }
+        for (const calendar of calendarRecipes()) for (const lite of [false, true]) {
+          u.uSeasonPhase.value = (calendar.day - 1) / 365; u.uFoliage.value.set(...seasonWeights(calendar.day)); mats.setLite(lite);
+          const signature = shaderFeatureKey(mats.featureIdentity());
+          for (const geometry of ["static", "instanced"] as const) emit(`woodblock/kit/${signature}/${geometry}`, mats.kit(), geometry);
+          emit(`woodblock/fleet/${signature}`, wbShip.material, "batched");
+        }
+      } finally { wbShip.material.dispose(); wbShip.depth.dispose(); wbLife.dispose(); }
+    } finally { disableWoodblockFleet(mats); mats.setWoodblockMrt(false); wbFlags.dispose(); crests.dispose(); }
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }

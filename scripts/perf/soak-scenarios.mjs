@@ -51,10 +51,10 @@ export async function runSoak(options) {
   };
   await window.__cdp("Performance.enable", {});
   for (let cycle = 0; cycle < options.cycles; cycle++) {
-    if (options.mode === "mounted") await sleep(Math.max(0, start + cycle * options.interval - performance.now()));
-    await waitFor(() => { const e = window.__harbour; return e && e.ready.size === e.systems.length && e.ctx.services.get("readiness")?.prepared && window.__harbourStats?.renderedRevision > 0; }, "mounted prepared fleet");
-    let engine = window.__harbour;
     try {
+      if (options.mode === "mounted") await sleep(Math.max(0, start + cycle * options.interval - performance.now()));
+      await waitFor(() => { const e = window.__harbour; return e && e.ready.size === e.systems.length && e.ctx.services.get("readiness")?.prepared && window.__harbourStats?.renderedRevision > 0; }, "mounted prepared fleet");
+      let engine = window.__harbour;
       if (options.mode === "mounted") {
         document.querySelector(".hb-skip")?.click();
         // The lazy fallback already has the ledger class before the controls mount.
@@ -67,13 +67,21 @@ export async function runSoak(options) {
         scenarios.push({ cycle, kind: "panels", status: "PASS" });
         if (cycle === options.warmup) {
           // Test-only lifecycle seam: dispatch the same event with explicit document visibility.
-          Object.defineProperty(document, "hidden", { configurable: true, value: true });
-          Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
-          document.dispatchEvent(new Event("visibilitychange"));
-          await waitFor(() => !engine.running, "engine pauses when hidden");
-          await sleep(1000);
-          delete document.hidden; delete document.visibilityState;
-          document.dispatchEvent(new Event("visibilitychange"));
+          const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+          const visibility = Object.getOwnPropertyDescriptor(document, "visibilityState");
+          try {
+            Object.defineProperty(document, "hidden", { configurable: true, value: true });
+            Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+            document.dispatchEvent(new Event("visibilitychange"));
+            await waitFor(() => !engine.running, "engine pauses when hidden");
+            await sleep(1000);
+          } finally {
+            if (hidden) Object.defineProperty(document, "hidden", hidden);
+            else delete document.hidden;
+            if (visibility) Object.defineProperty(document, "visibilityState", visibility);
+            else delete document.visibilityState;
+            document.dispatchEvent(new Event("visibilitychange"));
+          }
           await waitFor(() => engine.running, "engine wakes");
           scenarios.push({ cycle, kind: "hidden-wake", status: "PASS", syntheticVisibility: true });
         }
@@ -105,7 +113,7 @@ export async function runSoak(options) {
       for (let refresh = 0; refresh < options.refreshes; refresh++) {
         window.__scenario?.advanceTo(Math.floor((cycle * options.refreshes + refresh + 1) * Math.min(300_000, 86_400_000 / (options.cycles * options.refreshes + 1))));
         const revision = engine.ctx.services.get("readiness").revision;
-        await Promise.all(["stablecoins", "chains", "stability", "pegSummary", "stress", "safetyGrades", "mintBurn"].map((key) => feed.refresh(key)));
+        await Promise.all(options.endpointKeys.map((key) => feed.refresh(key)));
         await waitFor(() => window.__harbourStats?.renderedRevision > revision, "refreshed model rendered");
         const errors = Object.entries(feed.payloads).filter(([, value]) => value.error).map(([key, value]) => `${key}: ${value.error}`);
         if (errors.length) throw new Error(`Soak feed refresh failed: ${errors.join("; ")}`);
@@ -126,6 +134,9 @@ export async function runSoak(options) {
       await window.__cdp("Emulation.setDeviceMetricsOverride", { width: options.width, height: options.height, deviceScaleFactor: options.dpr, mobile: false, screenWidth: options.width, screenHeight: options.height });
     } catch (error) { failures.push({ cycle, message: error.message }); break; }
   }
-  await waitFor(() => window.__harbour && window.__harbourStats?.firstFrameMs != null, "final remount");
+  if (!failures.length && options.mode === "remount") {
+    try { await waitFor(() => window.__harbour && window.__harbourStats?.firstFrameMs != null, "final remount"); }
+    catch (error) { failures.push({ cycle: options.cycles, message: error.message }); }
+  }
   return { samples, scenarios, failures, elapsedMs: performance.now() - start };
 }

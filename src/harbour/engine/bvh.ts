@@ -219,6 +219,12 @@ function growStack(current: Int32Array, needed: number): Int32Array {
 }
 
 /**
+ * Slab-test reciprocal of a direction component. It keeps the sign and the size of a small component: a ray tilted
+ * by less than EPS still drifts across a slab over a long run, and only a true zero (or a denormal) needs the stand-in.
+ */
+const slabInverse = (d: number): number => (Math.abs(d) > 1e-12 ? 1 / d : d < 0 ? -1e30 : 1e30);
+
+/**
  * Closest solid hit along unit ray `(ox,oy,oz) + t*(dx,dy,dz)` within `maxDist`.
  * Returns null if unobstructed (e.g. passing cleanly beneath an arch span).
  */
@@ -229,9 +235,9 @@ export function raycastOcclusionBVH(
   maxDist: number,
 ): RayHit | null {
   if (!bvh.nodes.length || maxDist <= 0) return null;
-  const invX = Math.abs(dx) > EPS ? 1 / dx : 1e30;
-  const invY = Math.abs(dy) > EPS ? 1 / dy : 1e30;
-  const invZ = Math.abs(dz) > EPS ? 1 / dz : 1e30;
+  const invX = slabInverse(dx);
+  const invY = slabInverse(dy);
+  const invZ = slabInverse(dz);
 
   let bestDist = maxDist;
   let bestTri = -1;

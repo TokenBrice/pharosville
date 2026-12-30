@@ -125,18 +125,34 @@ export function planSails(meshes: SailMeshIn[], fill = printFill("")): SailMeshO
   return out;
 }
 
+/** Union-find for connected mesh vertices. Join attaches the first root to the second. */
+export function vertexUnionFind(count: number) {
+  const parent = new Int32Array(count);
+  for (let i = 0; i < count; i++) parent[i] = i;
+  const find = (v: number): number => {
+    while (parent[v] !== v) {
+      parent[v] = parent[parent[v]];
+      v = parent[v];
+    }
+    return v;
+  };
+  const join = (a: number, b: number) => {
+    const ra = find(a), rb = find(b);
+    if (ra !== rb) parent[ra] = rb;
+  };
+  return { find, join };
+}
+
 /** Connected sails of one mesh: triangles joined through shared corners or coincident positions (split seams). */
 function components(m: SailMeshIn, mi: number): Comp[] {
   const n = m.pos.length / 3;
-  const parent = Array.from({ length: n }, (_, i) => i);
-  const find = (x: number): number => { while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; } return x; };
-  const join = (a: number, b: number) => { const ra = find(a), rb = find(b); if (ra !== rb) parent[rb] = ra; };
-  for (let k = 0; k + 2 < m.index.length; k += 3) { join(m.index[k], m.index[k + 1]); join(m.index[k], m.index[k + 2]); }
+  const { find, join } = vertexUnionFind(n);
+  for (let k = 0; k + 2 < m.index.length; k += 3) { join(m.index[k + 1], m.index[k]); join(m.index[k + 2], m.index[k]); }
   const at = new Map<string, number>();
   for (let i = 0; i < n; i++) {
     const key = `${Math.round(m.pos[i * 3] * 200)},${Math.round(m.pos[i * 3 + 1] * 200)},${Math.round(m.pos[i * 3 + 2] * 200)}`;
     const j = at.get(key);
-    if (j == null) at.set(key, i); else join(i, j);
+    if (j == null) at.set(key, i); else join(j, i);
   }
   const by = new Map<number, Comp>();
   for (let i = 0; i < n; i++) {

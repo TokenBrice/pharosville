@@ -1,13 +1,7 @@
 import { RUNTIME_ACTIVE_IDS } from "../../shared/lib/stablecoins/runtime-active-ids";
 import type { PanelEndpointKey } from "../../shared/lib/pharosville-panel-endpoints";
-import type { ProjectionJson } from "./_project";
+import { isObject, pick, type JsonObject, type ProjectionJson } from "./_project";
 
-type JsonObject = { [key: string]: ProjectionJson };
-const isObject = (value: ProjectionJson): value is JsonObject => value !== null && typeof value === "object" && !Array.isArray(value);
-function pick(value: ProjectionJson, fields: readonly string[]): ProjectionJson {
-  if (!isObject(value)) return value;
-  return Object.fromEntries(fields.filter((field) => Object.hasOwn(value, field)).map((field) => [field, value[field]]));
-}
 function httpsUrl(value: ProjectionJson): boolean {
   if (typeof value !== "string") return false;
   try {
@@ -41,6 +35,18 @@ function dexLiquidity(payload: ProjectionJson): ProjectionJson {
 }
 
 const PROJECTORS = { depegEvents, stablecoinReserves, dexLiquidity };
+const ENVELOPES: Record<PanelEndpointKey, (payload: JsonObject) => boolean> = {
+  depegEvents: (payload) => Array.isArray(payload.events),
+  stablecoinReserves: (payload) => typeof payload.stablecoinId === "string",
+  // A map keyed by coin id has no field of its own to recognise it by.
+  dexLiquidity: (payload) => Object.keys(payload).some((id) => id === "_meta" || RUNTIME_ACTIVE_IDS.has(id)),
+};
+
+/** The panel counterpart of `isEndpointEnvelope`. */
+export function isPanelEnvelope(key: PanelEndpointKey, payload: ProjectionJson): boolean {
+  return isObject(payload) && !payload.error && ENVELOPES[key](payload);
+}
+
 export function panelEndpointProjector(key: PanelEndpointKey): (payload: ProjectionJson) => ProjectionJson {
   return PROJECTORS[key];
 }

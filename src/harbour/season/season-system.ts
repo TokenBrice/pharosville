@@ -5,7 +5,7 @@ import { getHarbourMaterials } from "../world/materials";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 import { isPreparationAbort } from "../engine/prepare";
 import {
-  NOMINAL_LATITUDE, dayOfYear, dominantSeason, isSouthernZone, northernDay, overrideDay, parseSeasonOverride,
+  NOMINAL_LATITUDE, SEASONS, dayOfYear, dominantSeason, isSouthernZone, northernDay, overrideDay, parseSeasonOverride,
   seasonWeights, snowShareFor, solarDay, temperatureFor, type SeasonName, type SeasonWeights,
 } from "./calendar";
 
@@ -41,20 +41,6 @@ const SUN_TINT: Record<SeasonName, THREE.Color> = {
   autumn: new THREE.Color(1.05, 0.97, 0.86),
   winter: new THREE.Color(0.93, 0.97, 1.05),
 };
-const SATURATION: Record<SeasonName, number> = { spring: 1.0, summer: 1.07, autumn: 1.02, winter: 0.9 };
-/**
- * Day grade per season, on top of the hour's grade (weighted by the calendar, faded out at night): spring
- * soft and bright (lifted shadows, gentler curve), summer deep and warm (golden gain, richer warm hues).
- */
-const GRADE: Record<SeasonName, { contrast: number; lift: number; gain: [number, number, number]; warmSat: number }> = {
-  spring: { contrast: 0.9, lift: 0.012, gain: [1.04, 1.05, 1.03], warmSat: 1.0 },
-  summer: { contrast: 1.04, lift: 0, gain: [1.035, 1.0, 0.93], warmSat: 1.1 },
-  autumn: { contrast: 1, lift: 0, gain: [1, 1, 1], warmSat: 1 },
-  winter: { contrast: 1, lift: 0, gain: [1, 1, 1], warmSat: 1 },
-};
-
-const SEASONS_ORDER = ["spring", "summer", "autumn", "winter"] as const;
-
 /**
  * Fresh (DEWS) snow melt rates, 1/s. While a winter storm still holds (band ALERT+ or snow falling) the fresh snow keeps
  * its slow winter melt; once the band is back at or below WATCH and nothing falls it melts at POST_STORM (P2-05 / W3-02
@@ -94,8 +80,7 @@ export class SeasonSystem implements WorldSystem {
   private recheck = 0;
   private resolved = false;
   private pendingSeason = false;
-  private readonly day: SeasonalDay = { sunrise: 6, sunset: 19.85, noonElevation: 58, sunTint: new THREE.Color(1, 1, 1), saturation: 1, skyPale: 0 };
-  private readonly dayGrade = { contrast: 0, lift: 0, warm: 0, gain: [0, 0, 0] };
+  private readonly day: SeasonalDay = { sunrise: 6, sunset: 19.85, noonElevation: 58, sunTint: new THREE.Color(1, 1, 1), skyPale: 0 };
 
   init(ctx: EngineContext): void {
     const now = new Date();
@@ -160,20 +145,11 @@ export class SeasonSystem implements WorldSystem {
     this.resolved = true;
     const d = this.day;
     d.sunrise = sd.sunrise; d.sunset = sd.sunset; d.noonElevation = sd.noonElevation;
-    d.sunTint.setRGB(0, 0, 0); d.saturation = 0;
+    d.sunTint.setRGB(0, 0, 0);
     d.skyPale = 0.16 * this.weights[3] + 0.05 * this.weights[2] + 0.05 * this.weights[0];
-    SEASONS_ORDER.forEach((s, i) => {
+    SEASONS.forEach((s, i) => {
       d.sunTint.r += SUN_TINT[s].r * this.weights[i]; d.sunTint.g += SUN_TINT[s].g * this.weights[i]; d.sunTint.b += SUN_TINT[s].b * this.weights[i];
-      d.saturation += SATURATION[s] * this.weights[i];
     });
-    // Calendar-only sums retain the same season/component order, but need resolving only with the weights.
-    const grade = this.dayGrade;
-    grade.contrast = 0; grade.lift = 0; grade.warm = 0; grade.gain.fill(0);
-    for (let i = 0; i < SEASONS_ORDER.length; i++) {
-      const w = this.weights[i], k = GRADE[SEASONS_ORDER[i]];
-      grade.contrast += k.contrast * w; grade.lift += k.lift * w; grade.warm += k.warmSat * w;
-      for (let c = 0; c < 3; c++) grade.gain[c] += k.gain[c] * w;
-    }
     ctx.timeOfDay.season = d;
     if (this.snowCover === 0) this.snowCover = this.baseSnow;
     u.uSnowCover.value = this.snowCover;
@@ -195,23 +171,6 @@ export class SeasonSystem implements WorldSystem {
     this.snowCover += (target - this.snowCover) * (1 - Math.exp(-dt / 8));
     u.uSnowCover.value = this.snowCover;
     woodblockGlobals.uSnowCover.value = this.snowCover;
-    this.grade(ctx);
-
-  }
-
-  /** The season's day grade, after TimeOfDay wrote the hour's (it runs before the systems each frame). */
-  private grade(ctx: EngineContext): void {
-    const day = 1 - ctx.uniforms.uNight.value;
-    if (day <= 0) return;
-    const g = ctx.timeOfDay.grade;
-    const { contrast, lift, warm, gain } = this.dayGrade;
-    g.contrast = 1 + (g.contrast - 1) * THREE.MathUtils.lerp(1, contrast, day);
-    g.warmSat = (g.warmSat ?? 1) * THREE.MathUtils.lerp(1, warm, day);
-    const lk = 1 + lift * day;
-    for (let c = 0; c < 3; c++) {
-      g.lift[c] *= lk;
-      g.gain[c] *= THREE.MathUtils.lerp(1, gain[c], day);
-    }
   }
 
   dispose(ctx: EngineContext): void {

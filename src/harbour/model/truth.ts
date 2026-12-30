@@ -1,5 +1,6 @@
 import { PHAROSVILLE_ENDPOINT_REGISTRY } from "@shared/lib/pharosville-endpoint-registry";
 import { FRESHNESS_RATIOS } from "@shared/lib/status-thresholds";
+import { hasStaleWarning } from "@shared/lib/warning-header";
 import { PHAROSVILLE_API_ENDPOINT_KEYS } from "@shared/types/pharosville-endpoint-keys";
 import type { EndpointKey, EndpointSnapshot, EndpointTruth, HarbourPayloads } from "./types";
 
@@ -17,7 +18,7 @@ export function endpointTruth(key: EndpointKey, snap: EndpointSnapshot<unknown> 
   const sinceFetch = receivedAtMs == null ? 0 : Math.max(0, (nowMs - receivedAtMs) / 1000);
   const ageSec = verified ? Math.max(meta.ageSeconds + sinceFetch, nowMs / 1000 - meta.updatedAt) : null;
   const maxAge = PHAROSVILLE_ENDPOINT_REGISTRY[key].metaMaxAgeSec;
-  const fallback = snap.staleFallback === true || /(?:^|,\s*)110\b/.test(meta?.warning ?? "");
+  const fallback = snap.staleFallback === true || hasStaleWarning(meta?.warning);
   const stale = fallback || (ageSec != null && (meta?.status === "stale" || ageSec / Math.max(1, maxAge) > FRESHNESS_RATIOS.DEGRADED));
   return {
     state: stale ? "stale" : verified ? "current" : "unknown", ageSec, serverStatus: meta?.status ?? null,

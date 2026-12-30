@@ -6,10 +6,10 @@ import type { Engine } from "../engine/engine";
 import type { EngineContext } from "../engine/types";
 import layout from "../data/layout.json";
 import type { HarbourLayout } from "../layout/types";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import { lampWaveUniforms } from "../lights/lamp-wave";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import {
   arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakePivot, wakeStart, wantsWake,
   WAKE_MS, WAKE_PULLBACK, wakeDrifts, ARRIVAL_CUES_S, ARRIVAL_END_S, ARRIVAL_EVENT, arrivalStepAt,
@@ -33,7 +33,7 @@ const LAYOUT = layout as unknown as HarbourLayout;
 /** The layout's own landing preset, before layout-system's home() refits it for the aspect. */
 const RAW_HOME: CameraPreset = toCameraPreset(LAYOUT.camera.presets.heart);
 /** The live 16:10 landing (and the key art's camera, scripts/harbour/render-posters.mjs): the preset refitted at 1.6. */
-const HOME: CameraPreset = fitPresetToAspect(RAW_HOME, 1.6, heroPoints(LAYOUT), footPoints(LAYOUT));
+const HOME: CameraPreset = fitPresetToAspect(RAW_HOME, 1.6, heroPoints(LAYOUT));
 /** The v3 Pharos's 'lantern' node stands 88.2 m over its foot (public/harbour/lighthouse.glb; wake.ts falls back to +88). */
 const LANTERN_ABOVE_FOOT = 88.2;
 const PHAROS = LAYOUT.landmarks.find((l) => l.id === "pharos")!.position;
@@ -261,7 +261,7 @@ describe("E28 poster registration", () => {
     const h = harness();
     h.canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 834, height: 1112, right: 834, bottom: 1112, x: 0, y: 0, toJSON: () => ({}) });
     h.camera.aspect = 834 / 1112; h.camera.updateProjectionMatrix();
-    const portrait = fitPresetToAspect(RAW_HOME, 834 / 1112, heroPoints(LAYOUT), footPoints(LAYOUT));
+    const portrait = fitPresetToAspect(RAW_HOME, 834 / 1112, heroPoints(LAYOUT));
     expect(portrait.distance).toBeGreaterThan(HOME.distance); // the refit stands further back than the 16:10 home
     h.rig.applyPreset(portrait, true);
     const fit = posterRegistration(h.engine, { left: -32, top: -32, width: 898, height: 1176 })!;

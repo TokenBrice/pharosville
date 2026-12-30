@@ -18,7 +18,6 @@ it("keeps the horizon beyond visible land and invalidates camera geometry only f
   expect(frame.update(ctx)).toBe(false);
   uniforms.uNight.value = 1; expect(frame.update(ctx)).toBe(false);
   target.x = 50; expect(frame.update(ctx)).toBe(true);
-  expect(frame.geometry.lateralDeg).toBeCloseTo(50 * 180 / Math.PI);
   uniforms.uResolution.value.y = 700; expect(frame.update(ctx)).toBe(true);
   const edge = 1300 * Math.tan(frame.geometry.halfH + 0.25);
   for (const dx of [-0.1, 0.1]) {

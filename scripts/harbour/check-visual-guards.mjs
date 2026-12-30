@@ -11,8 +11,8 @@
  * scarletPct is a conservative upper bound (`scarletScope` says which).
  *
  * Usage:
- *   node scripts/harbour/check-visual-guards.mjs [--json] [--fail-scarlet] [--max-scarlet 0.0001] [--mask MASK.png]
- *     IMAGE.png [IMAGE2.png ...]
+ *   node scripts/harbour/check-visual-guards.mjs [--json] [--fail-scarlet] [--max-scarlet 0.0001] [--min-quiet 0.33]
+ *     [--mask MASK.png] IMAGE.png [IMAGE2.png ...]
  */
 import sharp from "sharp";
 import { parseArgs } from "node:util";
@@ -53,6 +53,8 @@ export function auditVisualPixels(data, width, height, options = {}) {
     }
     luma[i] = 0.2126 * r + 0.7152 * g + 0.0722 * b;
   }
+
+  if (mask && !auditedPixels) throw new Error("The mask selects no pixels: nothing was audited for scarlet");
 
   const fullTilesX = Math.floor(width / tileSize);
   const fullTilesY = Math.floor(height / tileSize);
@@ -105,7 +107,7 @@ export function auditVisualPixels(data, width, height, options = {}) {
     totalPixels,
     auditedPixels,
     scarletPixels,
-    scarletPct: auditedPixels > 0 ? scarletPixels / auditedPixels : 0,
+    scarletPct: scarletPixels / auditedPixels,
     scarletScope: mask ? "masked" : "unmasked (conservative upper bound)",
     quietTiles,
     totalTiles,
@@ -152,6 +154,7 @@ const USAGE = [
   "  --json                 output JSON (default)",
   "  --fail-scarlet         exit non-zero if any image exceeds --max-scarlet",
   "  --max-scarlet <frac>   maximum allowed One Scarlet pixel fraction (default 0.0001 = 0.01%)",
+  "  --min-quiet <frac>     exit non-zero if any image has a smaller fraction of quiet tiles (default: not checked)",
   "  --mask <png>           audit scarlet only where this same-size mask is white (default: every pixel,",
   "                         a conservative upper bound); JSON passed is false over budget either way",
   "  --help                 show this help",
@@ -165,6 +168,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       json: { type: "boolean" },
       "fail-scarlet": { type: "boolean" },
       "max-scarlet": { type: "string" },
+      "min-quiet": { type: "string" },
       mask: { type: "string" },
     },
   });
@@ -175,13 +179,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (!positionals.length) throw new Error("Supply at least one PNG path");
       const maxScarlet = Number(a["max-scarlet"] ?? 0.0001);
       if (!Number.isFinite(maxScarlet) || maxScarlet < 0) throw new Error("Invalid --max-scarlet");
+      const minQuiet = a["min-quiet"] === undefined ? null : Number(a["min-quiet"]);
+      if (minQuiet !== null && !(a["min-quiet"].trim() && minQuiet >= 0 && minQuiet <= 1)) throw new Error("Invalid --min-quiet");
 
       const results = [];
       for (const file of positionals) {
         results.push(await auditVisualFile(file, { maskPath: a.mask }));
       }
-      const { passed, scarletPassed, quietPassed, exitCode } = visualGuardVerdict(results, { maxScarlet, failScarlet: !!a["fail-scarlet"] });
-      const verdict = { maxScarlet, passed, scarletPassed, quietPassed, failScarlet: !!a["fail-scarlet"] };
+      const { passed, scarletPassed, quietPassed, exitCode } = visualGuardVerdict(results, { maxScarlet, minQuiet, failScarlet: !!a["fail-scarlet"] });
+      const verdict = { maxScarlet, minQuiet, passed, scarletPassed, quietPassed, failScarlet: !!a["fail-scarlet"] };
       const payload = results.length === 1 ? { ...results[0], ...verdict, results } : { ...verdict, results };
       console.log(JSON.stringify(payload, null, 2));
       if (exitCode) process.exitCode = exitCode;

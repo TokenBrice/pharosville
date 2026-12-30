@@ -5,25 +5,25 @@ import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.j
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import manifest from "../../../public/harbour/kit/manifest.json";
 import type { AssetStore } from "../engine/assets";
-import { loadKit, NODE_OARS } from "./hull-kit";
+import { loadKitFull, loadKitLod, NODE_OARS, type Kit } from "./hull-kit";
 import { PEG_HEADER, sailMotifAt } from "./livery";
 import { LOGO_R } from "./sail-plan";
 import { DEPTH_VERT_PARS, VERT_PARS } from "./shaders/pose";
 import { SAIL_BORDER } from "./shaders/print";
 
-function shippedHulls(hulls: typeof manifest.hulls) {
+let kit: Kit;
+beforeAll(async () => {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  return loadKit({
-    json: async () => ({ hulls, props: [] }),
+  const assets = {
+    json: async () => ({ hulls: manifest.hulls, props: [] }),
     gltf: async (path: string) => {
       const data = readFileSync(`public${path}`);
       return loader.parseAsync(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength), "");
     },
-  } as unknown as AssetStore);
-}
-
-let kit: Awaited<ReturnType<typeof shippedHulls>>;
-beforeAll(async () => { kit = await shippedHulls(manifest.hulls); }, 30_000);
+  } as unknown as AssetStore;
+  kit = await loadKitLod(assets);
+  for (const [id, { geometry }] of await loadKitFull(assets, kit)) kit.hulls.get(id)!.full = geometry;
+}, 30_000);
 afterAll(() => {
   for (const { full, lod } of kit.hulls.values()) { full?.dispose(); lod?.dispose(); }
 });
@@ -49,8 +49,7 @@ it("keeps the centre and perimeter of every ship's emblem on correctly wound clo
 });
 
 describe("Titan galley oars", () => {
-  it.each(["titan_rlusd", "titan_xaut"])("keeps five independent blades per side on the shipped %s LOD", async (id) => {
-    const kit = await shippedHulls(manifest.hulls.filter((h) => h.id === id));
+  it.each(["titan_rlusd", "titan_xaut"])("keeps five independent blades per side on the shipped %s LOD", (id) => {
     const hull = kit.hulls.get(id)!;
     expect(hull.oars).toBe(true);
     const { position, aMeta, aPivot, aFurl } = hull.lod!.attributes;
@@ -89,8 +88,6 @@ describe("Titan galley oars", () => {
         expect(Math.abs(stowed.z)).toBeLessThan(Math.abs(out.z));
       }
     }
-    hull.lod!.dispose();
-    hull.full!.dispose();
   });
 
   it("poses blades by deployment independently of canvas in both colour and depth", () => {

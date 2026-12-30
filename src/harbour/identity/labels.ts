@@ -1,3 +1,4 @@
+import { inPoly } from "../layout/geometry";
 import type { ChartFont, GlyphInfo, SeaZone } from "./types";
 
 /**
@@ -231,15 +232,6 @@ export function zoneCrowd(zones: Readonly<Record<string, unknown>> | undefined):
     }
   }
   return crowd;
-}
-
-function inPoly(x: number, z: number, poly: ReadonlyArray<[number, number]>): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
 }
 
 function polyDist(x: number, z: number, poly: ReadonlyArray<[number, number]>): number {

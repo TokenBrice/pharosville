@@ -1,12 +1,11 @@
 import * as THREE from "three";
 import { fleetPreparation, type PreparedFleet } from "./preparation";
 import type { PreparedPlan } from "../sim/plan-paths";
-import { isPointOccluded, occlusionSources } from "../ui/pick-visibility";
-import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { PreparedPrograms } from "../engine/prepare";
-import type { HarbourLayout, HullClass, Pier } from "../layout/types";
+import type { HarbourLayout, Pier } from "../layout/types";
+import { chainSlug, LOA as CLASS_LOA_FALLBACK } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import type { OceanService } from "../ocean/ocean-system";
 import { hullSwellCache, pointSwellCache, WAVES } from "../ocean/waves";
@@ -15,9 +14,10 @@ import { EV_REJOIN, EV_TO_SHOALS, EV_TOW, MAX_TUGS, PH_ANCHORED, PH_APPROACHING,
 import { getHarbourMaterials } from "../world/materials";
 import { EmblemAtlas, type EmblemCoin } from "./emblems";
 import { createFleetMaterials, FLEET_DATA_TEXELS, type FleetUniforms } from "./fleet-material";
-import { loadKitFull, loadKitLod, loadWreckKit, type GeometryCapacity, type HullVariant, type Kit, type LoadedFullHull, type WreckItem } from "./hull-kit";
-import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, topVertex, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
-import { daysSinceDeath } from "../model/obituary";
+import { loadKitFull, loadKitLod, type GeometryCapacity, type HullVariant, type Kit, type LoadedFullHull } from "./hull-kit";
+import { COVE_ITEMS, FleetCoveStage, WRECK_KITS } from "./fleet-cove-stage";
+import type { FleetDebugOverlay } from "./fleet-debug";
+import { FleetPicking, type PickingService } from "./fleet-picking";
 import { HoverLantern } from "./hover-lantern";
 import { bollardFor, MooringLines } from "./mooring-lines";
 import { RidingLights, WOODBLOCK_NAV_CAP, WOODBLOCK_NAV_LAMPS, WOODBLOCK_NAV_SELECTED_CAP } from "./riding-lights";
@@ -25,29 +25,30 @@ import { ATLAS_PENNANT_GLYPH, atlasGlyphK, atlasGlyphPeak, atlasGlyphScale, Glyp
 import { FLEET_PAINT_TEXELS, STENCIL_NAV, STENCIL_PAR } from "./shaders/pose";
 import { hullProportions } from "./proportions";
 import { woodblockAtlasMix, woodblockGlobals } from "../world/shaders/woodblock";
-import { ALARM_SCARLET_BAND, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
+import { ALARM_SCARLET_BAND, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE } from "../world/woodblock-palette";
 import { Fenders } from "./fenders";
 import { FLAG_BURGEE, FLAG_COURTESY, FLAG_DISTRESS, FLAG_HOUSE, FLAG_RESERVE, FLAG_STREAMER, HouseFlags } from "./house-flags";
 import { inkPaint, lensEvidence, lensInk, type ChartLens } from "./chart-lens";
 import { bridgeDistance, cortegeDip, courtesyFlying, distressFlying, HALF_MAST, PLIMSOLL_DRAFT_M, plimsollDraft, plimsollLiftCap, reefTarget, SALUTE_DIP, SALUTE_SEC, yardBrace, type DeckPlan } from "./shipcraft";
 import { bridgeGeoms } from "../sim/bridges";
 import { custodyItinerary, RouteLine, type Itinerary } from "./route-line";
-import { chainSlug } from "../identity/pier-marks";
+import { createSelectionRingMaterial, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_WARNING } from "./selection-marks";
 import { MastSignals } from "./storm-cones-mast";
 import { Bunting } from "./bunting";
-import { coastDistance } from "../sim/obstacles";
 import type { QualityTier } from "../engine/quality";
-import { approach, hash01, indexVariants, pickVariant, pegLampsLive, sternLampLit, targetSwing, wrapAngle, wreckScale, type VariantIndex } from "./variants";
+import { approach, hash01, indexVariants, pickVariant, pegLampsLive, sternLampLit, targetSwing, wrapAngle, type VariantIndex } from "./variants";
 import { ensureGustService } from "../weather/gust";
-import { inPoly, seaZones } from "../ui/places";
+import { inPoly, seaZones } from "../layout/geometry";
 import { titanFor } from "./titans";
 import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM, woodblockLiveryActive } from "./livery";
-import { ensureMotionService, MotionClock } from "../ui/services";
-import { fleetShadowFrustum, rigRadius } from "./visibility";
+import { ensureMotionService, MotionClock } from "../engine/motion";
+import { fleetShadowFrustum } from "./visibility";
 import { castFadeUniforms, contactShare } from "../world/shadow-casters";
 import { lampGlow, lampJitter, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 import type { DynPoolService, WakeCollarService, WakeRibbonService } from "../engine/services";
 import type { WakeService } from "../ocean/wake";
+
+export type { PickHit, PickingService } from "./fleet-picking";
 
 /**
  * FleetSystem: every stablecoin's hull, in ONE BatchedMesh multi-draw (+ its shadow pass), consuming
@@ -63,21 +64,6 @@ import type { WakeService } from "../ocean/wake";
  *
  * Dev: ?fleet=debug overlays counts, timings and a hull/land intersection audit.
  */
-
-export type PickHit = { kind: "boat"; id: string } | { kind: "landmark"; id: string };
-export interface PickingService {
-  /** Installed silhouette, including the kit fallback when a named hull is absent. */
-  hullVariant(id: string): string | undefined;
-  /** P2-A opt-in woodblock chart lens (chart-lens.ts): re-ink the fleet's cloth by one reading; null = her own colours. */
-  setChartLens?(lens: ChartLens | null): void;
-  /** The chart lens in force (null: none). */
-  readonly chartLens?: ChartLens | null;
-  pick(clientX: number, clientY: number): PickHit | null;
-  /** Client-pixel position of a boat's masthead / a landmark's top; visible = in front and on screen. */
-  screenPosition(kind: "boat" | "landmark", id: string): { x: number; y: number; visible: boolean };
-  setHover(id: string | null): void;
-  setSelected(id: string | null): void;
-}
 
 /** Actual hull submissions for the installed model; published in place only after the fleet update. */
 export interface FleetFrameState {
@@ -147,46 +133,9 @@ export function stormHeel(baseHeel: number, storm: number, sail: number): number
   return Math.sign(baseHeel) * Math.min(want, Math.max(0, STORM_HEEL_MAX - mag));
 }
 
-/**
- * How far a water-staged sand wreck settles below the sea (m): 0.8 m at scale 1, but never more than a third of her own
- * hull height above her origin (`hullTop`, unscaled), so a dinghy or skiff keeps an unmistakable broken hull above
- * the water while the big hulks still sit dramatically awash.
- */
-export function waterDraft(hullTop: number, scale: number): number {
-  return Math.min(0.8, Math.max(0, hullTop) * 0.32) * scale;
-}
-
-/**
- * The hull's own top (m, unscaled) for the water draft: the #bare mesh when the kit bakes one, so the ~2.15 m
- * epitaph post in the full mesh cannot sink a skiff or dinghy underwater.
- */
-export function wreckHullTop(it: Pick<WreckItem, "full" | "bare">): number {
-  const hull = it.bare ?? it.full;
-  return (hull.boundingBox ?? (hull.computeBoundingBox(), hull.boundingBox))?.max.y ?? 3;
-}
-
-/**
- * The fresh wreath's height on its post: half its size above the footing, the footing never below the sea (a water
- * slot's post stands in the shallows, its wreath above the waterline, never on the seabed), and never above the lamp.
- */
-export function wreathHeight(ground: number, sea: number, k: number, lampY: number): number {
-  const y = Math.max(ground + 0.5 * k, sea + 0.35);
-  return Math.max(sea + 0.35, Math.min(y, lampY - 0.1 * k));
-}
-
 export function agroundSurfStrength(surge: number): number {
   return 1.08 + 0.42 * THREE.MathUtils.clamp(surge, 0, 1);
 }
-const WRECK_KITS = ["wreck_a", "wreck_b", "wreck_c"];
-/** The dead coins with the biggest peak cap get full-size, detailed hulks; the rest lie smaller. */
-const DETAILED_WRECKS = 16;
-/** Wreck kit v2 (manifest `wreck_kit`): Wreck Cove's wrecks and its memorial furniture (wreck-cove.ts). */
-const COVE_ITEMS = ["wreck_great_hulk", "wreck_merchant_sunk", "wreck_stern_section", "wreck_capsized", "wreck_burned", "wreck_rib_cage",
-  "wreck_mast_stump", "wreck_skiff", "wreck_dinghy", "wreck_cove_epitaph", "wreck_cove_bell", "wreck_cove_pennants",
-  // the island's authored props (layout zones.wreckCove.props)
-  "wreck_cove_driftwood", "wreck_cove_lobster_pots", "wreck_cove_warden_hut", "wreck_cove_lifeboat_station", "wreck_cove_tidepool",
-  "wreck_cove_anchor", "wreck_cove_flotsam", "wreck_cove_gull_perches"];
-const COVE_LAMP = new THREE.Color("#FFB36B");
 const BUOY_KIT = "mooring_buoy";
 /**
  * E04 (O1-I4, ruling V10): the decorative mooring buoys recede. Their slot sentinel paints them a weathered ochre
@@ -229,11 +178,8 @@ const BREAKOUT_SEC = 2.5;
 const SALUTES = 8, SALUTE_RADIUS_M = 45;
 /** P2-A easing rates (1/s): canvas reefs slowly, yards brace with the heel, the draft settles over seconds, flags dip calmly. */
 const REEF_RATE = 0.8, DRAFT_RATE = 0.5, DIP_RATE = 1.2;
-const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
-interface WreckPose { inst: number; x: number; z: number; h: number; scale: number; heel: number; y: number; pitch: number; phi: number }
-interface WreckStaging { instances: WreckPose[]; boards: EpitaphBoards | null; pieces: CovePiece[]; marks: CoveMark[]; lamps: Array<[number, number, number]> }
-interface FleetStaging { commits: Array<() => void>; allocated: number[] }
+interface FleetStaging { commits: Array<() => void>; allocated: number[]; livePaintChanged: boolean }
 
 /**
  * The sail's own paint inputs (paintFor): titan hull key, secondary brand colour, the coin (its motif), and whether
@@ -316,6 +262,10 @@ interface BoatRec {
   dip?: number;
   /** P2-A chart lens: her cover / boot-top in the lens's cloth (linear), or null (her own colours). */
   lensCover?: THREE.Color | null;
+  basePaint: Float32Array;
+  ink?: ReturnType<typeof lensInk> | null | undefined;
+  propMast: number;
+  propBeam: number;
 }
 
 export class FleetSystem implements WorldSystem {
@@ -331,51 +281,26 @@ export class FleetSystem implements WorldSystem {
   private readonly uniforms: FleetUniforms;
   private data = new Float32Array(0);
   private paint = new Float32Array(0);
-  private readonly rigRadii = new Map<HullVariant, number>();
   /** Dirty whole rows, accumulated until the renderer has consumed the texture ranges. */
   private dataDirty = new Uint8Array(0);
   private geomIds = new Map<string, number>();
   private boats: BoatRec[] = [];
-  /** 09-L6 (life): mastheads of hulls at rest, where gulls may stand */
-  private readonly mastheads = new Mastheads();
   private byId = new Map<string, BoatRec>();
   private liveIds = new Set<string>();
   private wreckSlots: number[] = [];
-  private wreckInst: WreckPose[] = [];
-  private wreckAbort: AbortController | null = null;
-  private wrecksPosed = false;
   private buoyInst: Array<{ inst: number; x: number; z: number; phi: number; shown: boolean; swell: Float64Array }> = [];
   /** E04: the buoy's size on screen (m): its height above the water, from its kit geometry. */
   private buoySize = 1;
   /** Farthest buoy vertex from its origin (scale ≤ 1, small rolls: rotation keeps the length). */
   private buoyReach = 2;
-  /** Wreck kit v2: loaded after the first frame (the cove is off the default views); its nameboards and lanterns. */
-  private cove: Map<string, WreckItem> | null = null;
+  /** Wreck kit v2: loaded after the first frame (the cove is off the default views). */
   private coveState: "wait" | "loading" | "done" = "wait";
   /** Deferred full-hull kit (kit-full.pack): loaded after reveal or on a close-view LOD miss. */
   private fullState: "wait" | "loading" | "done" = "wait";
   /** True after the first frame on which the decorations frontier was observed. */
   private decorationsSeen = false;
-  private boards: EpitaphBoards | null = null;
-  private coveLights: number[] = [];
-  /** The cove as laid out (dev inspection: __harbour fleet.covePieces). */
-  private covePieces: CovePiece[] = [];
-  /** 'cove' service: where each dead coin lies, and the UI's focus on one (wreck-cove.ts). */
-  private wreath: THREE.Mesh | null = null;
-  private coveGlow = -1;
-  private readonly coveSvc = new CoveService(
-    // P2-A: texel 1's rgb is WRECK_TINT × the piece's age wash (print.ts), kept through every focus rewrite
-    (m, hi) => {
-      const w = m.wash ?? PATINA_FRESH;
-      this.writeData(m.inst, m.lit ? 1 : 0, 0, hi, WRECK_TINT * w[0], WRECK_TINT * w[1], WRECK_TINT * w[2], m.board >= 0 ? -10 - m.board : -9, 0);
-    },
-    // the selected coin's lantern also throws a brighter pool of light on the sand (dusk and night)
-    (lamp) => {
-      const lights = this.ctx?.services.get("lights");
-      if (this.coveGlow >= 0) lights?.remove(this.coveGlow);
-      this.coveGlow = lamp && lights ? lights.add("harbourlight", lamp, COVE_LAMP, 8) : -1;
-    },
-  );
+  /** Wreck Cove: its wrecks, nameboards, lanterns, wreath and 'cove' service (fleet-cove-stage.ts). */
+  private readonly coveStage: FleetCoveStage;
   private model: HarbourModel | null = null;
   private modelRevision = 0;
   /** Each installed revision submits its complete fleet once before offscreen posing can be skipped. */
@@ -418,15 +343,12 @@ export class FleetSystem implements WorldSystem {
   private readonly saluteZ = new Float32Array(SALUTES);
   private readonly saluteIdx = new Int32Array(SALUTES);
   private saluteN = 0;
-  private shipEvents: (() => void) | null = null;
   /** P2-A: the bridge decks in plan, beneath which a lighter hull's Plimsoll lift fades out (shipcraft plimsollLiftCap). */
   private decks: DeckPlan[] = [];
   /** P2-A courtesy pennants: a pier's crest pigment (linear, flagPigment), by its slot `where`; null = no crest. */
   private readonly crestPigment = new Map<string, THREE.Color | null>();
-  private debug: HTMLDivElement | null = null;
-  private debugTimer = 0;
-  private audit = { land: 0, hull: 0, worst: "" };
-  private auditTimer = 0;
+  /** Dev overlay (?fleet=debug, fleet-debug.ts). */
+  private debug: FleetDebugOverlay | null = null;
   private cpuMs = 0;
   private stats = { full: 0, lod: 0, visible: 0, moving: 0, docked: 0, wakes: 0 };
   private readonly m4 = new THREE.Matrix4();
@@ -485,6 +407,22 @@ export class FleetSystem implements WorldSystem {
       uFleetScreen: { value: new THREE.Vector2(1000, 1) },
       uEmblemLetters: { value: 1e9 },
     };
+    this.coveStage = new FleetCoveStage({
+      uniforms: this.uniforms,
+      ctx: () => this.failed ? null : this.ctx,
+      mesh: () => this.failed ? null : this.mesh,
+      kit: () => this.kit,
+      layout: () => this.layout,
+      geometryId: (id) => this.geomIds.get(id),
+      addGeometry: (id, geometry) => { this.geomIds.set(id, this.mesh!.addGeometry(geometry)); },
+      addInstance: (geometry) => {
+        const inst = this.addInstance(geometry);
+        this.writePaint(inst, null, "", null);
+        return inst;
+      },
+      write: (inst, lit, hi, r, g, b, slot) => this.writeData(inst, lit, 0, hi, r, g, b, slot, 0),
+      sailing: (id) => this.liveIds.has(id),
+    });
   }
 
   async init(ctx: EngineContext): Promise<void> {
@@ -496,9 +434,16 @@ export class FleetSystem implements WorldSystem {
     this.decks = bridgeGeoms(layout);
     try {
       const [kit, atlas] = await Promise.all([
-        loadKitLod(ctx.assets, ctx.services.get("preparation")),
-        EmblemAtlas.load(ctx.assets, 420).then((atlas) => { this.atlas = atlas; return atlas; }),
+        loadKitLod(ctx.assets, ctx.services.get("preparation")).then((kit) => {
+          if (this.ctx !== ctx || ctx.signal?.aborted) { this.disposeKit(kit); throw new DOMException("Fleet disposed", "AbortError"); }
+          this.kit = kit; return kit;
+        }),
+        EmblemAtlas.load(ctx.assets, 420).then((atlas) => {
+          if (this.ctx !== ctx || ctx.signal?.aborted) { atlas.dispose(); throw new DOMException("Fleet disposed", "AbortError"); }
+          this.atlas = atlas; return atlas;
+        }),
       ]);
+      if (this.ctx !== ctx) throw new DOMException("Fleet disposed", "AbortError");
       this.kit = kit; this.atlas = atlas;
       ctx.signal?.throwIfAborted();
     } catch (e) {
@@ -508,6 +453,7 @@ export class FleetSystem implements WorldSystem {
       throw new BootFailure("loading", { cause: e });
     }
     this.index = indexVariants(this.kit.manifest.hulls);
+    this.uniforms.uEmblems.value.dispose();
     this.uniforms.uEmblems = this.atlas.uniform;
     this.uniforms.uHeroEmblems = this.atlas.heroUniform;
     this.uniforms.uHeroSlots = this.atlas.heroSlots;
@@ -554,8 +500,7 @@ export class FleetSystem implements WorldSystem {
 
     fleetPreparation(ctx).register((model, plan, revision, signal) => this.prepareFleet(model, plan, revision, signal));
     ctx.services.set("picking", this.pickingService());
-    ctx.services.set("cove", this.coveSvc);
-    ctx.services.set("mastheads", this.mastheads);
+    ctx.services.set("cove", this.coveStage.service);
     this.clock = new MotionClock(ensureMotionService(ctx));
     const quality = ctx.services.get("quality");
     if (quality) {
@@ -563,9 +508,8 @@ export class FleetSystem implements WorldSystem {
       this.unsubQuality = quality.onChange((q) => { this.tier = FLEET_TIERS[q.tier] ?? FLEET_TIERS.high; });
     }
     if (import.meta.env.DEV && new URLSearchParams(location.search).get("fleet") === "debug") {
-      this.debug = document.createElement("div");
-      Object.assign(this.debug.style, { position: "fixed", left: "10px", top: "10px", zIndex: "50", font: "12px/1.45 ui-monospace, monospace", color: "#F4ECD8", background: "rgba(16,24,30,0.78)", padding: "8px 10px", borderRadius: "4px", whiteSpace: "pre", pointerEvents: "none" });
-      document.body.appendChild(this.debug);
+      const { FleetDebugOverlay } = await import("./fleet-debug");
+      if (this.ctx === ctx) this.debug = new FleetDebugOverlay();
     }
   }
 
@@ -590,7 +534,7 @@ export class FleetSystem implements WorldSystem {
       if (h.full) { nv += h.full.attributes.position.count; ni += h.full.index!.count; }
       else if (h.lod) { const cap = reserveFull(h); nv += cap.vertices; ni += cap.indices; waitingFull = true; }
     }
-    for (const [, p] of kit.props) { nv += p.geometry.attributes.position.count; ni += p.geometry.index!.count; }
+    for (const p of kit.props.values()) if (p.geometry) { nv += p.geometry.attributes.position.count; ni += p.geometry.index!.count; }
     for (const it of kit.manifest.wreck_kit?.items ?? []) {
       if (!COVE_ITEMS.includes(it.id)) continue;
       for (const capacity of [it.capacity?.full, it.capacity?.bare]) if (capacity) { nv += capacity.vertices; ni += capacity.indices; }
@@ -610,23 +554,31 @@ export class FleetSystem implements WorldSystem {
     // Full-hull slots stay contiguous, ahead of every #lod slot, so batched geometry updates coalesce.
     for (const h of hulls) {
       let fullId: number;
-      if (h.full) fullId = mesh.addGeometry(h.full);
-      else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
+      if (h.full) {
+        fullId = mesh.addGeometry(h.full);
+        h.fullUploaded = true;
+        h.full.dispose();
+        h.full = null;
+      } else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
       else continue;
       this.geomIds.set(h.id, fullId);
     }
-    for (const h of hulls) if (h.lod) this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
-    for (const [id, p] of kit.props) this.geomIds.set(id, mesh.addGeometry(p.geometry));
+    // A placeholder and its LOD slot share one source until both copies are complete.
+    for (const h of hulls) if (h.lod) {
+      this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
+      h.lod.dispose();
+      h.lod = null;
+    }
+    for (const [id, p] of kit.props) if (p.geometry) {
+      this.geomIds.set(id, mesh.addGeometry(p.geometry));
+      p.geometry.dispose();
+      p.geometry = null;
+    }
     this.mesh = mesh;
     this.fullState = waitingFull ? "wait" : "done";
     this.ensureData(maxInstances);
     ctx.scene.add(mesh);
     this.unregisterCaster = ctx.services.get("sun")?.casters.dynamic(mesh) ?? null;
-  }
-
-  private variantRadius(variant: HullVariant): number {
-    const full = variant.full ?? variant.lod;
-    return Math.max(full ? rigRadius(full) : 0, variant.lod ? rigRadius(variant.lod) : 0);
   }
 
   private ensureData(maxInstances: number): void {
@@ -647,6 +599,8 @@ export class FleetSystem implements WorldSystem {
     this.data = new Float32Array(rows * DATA_W * 4);
     this.data.set(previous);
     this.dataDirty = new Uint8Array(rows);
+    // On growth Three allocates new storage. Sparse writes must include all retained rows.
+    this.dataDirty.fill(1, 0, previous.length / (DATA_W * 4));
     for (let i = previous.length / (FLEET_DATA_TEXELS * 4); i < maxInstances; i++) this.data[(i * FLEET_DATA_TEXELS + 1) * 4 + 3] = -1;
     const old = this.uniforms.uFleetData.value;
     const t = new THREE.DataTexture(this.data, DATA_W, rows, THREE.RGBAFormat, THREE.FloatType);
@@ -662,7 +616,11 @@ export class FleetSystem implements WorldSystem {
       mesh.setInstanceCount(n);
       this.ensureData(n);
     }
-    return mesh.addInstance(geom);
+    const inst = mesh.addInstance(geom);
+    // BatchedMesh recycles IDs. Scenery never writes the motion and lighting channels.
+    this.writeMotion(inst, 0, 0, 0, 0);
+    this.writeExtra(inst, 0, 0, 0, 0);
+    return inst;
   }
 
   /** v3 Atlas glyph spacing clamp: the boats' poses in this.boats order (mirrors update()'s id walk), then their caps. */
@@ -726,7 +684,9 @@ export class FleetSystem implements WorldSystem {
    */
   private writePaint(inst: number, id: string | null, family: string, brandColor: string | null, sail: SailPaintOptions = {}): void {
     const p = this.paint, o = inst * PAINT_TEXELS * 4;
-    p.set(this.paintFor(id, family, brandColor, sail), o);
+    const values = this.paintFor(id, family, brandColor, sail);
+    if (values.every((v, i) => p[o + i] === v)) return;
+    p.set(values, o);
     this.uniforms.uFleetPaint.value.needsUpdate = true;
   }
 
@@ -762,9 +722,11 @@ export class FleetSystem implements WorldSystem {
    */
   async prepareFleet(model: HarbourModel, _plan: PreparedPlan | undefined, revision: number, signal?: AbortSignal): Promise<PreparedFleet> {
     const ctx = this.ctx!, mesh = this.mesh!, preparation = ctx.services.get("preparation");
-    const staging: FleetStaging = { commits: [], allocated: [] };
+    const staging: FleetStaging = { commits: [], allocated: [], livePaintChanged: false };
     const boats: BoatRec[] = [], byId = new Map<string, BoatRec>(), ids = new Set<string>(), emblems: EmblemCoin[] = [];
     const previous = this.model;
+    const current = () => !signal?.aborted && !this.failed && this.mesh === mesh && this.model === previous;
+    const check = () => { if (!current()) throw new DOMException("Fleet superseded", "AbortError"); };
     let cursor = 0, committed = false, disposed = false;
     let atlas: Awaited<ReturnType<EmblemAtlas["prepareCoins"]>> | undefined;
     const dispose = () => {
@@ -775,7 +737,7 @@ export class FleetSystem implements WorldSystem {
     try {
       while (cursor < model.boats.length) {
         const slice = (deadline: number) => {
-          signal?.throwIfAborted();
+          check();
           do {
             const boat = model.boats[cursor++], old = this.byId.get(boat.id);
             ids.add(boat.id);
@@ -783,9 +745,12 @@ export class FleetSystem implements WorldSystem {
             if (rec) {
               boats.push(rec); byId.set(rec.id, rec);
               const offset = rec.inst * PAINT_TEXELS * 4 + 11, phase = boats.length - 1;
-              staging.commits.push(() => {
-                if (this.paint[offset] !== phase) { this.paint[offset] = phase; this.uniforms.uFleetPaint.value.needsUpdate = true; }
-              });
+              // Hidden additions can be uploaded now. Existing rows stay live until adoption.
+              if (!old) this.paint[offset] = phase;
+              else if (this.paint[offset] !== phase) {
+                staging.livePaintChanged = true;
+                staging.commits.push(() => { this.paint[offset] = phase; });
+              }
               if (!old || old.source.symbol !== boat.symbol || old.source.brandColor !== boat.brandColor) emblems.push(boat);
             }
           } while (cursor < model.boats.length && performance.now() < deadline);
@@ -793,19 +758,33 @@ export class FleetSystem implements WorldSystem {
         if (preparation) await preparation.submit(slice, { signal });
         else slice(Infinity);
       }
+      check();
       if (this.atlas && emblems.length) atlas = await this.atlas.prepareCoins(emblems, preparation, signal);
-      if (preparation) await preparation.stageTexture(this.uniforms.uFleetPaint.value, { signal });
-      signal?.throwIfAborted();
-      return { revision, dispose, commit: () => {
-        signal?.throwIfAborted();
-        if (disposed || committed || this.mesh !== mesh) throw new Error("Fleet preparation is no longer current");
+      check();
+      // A mixed refresh must leave the live rows intact. Upload those changes once
+      // at adoption. New, hidden rows alone can be uploaded ahead of time.
+      const preupload = preparation && staging.allocated.length && !staging.livePaintChanged && !this.lens;
+      if (preupload) {
+        this.uniforms.uFleetPaint.value.needsUpdate = true;
+        await preparation.stageTexture(this.uniforms.uFleetPaint.value, { signal });
+      }
+      check();
+      const canCommit = () => !disposed && !committed && current() && (!atlas?.canCommit || atlas.canCommit());
+      return { revision, dispose, canCommit, commit: () => {
+        if (!canCommit()) throw new DOMException("Fleet preparation is no longer current", "AbortError");
+        atlas?.commit();
         for (const b of this.boats) if (byId.get(b.id) !== b) mesh.deleteInstance(b.inst);
         for (const apply of staging.commits) apply();
-        atlas?.commit();
+        if (!preupload && (staging.livePaintChanged || staging.allocated.length)) this.uniforms.uFleetPaint.value.needsUpdate = true;
+        // A background upgrade may have finished between two staging slices.
+        for (const b of boats) {
+          b.top = b.variant.top * b.scale;
+          b.visualRadius = b.variant.rigRadius * b.scale;
+        }
         if (atlas) for (const coin of emblems) byId.get(coin.id)!.slot = atlas.slots.get(coin.id)!;
         this.boats = boats; this.byId = byId;
         this.finishInstall(model, previous, ids, revision);
-        if (this.lens) this.applyLens();
+        if (this.lens) this.applyLens(model);
         committed = true; this.updateHeroes();
       } };
     } catch (error) { dispose(); throw error; }
@@ -838,17 +817,14 @@ export class FleetSystem implements WorldSystem {
       }
     }
     this.needsFullPose = true;
-    if (wrecksChanged) {
+    if (wrecksChanged || this.coveStage.retry) {
+      this.coveStage.retry = false;
       this.placeWrecks(model, sim);
-    } else if (this.cove) {
-      // A refresh still expires a wreath when its death ages out; unchanged wrecks/boards stay installed.
-      const ground = this.ctx?.services.get("ground");
-      this.placeWreath(dead.filter((w) => !ids.has(w.id)), (x, z) => ground ? ground.heightAt(x, z) : 0.5);
-    }
+    } else this.coveStage.refreshWreath(dead);
     if (!previous) { this.placeBuoys(); this.placeTugs(); } // fixed layout: never tear down/repaint the same buoys/tugs on a feed refresh
   }
 
-  private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging?: FleetStaging): BoatRec | undefined {
+  private reconcileBoat(boat: Boat, prev: BoatRec | undefined, staging: FleetStaging): BoatRec | undefined {
     const reserve = isTokenizedFund(boat);
     if (prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass &&
       prev.source.brandColor === boat.brandColor && prev.source.brandSecondary === boat.brandSecondary && prev.dead === (boat.state === "wrecked") &&
@@ -856,24 +832,9 @@ export class FleetSystem implements WorldSystem {
       // pose/sim owns every other reading; no geometry, colour, paint or atlas work. Staged (the common refresh),
       // her new reading lands at commit, with no staged copy of the record.
       const rec = prev;
-      if (staging) staging.commits.push(() => { rec.source = boat; });
-      else rec.source = boat;
+      staging.commits.push(() => { rec.source = boat; });
       return rec;
     }
-    const original = prev;
-    if (staging && prev) prev = { ...prev, brand: prev.brand.clone(), flagBrand: prev.flagBrand.clone() };
-    const finish = (rec: BoatRec) => {
-      if (!staging || !original) return rec;
-      const patch: Partial<BoatRec> = {};
-      for (const key of Object.keys(rec) as Array<keyof BoatRec>) if (rec[key] !== original[key]) Object.assign(patch, { [key]: rec[key] });
-      staging.commits.push(() => Object.assign(original, patch));
-      return original;
-    };
-    const paint = (inst: number, id: string | null, family: string, color: string | null, sail: SailPaintOptions) => {
-      if (!staging || !original) { this.writePaint(inst, id, family, color, sail); return; }
-      const values = this.paintFor(id, family, color, sail);
-      staging.commits.push(() => { this.paint.set(values, inst * PAINT_TEXELS * 4); this.uniforms.uFleetPaint.value.needsUpdate = true; });
-    };
     const kit = this.kit!, layout = this.layout!, mesh = this.mesh!;
     const sameHull = prev && prev.source.rig === boat.rig && prev.source.hullClass === boat.hullClass && prev.reserve === reserve;
     const hero = sameHull || reserve ? null : titanFor(boat.id, (v) => kit.hulls.has(v));
@@ -885,6 +846,8 @@ export class FleetSystem implements WorldSystem {
     const scale = loa / variant.loa;
     const wrecked = boat.state === "wrecked";
     if (prev) {
+      const original = prev;
+      prev = { ...prev, brand: prev.brand.clone(), flagBrand: prev.flagBrand.clone() };
       // `dead` is the coin's state; `wrecked` is how she is drawn this frame (a dead coin under tow is afloat, 07-M6)
       const reserveChanged = prev.reserve !== reserve;
       const paintChanged = prev.source.brandColor !== boat.brandColor || prev.source.brandSecondary !== boat.brandSecondary || prev.variant.family !== variant.family || prev.source.rig !== boat.rig || prev.dead !== wrecked || reserveChanged || prev.titan !== titan;
@@ -895,38 +858,42 @@ export class FleetSystem implements WorldSystem {
         const geom = wrecked ? geomWreck : prev.geomCur === prev.geomFull ? geomFull : geomLod;
         if (geom !== prev.geomCur) {
           const inst = prev.inst;
-          if (staging) staging.commits.push(() => mesh.setGeometryIdAt(inst, geom));
-          else mesh.setGeometryIdAt(inst, geom);
-        }
-        let radius = this.rigRadii.get(variant);
-        if (radius == null) {
-          radius = this.variantRadius(variant);
-          this.rigRadii.set(variant, radius);
+          staging.commits.push(() => mesh.setGeometryIdAt(inst, geom));
         }
         Object.assign(prev, { variant, scale, loa, beam: variant.beam * scale, geomFull, geomLod, geomWreck,
-          geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: radius * scale, bollardSlot: null });
+          geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: variant.rigRadius * scale, bollardSlot: null });
       }
       if (prev.source.brandColor !== boat.brandColor) { prev.brand.set(boat.brandColor); flagPigment(boat.brandColor, prev.flagBrand); }
       // the peg family is the coin's rig (a Titan's kit family is "titan"); the Titan hull key still picks her dye
-      if (paintChanged) paint(prev.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
+      if (paintChanged) {
+        const values = this.paintFor(wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
+        prev.basePaint = values; prev.ink = undefined;
+        const offset = prev.inst * PAINT_TEXELS * 4;
+        staging.livePaintChanged = true;
+        staging.commits.push(() => {
+          values[11] = this.paint[offset + 11];
+          this.paint.set(values, offset);
+        });
+      }
       if (prev.source.nullPeg !== boat.nullPeg || reserveChanged) {
         prev.reading = sternLampLit(boat, "under-way"); prev.lit = sternLampLit(boat, "moored");
       }
       prev.reserve = reserve;
       if (prev.titan !== titan) { prev.titan = titan; prev.mastK = titan ? 2 : hash01(boat.id + "#mast"); }
       prev.source = boat;
-      return finish(prev);
+      const patch: Partial<BoatRec> = {};
+      for (const key of Object.keys(prev) as Array<keyof BoatRec>) if (prev[key] !== original[key]) Object.assign(patch, { [key]: prev[key] });
+      staging.commits.push(() => Object.assign(original, patch));
+      return original;
     }
     const geomFull = this.geomIds.get(variant.id)!;
     const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
     const geomWreck = this.geomIds.get(WRECK_KITS[Math.floor(hash01(boat.id) * 3)]) ?? geomFull;
     const geomCur = wrecked ? geomWreck : geomLod;
-    let radius = this.rigRadii.get(variant);
-    if (radius == null) {
-      radius = this.variantRadius(variant);
-      this.rigRadii.set(variant, radius);
-    }
+    const prop = hullProportions(boat.id);
+    const basePaint = this.paintFor(wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
     const rec: BoatRec = {
+      propMast: prop.mast, propBeam: prop.beam, basePaint,
       id: boat.id, source: boat, inst: this.addInstance(geomCur), variant, scale, loa, beam: variant.beam * scale,
       geomFull, geomLod, geomWreck, geomCur, wrecked, dead: wrecked,
       swing: 0, heel: 0, stormHeel: 0, hi: 0, px: 0, pz: 0, vx: 0, vz: 0, seen: false,
@@ -934,10 +901,10 @@ export class FleetSystem implements WorldSystem {
       bollardSlot: null, bow: null, med: false, stern: null, visible: false, dist: 0,
       reading: sternLampLit(boat, "under-way"), lit: sternLampLit(boat, "moored"), flag: 1, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0, struck: false,
       mastK: titan ? 2 : hash01(boat.id + "#mast"), titan, reserve, cx: 0, cy: 0, cz: 0, r: loa * 0.5, top: variant.top * scale,
-      swell: hullSwellCache(), posed: true, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
+      swell: hullSwellCache(), posed: false, visualRadius: variant.rigRadius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
-    if (staging) { staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false); rec.posed = false; }
-    this.writePaint(rec.inst, wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
+    staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false);
+    this.paint.set(basePaint, rec.inst * PAINT_TEXELS * 4);
     return rec;
   }
 
@@ -994,7 +961,7 @@ export class FleetSystem implements WorldSystem {
       this.e.set(Math.sin(time * 3.14 + k) * 0.02, h - Math.PI / 2, Math.sin(time * 1.1 + k) * 0.015, "YZX");
       this.m4.compose(this.v.set(x, this.seaH(x, z), z), this.q.setFromEuler(this.e), this.s.setScalar(sc));
       mesh.setMatrixAt(inst, this.m4);
-      const towed = T!.of[k] >= 0 ? this.boats.find((b) => b.id === sim!.pose.ids[T!.of[k]]) : undefined;
+      const towed = T!.of[k] >= 0 ? this.byId.get(sim!.pose.ids[T!.of[k]]) : undefined;
       if (towed && towed.visible) {
         // the towline: from her stern to the dying hull's bow, sagging between
         const st = this.v.copy(v!.sternCleat).applyMatrix4(this.m4);
@@ -1007,184 +974,18 @@ export class FleetSystem implements WorldSystem {
   }
   private readonly m4b = new THREE.Matrix4();
 
-  /**
-   * Dead coins (readings.wrecks) that are not payload boats: hulks beached up the Wreck Cove strand (the
-   * sim's wreck slots: the island's beach slots / authored hulks first, then the boneyard), keel buried
-   * in dry sand, heeled over 20-35°. The DETAILED_WRECKS biggest by peak cap are full-size hulks on the
-   * best slots; the rest lie smaller and further gone along the same beach.
-   */
+  /** The dead coins' wrecks on the cove's strand (fleet-cove-stage.ts). */
   private placeWrecks(model: HarbourModel, sim: HarbourSim | undefined): void {
-    this.wreckAbort?.abort();
-    const ctx = this.ctx, mesh = this.mesh;
-    if (!ctx || !mesh) return;
-    const controller = this.wreckAbort = new AbortController();
-    const signal = ctx.signal ? AbortSignal.any([ctx.signal, controller.signal]) : controller.signal;
-    const staging: WreckStaging = { instances: [], boards: null, pieces: [], marks: [], lamps: [] };
-    const stages = this.stageWrecks(model, sim, staging), preparation = ctx.services.get("preparation");
-    const run = async () => {
-      let done = false, published = false;
-      try {
-        while (!done) {
-          const slice = (deadline: number) => {
-            signal.throwIfAborted();
-            do { done = !!stages.next().done; } while (!done && performance.now() < deadline);
-          };
-          if (preparation) await preparation.submit(slice, { signal }); else slice(Infinity);
-        }
-        if (preparation && staging.boards) await preparation.stageTexture(staging.boards.texture, { signal });
-        signal.throwIfAborted();
-        for (const w of this.wreckInst) mesh.deleteInstance(w.inst);
-        for (const w of staging.instances) mesh.setVisibleAt(w.inst, true);
-        this.wreckInst = staging.instances; this.wrecksPosed = true;
-        if (staging.boards) {
-          this.boards?.dispose(); this.boards = staging.boards;
-          this.uniforms.uBoards.value = staging.boards.texture; this.uniforms.uBoardGrid.value.copy(staging.boards.grid);
-          this.covePieces = staging.pieces; this.coveSvc.set(staging.marks);
-          const lights = ctx.services.get("lights");
-          for (const id of this.coveLights) lights?.remove(id);
-          // P0-14: pool-and-bead lanterns only (point 0): the 16 real PointLights stay with the town's lamps
-          this.coveLights = lights ? staging.lamps.map((lamp) => lights.add("cove_lantern", lamp, COVE_LAMP)) : [];
-          const ground = ctx.services.get("ground");
-          this.placeWreath(model.readings.wrecks.filter((w) => !this.liveIds.has(w.id)), (x, z) => ground ? ground.heightAt(x, z) : 0.5);
-        }
-        published = true;
-      } finally {
-        stages.return(undefined);
-        if (!published) {
-          if (this.mesh === mesh && !this.failed) for (const w of staging.instances) mesh.deleteInstance(w.inst);
-          staging.boards?.dispose();
-        }
-      }
-    };
-    void run().catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] wreck placement unavailable", error); });
+    this.coveStage.place(model, sim, this.coveState !== "done");
   }
 
-  private stageWreck(w: WreckPose, staging: WreckStaging): void {
-    this.mesh!.setVisibleAt(w.inst, false);
-    this.e.set(w.heel, w.h - Math.PI / 2, w.pitch, "YZX");
-    this.m4.compose(this.v.set(w.x, w.y, w.z), this.q.setFromEuler(this.e), this.s.setScalar(w.scale));
-    this.mesh!.setMatrixAt(w.inst, this.m4);
-    staging.instances.push(w);
-  }
-
-  private *stageWrecks(model: HarbourModel, sim: HarbourSim | undefined, staging: WreckStaging): Generator<void> {
-    if (this.cove) { yield* this.stageCove(model, sim, staging); return; }
-    if (this.coveState !== "done" && this.kit?.manifest.wreck_kit) return; // the v2 cove lands shortly
-    const L = sim?.layout;
-    const kit = this.kit!;
-    const ground = this.ctx?.services.get("ground");
-    const taken = new Set<number>();
-    if (sim) for (let i = 0; i < sim.pose.count; i++) if (model.boats[i]?.state === "wrecked" && sim.pose.slot[i] >= 0) taken.add(sim.pose.slot[i]);
-    const gy = (x: number, z: number) => (ground ? ground.heightAt(x, z) : 0.5);
-    // dry, open strand: sand above the waterline, no cliff or bank right over it
-    const dry = (x: number, z: number) => {
-      const h = gy(x, z);
-      if (h < 0.12 || h > 3.2) return false;
-      for (let a = -6; a <= 6; a += 3) for (let b = -6; b <= 6; b += 3) if (a * a + b * b <= 36 && gy(x + a, z + b) > h + 2.4) return false;
-      return true;
-    };
-    type Spot = { x: number; z: number; h: number; big: boolean; loa: number };
-    const spots: Spot[] = [];
-    const near = (x: number, z: number, r: number) => spots.some((q) => Math.hypot(q.x - x, q.z - z) < r + q.loa * 0.3);
-    let cx = 0, cz = 0, nc = 0;
-    if (L) for (const w of L.wrecks) { cx += L.slots[w].x; cz += L.slots[w].z; nc++; }
-    if (nc) { cx /= nc; cz /= nc; }
-    if (L) for (const w of L.wrecks) {
-      const s = L.slots[w];
-      const big = !s.id.startsWith("wreck/bone");
-      if (taken.has(w) || !dry(s.x, s.z) || near(s.x, s.z, (big ? L.loa[s.cls] : 6) * 0.3)) continue;
-      spots.push({ x: s.x, z: s.z, h: s.heading, big, loa: big ? L.loa[s.cls] : 6 });
-    }
-    const live = new Set(model.boats.map((b) => b.id));
-    const dead = model.readings.wrecks.filter((w) => !live.has(w.id)).sort((a, b) => (b.peakMcap ?? 0) - (a.peakMcap ?? 0));
-    // more dry strand round the cove when its own slots run out
-    const coast = L?.field?.coast ?? null;
-    if (coast && nc && spots.length < dead.length) {
-      const cand: Array<{ x: number; z: number; d: number }> = [];
-      for (let z = cz - 140; z <= cz + 140; z += 3) {
-        yield;
-        for (let x = cx - 140; x <= cx + 140; x += 3) {
-        const c = coastDistance(coast, x, z);
-        if (c < -5 || c > -0.5) continue;
-        cand.push({ x, z, d: Math.hypot(x - cx, z - cz) });
-        }
-      }
-      cand.sort((p, q) => p.d - q.d);
-      for (const p of cand) {
-        yield;
-        if (spots.length >= dead.length) break;
-        if (near(p.x, p.z, 2.6) || !dry(p.x, p.z)) continue;
-        const gx = coastDistance(coast, p.x + 1.5, p.z) - coastDistance(coast, p.x - 1.5, p.z), gz = coastDistance(coast, p.x, p.z + 1.5) - coastDistance(coast, p.x, p.z - 1.5);
-        spots.push({ x: p.x, z: p.z, h: Math.atan2(-gx, -gz) + (hash01(`w${p.x},${p.z}`) - 0.5) * 1.4, big: false, loa: 6 });
-      }
-    }
-    // the biggest dead take the best (authored, nearest the cove's heart) spots
-    spots.sort((a, b) => b.loa - a.loa || Math.hypot(a.x - cx, a.z - cz) - Math.hypot(b.x - cx, b.z - cz));
-    for (let i = 0; i < Math.min(spots.length, dead.length); i++) {
-      const s = spots[i], w = dead[i];
-      const detailed = i < DETAILED_WRECKS;
-      const kid = WRECK_KITS[(i * 7 + Math.floor(hash01(w.id) * 3)) % 3];
-      const geom = this.geomIds.get(kid);
-      const prop = kit.props.get(kid);
-      if (geom == null || !prop) continue;
-      const len = detailed ? Math.max(10, Math.min(16, s.loa * 0.85)) * (0.9 + 0.2 * hash01(w.id + "#s")) : Math.min(6.8, Math.max(4.4, s.loa * 0.6)) * (0.85 + 0.3 * hash01(w.id + "#s"));
-      const scale = (len / prop.loa) * (detailed ? wreckScale(w.peakMcap) : 1);
-      const inst = this.addInstance(geom);
-      this.writePaint(inst, null, "", null);
-      const side = hash01(w.id + "#side") < 0.5 ? -1 : 1;
-      // the keel half-buried in the sand where she lies: the sand's own height, less the burial
-      const sand = Math.min(gy(s.x, s.z), gy(s.x + Math.sin(s.h) * len * 0.3, s.z + Math.cos(s.h) * len * 0.3), gy(s.x - Math.sin(s.h) * len * 0.3, s.z - Math.cos(s.h) * len * 0.3));
-      this.stageWreck({
-        inst, x: s.x, z: s.z, h: s.h, scale,
-        heel: side * (0.3 + 0.24 * hash01(w.id + "#heel")),
-        y: sand - (0.18 + 0.22 * hash01(w.id + "#y")) * len * 0.11,
-        pitch: 0.03 + 0.07 * hash01(w.id + "#p"), phi: hash01(w.id + "#c") * 6.28,
-      }, staging);
-      // smaller hulks: further gone, bleached
-      const k = detailed ? 0.5 : 0.62;
-      this.writeData(inst, 0, 0, 0, k, k, k, -2, 0);
-      yield;
-    }
-  }
-
-  /** The wreck kit v2 into its reserved batch capacity, then the cove is laid out afresh. */
+  /** Wreck kit v2 into the batch, then the cove is laid out afresh. */
   private async loadCove(): Promise<void> {
     const kit = this.kit, ctx = this.ctx, mesh = this.mesh;
     if (!kit?.manifest.wreck_kit || !ctx || !mesh) { this.coveState = "done"; return; }
-    let items: Map<string, WreckItem> | undefined;
-    try {
-      items = await loadWreckKit(ctx.assets, kit.manifest, new Set(COVE_ITEMS), ctx.services.get("preparation"));
-      if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-        for (const it of items.values()) { it.full.dispose(); it.bare?.dispose(); }
-        return;
-      }
-      const geometries: Array<[string, THREE.BufferGeometry]> = [];
-      for (const it of items.values()) {
-        geometries.push([it.id, it.full]);
-        if (it.bare) geometries.push([`${it.id}#bare`, it.bare]);
-      }
-      let cursor = 0;
-      const preparation = ctx.services.get("preparation");
-      while (cursor < geometries.length) {
-        const slice = (deadline: number) => {
-          ctx.signal?.throwIfAborted();
-          do {
-            const [id, geometry] = geometries[cursor++];
-            this.geomIds.set(id, mesh.addGeometry(geometry));
-          } while (cursor < geometries.length && performance.now() < deadline);
-        };
-        if (preparation) await preparation.submit(slice, { signal: ctx.signal }); else slice(Infinity);
-      }
-      this.cove = items;
-    } catch (e) {
-      if (items && this.cove !== items) for (const item of items.values()) { item.full.dispose(); item.bare?.dispose(); }
-      if (this.failed || ctx.signal?.aborted || isAbort(e)) return;
-      console.warn("[harbour] fleet: wreck kit v2 failed, v1 hulks instead", e);
-    }
+    if (!await this.coveStage.load(ctx, mesh, kit.manifest)) return;
     this.coveState = "done";
-    if (this.model) {
-      this.placeWrecks(this.model, ctx.services.get("sim"));
-    }
+    if (this.model) this.placeWrecks(this.model, ctx.services.get("sim"));
   }
 
   /** Bake the deferred full hulls and replace the LOD placeholders in place (no instance churn, no missing hulls). */
@@ -1193,185 +994,58 @@ export class FleetSystem implements WorldSystem {
     const kit = this.kit, ctx = this.ctx, mesh = this.mesh;
     if (!kit || !ctx || !mesh || !ctx.assets) { this.fullState = "done"; return; }
     const preparation = ctx.services.get("preparation");
-    let fulls: Map<string, LoadedFullHull> | undefined;
+    const current = () => !this.failed && this.mesh === mesh && !ctx.signal?.aborted;
+    let pending: Map<string, LoadedFullHull> | undefined;
     try {
-      fulls = await loadKitFull(ctx.assets, kit, preparation);
-      if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-        for (const full of fulls.values()) full.geometry.dispose();
-        return;
-      }
-      const entries = [...fulls.entries()];
-      // At most two BatchedMesh geometry upgrades per frame: background, frame-bound slices share one allowance.
-      for (let i = 0; i < entries.length; i += 2) {
-        if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-          for (const [, full] of entries.slice(i)) full.geometry.dispose();
-          return;
-        }
-        const batch = entries.slice(i, i + 2);
+      const fulls = await loadKitFull(ctx.assets, kit, preparation, current);
+      pending = fulls;
+      // Queue IDs only. Deleting a completed entry releases its source before the next frame.
+      const ids = [...fulls.keys()];
+      for (let i = 0; i < ids.length; i += 2) {
+        if (!current()) return;
         const apply = () => {
-          if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-            for (const [, full] of batch) full.geometry.dispose();
-            return;
-          }
-          for (const [id, full] of batch) {
-            const geometryId = this.geomIds.get(id);
-            if (geometryId !== undefined) mesh.setGeometryAt(geometryId, full.geometry);
-            const variant = kit.hulls.get(id);
-            if (variant) {
-              variant.full = full.geometry;
-              variant.top = Math.max(variant.top, full.top);
-              const radius = this.variantRadius(variant);
-              this.rigRadii.set(variant, radius);
-              for (const b of this.boats) if (b.variant === variant) { b.top = variant.top * b.scale; b.visualRadius = radius * b.scale; }
+          if (!current()) return;
+          for (const id of ids.slice(i, i + 2)) {
+            const geometryId = this.geomIds.get(id), variant = kit.hulls.get(id);
+            if (geometryId === undefined || !variant || variant.fullUploaded) continue;
+            const full = fulls.get(id)!;
+            mesh.setGeometryAt(geometryId, full.geometry);
+            fulls.delete(id);
+            full.geometry.dispose();
+            variant.fullUploaded = true;
+            variant.top = Math.max(variant.top, full.top);
+            variant.rigRadius = Math.max(variant.rigRadius, full.rigRadius);
+            for (const b of this.boats) if (b.variant === variant) {
+              b.top = variant.top * b.scale;
+              b.visualRadius = variant.rigRadius * b.scale;
             }
           }
         };
         if (preparation) await preparation.submit(apply, { signal: ctx.signal, priority: "background", nextFrame: true });
         else {
           apply();
-          if (i + 2 < entries.length && typeof requestAnimationFrame === "function") {
+          if (i + 2 < ids.length && typeof requestAnimationFrame === "function") {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           }
         }
       }
       this.fullState = "done";
     } catch (error) {
-      if (fulls) for (const [id, full] of fulls) if (kit.hulls.get(id)?.full !== full.geometry) full.geometry.dispose();
       this.fullState = "done";
       if (this.failed || ctx.signal?.aborted || isAbort(error)) return;
       console.warn("[harbour] fleet: full kit upgrade unavailable, keeping LOD hulls", error);
+    } finally {
+      if (pending) for (const full of pending.values()) full.geometry.dispose();
     }
-  }
-
-  /**
-   * WRECK COVE v2 (wreck-cove.ts): every dead coin a wreck from the v2 kit on the cove's slots, by peak cap; the
-   * top 20 on the memorial arc above the wrack line (their own posts, lanterns lit at dusk), the rest with a post
-   * beside the wreck. Nameboards from one canvas atlas; lanterns glow × uLamp and light the sand ('lights').
-   */
-  private *stageCove(model: HarbourModel, sim: HarbourSim | undefined, staging: WreckStaging): Generator<void> {
-    const items = this.cove!, ctx = this.ctx;
-    const L = sim?.layout;
-    const ground = ctx?.services.get("ground");
-    const coast = L?.field?.coast ?? null;
-    const taken = new Set<number>();
-    if (sim) for (let i = 0; i < sim.pose.count; i++) if (model.boats[i]?.state === "wrecked" && sim.pose.slot[i] >= 0) taken.add(sim.pose.slot[i]);
-    // the island's authored cove (P7: every slot carries its rank and wreck kit, plus the memorial arc) when it has
-    // one; else the sim's wreck slots, composed here
-    type AuthoredSlot = { id: string; class: HullClass; position: [number, number, number]; headingRad: number; rank?: number; kit?: string; scale?: number; sits?: "sand" | "water" };
-    const zone = this.layout?.zones.wreckCove as { slots?: AuthoredSlot[]; memorialArc?: Array<{ rank: number; position: [number, number, number]; headingRad: number; scale?: number }>;
-      props?: Array<{ kind: string; position: [number, number, number]; headingRad: number; scale?: number; lit?: boolean }> } | undefined;
-    const takenIds = new Set([...taken].map((w) => L?.slots[w]?.id));
-    const authored = (zone?.slots ?? []).filter((s) => s.rank != null && s.kit && !takenIds.has(s.id));
-    const slots: CoveSlot[] = authored.length
-      ? authored.map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad, rank: s.rank!, kit: s.kit!, scale: s.scale ?? 1, sits: s.sits === "water" ? "water" : "sand" }))
-      : L
-        ? L.wrecks.filter((w) => !taken.has(w) && !L.slots[w].id.startsWith("wreck/bone")).map((w) => { const s = L.slots[w]; return { id: s.id, cls: s.cls, x: s.x, z: s.z, h: s.heading }; })
-        : (zone?.slots ?? []).map((s) => ({ id: s.id, cls: s.class, x: s.position[0], z: s.position[2], h: s.headingRad }));
-    const arc = authored.length ? (zone?.memorialArc ?? []).map((m) => ({ rank: m.rank, x: m.position[0], z: m.position[2], h: m.headingRad, scale: m.scale ?? 2.2 })) : [];
-    const live = new Set(model.boats.map((b) => b.id));
-    const dead: CoveDead[] = model.readings.wrecks.filter((w) => !live.has(w.id));
-    const poly = this.layout?.zones.wreckCove?.polygon ?? [];
-    const yaw = THREE.MathUtils.degToRad(this.layout?.camera.presets.overview?.yawDeg ?? 45);
-    const env = coast && ground ? {
-      coast: (x: number, z: number) => coastDistance(coast, x, z), ground: (x: number, z: number) => ground.heightAt(x, z),
-      inside: (x: number, z: number) => poly.length < 3 || inPolygon(poly, x, z), toViewer: [Math.sin(yaw), Math.cos(yaw)] as const,
-    } : null;
-    const pieces = staging.pieces = composeCove(dead, slots, env, arc);
-    // the island's own props (bell, pennants, the warden's hut and lifeboat station, wrack clutter): furniture, no coin
-    if (authored.length) for (const p of zone?.props ?? []) {
-      if (!items.has(p.kind)) continue;
-      pieces.push({ item: p.kind, x: p.position[0], z: p.position[2], h: p.headingRad, scale: p.scale ?? 1, water: false, coin: null, board: false, lit: p.lit === true, rank: -1 });
-    }
-    staging.boards = yield* EpitaphBoards.stages(dead);
-    const boards = staging.boards;
-    const gy = (x: number, z: number) => (ground ? ground.heightAt(x, z) : 0.5);
-    const sea = this.layout?.seaLevel ?? 0;
-    const marks: CoveMark[] = [];
-    const now = Date.now();
-    for (const p of pieces) {
-      const it = items.get(p.item);
-      if (!it) continue;
-      const wreck = p.coin && p.item !== "wreck_cove_epitaph";
-      const geom = this.geomIds.get(wreck && !p.board && it.bare ? `${it.id}#bare` : it.id);
-      if (geom == null) continue;
-      // baked pose (heel, burial): set on the sand under her (the lowest of her ends and middle), or on the sea
-      const half = it.loa * p.scale * 0.32, fx = Math.sin(p.h) * half, fz = Math.cos(p.h) * half;
-      // (a sand wreck in the shallows lies awash: her drifted sand and burial under the water)
-      const hullTop = wreckHullTop(it);
-      const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
-      const inst = this.addInstance(geom);
-      this.writePaint(inst, null, "", null);
-      const board = p.coin && p.board ? boards.slotOf(p.coin.id) : -1;
-      // P2-A age patina: the wreck's timber by how long she has lain here (register deathDate); posts and furniture fresh
-      const wash = wreck ? wreckPatina(daysSinceDeath(p.coin!.deathDate, now)) : PATINA_FRESH;
-      this.writeData(inst, p.lit ? 1 : 0, 0, 0, WRECK_TINT * wash[0], WRECK_TINT * wash[1], WRECK_TINT * wash[2], board >= 0 ? -10 - board : -9, 0);
-      this.stageWreck({ inst, x: p.x, z: p.z, h: p.h, scale: p.scale, heel: 0, y, pitch: 0, phi: 0 }, staging);
-      // the lantern centre, through the piece's yaw (glTF +x → heading)
-      let lamp: [number, number, number] | null = null;
-      if (it.light && (!wreck || p.board)) {
-        const th = p.h - Math.PI / 2, c = Math.cos(th), sn = Math.sin(th);
-        const lx = it.light.x * p.scale, ly = it.light.y * p.scale, lz = it.light.z * p.scale;
-        lamp = [p.x + lx * c + lz * sn, y + ly, p.z - lx * sn + lz * c];
-      }
-      let perch: [number, number, number] | null = null;
-      if (wreck && PERCH_ITEMS.has(p.item) && it.loa * p.scale > 6) {
-        const tv = topVertex(it.bare ?? it.full), th = p.h - Math.PI / 2, c = Math.cos(th), sn = Math.sin(th);
-        perch = [p.x + (tv.x * c + tv.z * sn) * p.scale, y + tv.y * p.scale, p.z + (-tv.x * sn + tv.z * c) * p.scale];
-      }
-      if (p.coin) {
-        const bb = it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox);
-        marks.push({ id: p.coin.id, inst, item: p.item, x: p.x, y, z: p.z, h: p.h, scale: p.scale, top: Math.max(1.5, (bb?.max.y ?? 3) * p.scale),
-          len: it.loa * p.scale, memorial: !wreck, perch, lamp, lit: p.lit, board, wash });
-      }
-      if (p.lit && lamp) staging.lamps.push(lamp);
-      yield;
-    }
-    staging.marks = marks;
-  }
-
-  /** A fresh wreath at the newest death's post while it is under WREATH_DAYS old (dev: ?wreath=1 forces one). */
-  private placeWreath(dead: readonly CoveDead[], gy: (x: number, z: number) => number): void {
-    const force = import.meta.env.DEV && new URLSearchParams(location.search).get("wreath") === "1";
-    const fresh = force ? freshDeath(dead, Date.now(), Infinity) : freshDeath(dead, Date.now());
-    const marks = fresh ? this.coveSvc.marksOf(fresh.id) : [];
-    const m = marks.find((mark) => mark.memorial && mark.lamp) ?? marks.find((mark) => mark.lamp);
-    const ctx = this.ctx;
-    const remove = () => {
-      if (!this.wreath) return;
-      this.wreath.removeFromParent(); this.wreath.geometry.dispose();
-      (this.wreath.material as THREE.Material).dispose(); this.wreath = null;
-    };
-    if (!m?.lamp || !ctx) { remove(); return; }
-    // Same death and placement retains the prepared wreath, including during an in-flight refresh.
-    const f = m.h - Math.PI / 2, fx = Math.sin(f), fz = Math.cos(f), k = m.scale * 0.7;
-    const x = m.lamp[0] + fx * 0.3 * k, z = m.lamp[2] + fz * 0.3 * k;
-    const y = wreathHeight(gy(x, z), this.layout?.seaLevel ?? 0, k, m.lamp[1]);
-    const key = `${fresh!.id}:${x}:${y}:${z}:${f}:${k}`;
-    if (this.wreath?.userData.preparationKey === key) return;
-    remove();
-    const w = this.wreath = buildWreath();
-    w.userData.preparationKey = key;
-    w.scale.setScalar(k); w.position.set(x, y, z); w.rotation.set(-0.3, f, 0, "YXZ");
-    w.updateMatrixWorld(); w.matrixAutoUpdate = false;
-    const preparation = ctx.services.get("preparation");
-    const publish = () => { if (this.ctx === ctx && this.wreath === w && !this.failed) ctx.scene.add(w); };
-    if (!preparation) { publish(); return; }
-    void preparation.prepareGroup(w).then(publish).catch((error: unknown) => {
-      if (this.ctx !== ctx || this.wreath !== w || this.failed) return;
-      console.error("[harbour] wreath preparation failed", error);
-      publish();
-    });
   }
 
   private placeBuoys(): void {
     const geom = this.geomIds.get(BUOY_KIT);
     if (geom == null) return;
-    const g = this.kit?.props.get(BUOY_KIT)?.geometry;
-    if (g) {
-      if (!g.boundingBox) g.computeBoundingBox();
-      this.buoySize = g.boundingBox!.max.y - g.boundingBox!.min.y;
-      if (!g.boundingSphere) g.computeBoundingSphere();
-      this.buoyReach = g.boundingSphere!.center.length() + g.boundingSphere!.radius;
+    const buoy = this.kit?.props.get(BUOY_KIT);
+    if (buoy) {
+      this.buoySize = buoy.buoySize;
+      this.buoyReach = buoy.buoyReach;
     }
     for (const m of this.layout!.moorings ?? []) {
       const inst = this.addInstance(geom);
@@ -1400,6 +1074,7 @@ export class FleetSystem implements WorldSystem {
         material.transparent = true;
         return () => { material.transparent = transparent; restore(); };
       }, ctx.signal, "background");
+      if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) { programs.dispose(); return; }
       if (programs.status !== "complete") { programs.dispose(); throw new Error("Fleet resume preparation timed out"); }
       this.resumePrograms.push(programs);
     }
@@ -1411,7 +1086,8 @@ export class FleetSystem implements WorldSystem {
    */
   private afterFrame(ctx: EngineContext, start: () => void, options: { priority?: "visible" | "background" } = {}): void {
     const preparation = ctx.services.get("preparation");
-    const run = () => { if (!ctx.signal?.aborted) start(); };
+    const mesh = this.mesh;
+    const run = () => { if (!this.failed && this.mesh === mesh && !ctx.signal?.aborted) start(); };
     if (preparation) void preparation.submit(run, { signal: ctx.signal, ...options }).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] decoration start failed", error); });
     else requestAnimationFrame(run);
   }
@@ -1462,7 +1138,12 @@ export class FleetSystem implements WorldSystem {
     }
     // S16-I8: a returning tab holds the submitted fleet; a fleet DataSystem commits during the hold still takes its
     // first full pose (the sim posed that model at the same barrier), then the hold resumes.
-    if (sim?.resumeHolding && !this.needsFullPose) return;
+    if (this.lens && this.lensTruth !== this.lensIsCurrent(truth)) this.applyLens(model);
+    if (sim?.resumeHolding && !this.needsFullPose) {
+      if (this.ring) this.updateRing(frame, ctx, this.viewHeight(ctx) / (2 * Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) / 2)));
+      this.uploadData();
+      return;
+    }
     this.ocean = ctx.services.get("ocean") ?? null;
     const wake = ctx.services.get("wake");
     const wakeCollars = ctx.services.get("wakeCollars");
@@ -1539,11 +1220,12 @@ export class FleetSystem implements WorldSystem {
     const sigReadings = ctx.services.get("readings");
     const reducedMotion = ensureMotionService(ctx).reduced;
     this.mastSignals?.sync(sigReadings?.stormFlags ?? [], dt, reducedMotion);
-    if (this.bunting && sim && !this.simEvents) {
+    if (sim && typeof sim.onEvent === "function" && !this.simEvents) {
       const bt = this.bunting;
       this.simEvents = sim.onEvent((ev) => {
-        if (ev.kind === "launch") bt.launch(ev.id, Date.now());
-        else if (ev.kind === "docking") { bt.berthed(ev.id); if (this.byId.get(ev.id)?.titan) this.breakout.set(ev.id, 0); }
+        if (ev.kind === "launch") bt?.launch(ev.id, Date.now());
+        else if (ev.kind === "rejoin" && ev.from === "shoals") this.salute(ev.id);
+        else if (ev.kind === "docking") { bt?.berthed(ev.id); if (this.byId.get(ev.id)?.titan) this.breakout.set(ev.id, 0); }
       });
     }
     if (sigReadings && sigReadings.version > 0) this.bunting?.sync(sigReadings.maidens, frame.nowMs, dt, reducedMotion, cam.position);
@@ -1556,7 +1238,6 @@ export class FleetSystem implements WorldSystem {
     if (glyphOn) this.glyphSpacing(pose!, n);
     const glyphEase = 1 - Math.exp(-dt * 6);
 
-    this.mastheads.begin(pose?.ids ?? [], n);
     let posed = 0, wantsFull = false;
     for (let i = 0, bi = 0; i < n && bi < this.boats.length; i++) {
       const b = this.boats[bi];
@@ -1701,7 +1382,7 @@ export class FleetSystem implements WorldSystem {
         // v3: a per-coin mast / beam proportion (proportions.ts: only ever trimmed, so the air draft and
         // footprint envelopes hold); titans, wrecks and the v2 fleet keep the kit's own proportions
         const sc = b.scale * glyph;
-        if (this.woodblock && !b.titan && !b.wrecked) { const pr = hullProportions(b.id); this.s.set(sc, sc * pr.mast, sc * pr.beam); }
+        if (this.woodblock && !b.titan && !b.wrecked) this.s.set(sc, sc * b.propMast, sc * b.propBeam);
         else this.s.setScalar(sc);
         this.m4.compose(this.v, this.q, this.s);
         mesh.setMatrixAt(b.inst, this.m4);
@@ -1724,7 +1405,6 @@ export class FleetSystem implements WorldSystem {
       // Analytical shapes and their supporting mast survive decorative flag range and rig culling.
       const signalling = !b.wrecked && b.visible && this.mastSignals?.hull(b.id, this.m4, b.variant.masthead, b.scale * glyph, b.loa, pxPerM / b.dist);
       b.struck = !signalling && !moving && sail < 0.1 && b.mastK < far * STRIKE_SHARE;
-      if (!moving && !b.wrecked && !b.struck && !b.titan && b.visible) this.mastheads.set(i, this.lampAt(b.variant.masthead.x, b.variant.masthead.y, b.variant.masthead.z));
 
       if (this.bunting && !b.wrecked && b.visible && !b.struck && b.dist < tier.flagRange
         && this.bunting.hull(b.id, this.m4, b.variant.bowCleat, b.variant.masthead, b.variant.sternCleat, b.loa, b.brand, time, windK, pxPerM / b.dist) && b.dist < tier.lineRange) {
@@ -1965,16 +1645,6 @@ export class FleetSystem implements WorldSystem {
     this.bunting?.end();
     this.poseTugs(sim, time, dt, wake, wakeCollars, wakeRibbons, ctx.rig?.target?.x ?? 0, ctx.rig?.target?.z ?? 0);
 
-    // hulks lie still on the dry strand (set once: they never move)
-    if (!this.wrecksPosed) {
-      this.wrecksPosed = true;
-      for (const w of this.wreckInst) {
-        this.e.set(w.heel, w.h - Math.PI / 2, w.pitch, "YZX");
-        this.m4.compose(this.v.set(w.x, w.y, w.z), this.q.setFromEuler(this.e), this.s.setScalar(w.scale));
-        mesh.setMatrixAt(w.inst, this.m4);
-      }
-    }
-
     // buoys bob on the swell (still under reduced motion); E04: they recede with distance and drop below a few px
     // B19 for the moorings: a buoy outside the view and the light's frustum is neither seen nor casting this frame, so
     // it takes no sea sample; hidden until then, it is posed again the frame it comes back
@@ -2018,7 +1688,7 @@ export class FleetSystem implements WorldSystem {
 
     this.updateRing(frame, ctx, pxPerM);
     this.updateCustody(ctx, dt, reducedMotion);
-    this.hoverLantern.update(ctx, this.hover ? this.byId.get(this.hover) : undefined);
+    this.hoverLantern.update(ctx, this.hover ? this.byId.get(this.hover) : undefined, frame.delta);
     // Clear against the boats this fleet could install (a missing kit variant must not force full posing forever);
     // fleet-frame still reports the actual posed count, so the reveal compares it with readiness honestly.
     if (this.needsFullPose && posed === this.boats.length) {
@@ -2030,7 +1700,10 @@ export class FleetSystem implements WorldSystem {
     this.fleetFrame.drawn = this.drawnRevision === this.modelRevision ? this.drawnBoats : posed;
     ctx.services.set("fleet-frame", this.fleetFrame);
     this.cpuMs += (performance.now() - t0 - this.cpuMs) * 0.1;
-    if (this.debug) this.updateDebug(frame, ctx, sim);
+    if (import.meta.env.DEV) this.debug?.update(frame, ctx, {
+      boats: this.boats, mesh, sim, stats: st, wrecks: this.coveStage.wreckCount, covePieces: this.coveStage.pieces.length,
+      buoys: this.buoyInst.length, lines: this.lines.lines, ridingLights: this.riding.count, cpuMs: this.cpuMs,
+    });
   }
 
   /**
@@ -2081,9 +1754,6 @@ export class FleetSystem implements WorldSystem {
    * voyage ends). No allocation: fixed buffers.
    */
   private mourners(sim: HarbourSim, pose: NonNullable<HarbourSim["pose"]>, n: number, dt: number): void {
-    if (!this.shipEvents && typeof sim.onEvent === "function") {
-      this.shipEvents = sim.onEvent((ev) => { if (ev.kind === "rejoin" && ev.from === "shoals") this.salute(ev.id); });
-    }
     this.cortegeN = 0;
     const T = sim.tugs;
     if (T) for (let k = 0; k < T.count && this.cortegeN < MAX_TUGS; k++) {
@@ -2109,7 +1779,10 @@ export class FleetSystem implements WorldSystem {
       if (this.saluteIds[k] === id) { free = k; break; }
       if (free < 0 && !this.saluteIds[k]) free = k;
     }
-    if (free < 0) free = 0; // all held: the oldest slot gives way
+    if (free < 0) {
+      free = 0;
+      for (let k = 1; k < SALUTES; k++) if (this.saluteT[k] < this.saluteT[free]) free = k;
+    }
     this.saluteIds[free] = id; this.saluteT[free] = SALUTE_SEC;
   }
 
@@ -2203,27 +1876,39 @@ export class FleetSystem implements WorldSystem {
   setChartLens(lens: ChartLens | null): void {
     if (lens === this.lens) return;
     this.lens = lens;
-    this.applyLens();
+    this.applyLens(this.ctx?.services.get("model") ?? this.model);
   }
   private lens: ChartLens | null = null;
 
-  /** Every hull's paint under the lens in force (or her own, the lens cleared): Reserve linen and wrecks are exempt. */
-  private applyLens(): void {
-    if (!this.paint.length || !this.boats.length) return;
-    const lens = this.lens, ev = lens ? lensEvidence(this.model) : null, woodblock = this.woodblock;
+  private lensTruth = false;
+  private lensIsCurrent(truth: HarbourModel["truth"] | undefined): boolean {
+    if (this.lens === "grade") return truth?.safetyGrades?.state === "current";
+    return truth?.stablecoins?.state === "current" && (this.lens !== "flow" || truth.mintBurn?.state === "current");
+  }
+
+  /** Every hull's paint under the lens in force (or her own, the lens cleared). */
+  private applyLens(model: HarbourModel | null | undefined): void {
+    this.lensTruth = this.lensIsCurrent(model?.truth);
+    const lens = this.lens, ev = lens ? lensEvidence(model) : null;
+    let dirty = false;
     for (const b of this.boats) {
-      const boat = b.source, dead = b.dead, reserve = b.reserve;
-      const p = this.paintFor(dead || b.titan ? null : boat.id, boat.rig, dead || reserve ? null : boat.brandColor, sailPaintOf(boat, b.titan ? b.variant.id : null, reserve && !dead));
-      const o = b.inst * PAINT_TEXELS * 4;
-      p[11] = this.paint[o + 11]; // her phase (prepareFleet)
-      if (lens && ev && !dead && !reserve) {
-        const ink = lensInk(lens, boat, ev);
-        inkPaint(p, ink, woodblock);
-        (b.lensCover ??= new THREE.Color()).setRGB(ink.cloth3[0], ink.cloth3[1], ink.cloth3[2]);
+      const ink = lens && ev && !b.dead && !b.reserve ? lensInk(lens, b.source, ev) : null;
+      if (b.ink === ink) continue;
+      b.ink = ink;
+      const offset = b.inst * PAINT_TEXELS * 4;
+      const row = this.paint.subarray(offset, offset + PAINT_TEXELS * 4);
+      b.basePaint[11] = row[11];
+      row.set(b.basePaint);
+      if (ink) {
+        inkPaint(row, ink, this.woodblock);
+        (b.lensCover ??= new THREE.Color()).setRGB(...ink.cloth3);
       } else b.lensCover = null;
-      this.paint.set(p, o);
+      const cover = b.reserve ? RESERVE_LINEN : b.lensCover ?? (this.woodblock ? b.flagBrand : b.brand);
+      const rgb = b.inst * FLEET_DATA_TEXELS * 4 + 4;
+      this.writeDatum(rgb, cover.r); this.writeDatum(rgb + 1, cover.g); this.writeDatum(rgb + 2, cover.b);
+      dirty = true;
     }
-    this.uniforms.uFleetPaint.value.needsUpdate = true;
+    if (dirty) this.uniforms.uFleetPaint.value.needsUpdate = true;
   }
 
   /**
@@ -2318,7 +2003,7 @@ export class FleetSystem implements WorldSystem {
     if (!ring) return;
     const b = this.selected ? this.byId.get(this.selected) : undefined;
     // (or a selected wreck in the cove: the ring on the sand round her)
-    const w = b ? null : this.coveSvc.selectedMark();
+    const w = b ? null : this.coveStage.service.selectedMark();
     this.ringK += ((b || w ? 1 : 0) - this.ringK) * (1 - Math.exp(-frame.delta * 5));
     ring.visible = this.ringK > 0.01 && !!(b || w);
     if (!ring.visible) return;
@@ -2335,7 +2020,7 @@ export class FleetSystem implements WorldSystem {
     const m = ring.material as THREE.ShaderMaterial;
     m.uniforms.uK.value = this.ringK;
     // One Scarlet strictly for distress (an observed depeg); DEWS Alert+ the calm ochre warning; else brass; Law 4 by night
-    const src = b && !b.wrecked ? b.source as Boat | undefined : undefined, truth = this.model?.truth;
+    const src = b && !b.wrecked ? b.source as Boat | undefined : undefined, truth = ctx.services.get("model")?.truth;
     const hex = ringAlarm(src, truth) ? ALARM_SCARLET_BAND.canonicalHex : ringWarning(src, truth) ? SELECTION_RING_WARNING : SELECTION_RING_BRASS;
     nightCapped((m.uniforms.uColor.value as THREE.Color).set(hex), NIGHT_LUMINANCE_LADDER.selectionRing, ctx.uniforms.uNight.value);
   }
@@ -2350,92 +2035,17 @@ export class FleetSystem implements WorldSystem {
     void this.atlas?.setHeroes(coins, this.ctx?.services.get("preparation")).catch((error: unknown) => { if (!isAbort(error)) console.warn("[harbour] inspection emblem unavailable", error); });
   }
 
-  private pickingService(): PickingService {
-    const ray = new THREE.Ray();
-    const ndc = new THREE.Vector3();
-    const tmp = new THREE.Vector3();
-    const sph = new THREE.Sphere();
-    const segB = new THREE.Vector3(), pOnRay = new THREE.Vector3(), pOnSeg = new THREE.Vector3();
-    const toNdc = (clientX: number, clientY: number): boolean => {
-      const r = this.canvasRect();
-      if (r.width <= 0 || r.height <= 0) return false;
-      ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1, 0.5);
-      return true;
-    };
-    const lensOf = () => this.lens;
-    return {
-      hullVariant: (id) => this.byId.get(id)?.variant.id,
-      setChartLens: (lens) => this.setChartLens(lens),
-      get chartLens() { return lensOf(); },
-      pick: (cx, cy) => {
-        const ctx = this.ctx;
-        if (!ctx || !toNdc(cx, cy)) return null;
-        const cam = ctx.camera;
-        ray.origin.copy(cam.position);
-        ray.direction.copy(ndc).unproject(cam).sub(cam.position).normalize();
-        let best: PickHit | null = null, bestT = Infinity, bestProximity = Infinity;
-        // The archipelago's exact BVH (arch piers, crags, roofs) when present, else the height field: a hull hidden
-        // behind Heptastadion stone is never picked through it, and the height field can never overrule the BVH.
-        const occluders = occlusionSources(ctx);
-        for (const b of this.boats) {
-          if (!b.visible) continue;
-          // a slim capsule-ish test: the hull sphere, shrunk toward the mast line for long hulls
-          sph.center.set(b.cx, b.cy, b.cz); sph.radius = Math.max(b.r * 0.75, 3);
-          const hit = ray.intersectSphere(sph, tmp);
-          if (!hit || isPointOccluded(occluders, cam.position, tmp.x, tmp.y, tmp.z)) continue;
-          const t = tmp.distanceTo(ray.origin);
-          const proximity = Math.sqrt(ray.distanceSqToPoint(sph.center)) / Math.max(1, cam.position.distanceTo(sph.center));
-          if (proximity < bestProximity || (proximity === bestProximity && (t < bestT || (t === bestT && b.id < (best?.id ?? ""))))) {
-            bestProximity = proximity; bestT = t; best = { kind: "boat", id: b.id };
-          }
-        }
-        if (best) return best;
-        for (const lm of this.layout?.landmarks ?? []) {
-          const r = lm.footprint / 2;
-          // vertical axis from the ground up: tall things are picked on their body, zones on their footprint
-          const hgt = lm.footprint <= 30 ? Math.max(6, lm.footprint * 1.4) : 2;
-          const segA = tmp.set(lm.position[0], lm.position[1], lm.position[2]);
-          segB.set(lm.position[0], lm.position[1] + hgt, lm.position[2]);
-          const d2 = ray.distanceSqToSegment(segA, segB, pOnRay, pOnSeg);
-          if (d2 > r * r) continue;
-          const t = pOnRay.distanceTo(ray.origin);
-          if (t < bestT) { bestT = t; best = { kind: "landmark", id: lm.id }; }
-        }
-        return best;
-      },
-      screenPosition: (kind, id) => {
-        const ctx = this.ctx;
-        if (!ctx) return { x: 0, y: 0, visible: false };
-        if (kind === "boat") {
-          const b = this.byId.get(id);
-          if (!b) return { x: 0, y: 0, visible: false };
-          const g = b.glyph ?? 1;
-          tmp.set(b.cx, b.cy - b.top * 0.4 * g + b.top * g, b.cz);
-        } else {
-          const lm = this.layout?.landmarks.find((l) => l.id === id);
-          if (!lm) return { x: 0, y: 0, visible: false };
-          tmp.set(lm.position[0], lm.position[1] + (lm.footprint <= 30 ? lm.footprint * 1.2 : 4), lm.position[2]);
-        }
-        tmp.project(ctx.camera);
-        const r = this.canvasRect();
-        const x = r.left + (tmp.x * 0.5 + 0.5) * r.width, y = r.top + (-tmp.y * 0.5 + 0.5) * r.height;
-        const visible = tmp.z > -1 && tmp.z < 1 && Math.abs(tmp.x) <= 1 && Math.abs(tmp.y) <= 1;
-        return { x, y, visible };
-      },
-      setHover: (id) => { this.hover = id; this.updateHeroes(); },
-      setSelected: (id) => { this.selected = id; this.updateHeroes(); },
-    };
-  }
-
-  /** The canvas' client rect, read once per resize (getBoundingClientRect allocates and forces layout). */
-  private rect: { left: number; top: number; width: number; height: number } | null = null;
-  private canvasRect(): { left: number; top: number; width: number; height: number } {
-    if (!this.rect) {
-      const r = this.ctx!.renderer.domElement.getBoundingClientRect();
-      this.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
-    }
-    return this.rect;
-  }
+  private readonly picker = new FleetPicking({
+    ctx: () => this.ctx,
+    layout: () => this.layout,
+    boats: () => this.boats,
+    boat: (id) => this.byId.get(id),
+    chartLens: () => this.lens,
+    setChartLens: (lens) => this.setChartLens(lens),
+    setHover: (id) => { this.hover = id; this.updateHeroes(); },
+    setSelected: (id) => { this.selected = id; this.updateHeroes(); },
+  });
+  private pickingService(): PickingService { return this.picker.service(); }
 
   /** The canvas' CSS height, read once per resize (a layout read each frame can force a style/layout flush). */
   private viewH = 0;
@@ -2444,78 +2054,21 @@ export class FleetSystem implements WorldSystem {
     return this.viewH;
   }
 
-  resize(): void { this.rect = null; this.viewH = 0; }
+  resize(): void { this.picker.resize(); this.viewH = 0; }
 
-  // ------------------------------------------------------------------ dev overlay
-
-  private updateDebug(frame: FrameState, ctx: EngineContext, sim: HarbourSim | undefined): void {
-    this.auditTimer -= frame.delta;
-    if (this.auditTimer <= 0) { this.auditTimer = 0.5; this.runAudit(ctx); }
-    this.debugTimer -= frame.delta;
-    if (this.debugTimer > 0) return;
-    this.debugTimer = 0.25;
-    const s = this.stats, st = sim?.stats;
-    const lights = this.riding.count;
-    this.debug!.textContent = [
-      `fleet  boats ${this.boats.length} · wrecks ${this.wreckInst.length} (cove ${this.covePieces.length}) · buoys ${this.buoyInst.length}`,
-      `view   visible ${s.visible} (full ${s.full} · lod ${s.lod}) · cast shadows ${this.mesh!.castShadow ? "on" : "off"}`,
-      `sim    under way ${st?.underWay ?? 0} · docked ${st?.docked ?? 0} · moored ${st?.moored ?? 0} · anchored ${st?.anchored ?? 0} · voyages ${st?.voyages ?? 0}`,
-      `fx     wakes ${s.wakes} (moving ${s.moving}) · lines ${this.lines.lines} · riding lights ${lights}`,
-      `cpu    ${this.cpuMs.toFixed(2)} ms/frame · draws (scene) ${window.__harbourStats?.drawCalls ?? "?"}`,
-      `audit  hull overlaps ${this.audit.hull} · on land/piers ${this.audit.land}${this.audit.worst ? ` · ${this.audit.worst}` : ""}`,
-    ].join("\n");
-  }
-
-  /** Hull capsules vs each other and vs the static island (ground height field). Dev only. */
-  private runAudit(ctx: EngineContext): void {
-    const ground = ctx.services.get("ground");
-    const cell = 24, grid = new Map<number, BoatRec[]>();
-    const key = (x: number, z: number) => (Math.floor(x / cell) + 512) * 4096 + (Math.floor(z / cell) + 512);
-    let hull = 0, land = 0, worst = "", worstD = 0;
-    for (const b of this.boats) {
-      if (b.wrecked) continue;
-      const k = key(b.cx, b.cz);
-      (grid.get(k) ?? grid.set(k, []).get(k)!).push(b);
+  private disposeKit(kit: Kit): void {
+    const geometries = new Set<THREE.BufferGeometry>();
+    for (const variant of kit.hulls.values()) {
+      if (variant.full) geometries.add(variant.full);
+      if (variant.lod) geometries.add(variant.lod);
     }
-    const seg = (b: BoatRec): [number, number, number, number, number] => {
-      this.mesh!.getMatrixAt(b.inst, this.m4);
-      const e = this.m4.elements; // column 0 = scaled bow axis
-      const l = Math.hypot(e[0], e[2]) || 1, fx = e[0] / l, fz = e[2] / l;
-      const hl = Math.max(0, b.loa * 0.5 - b.beam * 0.5);
-      return [b.cx - fx * hl, b.cz - fz * hl, b.cx + fx * hl, b.cz + fz * hl, b.beam * 0.45];
-    };
-    for (const b of this.boats) {
-      if (b.wrecked) continue;
-      const [ax, az, bx, bz, r] = seg(b);
-      const gb = ground?.bounds;
-      if (ground && gb && b.cx > gb[0] && b.cx < gb[2] && b.cz > gb[1] && b.cz < gb[3]) {
-        for (const t of [0.0, 0.5, 1.0]) {
-          const px = ax + (bx - ax) * t, pz = az + (bz - az) * t;
-          const gh = ground.heightAt(px, pz);
-          if (gh > 0.35) { land++; if (gh > worstD) { worstD = gh; worst = `${b.id} on land/pier (+${gh.toFixed(1)} m)`; } break; }
-        }
-      }
-      const gx = Math.floor(b.cx / cell), gz = Math.floor(b.cz / cell);
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        for (const o of grid.get((gx + i + 512) * 4096 + (gz + j + 512)) ?? []) {
-          if (o.inst <= b.inst) continue;
-          const [cx, cz, dx, dz, r2] = seg(o);
-          const d = segDist(ax, az, bx, bz, cx, cz, dx, dz);
-          const pen = r + r2 - d;
-          if (pen > 0.3) { hull++; if (pen > worstD) { worstD = pen; worst = `${b.id} × ${o.id} (${pen.toFixed(1)} m)`; } }
-        }
-      }
-    }
-    this.audit = { hull, land, worst };
+    for (const prop of kit.props.values()) if (prop.geometry) geometries.add(prop.geometry);
+    for (const geometry of geometries) geometry.dispose();
   }
 
   dispose(ctx: EngineContext): void {
-    this.failed = true; this.wreckAbort?.abort();
+    this.failed = true;
     this.ctx = null;
-    if (this.wreath) {
-      this.wreath.removeFromParent(); this.wreath.geometry.dispose();
-      (this.wreath.material as THREE.Material).dispose(); this.wreath = null;
-    }
     if (this.mesh) { ctx.scene.remove(this.mesh); this.mesh.dispose(); }
     if (this.lines) { ctx.scene.remove(this.lines.object); this.lines.dispose(); }
     if (this.ring) { ctx.scene.remove(this.ring); this.ring.geometry.dispose(); (this.ring.material as THREE.Material).dispose(); }
@@ -2525,114 +2078,24 @@ export class FleetSystem implements WorldSystem {
     this.mastSignals?.dispose();
     this.bunting?.dispose();
     this.simEvents?.();
-    this.shipEvents?.(); this.shipEvents = null;
+    this.simEvents = null;
+    this.hoverLantern.dispose(ctx);
+    this.coveStage.dispose(ctx);
+    ctx.services.delete("cove");
     this.custody?.dispose(); this.custody = null;
     ctx.services.delete("bunting");
     for (const programs of this.resumePrograms) programs.dispose(); this.resumePrograms.length = 0;
     this.material?.dispose(); this.depth?.dispose();
+    if (this.uniforms.uEmblems !== this.atlas?.uniform) this.uniforms.uEmblems.value.dispose();
     this.atlas?.dispose();
-    for (const item of this.cove?.values() ?? []) { item.full.dispose(); item.bare?.dispose(); }
-    this.boards?.dispose();
-    if (this.kit) {
-      const geometries = new Set<THREE.BufferGeometry>();
-      for (const variant of this.kit.hulls.values()) {
-        if (variant.full) geometries.add(variant.full);
-        if (variant.lod) geometries.add(variant.lod);
-      }
-      for (const prop of this.kit.props.values()) geometries.add(prop.geometry);
-      for (const geometry of geometries) geometry.dispose();
-      this.kit = null;
-    }
+    if (this.kit) { this.disposeKit(this.kit); this.kit = null; }
     this.uniforms.uFleetData.value.dispose();
     this.uniforms.uFleetPaint.value.dispose();
-    this.rigRadii.clear();
-    this.debug?.remove();
+    this.debug?.remove(); this.debug = null;
     this.unsubQuality?.(); this.unsubQuality = null;
     this.unregisterCaster?.(); this.unregisterCaster = null;
     ctx.services.delete("picking");
     ctx.services.delete("fleet-frame");
     ctx.services.delete("fleet-preparation");
   }
-}
-
-/**
- * Law 4 for the selection marks: as night falls a mark's linear colour eases under `ratio` × uWbLadderRef display Y
- * (÷ the press exposure the composite multiplies back): the route line on the nav-lamp rung (0.21), the kentō ring on
- * its own (0.50). Mutates and returns `c`.
- */
-export function nightCapped(c: THREE.Color, ratio: number, night: number): THREE.Color {
-  const y = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-  const cap = ratio * woodblockGlobals.uWbLadderRef.value / Math.max(woodblockGlobals.uWbExposure.value, 1e-3);
-  return y > cap ? c.multiplyScalar(1 + (cap / y - 1) * Math.min(1, Math.max(0, night))) : c;
-}
-
-/** The kentō ring's brass (H 40°: outside the warm-hue guard); scarlet only on an observed active depeg (canonical One Scarlet). */
-export const SELECTION_RING_BRASS = "#e6b85c";
-/**
- * P2-A warning vs distress: a DEWS Alert / Warning / Danger coin without an observed depeg wears a calm brass-ochre
- * ring (H 38°: outside the warm-hue guard and the One Scarlet band), with her reefed canvas and masthead storm shapes.
- */
-export const SELECTION_RING_WARNING = "#C89A4B";
-const RING_SCARLET_OK = isAlarmScarlet(ALARM_SCARLET_BAND.canonicalHex);
-const RING_WARNING_DEWS = new Set(["ALERT", "WARNING", "DANGER"]);
-type RingTruth = Partial<Record<"stablecoins" | "pegSummary" | "stress", { state: string }>> | null | undefined;
-/** One Scarlet strictly for distress: an observed active depeg on current peg sources (pegLampsLive); never DEWS alone. */
-export const ringAlarm = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
-  RING_SCARLET_OK && !!src && src.activeDepeg && pegLampsLive(truth);
-/** The ochre warning ring: DEWS Alert+ on current fleet + stress readings, and no observed depeg (that is the alarm). */
-export const ringWarning = (src: Pick<Boat, "activeDepeg" | "dews"> | undefined, truth: RingTruth): boolean =>
-  !!src && !ringAlarm(src, truth) && RING_WARNING_DEWS.has(src.dews ?? "") && truth?.stablecoins?.state === "current" && truth?.stress?.state === "current";
-
-/**
- * The selection's woodblock *kentō* registration ring (VIS-UI-06): four corner *kagi* L brackets and a hairline compass
- * circle cut by radial ticks every 30° (the cardinals long), in `uColor` (brass, or One Scarlet on alarm; capped by
- * night on the CPU) inside a 1 CSS px sumi keyline. Static (reduced motion: the same picture), no halo; derivatives first.
- */
-export const SELECTION_RING_FRAG = /* glsl */ `
-uniform vec2 uFleetScreen;
-uniform float uK;
-uniform vec3 uColor;
-varying vec2 vQ;
-void main() {
-  float r = length(vQ), px = max(fwidth(r), 1e-4), css = px * max(1.0, uFleetScreen.y);
-  vec2 a = abs(vQ);
-  float kagi = min(length(vec2(max(max(0.72 - a.x, a.x - 0.95), 0.0), a.y - 0.95)), length(vec2(a.x - 0.95, max(max(0.72 - a.y, a.y - 0.95), 0.0)))) - 0.9 * css;
-  float q = atan(a.y, a.x), n = floor(q / 0.5236 + 0.5), major = 1.0 - step(0.5, n) * step(n, 2.5);
-  float tick = length(vec2(abs(q - n * 0.5236) * r, max(max(mix(0.79, 0.68, major) - r, r - mix(0.89, 0.98, major)), 0.0))) - mix(0.45, 0.65, major) * css;
-  float face = min(min(kagi, tick), abs(r - 0.84) - 0.45 * css) / px;
-  float f = 1.0 - smoothstep(-0.5, 0.5, face), key = 1.0 - smoothstep(-0.5, 0.5, face - css / px);
-  gl_FragColor = vec4(mix(vec3(0.003, 0.014, 0.032), uColor, f), max(f, 0.75 * key) * uK);
-}`;
-export const SELECTION_RING_VERT = /* glsl */ `varying vec2 vQ; void main() { vQ = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
-
-/** The kentō ring's program (ink over light or dark water, preserving the scene alpha later passes read). */
-export function createSelectionRingMaterial(uFleetScreen: THREE.IUniform<THREE.Vector2>): THREE.ShaderMaterial {
-  return new THREE.ShaderMaterial({
-    uniforms: { uFleetScreen, uK: { value: 0 }, uColor: { value: new THREE.Color(SELECTION_RING_BRASS) } },
-    vertexShader: SELECTION_RING_VERT, fragmentShader: SELECTION_RING_FRAG,
-    transparent: true, depthWrite: false, blending: THREE.CustomBlending,
-    blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
-    blendEquationAlpha: THREE.AddEquation, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-  });
-}
-
-function inPolygon(poly: ReadonlyArray<readonly [number, number]>, x: number, z: number): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
-}
-
-function segDist(ax: number, az: number, bx: number, bz: number, cx: number, cz: number, dx: number, dz: number): number {
-  // closest distance between 2D segments AB and CD (sampled exact enough for an audit)
-  let best = Infinity;
-  for (let i = 0; i <= 8; i++) {
-    const t = i / 8, px = ax + (bx - ax) * t, pz = az + (bz - az) * t;
-    const ex = dx - cx, ez = dz - cz, L2 = ex * ex + ez * ez || 1;
-    const u = Math.min(1, Math.max(0, ((px - cx) * ex + (pz - cz) * ez) / L2));
-    best = Math.min(best, Math.hypot(px - (cx + ex * u), pz - (cz + ez * u)));
-  }
-  return best;
 }

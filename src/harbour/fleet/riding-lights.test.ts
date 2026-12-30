@@ -23,6 +23,10 @@ describe("D11 the hulls' peg-reading lamps (riding lights)", () => {
     expect(vertex.split("\n").filter((line) => line.includes("hbLampGlow(") && !line.trimStart().startsWith("float hbLampGlow"))).toEqual([
       "  if (wg > 1e-3 && aInfo.w < 0.5) vColor *= smoothstep(0.18, 0.5, hbLampGlow(uWindowGlow, hbLampRank(position, vSeed))) / wg;",
     ]);
+    const version = info.version;
+    rl.begin(); rl.end(0, 0);
+    expect(info.version).toBe(version);
+    expect(rl.object.visible).toBe(false);
     rl.dispose();
   });
 });

@@ -1,11 +1,11 @@
 import * as THREE from "three";
 import { anniversaryToday, monthRemembranceToday, yearsSince } from "../model/anniversary";
-import { TORO_MAX, TORO_PER_COIN, TORO_PIGMENTS, TORO_PREVIEW, type ToroSite } from "../fleet/wreck-cove";
+import { TORO_MAX, TORO_PER_COIN, TORO_PIGMENTS, TORO_PREVIEW, type ToroSite } from "../fleet/toro-nagashi";
 import { woodblockSolid } from "../world/materials";
 
 /**
  * TŌRŌ-NAGASHI, COMPLETE (P2-B): what Wreck Cove floats today, read only from the wrecks' recorded death dates.
- *   exact-date anniversaries   lit tōrō (fleet/wreck-cove.ts ToroNagashi), TORO_PER_COIN a coin, grouped by the date
+ *   exact-date anniversaries   lit tōrō (fleet/toro-nagashi.ts ToroNagashi), TORO_PER_COIN a coin, grouped by the date
  *                              they died (coins lost the same day share a group), each coin once however often it is
  *                              listed, capped at TORO_MAX
  *   month / year-only wrecks   UNPRINTED washi strips (WashiStrips), one per coin remembered this month: plain paper,
@@ -124,6 +124,7 @@ export class WashiStrips {
 
   dispose(): void {
     this.mesh.removeFromParent();
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
   }

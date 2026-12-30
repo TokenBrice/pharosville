@@ -6,6 +6,7 @@
  *   npm run sync:pharos-watch -- --repo <git url> [--ref main]             (shallow, sparse clone into a temp dir)
  *       [--payload <url | file.json | none>]   live payload for logo discovery (default: the public PharosVille
  *                                               /api/stablecoins; a failed fetch only skips that step)
+ *       [--recompute <id,...|all>]             derive these brand colours again (after an override was removed)
  *
  * In order: logos (public/logos + data/logos.json, scripts/harbour/sync-logos.mjs) → brand colours
  * (data/brand-colors.json, sync-brand-colors.mjs) → the yard's order book (src/harbour/data/prelaunch.json,
@@ -15,19 +16,23 @@
  * directly from upstream coins, canonical order, listing decisions and reserves; sync-check.mjs enforces every invariant).
  * Everything is planned and
  * validated in memory first: on any schema violation it prints them, writes NOTHING and exits 1.
+ * Writes are staged beside their targets and renamed: media, then the JSON books that name them, then the retired files
+ * are deleted, then the stamp. An interrupted sync leaves no truncated file and no book naming a missing logo; run it again.
  * Deterministic and idempotent: a second run against the same source changes no byte. The stamp
  * data/pharos-watch-sync.json (source commit, sync date) is rewritten only when data changed.
  * It never reads or sends a secret: the source is a path, or a clone URL you supply.
  */
 import { execFile } from "node:child_process";
-import { mkdtemp, readFile, rm, unlink, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
-import { findMediaFileProblems } from "../pharosville/validate-runtime-media.mjs";
+import { parseArgs, promisify } from "node:util";
+import { findMediaFileProblems } from "../pharosville/media-formats.mjs";
 import { BRAND_ENTRY, planBrandColors } from "./sync-brand-colors.mjs";
-import { planLogos } from "./sync-logos.mjs";
+import { validateSyncedCatalogs } from "./sync-check.mjs";
+import { logoTarget, planLogos, safeSubpath } from "./sync-logos.mjs";
 import { buildPrelaunchBook } from "./sync-prelaunch.mjs";
 import { buildListingPolicy, buildSocialCards, LISTING_POLICY_PATH, SOCIAL_CARDS_PATH } from "./sync-listing-policy.mjs";
 import { buildRuntimeSlim, RUNTIME_SLIM, buildRuntimeActiveIds, RUNTIME_ACTIVE_IDS } from "./sync-runtime.mjs";
@@ -35,9 +40,10 @@ import { loadCanonicalOrder, loadListingDecisions, loadRedirects, loadRegistry, 
 
 const run = promisify(execFile);
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-const args = process.argv.slice(2);
-const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 && args[i + 1] ? args[i + 1] : d; };
-const DEFAULT_PAYLOAD = "https://pharosville.pharos.watch/api/stablecoins";
+const { values: args } = parseArgs({ options: {
+  source: { type: "string" }, repo: { type: "string" }, ref: { type: "string", default: "main" },
+  payload: { type: "string", default: "https://pharosville.pharos.watch/api/stablecoins" }, recompute: { type: "string" },
+} });
 const STAMP = "data/pharos-watch-sync.json";
 const FILES = {
   logos: "data/logos.json",
@@ -56,20 +62,37 @@ const readJson = async (p) => JSON.parse(await readFile(p, "utf8"));
 const git = async (cwd, ...a) => (await run("git", a, { cwd, maxBuffer: 1 << 26 })).stdout.trim();
 
 async function resolveSource() {
-  const repo = opt("--repo", null);
+  const { repo, ref, source } = args;
   if (!repo) {
-    const source = opt("--source", null);
     if (!source) throw new Error("Supply --source <pharos-watch checkout> or --repo <git url>.");
     return { dir: resolve(source), cleanup: async () => {} };
   }
+  // git would read either as an option
+  for (const [flag, value] of [["--repo", repo], ["--ref", ref]]) if (!value || value.startsWith("-")) throw new Error(`Invalid ${flag}: ${value}`);
   const dir = await mkdtemp(join(tmpdir(), "pharos-watch-"));
-  const ref = opt("--ref", "main");
-  await git(dir, "init", "--quiet");
-  await git(dir, "remote", "add", "origin", repo);
-  await git(dir, "sparse-checkout", "set", "--no-cone", ...SOURCE_PATHS);
-  await git(dir, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "origin", ref);
-  await git(dir, "checkout", "--quiet", "FETCH_HEAD");
-  return { dir, cleanup: () => rm(dir, { recursive: true, force: true }) };
+  const cleanup = () => rm(dir, { recursive: true, force: true });
+  try {
+    await git(dir, "init", "--quiet");
+    await git(dir, "remote", "add", "--", "origin", repo);
+    await git(dir, "sparse-checkout", "set", "--no-cone", ...SOURCE_PATHS);
+    await git(dir, "fetch", "--quiet", "--depth", "1", "--filter=blob:none", "--", "origin", ref);
+    await git(dir, "checkout", "--quiet", "FETCH_HEAD");
+  } catch (err) {
+    await cleanup();
+    throw err;
+  }
+  return { dir, cleanup };
+}
+
+/** Stage every [path, contents] beside its target, then rename them into place in order. A failure leaves whole files only. */
+async function commitFiles(files) {
+  const staged = files.map(([path, data]) => ({ path, data, tmp: join(dirname(path), `.${basename(path)}.${process.pid}.tmp`) }));
+  try {
+    for (const { tmp, data } of staged) await writeFile(tmp, data);
+    for (const { tmp, path } of staged) await rename(tmp, path);
+  } finally {
+    for (const { tmp } of staged) await rm(tmp, { force: true });
+  }
 }
 
 async function sourceCommit(dir) {
@@ -84,7 +107,7 @@ async function sourceCommit(dir) {
 }
 
 async function loadPayload() {
-  const where = opt("--payload", DEFAULT_PAYLOAD);
+  const where = args.payload;
   if (where === "none") return null;
   try {
     const payload = /^https?:/.test(where)
@@ -128,12 +151,14 @@ try {
   // 1. logos
   const L = await planLogos({ root: ROOT, source: SOURCE, registry, redirects, payloadCoins, rasterHashes: stamp.rasterized ?? {} });
   for (const [p, buf] of L.writes) for (const why of findMediaFileProblems(p, buf)) problems.push(`logo ${p}: ${why}`);
+  for (const p of [...L.writes.keys(), ...L.deletes]) if (!logoTarget(ROOT, p)) problems.push(`logo ${p}: not a file the sync may write or delete`);
   for (const [id, p] of Object.entries(L.logos)) {
     if (typeof p !== "string" || !p.startsWith("/logos/") || p.slice(7).includes("/")) problems.push(`logos.json ${id}: not a top-level /logos/ path: ${p}`);
   }
 
   // 2. brand colours
-  const B = await planBrandColors({ root: ROOT, before: L.before, logos: L.logos, writes: L.writes });
+  const B = await planBrandColors({ root: ROOT, before: L.before, logos: L.logos, writes: L.writes,
+    recompute: args.recompute === "all" ? "all" : args.recompute?.split(",").filter(Boolean) });
   for (const [id, v] of Object.entries(B.colors)) if (!BRAND_ENTRY.test(v)) problems.push(`brand-colors ${id}: ${v} is not "#rrggbb|#rrggbb"`);
 
   // 3. the yard's order book
@@ -157,13 +182,36 @@ try {
   const tmp = await mkdtemp(join(tmpdir(), "pharos-watch-dead-"));
   try {
     await writeFile(join(tmp, "dead.json"), deadText);
+    const slimPath = join(tmp, "runtime-slim.json");
+    await writeFile(slimPath, slimText);
     const frozenPath = join(tmp, "frozen-ids.json");
     await writeFile(frozenPath, `${JSON.stringify(LP.policy?.frozenIds ?? [])}\n`);
-    await run(process.execPath, ["--import", "tsx", join(ROOT, "scripts/harbour/sync-schema.mjs"), join(tmp, "dead.json"), "--frozen", frozenPath], { cwd: ROOT });
+    await run(process.execPath, ["--import", "tsx", join(ROOT, "scripts/harbour/sync-schema.mjs"), join(tmp, "dead.json"), "--frozen", frozenPath, "--slim", slimPath], { cwd: ROOT });
   } catch (err) {
     problems.push(...String(err.stderr || err.message).trim().split("\n").filter(Boolean));
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+
+  const outputs = [
+    [FILES.logos, `${JSON.stringify(L.logos, null, 2)}\n`],
+    [FILES.brand, `${JSON.stringify(B.colors, null, 1)}\n`],
+    [FILES.prelaunch, `${JSON.stringify(P.book, null, 1)}\n`],
+    [FILES.dead, deadText],
+    [FILES.listingPolicy, `${JSON.stringify(LP.policy, null, 2)}\n`],
+    [FILES.slim, slimText],
+    [FILES.activeIds, activeIdsText],
+    [FILES.socialCards, socialCardsText],
+  ];
+
+  // 6. the plan as a whole, laid over the checkout, against the rules sync-check.mjs enforces on the result
+  if (!problems.length) {
+    const planned = new Map(outputs);
+    const gone = new Set(L.deletes);
+    problems.push(...validateSyncedCatalogs({
+      readJson: (rel) => JSON.parse(planned.get(rel) ?? readFileSync(join(ROOT, rel), "utf8")),
+      hasFile: (p) => L.writes.has(p) || (!gone.has(p) && existsSync(safeSubpath(join(ROOT, "public"), p) ?? "")),
+    }).errors);
   }
 
   if (problems.length) {
@@ -172,30 +220,20 @@ try {
     process.exitCode = 1;
   } else {
     // write: only what changed, so a no-op sync leaves every byte (and the stamp) alone
-    const outputs = [
-      [FILES.logos, `${JSON.stringify(L.logos, null, 2)}\n`],
-      [FILES.brand, `${JSON.stringify(B.colors, null, 1)}\n`],
-      [FILES.prelaunch, `${JSON.stringify(P.book, null, 1)}\n`],
-      [FILES.dead, deadText],
-      [FILES.listingPolicy, `${JSON.stringify(LP.policy, null, 2)}\n`],
-      [FILES.slim, slimText],
-      [FILES.activeIds, activeIdsText],
-      [FILES.socialCards, socialCardsText],
-    ];
-    const changed = [];
+    const changed = [], books = [];
     for (const [rel, text] of outputs) {
       const cur = await readFile(join(ROOT, rel), "utf8").catch(() => null);
-      if (cur !== text) { await writeFile(join(ROOT, rel), text); changed.push(rel); }
+      if (cur !== text) { books.push([join(ROOT, rel), text]); changed.push(rel); }
     }
-    for (const [p, buf] of L.writes) await writeFile(join(ROOT, "public", p), buf);
-    for (const p of L.deletes) await unlink(join(ROOT, "public", p)).catch(() => {});
+    await commitFiles([...[...L.writes].map(([p, buf]) => [logoTarget(ROOT, p), buf]), ...books]);
+    for (const p of L.deletes) await unlink(logoTarget(ROOT, p)).catch((err) => { if (err.code !== "ENOENT") throw err; });
     const rasterChanged = JSON.stringify(L.rasterHashes) !== JSON.stringify(stamp.rasterized ?? {});
     const anything = changed.length || L.writes.size || L.deletes.length || rasterChanged;
     const src = await sourceCommit(SOURCE);
     if (anything) {
       const rasterized = Object.fromEntries(Object.keys(L.rasterHashes).sort().map((k) => [k, L.rasterHashes[k]]));
       const next = { source: "TokenBrice/pharos-watch", commit: src.commit, commitDate: src.commitDate, syncedAt: new Date().toISOString().slice(0, 10), rasterized };
-      await writeFile(stampPath, `${JSON.stringify(next, null, 2)}\n`);
+      await commitFiles([[stampPath, `${JSON.stringify(next, null, 2)}\n`]]);
     }
 
     // summary diff
@@ -214,7 +252,7 @@ try {
     if (anything) {
       const stat = await git(ROOT, "diff", "--shortstat", "--", ...Object.values(FILES), "public/logos").catch(() => "");
       console.log(`[sync] changed: ${changed.join(", ") || "logo files only"}${stat ? ` (${stat})` : ""}`);
-      if (L.writes.size || L.deletes.length) console.log("[sync] logo files changed: rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs` (the sync workflow does it for you)");
+      if (L.writes.size || L.deletes.length || changed.includes(FILES.logos) || changed.includes(FILES.listingPolicy)) console.log("[sync] logos or listing policy changed: rebuild the sail atlas with `node scripts/harbour/build-emblems.mjs` (the sync workflow does it for you)");
     } else {
       console.log("[sync] already in sync: nothing written");
     }

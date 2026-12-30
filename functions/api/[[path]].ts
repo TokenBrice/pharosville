@@ -1,27 +1,39 @@
 import { PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
 import { PHAROSVILLE_API_CLIENT_ENDPOINTS } from "../../shared/lib/pharosville-api-client-contract";
+import { hasStaleWarning } from "../../shared/lib/warning-header";
+import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
 import {
+  boundedCacheControl,
   buildLastGoodCacheKey,
   buildPathCacheKey,
+  discardBody,
+  dropEdgeCopies,
+  EDGE_WRITE_TIMEOUT_MS,
+  forbidsEdgeStorage,
   getEdgeCache,
+  ifNoneMatch,
   isJsonResponse,
   jsonErrorResponse,
   LAST_GOOD_CACHE_PATH_PREFIX,
-  maybeStoreJsonEdgeCache,
-  reportEdgeCacheFailure,
-  maybeStoreLastGoodEdgeCache,
+  markRefreshFailed,
+  publicationTime,
+  readEdgeCache,
   readLastGoodEdgeCache,
-  withDefaultJsonCacheControl,
+  reportEdgeCacheFailure,
+  settledWithin,
+  sha256Hex,
+  STALE_WARNING,
+  storeEdgeCopies,
+  waitUntilOrVoid,
   withSecurityHeaders,
   type EdgeCache,
   type LastGoodEdgeEntry,
   type PagesContextWithWaitUntil,
 } from "../_shared";
-import type { PharosVilleApiEndpointKey } from "../../shared/types/pharosville-endpoint-keys";
-import { endpointProjector, type ProjectionJson } from "./_project";
+import { endpointProjector, isEndpointEnvelope, type ProjectionJson } from "./_project";
 import { allowedPanelEndpoint, type PanelEndpointKey } from "../../shared/lib/pharosville-panel-endpoints";
-import { panelEndpointProjector } from "./_project-panels";
-import { hasStaleWarning, proxyOutcomeRecords, type ProxyEvidence } from "./_outcomes";
+import { isPanelEnvelope, panelEndpointProjector } from "./_project-panels";
+import { backgroundOutcomeRecords, failureEvidence, proxyOutcomeRecords, type ProxyEvidence, type UpstreamFailureKind } from "./_outcomes";
 
 interface Env {
   PHAROS_API_BASE?: string;
@@ -46,46 +58,51 @@ const FORWARDED_RESPONSE_HEADERS = [
   "x-data-age",
 ] as const;
 const API_SECURITY_RESPONSE_HEADERS = {
-  "cross-origin-opener-policy": "same-origin",
   "content-security-policy": "default-src 'self'; base-uri 'self'; object-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'",
 } as const;
 
 const REQUIRED_PHAROS_API_ORIGIN = "https://api.pharos.watch";
 const CACHE_KEY_ORIGIN = "https://pharosville.pharos.watch";
 const UPSTREAM_TIMEOUT_MS = 8_000;
+/** How long a failed refresh rests before another visitor may trigger the next one; `Retry-After` moves it inside the bounds. */
+const REFRESH_COOLDOWN_SEC = { min: 15, max: 120 } as const;
+/** These judge the proxy's own key and quota, never the visitor's request, so a visitor is not shown them. */
+const PROXY_CREDENTIAL_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
 /** A fresh-cache miss may answer from last-good without Warning 110 while the copy is this far past the normal edge TTL. */
 const SWR_FRESHNESS_GRACE_SEC = 300;
 const REVALIDATING_HEADER = "x-pharos-revalidating";
 const WORLD_ENDPOINT_KEYS: ReadonlySet<string> = new Set(PHAROSVILLE_API_CLIENT_ENDPOINTS.map((endpoint) => endpoint.key));
-/** Per-key single-flight so concurrent PoP misses share one background upstream refresh. */
-const inFlightRefreshes = new Map<string, Promise<void>>();
+
+interface Flight<T> { startedAt: number; run: Promise<T> }
+/** Per-key single-flight: concurrent PoP misses share one background refresh, concurrent cold misses one foreground fetch. */
+const inFlightRefreshes = new Map<string, Flight<void>>();
+const inFlightColdFetches = new Map<string, Flight<UpstreamResult>>();
+/** The rest a failed refresh earns the copy it left in place, per world-endpoint cache key. A copy stored since is not resting. */
+const refreshRests = new Map<string, { generation: string; untilMs: number }>();
+
+/**
+ * Joins the running flight for `key` or starts one. The runtime can kill the request that owns a flight, whose promise
+ * then never settles, so a flight older than its own deadline is replaced instead of joined.
+ */
+function singleFlight<T>(flights: Map<string, Flight<T>>, key: string, deadlineMs: number, start: () => Promise<T>): { joined: boolean; run: Promise<T> } {
+  const current = flights.get(key);
+  if (current && Date.now() - current.startedAt < deadlineMs) return { joined: true, run: current.run };
+  const flight: Flight<T> = { startedAt: Date.now(), run: start() };
+  flights.set(key, flight);
+  const release = () => { if (flights.get(key) === flight) flights.delete(key); };
+  void flight.run.then(release, release);
+  return { joined: false, run: flight.run };
+}
 
 function jsonError(message: string, status: number, headers?: HeadersInit): Response {
   return jsonErrorResponse(message, status, API_SECURITY_RESPONSE_HEADERS, headers);
 }
 
 function normalizeBaseUrl(base: string | undefined): string | null {
-  const trimmed = base?.trim();
-  if (trimmed !== REQUIRED_PHAROS_API_ORIGIN) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      parsed.protocol !== "https:"
-      || parsed.hostname !== "api.pharos.watch"
-      || parsed.username
-      || parsed.password
-      || parsed.port
-      || parsed.pathname !== "/"
-      || parsed.search
-      || parsed.hash
-    ) {
-      return null;
-    }
-    return parsed.origin;
-  } catch {
-    return null;
-  }
+  return base?.trim() === REQUIRED_PHAROS_API_ORIGIN ? REQUIRED_PHAROS_API_ORIGIN : null;
 }
+
+type AllowedEndpoint = NonNullable<ReturnType<typeof getAllowedEndpoint>>;
 
 function getAllowedEndpoint(url: URL) {
   const path = `${url.pathname}${url.search}`;
@@ -94,17 +111,26 @@ function getAllowedEndpoint(url: URL) {
   return world ?? (url.href === `${url.origin}${path}` ? allowedPanelEndpoint(path) : null);
 }
 
-function isWorldEndpoint(endpoint: NonNullable<ReturnType<typeof getAllowedEndpoint>>): boolean {
+function isWorldEndpoint(endpoint: AllowedEndpoint): boolean {
   return WORLD_ENDPOINT_KEYS.has(endpoint.key);
 }
 
-function retryAfterHeaders(response: Response): HeadersInit | undefined {
-  const retryAfter = response.headers.get("retry-after");
+function retryAfterHeaders(retryAfter: string | null): HeadersInit | undefined {
   return retryAfter ? { "retry-after": retryAfter } : undefined;
 }
 
 function buildUpstreamUrl(base: string, url: URL): string {
   return `${base}${url.pathname}${url.search}`;
+}
+
+/** Everything one request needs to read, refresh or replace an endpoint's edge copies. */
+interface EdgeTarget {
+  cache: EdgeCache | null;
+  cacheKey: Request;
+  lastGoodCacheKey: Request;
+  endpoint: AllowedEndpoint;
+  upstreamUrl: string;
+  apiKey: string;
 }
 
 function copyForwardedHeaders(upstream: Response): Headers {
@@ -117,57 +143,31 @@ function copyForwardedHeaders(upstream: Response): Headers {
   return headers;
 }
 
-function prepareProxyResponseForCache(response: Response, maxAgeSec: number): Response {
-  const prepared = withDefaultJsonCacheControl(response, maxAgeSec);
-  const headers = new Headers(prepared.headers);
-  const control = headers.get("cache-control");
-  if (control && !/\b(?:no-store|private)\b/i.test(control)) {
-    headers.set("cache-control", control.replace(/\b(s-maxage|max-age)\s*=\s*"?(\d+)"?/gi,
-      (_, directive: string, age: string) => `${directive}=${Math.min(Number(age), maxAgeSec)}`));
-  }
-  return new Response(prepared.body, { status: prepared.status, statusText: prepared.statusText, headers });
-}
-
-function proxyResponseFor(upstream: Response, maxAgeSec: number): Response {
-  return prepareProxyResponseForCache(new Response(upstream.body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers: copyForwardedHeaders(upstream),
-  }), maxAgeSec);
-}
-
 function hasCurrentProjectionEpoch(response: Response | undefined): response is Response {
   return response?.headers.get("etag")?.startsWith(`"${PHAROSVILLE_PROJECTION_EPOCH}-`) === true;
 }
 
-/** GET validators use weak comparison, including lists and the wildcard. */
+/** A stale answer always carries its body. */
 function conditionalResponse(request: Request, response: Response): Response {
-  const condition = request.headers.get("if-none-match");
-  const etag = response.headers.get("etag");
-  if (response.status !== 200 || !condition || !etag) return response;
-  const tags = condition.match(/(?:W\/)?"[^"]*"|\*/g) ?? [];
-  if (!tags.some((tag) => tag === "*" || tag.replace(/^W\//, "") === etag.replace(/^W\//, ""))) return response;
+  if (response.status !== 200 || hasStaleWarning(response.headers.get("warning")) || !ifNoneMatch(request, response.headers.get("etag"))) return response;
   const headers = new Headers(response.headers);
   headers.delete("content-length");
+  discardBody(response);
   return new Response(null, { status: 304, statusText: "Not Modified", headers });
 }
 
-async function projectedResponse(response: Response, key: PharosVilleApiEndpointKey | PanelEndpointKey): Promise<Response> {
-  if (response.status !== 200 || !isJsonResponse(response)) return response;
-  const projector = key === "depegEvents" || key === "stablecoinReserves" || key === "dexLiquidity" ? panelEndpointProjector(key) : endpointProjector(key);
-  const body = JSON.stringify(projector(await response.json() as ProjectionJson));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body));
-  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
-  const headers = new Headers(response.headers);
-  // Upstream validators/encoding describe a different representation.
-  headers.set("etag", `"${PHAROSVILLE_PROJECTION_EPOCH}-${hash}"`);
-  headers.delete("content-length");
-  headers.delete("content-encoding");
-  return new Response(body, { status: response.status, statusText: response.statusText, headers });
+/** The projected body, or null when a parsed 200 is not this endpoint's answer (an error envelope, another document). */
+function projectedBody(key: PharosVilleApiEndpointKey | PanelEndpointKey, payload: ProjectionJson): string | null {
+  if (key === "depegEvents" || key === "stablecoinReserves" || key === "dexLiquidity") {
+    return isPanelEnvelope(key, payload) ? JSON.stringify(panelEndpointProjector(key)(payload)) : null;
+  }
+  return isEndpointEnvelope(key, payload) ? JSON.stringify(endpointProjector(key)(payload)) : null;
 }
 
 function agedLastGoodHeaders(entry: LastGoodEdgeEntry): Headers {
   const headers = copyForwardedHeaders(entry.response);
+  // A delay upstream asked for when this copy was stored says nothing about now.
+  headers.delete("retry-after");
   const rawAge = headers.get("x-data-age");
   const upstreamAge = rawAge === null || !rawAge.trim() ? NaN : Number(rawAge);
   const cacheAge = Math.max(0, Number(headers.get("age")) || 0);
@@ -176,153 +176,81 @@ function agedLastGoodHeaders(entry: LastGoodEdgeEntry): Headers {
   return headers;
 }
 
-/** A conservative upper bound on the copy's source age, used only to gate the SWR grace window. */
-function lastGoodAgeSeconds(entry: LastGoodEdgeEntry): number {
-  const rawAge = entry.response.headers.get("x-data-age");
-  const dataAge = rawAge === null || !rawAge.trim() ? NaN : Number(rawAge);
-  const storedAge = Math.max(0, entry.storedAgeSeconds);
-  const baseAge = Math.max(0, entry.baseCacheAgeSeconds) + storedAge;
-  return Math.max(baseAge, Number.isFinite(dataAge) && dataAge >= 0 ? dataAge + storedAge : 0);
-}
-
-function revalidatingLastGoodResponse(entry: LastGoodEdgeEntry): Response {
-  const headers = agedLastGoodHeaders(entry);
-  headers.set("cache-control", "no-store");
-  headers.set(REVALIDATING_HEADER, "1");
-  return withSecurityHeaders(
-    new Response(entry.response.body, { status: 200, statusText: "OK", headers }),
-    API_SECURITY_RESPONSE_HEADERS,
-  );
-}
-
 /**
- * Serves the long-TTL last-good copy in place of a 502 when the upstream API is
- * down, marked so the client tells the truth about it. `Warning: 110` is the
- * marker `src/lib/api.ts` already reads to demote a payload out of `fresh`, and
+ * Serves the long-TTL last-good copy while a refresh runs or, marked `stale`, in place of a 502 when the upstream API
+ * is down, so the client tells the truth about it. `Warning: 110` is the
+ * marker `shared/lib/source-freshness.ts` reads to demote a payload out of `fresh`, and
  * `x-data-age` carries the copy's own age plus the time it sat in the cache.
  * `no-store` keeps browsers from pinning the stale body past the outage.
  * Always send the body with that warning, even for matching browser validators;
  * stale demotion must not depend on a browser merging 304 freshness headers.
  */
-async function staleLastGoodResponse(entry: LastGoodEdgeEntry, revalidating = false): Promise<Response> {
+function lastGoodResponse(entry: LastGoodEdgeEntry, { stale, revalidating = false, retryAfter = null }: { stale: boolean; revalidating?: boolean; retryAfter?: string | null }): Response {
   const headers = agedLastGoodHeaders(entry);
-  headers.set("warning", '110 - "Response is stale"');
+  if (stale) headers.set("warning", STALE_WARNING);
   headers.set("cache-control", "no-store");
   if (revalidating) headers.set(REVALIDATING_HEADER, "1");
+  if (retryAfter) headers.set("retry-after", retryAfter);
   return withSecurityHeaders(
     new Response(entry.response.body, { status: 200, statusText: "OK", headers }),
     API_SECURITY_RESPONSE_HEADERS,
   );
 }
 
-/**
- * Once a background refresh fails, the cached copy is no longer known-good.
- * Stamp the stored last-good copy itself so the next visitor (and every isolate)
- * sees the stale warning without waiting for the grace window to expire.
- */
-async function markLastGoodStale(cache: EdgeCache | null, lastGoodCacheKey: Request): Promise<void> {
-  if (!cache) return;
-  const response = await cache.match(lastGoodCacheKey).catch((error) => {
-    reportEdgeCacheFailure("last-good-read", error);
-    return undefined;
-  });
-  if (!response || !hasCurrentProjectionEpoch(response) || hasStaleWarning(response.headers.get("warning"))) return;
-  const headers = new Headers(response.headers);
-  headers.set("warning", '110 - "Response is stale"');
-  await cache.put(lastGoodCacheKey, new Response(response.body, { status: response.status, statusText: response.statusText, headers }))
-    .catch((error) => reportEdgeCacheFailure("last-good-write", error));
-}
+/** Plain data, never a `Response`: a body stream belongs to the request that opened it, and joined visitors need one each. */
+interface UpstreamAnswer { ok: true; durationMs: number; status: number; statusText: string; headers: [string, string][]; body: string; publishedAt: number | null }
+interface UpstreamFailure { ok: false; durationMs: number; errorKind: UpstreamFailureKind; upstreamStatus?: number; /** Already validated. */ retryAfter: string | null }
+type UpstreamResult = UpstreamAnswer | UpstreamFailure;
 
-function logBackgroundUpstreamHttpFailure(context: PagesContext, endpointPath: string, status: number, durationMs: number): void {
-  console.error(JSON.stringify({
-    source: "pharosville-api-proxy",
-    event: status >= 500 ? "upstream_5xx" : "upstream_http_failed",
-    level: "error",
-    status: 502,
-    upstreamStatus: status,
-    durationMs,
-    endpointPath,
-    upstreamOrigin: REQUIRED_PHAROS_API_ORIGIN,
-    ray: context.request.headers.get("cf-ray") ?? "",
-    country: context.request.headers.get("cf-ipcountry") ?? "",
-  }));
+/** Seconds until a `Retry-After`, given as a count or an HTTP date; null when it is neither. */
+function retryAfterSeconds(retryAfter: string | null): number | null {
+  const value = retryAfter?.trim() ?? "";
+  if (/^\d+$/.test(value)) return Number(value);
+  const at = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)/.test(value) ? Date.parse(value) : NaN;
+  return Number.isFinite(at) ? (at - Date.now()) / 1000 : null;
 }
 
 /**
- * Stale-while-revalidate keeps the response instant on a fresh-cache miss while one background
- * owner fetches upstream and refreshes both cache copies. Only a complete successful refresh
- * replaces them: failures, 4xx and 5xx leave the last-good copy in place and mark it stale.
+ * Sorts a complete upstream response into an answer the proxy may serve — a 200 holding the endpoint's own envelope, or a
+ * 4xx about the request — and everything else, which must never leave here as API data.
  */
-async function refreshEdgeCacheInBackground(
-  context: PagesContext,
-  cache: EdgeCache | null,
-  cacheKey: Request,
-  lastGoodCacheKey: Request,
-  base: string,
-  apiKey: string,
-  endpoint: NonNullable<ReturnType<typeof getAllowedEndpoint>>,
-  url: URL,
-): Promise<void> {
-  const upstream = await fetchUpstream(buildUpstreamUrl(base, url), apiKey, endpoint.key);
-  if (!upstream.ok) {
-    logUpstreamFailure(context, endpoint.path, upstream);
-    await markLastGoodStale(cache, lastGoodCacheKey);
-    return;
+async function interpretUpstream(upstream: Response, text: string, endpoint: AllowedEndpoint, durationMs: number): Promise<UpstreamResult> {
+  const { status, statusText } = upstream;
+  const reportedDelay = upstream.headers.get("retry-after");
+  const retryAfter = retryAfterSeconds(reportedDelay) === null ? null : reportedDelay;
+  const failure = (errorKind: UpstreamFailureKind): UpstreamFailure => ({ ok: false, durationMs, errorKind, upstreamStatus: status, retryAfter });
+  if (status >= 500 || PROXY_CREDENTIAL_STATUSES.has(status)) return failure("http");
+  const rejected = status >= 400;
+  if (!rejected && status !== 200) return failure("invalid-response");
+
+  let payload: ProjectionJson | undefined;
+  if (isJsonResponse(upstream)) {
+    try { payload = JSON.parse(text) as ProjectionJson; }
+    catch { if (!rejected) return failure("invalid-json"); }
   }
-  if (upstream.response.status >= 400) {
-    logBackgroundUpstreamHttpFailure(context, endpoint.path, upstream.response.status, upstream.durationMs);
-    await markLastGoodStale(cache, lastGoodCacheKey);
-    return;
+  if (rejected) {
+    // An upstream error page is not ours to publish on this origin; its status still answers the request.
+    if (payload === undefined) {
+      const response = jsonError("Upstream request rejected", status, { "x-pharosville-proxy": "1", ...(retryAfter ? { "retry-after": retryAfter } : {}) });
+      return { ok: true, durationMs, status, statusText, headers: [...response.headers], body: await response.text(), publishedAt: null };
+    }
+    const headers = copyForwardedHeaders(upstream);
+    // A rejection keeps whatever lifetime upstream gave it, bounded, and is never granted one.
+    const control = boundedCacheControl(headers.get("cache-control"), endpoint.cacheTtlSec, false);
+    if (control) headers.set("cache-control", control);
+    else headers.delete("cache-control");
+    return { ok: true, durationMs, status, statusText, headers: [...headers], body: text, publishedAt: null };
   }
-  if (upstream.response.status !== 200) return;
-  const response = proxyResponseFor(upstream.response, endpoint.cacheTtlSec);
-  if (/\b(?:no-store|private)\b/i.test(response.headers.get("cache-control") ?? "")) return;
-  const writes: Promise<unknown>[] = [];
-  const writeContext = { waitUntil: (promise: Promise<unknown>) => { writes.push(promise); } };
-  maybeStoreJsonEdgeCache(writeContext, cache, cacheKey, response);
-  maybeStoreLastGoodEdgeCache(writeContext, cache, lastGoodCacheKey, response);
-  await Promise.all(writes);
+  const body = payload === undefined ? null : projectedBody(endpoint.key, payload);
+  if (body === null) return failure("invalid-response");
+  const headers = copyForwardedHeaders(upstream);
+  headers.set("cache-control", boundedCacheControl(headers.get("cache-control"), endpoint.cacheTtlSec, true));
+  // The upstream validator describes a different representation.
+  headers.set("etag", `"${PHAROSVILLE_PROJECTION_EPOCH}-${await sha256Hex(body)}"`);
+  return { ok: true, durationMs, status, statusText, headers: [...headers], body, publishedAt: publicationTime(payload) };
 }
 
-function scheduleEdgeCacheRefresh(
-  context: PagesContext,
-  cache: EdgeCache | null,
-  cacheKey: Request,
-  lastGoodCacheKey: Request,
-  base: string,
-  apiKey: string,
-  endpoint: NonNullable<ReturnType<typeof getAllowedEndpoint>>,
-  url: URL,
-): void {
-  const key = cacheKey.url;
-  let refresh = inFlightRefreshes.get(key);
-  if (!refresh) {
-    const holder: { run?: Promise<void> } = {};
-    const run = refreshEdgeCacheInBackground(context, cache, cacheKey, lastGoodCacheKey, base, apiKey, endpoint, url)
-      .catch((error) => reportEdgeCacheFailure("swr-refresh", error))
-      .finally(() => { if (holder.run && inFlightRefreshes.get(key) === holder.run) inFlightRefreshes.delete(key); });
-    holder.run = run;
-    refresh = run;
-    inFlightRefreshes.set(key, run);
-  }
-  if (context.waitUntil) context.waitUntil(refresh);
-  else void refresh;
-}
-
-function maybeStoreEdgeCache(
-  context: PagesContext,
-  cache: EdgeCache | null,
-  cacheKey: Request,
-  response: Response,
-): void {
-  maybeStoreJsonEdgeCache(context, cache, cacheKey, response);
-}
-
-type UpstreamFetchResult =
-  | { durationMs: number; ok: true; response: Response }
-  | { durationMs: number; errorKind: "fetch-error" | "timeout"; ok: false };
-
-async function fetchUpstream(url: string, apiKey: string, key: PharosVilleApiEndpointKey | PanelEndpointKey): Promise<UpstreamFetchResult> {
+async function fetchUpstream({ upstreamUrl, apiKey, endpoint }: EdgeTarget): Promise<UpstreamResult> {
   const controller = new AbortController();
   const startedAt = Date.now();
   let timedOut = false;
@@ -332,7 +260,7 @@ async function fetchUpstream(url: string, apiKey: string, key: PharosVilleApiEnd
   }, UPSTREAM_TIMEOUT_MS);
   try {
     const request = (async () => {
-      const upstream = await fetch(url, {
+      const upstream = await fetch(upstreamUrl, {
         headers: {
           Accept: "application/json",
           "X-API-Key": apiKey,
@@ -341,40 +269,118 @@ async function fetchUpstream(url: string, apiKey: string, key: PharosVilleApiEnd
         signal: controller.signal,
       });
       // Consume under the same deadline: a successful header is not a complete response.
-      const text = await upstream.text();
-      const response = new Response(text || null, { status: upstream.status, statusText: upstream.statusText, headers: upstream.headers });
-      return projectedResponse(response, key);
+      return interpretUpstream(upstream, await upstream.text(), endpoint, Date.now() - startedAt);
     })();
-    const response = await Promise.race([
+    return await Promise.race([
       request,
       new Promise<never>((_, reject) => controller.signal.addEventListener("abort", () => reject(controller.signal.reason), { once: true })),
     ]);
-    return { durationMs: Date.now() - startedAt, ok: true, response };
   } catch {
     return {
       durationMs: Date.now() - startedAt,
       errorKind: timedOut || controller.signal.aborted ? "timeout" : "fetch-error",
       ok: false,
+      retryAfter: null,
     };
   } finally {
     clearTimeout(timeoutId);
   }
 }
 
-function logUpstreamFailure(context: PagesContext, endpointPath: string, failure: Extract<UpstreamFetchResult, { ok: false }>): void {
+/** One line per failed upstream call. `status` is what the visitor received, which a last-good copy keeps at 200. */
+function logUpstreamFailure(context: PagesContext, endpointPath: string, failure: UpstreamFailure, visitorStatus: number): void {
+  const { durationMs, errorKind, upstreamStatus } = failure;
   console.error(JSON.stringify({
     source: "pharosville-api-proxy",
-    event: failure.errorKind === "timeout" ? "upstream_timeout" : "upstream_fetch_failed",
+    event: errorKind === "timeout" ? "upstream_timeout"
+      : errorKind !== "http" ? "upstream_fetch_failed"
+        : (upstreamStatus ?? 0) >= 500 ? "upstream_5xx" : "upstream_http_failed",
     level: "error",
-    status: 502,
-    errorKind: failure.errorKind,
-    durationMs: failure.durationMs,
+    status: visitorStatus,
+    errorKind,
+    ...(upstreamStatus === undefined ? {} : { upstreamStatus }),
+    durationMs,
     timeoutMs: UPSTREAM_TIMEOUT_MS,
     endpointPath,
     upstreamOrigin: REQUIRED_PHAROS_API_ORIGIN,
     ray: context.request.headers.get("cf-ray") ?? "",
     country: context.request.headers.get("cf-ipcountry") ?? "",
   }));
+}
+
+/** A complete 200 replaces the edge copies, or removes them when upstream forbids keeping it. A 4xx leaves them alone. */
+async function applyAnswer({ cache, cacheKey, lastGoodCacheKey }: EdgeTarget, answer: UpstreamAnswer, fetchStartedAtSec: number): Promise<void> {
+  if (answer.status !== 200) return;
+  const headers = new Headers(answer.headers);
+  if (forbidsEdgeStorage(headers.get("cache-control"))) return dropEdgeCopies(cache, cacheKey, lastGoodCacheKey, fetchStartedAtSec);
+  return storeEdgeCopies(cache, cacheKey, lastGoodCacheKey, { body: answer.body, headers, publishedAt: answer.publishedAt }, fetchStartedAtSec);
+}
+
+function cooldownMs(retryAfter: string | null): number {
+  const { min, max } = REFRESH_COOLDOWN_SEC;
+  return 1000 * Math.min(max, Math.max(min, retryAfterSeconds(retryAfter) ?? min));
+}
+
+/**
+ * Stale-while-revalidate keeps the response instant on a fresh-cache miss while one background
+ * owner fetches upstream. A complete 200 settles the copies (`applyAnswer`); anything else leaves the
+ * last-good copy in place, records that its refresh failed and starts the cooldown.
+ */
+async function refreshEdgeCacheInBackground(context: PagesContext, target: EdgeTarget, generation: string): Promise<void> {
+  const { cache, cacheKey, lastGoodCacheKey, endpoint } = target;
+  const startedAtSec = Date.now() / 1000;
+  const result = await fetchUpstream(target);
+  let write: Promise<void>;
+  if (result.ok && result.status === 200) {
+    refreshRests.delete(cacheKey.url);
+    write = applyAnswer(target, result, startedAtSec);
+  } else {
+    const failure: UpstreamFailure = !result.ok ? result : {
+      ok: false,
+      durationMs: result.durationMs,
+      errorKind: "http",
+      upstreamStatus: result.status,
+      retryAfter: new Headers(result.headers).get("retry-after"),
+    };
+    refreshRests.set(cacheKey.url, { generation, untilMs: Date.now() + cooldownMs(failure.retryAfter) });
+    logUpstreamFailure(context, endpoint.path, failure, 200);
+    for (const record of backgroundOutcomeRecords(endpoint.key, failureEvidence(failure.errorKind, failure.upstreamStatus), failure.durationMs)) {
+      console.log(JSON.stringify(record));
+    }
+    write = markRefreshFailed(cache, lastGoodCacheKey, generation);
+  }
+  if (!await settledWithin(write, EDGE_WRITE_TIMEOUT_MS)) {
+    reportEdgeCacheFailure("swr-write", new Error(`Edge cache write did not settle within ${EDGE_WRITE_TIMEOUT_MS} ms`));
+  }
+}
+
+/** False while the failed refresh of this very copy is still cooling down, when no refresh is running for it. */
+function scheduleEdgeCacheRefresh(context: PagesContext, target: EdgeTarget, generation: string): boolean {
+  const key = target.cacheKey.url;
+  const rest = refreshRests.get(key);
+  if (rest?.generation === generation && Date.now() < rest.untilMs) return false;
+  const { run } = singleFlight(inFlightRefreshes, key, UPSTREAM_TIMEOUT_MS + EDGE_WRITE_TIMEOUT_MS, () => (
+    refreshEdgeCacheInBackground(context, target, generation).catch((error) => reportEdgeCacheFailure("swr-refresh", error))
+  ));
+  waitUntilOrVoid(context, run);
+  return true;
+}
+
+/** Concurrent cold misses share one upstream call, so they cannot finish out of order; its owner alone writes the copies. */
+async function fetchForeground(context: PagesContext, target: EdgeTarget): Promise<UpstreamResult> {
+  const { joined, run } = singleFlight(inFlightColdFetches, target.cacheKey.url, UPSTREAM_TIMEOUT_MS, async () => {
+    const startedAtSec = Date.now() / 1000;
+    const result = await fetchUpstream(target);
+    if (result.ok) waitUntilOrVoid(context, applyAnswer(target, result, startedAtSec));
+    return result;
+  });
+  if (!joined) {
+    // Others may be waiting on this call after its own visitor disconnects.
+    waitUntilOrVoid(context, run);
+    return run;
+  }
+  return (await settledWithin(run, UPSTREAM_TIMEOUT_MS))?.value
+    ?? { ok: false, durationMs: UPSTREAM_TIMEOUT_MS, errorKind: "timeout", retryAfter: null };
 }
 
 export async function onRequest(context: PagesContext): Promise<Response> {
@@ -414,49 +420,46 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const epochUrl = new URL(url);
   epochUrl.pathname = `/api/__projection/${PHAROSVILLE_PROJECTION_EPOCH}${url.pathname}`;
   const cacheKey = buildPathCacheKey(epochUrl, CACHE_KEY_ORIGIN);
-  const cached = await cache?.match(cacheKey).catch((error) => {
-    reportEdgeCacheFailure("normal-read", error);
-    return undefined;
-  });
+  const cached = await readEdgeCache(cache, cacheKey, "normal-read");
   if (hasCurrentProjectionEpoch(cached)) {
     return finish(withSecurityHeaders(conditionalResponse(context.request, cached), API_SECURITY_RESPONSE_HEADERS), { source: "cache" });
   }
+  discardBody(cached);
 
   const lastGoodCacheKey = buildLastGoodCacheKey(epochUrl, CACHE_KEY_ORIGIN);
+  const target: EdgeTarget = { cache, cacheKey, lastGoodCacheKey, endpoint, upstreamUrl: buildUpstreamUrl(base, url), apiKey };
   // PoP SWR is only for the seven world-poll endpoints. On-demand panel readings
   // must stay synchronous so a 4xx answer is forwarded honestly instead of being
   // hidden behind a cached last-good copy (CONTRACTS.md).
   if (isWorldEndpoint(endpoint)) {
     const lastGood = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
     if (lastGood && hasCurrentProjectionEpoch(lastGood.response)) {
-      scheduleEdgeCacheRefresh(context, cache, cacheKey, lastGoodCacheKey, base, apiKey, endpoint, url);
-      const stale = hasStaleWarning(lastGood.response.headers.get("warning"))
-        || lastGoodAgeSeconds(lastGood) > endpoint.cacheTtlSec + SWR_FRESHNESS_GRACE_SEC;
-      return finish(stale ? await staleLastGoodResponse(lastGood, true) : revalidatingLastGoodResponse(lastGood), { source: "cache" });
+      const refreshing = scheduleEdgeCacheRefresh(context, target, lastGood.generation);
+      const stale = !refreshing
+        || hasStaleWarning(lastGood.response.headers.get("warning"))
+        || lastGood.sourceAgeSeconds > endpoint.cacheTtlSec + SWR_FRESHNESS_GRACE_SEC;
+      return finish(lastGoodResponse(lastGood, { stale, revalidating: refreshing }), { source: "cache" });
     }
+    discardBody(lastGood?.response);
   }
 
-  const upstream = await fetchUpstream(buildUpstreamUrl(base, url), apiKey, endpoint.key);
+  const upstream = await fetchForeground(context, target);
+  // A failure is the proxy's to absorb. A 4xx about the request is not —
+  // that is an answer, and forwarding it stays honest.
   if (!upstream.ok) {
-    logUpstreamFailure(context, endpoint.path, upstream);
     const fallback = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
-    return finish(fallback && hasCurrentProjectionEpoch(fallback.response)
-      ? await staleLastGoodResponse(fallback)
-      : jsonError("PharosVille API upstream request failed", 502), { source: "upstream", errorKind: upstream.errorKind, upstreamStatus: 502 });
+    const usable = fallback && hasCurrentProjectionEpoch(fallback.response);
+    if (!usable) discardBody(fallback?.response);
+    const response = usable
+      ? lastGoodResponse(fallback, { stale: true, retryAfter: upstream.retryAfter })
+      : jsonError("PharosVille API upstream request failed", 502, retryAfterHeaders(upstream.retryAfter));
+    logUpstreamFailure(context, endpoint.path, upstream, response.status);
+    return finish(response, { source: "upstream", ...failureEvidence(upstream.errorKind, upstream.upstreamStatus) });
   }
 
-  // An upstream 5xx is the same outage from the visitor's side. A 4xx is not —
-  // that is an answer about the request, and forwarding it stays honest.
-  if (upstream.response.status >= 500) {
-    const fallback = await readLastGoodEdgeCache(cache, lastGoodCacheKey);
-    if (fallback && hasCurrentProjectionEpoch(fallback.response)) return finish(await staleLastGoodResponse(fallback), { source: "upstream", upstreamStatus: upstream.response.status });
-    return finish(jsonError("PharosVille API upstream request failed", 502, retryAfterHeaders(upstream.response)), { source: "upstream", upstreamStatus: upstream.response.status });
-  }
-
-  const response = proxyResponseFor(upstream.response, endpoint.cacheTtlSec);
-  if (!/\b(?:no-store|private)\b/i.test(response.headers.get("cache-control") ?? "")) {
-    maybeStoreEdgeCache(context, cache, cacheKey, response);
-    maybeStoreLastGoodEdgeCache(context, cache, lastGoodCacheKey, response);
-  }
-  return finish(withSecurityHeaders(conditionalResponse(context.request, response), API_SECURITY_RESPONSE_HEADERS), { source: "upstream", upstreamStatus: upstream.response.status });
+  const { status, statusText, headers, body } = upstream;
+  return finish(
+    withSecurityHeaders(conditionalResponse(context.request, new Response(body, { status, statusText, headers })), API_SECURITY_RESPONSE_HEADERS),
+    { source: "upstream", upstreamStatus: status },
+  );
 }

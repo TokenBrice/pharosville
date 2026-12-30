@@ -124,6 +124,20 @@ export function snowShareFor(w: readonly number[]): number {
   return smooth((w[3] - 0.35) / 0.4);
 }
 
+/** The season a calendar month (1..12) sits in; half a year on in the southern hemisphere. */
+export function seasonForMonth(month: number, southern: boolean): SeasonName {
+  const m = ((((month - 1 + (southern ? 6 : 0)) % 12) + 12) % 12) + 1;
+  return m === 12 || m <= 2 ? "winter" : m <= 5 ? "spring" : m <= 8 ? "summer" : "autumn";
+}
+
+/** One whole season's weights when no 'season' service runs: the `?season=` / `?month=` override, else today's month. */
+export function fallbackSeasonWeights(get: (k: string) => string | null, now: Date): SeasonWeights {
+  const o = parseSeasonOverride(get), y = now.getFullYear();
+  const southern = isSouthernZone("", new Date(y, 0, 1).getTimezoneOffset(), new Date(y, 6, 1).getTimezoneOffset());
+  const season = o.season ?? seasonForMonth(o.month ?? now.getMonth() + 1, southern);
+  return SEASONS.map((s) => (s === season ? 1 : 0)) as SeasonWeights;
+}
+
 /** A decorative air temperature (°C) for the calendar day: cold in winter, warm in summer. */
 export function temperatureFor(nDay: number): number {
   // coldest ≈ 20 Jan, warmest ≈ 22 Jul
@@ -153,55 +167,4 @@ export function parseMoonOverride(get: (k: string) => string | null): number | n
   if (v == null || v === "") return null;
   const n = Number(v);
   return Number.isFinite(n) ? ((n % SYNODIC_DAYS) + SYNODIC_DAYS) % SYNODIC_DAYS : null;
-}
-
-/** W06 the annual meteor showers: peak (day of year), half-width (days), zenithal hourly rate, hemisphere bias. */
-export interface MeteorShower { name: string; peak: number; width: number; zhr: number; north: number; south: number; radiantAz: number }
-export const METEOR_SHOWERS: readonly MeteorShower[] = [
-  { name: "quadrantids", peak: 3.5, width: 0.7, zhr: 110, north: 1, south: 0.1, radiantAz: 30 },
-  { name: "lyrids", peak: 112, width: 1.2, zhr: 18, north: 1, south: 0.5, radiantAz: 60 },
-  { name: "eta-aquariids", peak: 126, width: 3, zhr: 50, north: 0.4, south: 1, radiantAz: 100 },
-  { name: "perseids", peak: 224.5, width: 2.2, zhr: 100, north: 1, south: 0.25, radiantAz: 40 },
-  { name: "orionids", peak: 294.5, width: 2.2, zhr: 20, north: 1, south: 1, radiantAz: 110 },
-  { name: "leonids", peak: 321, width: 1, zhr: 15, north: 1, south: 0.8, radiantAz: 90 },
-  { name: "geminids", peak: 347.5, width: 1.5, zhr: 150, north: 1, south: 0.6, radiantAz: 80 },
-];
-
-/** The shower active on a real day of the year (strength 0..1 = how near its peak × hemisphere), or null. */
-export function meteorShowerOn(doy: number, southern: boolean): { shower: MeteorShower; strength: number } | null {
-  let best: { shower: MeteorShower; strength: number } | null = null;
-  for (const s of METEOR_SHOWERS) {
-    let d = Math.abs(doy - s.peak);
-    d = Math.min(d, 365 - d);
-    const k = Math.exp(-((d / s.width) ** 2)) * (southern ? s.south : s.north);
-    if (k >= 0.05 && (!best || k * s.zhr > best.strength * best.shower.zhr)) best = { shower: s, strength: k };
-  }
-  return best;
-}
-
-/** Mean seconds between painted meteors: ~15–40 s at a shower's peak, ~5 min of sporadics otherwise. */
-export function meteorIntervalSec(on: { shower: MeteorShower; strength: number } | null): number {
-  if (!on) return 300;
-  const peak = 15 + 25 * (1 - Math.min(1, on.shower.zhr / 120));
-  return 1 / (on.strength / peak + (1 - on.strength) / 300);
-}
-
-/**
- * O7-I11 the cranes' passage over the harbour (the common crane's flyways), northern day of the year: spring
- * 15 Feb – 30 Apr, autumn 20 Sep – 30 Nov. Calendar texture for the decorative score (life/score.ts), like the season.
- */
-export const CRANE_PASSAGE: readonly (readonly [number, number])[] = [[46, 120], [263, 334]];
-/** O7-I11 starling murmurations at dusk: 1 Nov – 28 Feb (northern day of the year; the window wraps the new year). */
-export const MURMURATION_SEASON: readonly [number, number] = [305, 59];
-
-/** The cranes are passing on this northern-equivalent day: "spring" (bound north-east), "autumn" (south-west) or null. */
-export function cranePassage(nDay: number): "spring" | "autumn" | null {
-  if (nDay >= CRANE_PASSAGE[0][0] && nDay <= CRANE_PASSAGE[0][1]) return "spring";
-  if (nDay >= CRANE_PASSAGE[1][0] && nDay <= CRANE_PASSAGE[1][1]) return "autumn";
-  return null;
-}
-
-/** Starlings murmur at dusk on this northern-equivalent day. */
-export function murmurationSeason(nDay: number): boolean {
-  return nDay >= MURMURATION_SEASON[0] || nDay <= MURMURATION_SEASON[1];
 }

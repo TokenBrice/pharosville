@@ -3,7 +3,7 @@ import { qualificationCopy } from "../source-state";
 import { describe, expect, it } from "vitest";
 import { reportFixture } from "../../__fixtures__/report";
 import type { ProjectionJson } from "../../../../functions/api/_project";
-import { harbourReport } from "./report";
+import { harbourReport, input } from "./report";
 
 function report(f = reportFixture(), days: 1 | 7 = 1) { return harbourReport(f.model, f.payloads, days, f.nowMs); }
 const texts = (f = reportFixture(), days: 1 | 7 = 1) => report(f, days).map((r) => r.text);
@@ -53,7 +53,7 @@ describe("projected harbour report", () => {
       const f = reportFixture((u) => { (u.stability.current as Record<string, ProjectionJson>).inputDegradation = degradation; });
       const line = texts(f).find((s) => s.startsWith("PSI"))!;
       expect(line).toContain("PSI comparison unavailable.");
-      if (qualificationCopy(f.payloads)) expect(line).toContain(qualificationCopy(f.payloads));
+      if (qualificationCopy(f.model)) expect(line).toContain(qualificationCopy(f.model));
       expect(line).not.toContain("PSI changed by");
     }
     expect(texts().find((s) => s.startsWith("PSI"))).toBe("PSI comparison unavailable.");
@@ -61,10 +61,10 @@ describe("projected harbour report", () => {
 
   it("does not double count duplicate IDs, fabricate totals without comparisons, or overflow", () => {
     const f = reportFixture((u) => {
-      const rows = supplyRows(u);
-      rows.push({ ...rows[0] });
-      rows[1].circulatingPrevDay = null;
+      supplyRows(u)[1].circulatingPrevDay = null;
     });
+    const listed = f.payloads.stablecoins!.data!.peggedAssets;
+    listed.push({ ...listed[0] });
     expect(texts(f)[0]).toBe("Comparison unavailable.");
     expect(texts(f)).toContain("3 coins lack a comparable reading.");
     expect(completeSupply({ a: Number.MAX_VALUE, b: Number.MAX_VALUE })).toBeNull();
@@ -137,3 +137,12 @@ describe("projected harbour report", () => {
   });
 });
 function fNow() { return Date.UTC(2026, 10, 8, 12); }
+
+it("withholds impossible evidence dates and never dates installed flows from a later payload", () => {
+  for (const label of ["computedAt", "historyStartAt"]) expect(input(label, 1e20)[1]).toBe("Unavailable");
+  const f = reportFixture();
+  f.payloads.mintBurn!.fetchedAtMs = f.nowMs + 30000;
+  f.payloads.mintBurn!.meta!.updatedAt += 30;
+  const flow = harbourReport(f.model, f.payloads, 1, f.nowMs + 30000).at(-1)!;
+  expect(flow.inputs).toContainEqual(["Source updated (UTC)", "2026-11-08 11:59:00 UTC"]);
+});

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AssetStore } from "./assets";
 import { deferred } from "./deferred";
-import { ARCHIPELAGO_FLORA_URL, ARCHIPELAGO_GROUNDCOVER_URL, consumeBinary, prefetchHarbour } from "./prefetch";
+import { ARCHIPELAGO_FLORA_URL, ARCHIPELAGO_GROUNDCOVER_URL, consumeBinary, prefetchBinary, prefetchHarbour } from "./prefetch";
 import layoutUrl from "../data/layout.json?url";
 import { CIVIC_BASE } from "../civic/assemble";
 import { KIT_BASE } from "../fleet/hull-kit";
@@ -134,5 +134,48 @@ describe("arrival request frontier", () => {
       for (const path of ["../ocean/shaders/surface", "../ocean/wake-collars", "../ocean/projected-grid", "../ocean/wake-ribbons", "../ocean/spray-system", "../world/port-monuments", ...extraPaths]) vi.doUnmock(path);
       vi.resetModules();
     }
+  });
+});
+
+describe("binary payload ownership", () => {
+  const URL_A = "/harbour/a.bin";
+  function bins(...replies: Array<number | null>) {
+    let n = 0;
+    const fetcher = vi.fn(async () => { const size = replies[Math.min(n++, replies.length - 1)]; return size === null ? new Response(null, { status: 404 }) : new Response(new ArrayBuffer(size), { status: 200 }); });
+    vi.stubGlobal("fetch", fetcher);
+    return { assets: new AssetStore(), fetcher };
+  }
+
+  it("keeps nothing for the first owner of a cold store, nor for the next", async () => {
+    const { assets, fetcher } = bins(4, 8, 16);
+    expect((await consumeBinary(assets, URL_A))?.byteLength).toBe(4);
+    // a kept buffer would come back here instead of a new one
+    expect((await consumeBinary(assets, URL_A))?.byteLength).toBe(8);
+    expect((await prefetchBinary(assets, URL_A))?.byteLength).toBe(16);
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    assets.dispose();
+  });
+
+  it("asks again after a failure, whoever met it", async () => {
+    const { assets, fetcher } = bins(null, 4, null, 8);
+    expect(await consumeBinary(assets, URL_A)).toBeNull();
+    expect((await consumeBinary(assets, URL_A))?.byteLength).toBe(4);
+    expect(await prefetchBinary(assets, URL_A)).toBeNull();
+    expect((await consumeBinary(assets, URL_A))?.byteLength).toBe(8);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    assets.dispose();
+  });
+
+  it("hands a prewarmed payload over once, without touching a newer one for the same address", async () => {
+    const { assets, fetcher } = bins(4, 8);
+    const warm = prefetchBinary(assets, URL_A);
+    expect(prefetchBinary(assets, URL_A)).toBe(warm);
+    const taken = consumeBinary(assets, URL_A), next = prefetchBinary(assets, URL_A);
+    expect(next).not.toBe(warm);
+    expect((await taken)?.byteLength).toBe(4);
+    expect(prefetchBinary(assets, URL_A)).toBe(next);
+    expect((await consumeBinary(assets, URL_A))?.byteLength).toBe(8);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    assets.dispose();
   });
 });

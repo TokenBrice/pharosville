@@ -36,9 +36,9 @@ function doubleBooked(p: PoseBuffer): number {
 describe("boot work off the main thread (sim/warm-legs)", () => {
   /** What a warm-legs worker does, on its own copy of the layout (structuredClone stands in for postMessage). */
   const workerPaths = (sim: HarbourSim, reqs: PathRequest[]): Array<[string, PathRec, boolean]> => {
-    const L = buildSimLayout(layout), base = L.slots.length;
+    const L = buildSimLayout(layout);
     L.slots.push(...structuredClone(sim.rafts()));
-    return structuredClone(reqs.map(([f, t, c, l, loa, beam]): [string, PathRec, boolean] => { const b = buildPlanLegPath(L, base, f, t, c, l, loa, beam); return [pathKey(f, t, c, l, loa, beam), b.path, b.bad]; }));
+    return structuredClone(reqs.map(([f, t, c, l, loa, beam]): [string, PathRec, boolean] => { const b = buildPlanLegPath(L, f, t, c, l, loa, beam); return [pathKey(f, t, c, l, loa, beam), b.path, b.bad]; }));
   };
 
   it("builds every plan leg the first poses need bit for bit as the main thread does", () => {
@@ -46,10 +46,10 @@ describe("boot work off the main thread (sim/warm-legs)", () => {
     const { now, soon } = sim.pathRequests(T0_MS);
     expect(now.length).toBeGreaterThan(20);
     expect(soon.length).toBeGreaterThan(5);
-    const reqs = [...now, ...soon], base = sim.layout.slots.length - sim.rafts().length;
+    const reqs = [...now, ...soon];
     const fromWorker = workerPaths(sim, reqs);
     reqs.forEach(([f, t, c, l, loa, beam], k) => {
-      const main = buildPlanLegPath(sim.layout, base, f, t, c, l, loa, beam);
+      const main = buildPlanLegPath(sim.layout, f, t, c, l, loa, beam);
       expect(fromWorker[k][2]).toBe(main.bad);
       expect(fromWorker[k][1]).toStrictEqual(main.path); // typed arrays element by element (Object.is): the same bits
     });
@@ -84,9 +84,8 @@ describe("prepared plans and held poses", () => {
     // The transfer oracle plans for real, never starting hydrated from an earlier test's cached boats.
     const worker = new HarbourSim(model, layout, T0_MS, null, buildPlan);
     const { now, soon } = worker.pathRequests(T0_MS);
-    const base = worker.layout.slots.length - worker.rafts().length;
     const paths = [...now, ...soon].map(([from, to, cls, loop, loa, beam]): [string, PathRec, boolean] => {
-      const { path, bad } = buildPlanLegPath(worker.layout, base, from, to, cls, loop, loa, beam);
+      const { path, bad } = buildPlanLegPath(worker.layout, from, to, cls, loop, loa, beam);
       return [pathKey(from, to, cls, loop, loa, beam), path, bad];
     });
     worker.seedPaths(worker.plan, paths);
@@ -96,7 +95,7 @@ describe("prepared plans and held poses", () => {
     expect(main.plan.stats).toStrictEqual(worker.plan.stats);
     for (let i = 0; i < 20; i++) {
       const nowMs = T0_MS + i * 1000, req = main.pathRequests(nowMs);
-      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(worker.layout, base, ...r); return [pathKey(...r), result.path, result.bad]; }));
+      main.seedPaths(main.plan, [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(worker.layout, ...r); return [pathKey(...r), result.path, result.bad]; }));
       expect(main.poseAt(nowMs)).toStrictEqual(worker.poseAt(nowMs));
     }
   });
@@ -116,8 +115,8 @@ describe("prepared plans and held poses", () => {
 
   it("reuses complete held poses while draining lookahead and invalidates on wind/model changes", () => {
     const sim = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
-    const internals = sim as unknown as { separate(): void; drainLookahead(): void; prefetch: unknown[] };
-    const separate = vi.spyOn(internals, "separate"), drain = vi.spyOn(internals, "drainLookahead");
+    const internals = sim as unknown as { separation: { separate(t: number): void }; drainLookahead(): void; prefetch: unknown[] };
+    const separate = vi.spyOn(internals.separation, "separate"), drain = vi.spyOn(internals, "drainLookahead");
     // Drain the initial independent lookahead, including version changes from seeded paths.
     sim.poseAt(T0_MS);
     while (internals.prefetch.length) sim.poseAt(T0_MS);
@@ -136,15 +135,15 @@ describe("prepared plans and held poses", () => {
     separate.mockRestore(); drain.mockRestore();
   });
 
-  it("keeps plain authored paths across real replans but drops scenic and raft-dependent paths", () => {
+  it("keeps plain authored paths across real replans but drops loop and raft-dependent paths", () => {
     const sim = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
     const base = sim.layout.slots.length - sim.rafts().length;
     const plain = sim.pathRequests(T0_MS).now.find(([from, to, , loop]) => !loop && from < base && to < base)!;
     expect(plain).toBeDefined();
     const [from, to, cls, , loa, beam] = plain;
-    const { path } = buildPlanLegPath(sim.layout, base, from, to, cls, 0, loa, beam);
-    const key = pathKey(from, to, cls, 0, loa, beam), scenic = pathKey(from, to, cls, 1, loa, beam), raft = pathKey(base, to, cls, 0, loa, beam);
-    sim.seedPaths(sim.plan, [[key, path, true], [scenic, path, false], [raft, path, false]]);
+    const { path } = buildPlanLegPath(sim.layout, from, to, cls, 0, loa, beam);
+    const key = pathKey(from, to, cls, 0, loa, beam), loop = pathKey(from, to, cls, 1, loa, beam), raft = pathKey(base, to, cls, 0, loa, beam);
+    sim.seedPaths(sim.plan, [[key, path, true], [loop, path, false], [raft, path, false]]);
     expect(sim.knownPlainPaths()).not.toContain(key);
     sim.setModel(buildHarbourModel(makePayloads({ n: 300 }), T0_MS, opts), T0_MS);
     // Test-only access to verify cache object identity, not just numerically equal routes.
@@ -152,7 +151,7 @@ describe("prepared plans and held poses", () => {
     const cache = internals.pathCache;
     expect(cache.get(key)).toBe(path);
     expect(internals.badOuting.has(key)).toBe(true);
-    expect(cache.get(scenic)).not.toBe(path);
+    expect(cache.get(loop)).not.toBe(path);
     expect(cache.get(raft)).not.toBe(path);
   });
 });
@@ -167,9 +166,9 @@ describe("prepared refresh parity", () => {
     const next = buildHarbourModel(makePayloads({ n: 300 }), T0_MS, opts);
     // Keep real buildPlan on the worker arm: its own planning for the refreshed model is under test.
     const worker = new HarbourSim(next, layout, at, null, buildPlan);
-    const requests = worker.pathRequests(at), base = worker.layout.slots.length - worker.rafts().length;
+    const requests = worker.pathRequests(at);
     const paths = [...requests.now, ...requests.soon].map(([from, to, cls, loop, loa, beam]): [string, PathRec, boolean] => {
-      const result = buildPlanLegPath(worker.layout, base, from, to, cls, loop, loa, beam);
+      const result = buildPlanLegPath(worker.layout, from, to, cls, loop, loa, beam);
       return [pathKey(from, to, cls, loop, loa, beam), result.path, result.bad];
     });
     worker.seedPaths(worker.plan, paths);

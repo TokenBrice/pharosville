@@ -3,7 +3,7 @@ import type { HybridManifestEntry, HybridSampleStore } from "../engine/hybrid-lo
 import { dbToGain } from "../engine/mix";
 import { midiToHz } from "../music/music-clock";
 import { clamp01 } from "./kit";
-import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { armOneShot, placedPanner, velocityGain, type SynthVoice } from "./voice";
 
 export type SampleOrnament = "s" | "p" | "h";
 
@@ -45,7 +45,7 @@ function pitch(
   buffer: AudioBuffer, entry: HybridManifestEntry, at: number, midi: number, dur: number, vel: number, opts: SampleVoiceOptions,
 ) {
   if (!Number.isFinite(at) || !Number.isFinite(dur) || dur <= 0 || !Number.isFinite(midi)
-    || !Number.isFinite(vel) || !(buffer.duration > 0) || !(buffer.length > 0)) return null;
+    || !(velocityGain(vel) > 0) || !(buffer.duration > 0) || !(buffer.length > 0)) return null;
   const targetHz = opts.freqHz ?? midiToHz(midi);
   const rootHz = midiToHz(entry.rootMidi ?? midi);
   if (!Number.isFinite(targetHz) || targetHz <= 0 || !Number.isFinite(rootHz) || rootHz <= 0) return null;
@@ -121,10 +121,16 @@ const FADE_IN = Float32Array.from({ length: 64 }, (_, i) => Math.sin(Math.PI * 0
 const FADE_OUT = FADE_IN.slice().reverse();
 const MAX_SEGMENTS = 32;
 
-function approach(param: AudioParam, start: number, rate: number, targetHz: number, opts: SampleVoiceOptions): void {
+function approach(param: AudioParam, start: number, rate: number, soundingHz: number, opts: SampleVoiceOptions): void {
   const prev = opts.prevFreqHz ?? 0;
-  const cents = prev > 0 && Number.isFinite(prev) ? clamp(1200 * Math.log2(prev / targetHz), -700, 700) : 0;
+  const connected = prev > 0 && Number.isFinite(prev);
+  const cents = connected ? clamp(1200 * Math.log2(prev / soundingHz), -700, 700) : 0;
   const glide = Math.abs(cents) >= 5;
+  if (opts.orn === "p" && !connected) { // the bamboo flute's pressed onset, unless it is tied to the last note
+    param.setValueAtTime(rate * ratio(-25), start);
+    param.exponentialRampToValueAtTime(rate, start + 0.11);
+    return;
+  }
   const meri = opts.orn === "s" ? -40 : 0;
   if (!glide && !meri) return;
   // Sum the two bends in cents, so the longer meri scoop can continue after a connected approach.
@@ -142,7 +148,7 @@ export function triggerSampledSustained(
 ): SynthVoice | null {
   const tuning = pitch(buffer, entry, at, midi, dur, vel, opts);
   if (!tuning) return null;
-  const { targetHz, rate } = tuning;
+  const { targetHz } = tuning, harmonic = opts.orn === "h", rate = harmonic ? 2 * tuning.rate : tuning.rate;
   const start = Math.max(at, ac.currentTime);
   const attack = Math.max(0, opts.attackSec ?? 0.085), release = Math.max(0, opts.releaseSec ?? 0.24);
   const ls = entry.loopStartSec ?? 0.75, le = Math.min(entry.loopEndSec ?? Math.min(1.95, buffer.duration - 0.1), buffer.duration);
@@ -156,7 +162,7 @@ export function triggerSampledSustained(
   const end = start + Math.min(dur + release, playable), noteEnd = end + tailMarginOf(opts);
   const relStart = Math.max(start + Math.min(attack, (end - start) * 0.5), end - release);
   const { env, out, nodes } = output(ac, entry, opts, targetHz, vel, start, attack, relStart, end,
-    opts.orn === "s" ? 0.72 : 1, 1);
+    opts.orn === "s" ? 0.72 : harmonic ? 0.65 : 1, harmonic ? 0.5 : 1);
   const sources: AudioBufferSourceNode[] = [];
 
   for (let i = 0; i < MAX_SEGMENTS; i++) {
@@ -166,7 +172,7 @@ export function triggerSampledSustained(
     const src = ac.createBufferSource();
     src.buffer = buffer;
     src.playbackRate.value = rate;
-    if (i === 0) approach(src.playbackRate, start, rate, targetHz, opts);
+    if (i === 0) approach(src.playbackRate, start, rate, harmonic ? 2 * targetHz : targetHz, opts);
     if (loop) {
       const gain = ac.createGain();
       if (i > 0) gain.gain.setValueCurveAtTime(FADE_IN, segStart, fade);

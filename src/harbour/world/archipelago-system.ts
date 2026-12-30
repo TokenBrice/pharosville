@@ -17,18 +17,19 @@ import * as THREE from "three";
 import { TIER_PREPARATION_OWNER, type EngineContext, type FrameState, type TierPreparationScope, type WorldSystem } from "../engine/types";
 import type { HarbourLayout } from "../layout/types";
 import { deserializeOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
-import { abortable } from "../engine/transport";
+import { abortable, transport } from "../engine/transport";
 import { assetUrl } from "../engine/assets";
 import { consumeBinary } from "../engine/prefetch";
 import { getHarbourMaterials } from "./materials";
 import { disableWoodblockFleet, enableWoodblockFleet } from "../fleet/fleet-material";
 import { setWoodblockLivery } from "../fleet/livery";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import type { WoodblockMaterials } from "./woodblock-materials";
 import type { Waterfalls } from "./waterfalls";
 import type { PortMonumentLive, PortMonuments } from "./port-monuments";
 import { setWoodblockCivicFire } from "../civic/fx";
 import { lagoonFrom } from "../life/koi";
+import { stormOf } from "../weather/director";
 
 type ArchipelagoModules = [
   typeof import("../engine/woodblock-post"),
@@ -98,8 +99,8 @@ export class ArchipelagoSystem implements WorldSystem {
     const cells = Promise.all((assets?.cells ?? []).map(async (url) => (await ctx.assets.gltf(url)).scene));
     const occlusion = assets?.occlusionBvh ? this.prepareOcclusion(ctx, assets.occlusionBvh) : null;
     this.resources = { modules, cells, occlusion };
-    if (occlusion) await abortable(Promise.all([modules, cells, occlusion]), signal);
-    else await abortable(Promise.all([modules, cells]), signal);
+    try { await abortable(Promise.all([modules, cells, occlusion]), signal); }
+    catch (error) { this.resources = null; throw error; }
   }
 
   async init(ctx: EngineContext): Promise<void> {
@@ -115,13 +116,14 @@ export class ArchipelagoSystem implements WorldSystem {
     ]) as Promise<ArchipelagoModules>);
     const [postMod, matsMod, fallsMod, portsMod] = await abortable(modulesPromise, signal);
     signal?.throwIfAborted();
+    if (!this.active) return; // disposed while the chunks loaded
     post?.enableWoodblock(postMod, ctx);
     const harbour = getHarbourMaterials(ctx);
     enableWoodblockFleet(harbour, { shoals: shoalsDisc(layout) });
     setWoodblockLivery(true);
     // the Burn & Mint print their fires on the Law 4 civic rung (CivicSystem builds after this system)
     setWoodblockCivicFire(true);
-    this.materials = new matsMod.WoodblockMaterials(ctx.uniforms, harbour.pool);
+    const materials = this.materials = new matsMod.WoodblockMaterials(ctx.uniforms, harbour.pool);
     const quality = ctx.services.get("quality");
     const applyTier = (tier: string | undefined) => {
       const low = tier === "low";
@@ -142,20 +144,22 @@ export class ArchipelagoSystem implements WorldSystem {
     }));
     const occlusionPromise = this.resources?.occlusion ?? (assets?.occlusionBvh ? this.prepareOcclusion(ctx, assets.occlusionBvh) : null);
     const scenes = await abortable(cellsPromise, signal);
+    if (!this.active) return;
     for (const scene of scenes) {
-      this.materials.apply(scene);
+      materials.apply(scene);
       root.add(scene);
     }
     const bvh = occlusionPromise ? await abortable(occlusionPromise, signal) : null;
-    if (bvh && !signal?.aborted) {
+    signal?.throwIfAborted();
+    if (!this.active) return;
+    if (bvh) {
       ctx.services.set("occlusion", bvh);
       ctx.rig?.setOcclusionBVH(bvh);
       this.occlusionSet = true;
     }
-    signal?.throwIfAborted();
     ctx.scene.add(root);
     root.updateMatrixWorld(true);
-    handoffs.set(ctx, { root, materials: this.materials });
+    handoffs.set(ctx, { root, materials });
 
     // 4. waterfalls (outside the static root: they never enter the ground height field)
     const anchors = layout.waterfalls ?? [];
@@ -174,7 +178,7 @@ export class ArchipelagoSystem implements WorldSystem {
     const monuments = assets?.portMonuments ?? [];
     if (monuments.length) {
       this.portMonuments = new portsMod.PortMonuments();
-      this.portMonuments.init(ctx, monuments, this.materials);
+      this.portMonuments.init(ctx, monuments, materials);
       ctx.services.set("monuments", {
         readout: (slug) => this.portMonuments?.readout(slug) ?? null,
         subscribe: (fn) => this.portMonuments?.onChange(fn) ?? (() => {}),
@@ -184,13 +188,13 @@ export class ArchipelagoSystem implements WorldSystem {
 
   private async prepareOcclusion(ctx: EngineContext, url: string): Promise<OcclusionBVH | null> {
     try {
-      // Reuse any prefetched Brotli `.bin.br` buffer so cold boot fetches occlusion.bvh once.
-      let buf = ctx.assets ? await consumeBinary(ctx.assets, url) : null;
-      if (!buf) {
-        const res = await fetch(assetUrl(url), ctx.signal ? { signal: ctx.signal } : undefined);
+      // One bounded attempt (the prefetched one on a cold boot). It is optional: a failure must never hold up boot with a retry.
+      const buf = ctx.assets ? await consumeBinary(ctx.assets, url) : await transport(ctx.signal, async (signal) => {
+        const res = await fetch(assetUrl(url), { signal });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        buf = await res.arrayBuffer();
-      }
+        return res.arrayBuffer();
+      });
+      if (!buf) throw new Error("the request failed");
       return ctx.signal?.aborted ? null : deserializeOcclusionBVH(new Uint8Array(buf));
     } catch (error) {
       if (ctx.signal?.aborted) return null;
@@ -237,7 +241,7 @@ export class ArchipelagoSystem implements WorldSystem {
     const time = this.clock.step(frame.delta);
     // the storm grade the woodblock surfaces print with (the sky deck's DEWS cover, eased)
     const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
-    this.waterfalls.update(time, ctx.uniforms.uNight.value, THREE.MathUtils.smoothstep(cover, 0.38, 0.75));
+    this.waterfalls.update(time, ctx.uniforms.uNight.value, stormOf(cover));
   }
 
   dispose(ctx: EngineContext): void {

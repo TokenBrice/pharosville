@@ -140,3 +140,7 @@ describe("P2-A woodblock chart lenses: the paint", () => {
     expect(Array.from(inkPaint(titan, ink, true).slice(0, 3))).toEqual(Array.from(new Float32Array([0.1, 0.2, 0.3])));
   });
 });
+
+it("includes both exact one-percent boundaries in the steady tide band", () => {
+  for (const supply of [99, 101]) expect(lensClassKey("tide", boat({ supply, supplyPrevWeek: 100 }), ev())).toBe("steady");
+});

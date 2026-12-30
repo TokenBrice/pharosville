@@ -109,7 +109,7 @@ export class CivicBoards {
   /** Clear a slot and paint it; the texture re-uploads on the next update. */
   paint(slot: BoardSlot, fn: (ctx: CanvasRenderingContext2D, s: BoardSlot) => void): void {
     const ctx = this.ctx;
-    if (!ctx) return;
+    if (!ctx || this.disposed) return;
     ctx.save();
     ctx.clearRect(slot.x, slot.y, slot.w, slot.h);
     ctx.beginPath(); ctx.rect(slot.x, slot.y, slot.w, slot.h); ctx.clip();
@@ -122,7 +122,7 @@ export class CivicBoards {
   touch(slot: BoardSlot): void {
     if (this.disposed) return;
     this.paints.add(slot);
-    void this.stage().catch((error: unknown) => { if (!isAbort(error)) console.error("[harbour] board upload failed", error); });
+    if (!this.upload) void this.stage().catch((error: unknown) => { if (!isAbort(error)) console.error("[harbour] board upload failed", error); });
   }
 
   /** Paint completions share one scheduled batch; later paints copy only their canvas rectangles. */
@@ -139,7 +139,8 @@ export class CivicBoards {
             this.renderer.initTexture(this.texture);
             this.initialized = true; this.paints.clear(); return;
           }
-          const g = this.tile.getContext("2d")!;
+          const g = this.tile.getContext("2d");
+          if (!g) { this.texture.needsUpdate = true; this.paints.clear(); return; }
           for (const s of this.paints) {
             this.tile.width = s.w; this.tile.height = s.h;
             g.drawImage(this.canvas, s.x, s.y, s.w, s.h, 0, 0, s.w, s.h);
@@ -161,6 +162,14 @@ export class CivicBoards {
     this.items.set(key, { slot, at, visible, base: 0, dirty: true });
     this.topologyDirty = this.visibilityDirty = true;
     this.dirty = true;
+  }
+
+  remove(key: string): void {
+    const item = this.items.get(key);
+    if (!item) return;
+    this.paints.delete(item.slot);
+    this.items.delete(key);
+    this.topologyDirty = this.dirty = true;
   }
 
   move(key: string, at: BoardPlace): void {
@@ -237,6 +246,8 @@ export class CivicBoards {
 
   dispose(): void {
     this.disposed = true; this.paints.clear(); this.source.dispose();
+    this.items.clear();
+    this.canvas.width = this.canvas.height = 0;
     this.tile.width = this.tile.height = 0;
     this.mesh.geometry.dispose();
     this.material.dispose();

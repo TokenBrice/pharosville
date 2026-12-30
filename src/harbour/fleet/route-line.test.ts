@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { WB_FINISHED_BEACON } from "../world/shaders/woodblock";
 import { ALARM_SCARLET_BAND, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
-import { createSelectionRingMaterial, FleetSystem, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./fleet-system";
+import { FleetSystem } from "./fleet-system";
+import { createSelectionRingMaterial, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_FRAG, SELECTION_RING_WARNING } from "./selection-marks";
 import { CUSTODY_ARC_STEPS, custodyItinerary, portRadius, RouteLine, resample, ROUTE_FRAG, ROUTE_STEP_M, ROUTE_VERT, type Itinerary } from "./route-line";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 
 const luma = (c: THREE.Color) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 
@@ -73,6 +74,7 @@ describe("selected routes and backing lines", () => {
     for (const [distance, height] of [[120, 1080], [1500, 600]]) {
       ctx.camera.position.set(0, 0.6 * distance, 0.8 * distance);
       ctx.renderer.domElement.clientHeight = height;
+      line.resize();
       line.update(1, true, false, [40, 0]);
       const metresPerPixel = 2 * distance * Math.tan(Math.PI / 8) / height;
       expect(u.uDash.value / metresPerPixel).toBeCloseTo(13);
@@ -276,7 +278,7 @@ describe("the selection's kento ring (VIS-UI-06)", () => {
     sys.ring = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
     sys.selected = "coin";
     sys.byId = new Map([["coin", { cx: 0, cz: 0, loa: 12, wrecked, source }]]);
-    sys.updateRing({ delta: 1, elapsed: 0, nowMs: 0 }, { services: new Map(), camera: { position: new THREE.Vector3(0, 80, 60) }, uniforms: { uNight: { value: night } } }, 8);
+    sys.updateRing({ delta: 1, elapsed: 0, nowMs: 0 }, { services: new Map([["model", sys.model]]), camera: { position: new THREE.Vector3(0, 80, 60) }, uniforms: { uNight: { value: night } } }, 8);
     const c = (mat.uniforms.uColor.value as THREE.Color).clone();
     mat.dispose();
     return c;
@@ -352,8 +354,9 @@ describe.skipIf(!GLSLANG)("selection marks compile under glslangValidator (GLSL 
 layout(location = 0) out highp vec4 pc_fragColor;
 #define gl_FragColor pc_fragColor
 `;
-    for (const [name, frag] of [["route", ROUTE_FRAG], ["ring", SELECTION_RING_FRAG]] as const) {
-      expect(compileGlsl(`${name}.frag`, `#version 300 es\n${PRE}${frag}`), name).toBe("");
-    }
+    expect(compileGlslBatch([
+      { name: "route.frag", src: `#version 300 es\n${PRE}${ROUTE_FRAG}` },
+      { name: "ring.frag", src: `#version 300 es\n${PRE}${SELECTION_RING_FRAG}` },
+    ])).toEqual(["", ""]);
   });
 });

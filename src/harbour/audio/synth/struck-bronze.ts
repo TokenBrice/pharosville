@@ -14,10 +14,8 @@
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass } from "../engine/filters";
 import { streamRng } from "../engine/rng";
 import { feltMalletGain, recursiveOsc } from "./kit";
-import { SILK_D3_HZ, armOneShot, placedPanner, velocityGain } from "./silk-pluck";
-import {
-  type BakedVoiceBank, type Mode, type Pcm, addBurst, bakedBank, bufferSource, decayEnv, fadeGain, modalSynth, nearestRoot, sine,
-} from "./wood-marimba";
+import { addBurst, bakedBank, modalSynth, nearestRoot, type BakedVoiceBank, type Mode, type Pcm } from "./bake";
+import { SILK_D3_HZ, armOneShot, bufferSource, decayEnv, fadeGain, placedPanner, sine, velocityGain } from "./voice";
 
 /** One-line loudness trims (linear, after the velocity law). */
 export const STRUCK_BRONZE_GAIN_SCALE = 0.4121;
@@ -101,7 +99,7 @@ export function createStruckBronzeBank(ac: BaseAudioContext, seed: number): Bake
       a.connect(hum); b.connect(hum);
       hum.connect(lp).connect(out).connect(pn).connect(opts.destination);
       const srcs: AudioScheduledSourceNode[] = [a, b];
-      if (buf) { const s = bufferSource(ac, buf, rate); s.connect(lp); srcs.unshift(s); }
+      if (buf) { const s = bufferSource(ac, buf, rate); s.connect(lp); srcs.push(s); }   // never the primary: its 1.1 s end would release the 22 s hum
       for (const s of srcs) { s.start(start); s.stop(stopAt); }
       return armOneShot(ac, srcs, [...srcs, hum, lp, out, pn], out, stopAt);
     }

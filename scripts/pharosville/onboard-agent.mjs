@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -16,17 +16,31 @@ const requiredPaths = [
   "docs/pharosville/ART_DIRECTION.md",
 ];
 
-const fallbackNodeMajor = 24;
 const writableScratchPaths = ["agents", "outputs"];
+const repositoryHooksPath = ".githooks";
 
 function summarizeGitStatus(repoRoot) {
   try {
-    const output = execFileSync("git", ["status", "--short"], { cwd: repoRoot }).toString("utf8").trim();
-    if (!output) return { clean: true, lines: [] };
-    return { clean: false, lines: output.split(/\r?\n/) };
+    const output = execFileSync("git", ["status", "--short"], { cwd: repoRoot }).toString("utf8").trimEnd();
+    return output ? { label: "dirty", lines: output.split(/\r?\n/) } : { label: "clean", lines: [] };
   } catch {
-    return { clean: false, lines: ["unable to read git status"] };
+    return { label: "unknown (git status failed)", lines: [] };
   }
+}
+
+/** Read-only: installing hooks edits git config, which stays the operator's call. */
+function readHooksPath(repoRoot) {
+  try {
+    return execFileSync("git", ["config", "--get", "core.hooksPath"], { cwd: repoRoot }).toString("utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function describeHooks(hooksPath) {
+  if (!hooksPath) return "not installed (run `npm run hooks:install`)";
+  if (hooksPath === repositoryHooksPath) return `${repositoryHooksPath} (installed)`;
+  return `${hooksPath} (custom core.hooksPath; the repository's ${repositoryHooksPath} do not run)`;
 }
 
 function validateRequiredPaths(repoRoot) {
@@ -41,14 +55,18 @@ function validateRequiredPaths(repoRoot) {
 
 function ensureScratchDirectories(repoRoot) {
   const created = [];
+  const blocked = [];
   for (const relativePath of writableScratchPaths) {
     const absolutePath = resolve(repoRoot, relativePath);
-    if (!existsSync(absolutePath)) {
+    if (statSync(absolutePath, { throwIfNoEntry: false })?.isDirectory()) continue;
+    try {
       mkdirSync(absolutePath, { recursive: true });
       created.push(relativePath);
+    } catch (error) {
+      blocked.push(`${relativePath}/ cannot be used as a scratch directory: ${error.code === "EEXIST" ? "a non-directory is in the way" : error.message}.`);
     }
   }
-  return created;
+  return { blocked, created };
 }
 
 function hasLegacyOutputArtifacts(repoRoot) {
@@ -57,30 +75,44 @@ function hasLegacyOutputArtifacts(repoRoot) {
   return readdirSync(legacyOutputPath).length > 0;
 }
 
-function detectMinimumNodeMajor(repoRoot) {
+function readEnginesNode(repoRoot) {
   try {
-    const packageJson = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8"));
-    const enginesNode = packageJson?.engines?.node;
-    const majorMatch = typeof enginesNode === "string" ? enginesNode.match(/>=\s*(\d+)/) : null;
-    return majorMatch ? Number(majorMatch[1]) : fallbackNodeMajor;
+    const range = JSON.parse(readFileSync(resolve(repoRoot, "package.json"), "utf8")).engines?.node;
+    return typeof range === "string" ? range : null;
   } catch {
-    return fallbackNodeMajor;
+    return null;
   }
+}
+
+/** Whether `version` satisfies a range of `^M.m.p` and `>=M.m.p` clauses joined by `||`; any other clause never matches. */
+export function nodeVersionSatisfies(version, range) {
+  const actual = version.split(".").map(Number);
+  return range.split("||").some((clause) => {
+    const match = /^(\^|>=)\s*(\d+)(?:\.(\d+))?(?:\.(\d+))?$/.exec(clause.trim());
+    if (!match) return false;
+    const minimum = match.slice(2).map((part) => Number(part ?? 0));
+    if (match[1] === "^" && actual[0] !== minimum[0]) return false;
+    const difference = minimum.map((part, index) => actual[index] - part).find((delta) => delta !== 0) ?? 0;
+    return difference >= 0;
+  });
 }
 
 function main() {
   const repoRoot = process.cwd();
-  const actualNodeMajor = Number(process.versions.node.split(".")[0]);
-  const minimumNodeMajor = detectMinimumNodeMajor(repoRoot);
+  const enginesNode = readEnginesNode(repoRoot);
   const missingPaths = validateRequiredPaths(repoRoot);
-  const createdScratchPaths = ensureScratchDirectories(repoRoot);
+  const scratch = ensureScratchDirectories(repoRoot);
   const status = summarizeGitStatus(repoRoot);
   const legacyOutputWarning = hasLegacyOutputArtifacts(repoRoot);
   const apiKeyStatus = discoverLocalPharosApiKey(repoRoot);
+  const hooksPath = readHooksPath(repoRoot);
+  const dependenciesInstalled = existsSync(resolve(repoRoot, "node_modules/.package-lock.json"));
 
   console.log("PharosVille agent onboarding check");
-  console.log(`- Node: v${process.versions.node} (minimum major ${minimumNodeMajor})`);
-  console.log(`- Git worktree: ${status.clean ? "clean" : "dirty"}`);
+  console.log(`- Node: v${process.versions.node} (supported: ${enginesNode ?? "unknown, package.json declares no engines.node"})`);
+  console.log(`- Git worktree: ${status.label}`);
+  console.log(`- Git hooks: ${describeHooks(hooksPath)}`);
+  console.log(`- Dependencies: ${dependenciesInstalled ? "installed" : "not installed (run `npm ci`)"}`);
   console.log(`- Required files/directories: ${missingPaths.length === 0 ? "present" : "missing entries found"}`);
   if (apiKeyStatus.keyFound) {
     console.log(`- Local API key source: ${apiKeyStatus.source}`);
@@ -88,7 +120,7 @@ function main() {
     console.log("- Local API key source: not found");
   }
 
-  if (!status.clean) {
+  if (status.lines.length > 0) {
     console.log("- Dirty entries:");
     for (const line of status.lines.slice(0, 10)) {
       console.log(`  ${line}`);
@@ -98,8 +130,8 @@ function main() {
     }
   }
 
-  if (createdScratchPaths.length > 0) {
-    console.log(`- Created scratch directories: ${createdScratchPaths.join(", ")}`);
+  if (scratch.created.length > 0) {
+    console.log(`- Created scratch directories: ${scratch.created.join(", ")}`);
   }
 
   if (missingPaths.length > 0) {
@@ -112,10 +144,8 @@ function main() {
   if (legacyOutputWarning) {
     console.log("- Warning: legacy scratch directory 'output/' contains files. New scratch work should use 'outputs/'.");
   }
-  if (actualNodeMajor < minimumNodeMajor) {
-    console.log(
-      `- Warning: minimum supported Node major is ${minimumNodeMajor}, current runtime is ${actualNodeMajor}.`,
-    );
+  if (enginesNode !== null && !nodeVersionSatisfies(process.versions.node, enginesNode)) {
+    console.log(`- Warning: Node v${process.versions.node} is outside the supported range ${enginesNode}.`);
   }
   if (!apiKeyStatus.keyFound) {
     console.log("- Warning: ships/API data will not load in `npm run dev` without PHAROS_API_KEY.");
@@ -125,23 +155,23 @@ function main() {
         console.log(`  ${hint}`);
       }
     }
-    console.log("- Suggested fix: run `npm run setup:local-api-key`.");
+    console.log("- Suggested fix: copy `.env.example` to `.env.local`, set PHAROS_API_KEY, then run `npm run setup:local-api-key` to share it with linked worktrees.");
   }
 
+  const nextCommands = [
+    ...(dependenciesInstalled ? [] : ["npm ci"]),
+    ...(hooksPath ? [] : ["npm run hooks:install"]),
+    ...(apiKeyStatus.keyFound ? [] : ["npm run setup:local-api-key   # after setting PHAROS_API_KEY (see .env.example)"]),
+    "npm run smoke:api-local",
+    "npx vitest run --project suite <path>   # focused tests while iterating",
+    "npm run validate:changed   # smallest lane covering your changes",
+    "npm run validate:release   # before claiming release confidence",
+  ];
   console.log("\nRecommended next commands:");
-  if (apiKeyStatus.keyFound) {
-    console.log("1. npm run smoke:api-local");
-    console.log("2. npm run validate:docs");
-    console.log("3. npm test -- src   # if code semantics changed");
-    console.log("4. npm run validate:release   # before claiming release confidence");
-  } else {
-    console.log("1. npm run setup:local-api-key");
-    console.log("2. npm run smoke:api-local");
-    console.log("3. npm run validate:docs");
-    console.log("4. npm run validate:release   # before claiming release confidence");
-  }
+  nextCommands.forEach((command, index) => console.log(`${index + 1}. ${command}`));
+  console.log("\nTask routing: docs/pharosville/AGENT_ONBOARDING.md");
 
-  const failedChecks = [];
+  const failedChecks = [...scratch.blocked];
   if (missingPaths.length > 0) {
     failedChecks.push("Required onboarding files/directories are missing.");
   }

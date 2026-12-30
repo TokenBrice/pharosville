@@ -193,17 +193,25 @@ describe("sea-sdf.webp and the v3 archipelago", () => {
     expect(reefs.length).toBeGreaterThan(0);
     const shore = Math.round((0.5 + 12 / SDF_COAST_RANGE) * 255);
     const pad = 12 + 2;
+    // flat [x0, x1, z0, z1] per solid, pad included: the scan visits millions of texels
+    const bounds = Float64Array.from(solids.flatMap((b) => [b.x0 - pad, b.x1 + pad, b.z0 - pad, b.z1 + pad]));
+    const inside = (k: number, x: number, z: number) => x >= bounds[k]! && x <= bounds[k + 1]! && z >= bounds[k + 2]! && z <= bounds[k + 3]!;
+    // the solids still short of a land or a shore texel; boxes overlap, so the ownership scan's first hit cannot credit them all
+    let wanting = solids.map((b, i) => ({ b, k: i * 4 }));
     let unexplained = 0, first = "";
     for (let row = 0; row < info.height; row++) for (let col = 0; col < info.width; col++) {
       const r = data[(row * info.width + col) * 4];
       if (r > shore) continue;
       const x = minX + ((col + 0.5) / info.width) * (maxX - minX), z = maxZ - ((row + 0.5) / info.height) * (maxZ - minZ);
-      let owned = false;
-      for (const b of solids) {
-        if (x < b.x0 - pad || x > b.x1 + pad || z < b.z0 - pad || z > b.z1 + pad) continue;
-        owned = true;
+      let settled = false;
+      for (const { b, k } of wanting) {
+        if (!inside(k, x, z)) continue;
         if (r < 128) b.land++; else b.shore++;
+        settled ||= b.land > 0 && b.shore > 0;
       }
+      if (settled) wanting = wanting.filter(({ b }) => b.land === 0 || b.shore === 0);
+      let owned = false;
+      for (let k = 0; k < bounds.length; k += 4) if (inside(k, x, z)) { owned = true; break; }
       if (!owned) { unexplained++; first ||= `${x.toFixed(1)}, ${z.toFixed(1)}`; }
     }
     for (const b of [...islands, ...reefs]) {
@@ -215,7 +223,7 @@ describe("sea-sdf.webp and the v3 archipelago", () => {
     const ring = 4;
     let edgeMin = 255;
     for (let row = 0; row < info.height; row++) for (let col = 0; col < info.width; col++) {
-      if (row >= ring && row < info.height - ring && col >= ring && col < info.width - ring) continue;
+      if (row >= ring && row < info.height - ring && col === ring) col = info.width - ring; // skip the interior
       edgeMin = Math.min(edgeMin, data[(row * info.width + col) * 4]);
     }
     expect(edgeMin / 255).toBeGreaterThan(0.5);

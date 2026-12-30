@@ -9,7 +9,7 @@ import * as THREE from "three";
  * out in the sky band's own angular space (th = azimuth relative to the view, e = elevation above the
  * pretend horizon, degrees) and placed on a camera-attached card just in front of the painted sky, so the
  * Pharos and the island stand in front of them (the bolt silhouettes the tower at night). One additive
- * ribbon draw with a hot core and a soft glow (the bloom does the rest), hidden between strikes.
+ * ribbon draw with a hot core and stepped halo, hidden between strikes.
  *
  * Photosensitivity: one main stroke plus at most one re-strike per strike (≤ 2 flashes in a second, then
  * seconds of dark), a moderate scene flash, and no lightning at all under reduced motion.
@@ -34,13 +34,11 @@ const MAX_SEG = 220;
 
 export interface Bolt { pts: Array<[number, number]>; width: number }
 
-/** v3: the bolt's peak uBoltK on the woodblock press (the v2 ramp reaches 5–8: its core alone ~17–27 HDR into bloom). */
+/** The woodblock press caps the bolt's brightness to keep bloom from washing out the print. */
 export const WOODBLOCK_BOLT_K_MAX = 1.6;
 
-/** The bolt's brightness uniform for an envelope `boltK` and the night share (capped on the woodblock press). Pure. */
-export function boltIntensity(boltK: number, night: number, woodblock = false): number {
-  const k = boltK * (5.0 + 3.0 * night);
-  return woodblock ? Math.min(k, WOODBLOCK_BOLT_K_MAX) : k;
+export function boltIntensity(boltK: number, night: number): number {
+  return Math.min(boltK * (5.0 + 3.0 * night), WOODBLOCK_BOLT_K_MAX);
 }
 
 /** E24: the half-width (deg) of sky kept clear around the projected Pharos: a strike never seems to hit the hero. */
@@ -148,27 +146,6 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * vec4(h.x, y, h.y, 1.0);
 }`;
 
-export const BOLT_FRAG = /* glsl */ `
-uniform vec3 uBoltCol;
-uniform float uBoltK;
-uniform float uTopE;
-varying float vAcross;
-varying float vE;
-void main() {
-  float a = abs(vAcross);
-  float core = exp(-a * a * 95.0);
-  float midHalo = exp(-a * 4.2) * 0.26;
-  // luminous cloud-emergence corona where the bolt tears out of the dark thunderhead belly
-  float cloudMouth = smoothstep(uTopE * 0.55, uTopE, vE);
-  float corona = exp(-a * 2.2) * 0.34 * cloudMouth;
-  float k = (core * 3.4 + midHalo + corona) * uBoltK * smoothstep(-0.12, 0.25, vE);
-  if (k < 0.002) discard;
-  vec3 hotCore = vec3(0.96, 0.98, 1.0);
-  vec3 ionAura = mix(uBoltCol, vec3(0.58, 0.70, 1.0), 0.45);
-  vec3 col = mix(ionAura, hotCore, clamp(core * 1.25, 0.0, 1.0));
-  gl_FragColor = vec4(col * k, 1.0);
-}`;
-
 /**
  * v3 woodblock fissure: the bolt cut like a print, never a Gaussian glow. A razor paper-white core (|across| <
  * `core`), ONE flat ion-indigo halo step (`halo`, at `haloK`) and, where the bolt tears out of the thunderhead, one
@@ -219,8 +196,6 @@ export interface LightningFrame {
    * the tower's silhouette and the storm veil; null (v2, lesser bands, the tower out of view) keeps the E24 spread.
    */
   backlightTh?: number | null;
-  /** v3 woodblock press: cap the bolt's HDR (WOODBLOCK_BOLT_K_MAX). */
-  woodblock?: boolean;
 }
 
 export class Lightning {
@@ -243,18 +218,19 @@ export class Lightning {
   /** Flash position on the band (deg, relative to the view at the strike). */
   flashTh = 0;
   flashE = 2;
+  /** World azimuth of the flash (rad), fixed at the strike: the camera may turn while it fades. */
+  flashAz = 0;
   forced = false;
   /** The last strike back-lit the Pharos (v3 DEWS DANGER). */
   backlit = false;
 
-  /** `woodblock`: the v3 press's carved fissure (BOLT_FRAG_WOODBLOCK) instead of the Gaussian glow. */
-  constructor(woodblock = false) {
+  constructor() {
     this.attr = new THREE.BufferAttribute(new Float32Array(MAX_SEG * 6 * 3), 3);
     this.attr.setUsage(THREE.DynamicDrawUsage);
     this.geo.setAttribute("aBolt", this.attr);
     this.geo.setDrawRange(0, 0);
     this.mat = new THREE.ShaderMaterial({
-      name: "hb_weather_bolt", vertexShader: BOLT_VERT, fragmentShader: woodblock ? BOLT_FRAG_WOODBLOCK : BOLT_FRAG,
+      name: "hb_weather_bolt", vertexShader: BOLT_VERT, fragmentShader: BOLT_FRAG_WOODBLOCK,
       uniforms: {
         uCam: { value: new THREE.Vector3() }, uFwdAz: { value: 0 }, uR: { value: 1500 },
         uBoltCol: { value: new THREE.Color(0.78, 0.84, 1.0) }, uBoltK: { value: 0 }, uTopE: { value: 3.0 },
@@ -289,6 +265,7 @@ export class Lightning {
     const top = Math.min(Math.max(1.6, f.bandTopDeg * (0.55 + 0.4 * near)), 9);
     // v3 back-light: the deck flashes right behind the tower (low in the band, where its silhouette stands)
     this.flashTh = this.backlit ? behind! : this.th; this.flashE = this.backlit ? top * 0.6 : top * 0.82;
+    this.flashAz = f.fwdAz + THREE.MathUtils.degToRad(this.flashTh);
     this.mat.uniforms.uTopE.value = top;
     this.restrike = R() < 0.65 ? 0.08 + R() * 0.07 : -1;
     const bolts = buildBolt(0, this.th, top, R);
@@ -345,7 +322,7 @@ export class Lightning {
     u.uCam.value.copy(f.camera.position);
     u.uFwdAz.value = this.az - THREE.MathUtils.degToRad(this.th);
     u.uR.value = f.horizon * 0.985;
-    u.uBoltK.value = boltIntensity(boltK, f.night, f.woodblock);
+    u.uBoltK.value = boltIntensity(boltK, f.night);
   }
 
   dispose(): void {

@@ -83,3 +83,25 @@ describe("the tiled Ōban capture", () => {
     expect(tile.mock.calls.at(-1)).toEqual([0, 0, 1]);
   });
 });
+
+it("streams 4K tiles into a bounded canvas and caps both dimensions of a diptych", async () => {
+  const { diptych } = await import("./oban-press");
+  const drawImage = vi.fn();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  const frame = () => Object.assign(document.createElement("canvas"), { width: 3840, height: 2160 });
+  const receipt = { fleetRevision: 2, modelBuiltAtMs: 5 } as PostcardFrame["receipt"];
+  const result = await pullTiles(async (_, index) => {
+    expect(drawImage).toHaveBeenCalledTimes(index!);
+    return { frame: frame(), receipt };
+  }, vi.fn(), 3);
+  expect(result.frame.width).toBe(6400);
+  expect(diptych(result.frame, frame()).width).toBe(8192);
+});
+
+it("ignores compressed or unterminated iTXt", () => {
+  const bytes = injectItxt(tinyPng(), "k", "text")!;
+  bytes[43] = 1;
+  expect(readItxt(bytes)).toEqual([]);
+  bytes.fill(65, 41, 51);
+  expect(readItxt(bytes)).toEqual([]);
+});

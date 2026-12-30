@@ -4,10 +4,10 @@ import {
   computeProjectedGrid,
   evalProjectedGridXZ,
   PROJECTED_GRID_DIMS,
-  PROJECTED_GRID_GLSL,
   PROJECTED_GRID_SNAP,
   ProjectedGrid,
 } from "./projected-grid";
+import { OCEAN_VERT } from "./ocean-material";
 
 function makeHarbourCamera(
   target: THREE.Vector3,
@@ -171,8 +171,12 @@ describe("ProjectedGrid (Phase 2 Workstream A, §5.3)", () => {
     expect(minStep).toBeGreaterThan(0.45);
     expect(maxStep / minStep).toBeLessThan(1.01);
 
-    // Check GLSL snippet exports the matching helper function
-    expect(PROJECTED_GRID_GLSL).toContain("vec2 hbProjectedGridXZ(");
+    // the sea's own vertex program maps the grid with the same harmonic weights as the CPU twin
+    for (const line of [
+      "vec2 hbGridXZ(vec2 uv) {", "vec2 nearXZ = mix(uGridBL, uGridBR, uv.x);", "vec2 farXZ = mix(uGridTL, uGridTR, uv.x);",
+      "float a = (1.0 - uv.y) * wF;", "float b = uv.y * wN;", "return (nearXZ * a + farXZ * b) / max(a + b, 1e-4);",
+    ]) expect(OCEAN_VERT).toContain(line);
+    expect(OCEAN_VERT.match(/hbGridXZ\(position\.xy\)/g)).toHaveLength(1);
     grid.dispose();
   });
 

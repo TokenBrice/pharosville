@@ -17,6 +17,8 @@ export type VoiceLane = keyof typeof VOICE_LANES;
 
 /** Total decoded/synthesised PCM the engine may hold (Air IRs + noise pool + clips + music). */
 export const PCM_BUDGET_BYTES = 12 * 1024 * 1024;
+/** The music's whole share of PCM_BUDGET_BYTES (silk + struck banks + shared pink + hybrid samples), whole bytes. */
+export const MUSIC_PCM_BUDGET_BYTES = 2_202_000;
 /** One lazy mono UI grain per context, 40 ms at 16 kHz. */
 export const UI_GRAIN_BYTES = 640 * 4;
 
@@ -24,7 +26,8 @@ export const VOLUME_MAX_STEP = 10;
 export const VOLUME_DEFAULT_STEP = 10;
 export const VOLUME_DB_PER_STEP = 3.6;
 
-const clamp = (v: number, lo: number, hi: number) => (v < lo ? lo : v > hi ? hi : v);
+/** The engine's one unit clamp: a non-number (NaN) rests at 0. */
+export const clamp01 = (x: number): number => (x > 0 ? (x < 1 ? x : 1) : 0);
 
 export const dbToGain = (db: number): number => 10 ** (db / 20);
 export const gainToDb = (g: number): number => (g <= 0 ? -Infinity : 20 * Math.log10(g));
@@ -32,7 +35,7 @@ export const gainToDb = (g: number): number => (g <= 0 ? -Infinity : 20 * Math.l
 /** User volume: step 10 is unity, each step below is -3.6 dB, step 0 is silence. */
 export function volumeGain(step: number): number {
   if (!(step > 0)) return 0;
-  return 10 ** (((clamp(step, 0, VOLUME_MAX_STEP) - VOLUME_MAX_STEP) * VOLUME_DB_PER_STEP) / 20);
+  return 10 ** (((Math.min(step, VOLUME_MAX_STEP) - VOLUME_MAX_STEP) * VOLUME_DB_PER_STEP) / 20);
 }
 
 export type BalanceMode = "music" | "balanced" | "sea";
@@ -67,6 +70,11 @@ export const FATIGUE_HZ = 3350;
 export const FATIGUE_Q = 1.68;
 export const FATIGUE_DB = -3;
 
+/** From this fog the haze swallows the furnace: stale data veils the harbour and the foghorn may speak. */
+export const STALE_FOG = 0.35;
+/** Silence between the anniversary's motif and its chime (s): the *ma*. */
+export const ANNIVERSARY_MA_SEC = 9;
+
 /** Snow hushes the ambience: high shelf of SNOW_SHELF_DB × renderedSnow. */
 export const SNOW_SHELF_HZ = 2500;
 export const SNOW_SHELF_DB = -11;
@@ -77,10 +85,9 @@ export interface DuckPreset {
   readonly attack: number;
   readonly release: number;
 }
-export type DuckKind = "nearThunder" | "bonsho" | "foghorn" | "musicPhrase";
+export type DuckKind = "nearThunder" | "bonsho" | "foghorn";
 export const DUCK_TABLE: Readonly<Record<DuckKind, DuckPreset>> = {
   nearThunder: { musicDb: -6, ambienceDb: -4, attack: 0.06, release: 1.8 },
   bonsho: { musicDb: -4, ambienceDb: -3, attack: 0.12, release: 6 },
   foghorn: { musicDb: -3, ambienceDb: -3, attack: 0.25, release: 1.5 },
-  musicPhrase: { musicDb: 0, ambienceDb: -2.5, attack: 1.2, release: 2.5 },
 };

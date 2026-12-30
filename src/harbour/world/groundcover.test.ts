@@ -15,7 +15,6 @@ import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
 import type { EngineContext, FrameState } from "../engine/types";
 import { LazyGroundCoverSystem, SYSTEMS } from "../systems";
-import { HarbourMaterials } from "./materials";
 import { WoodblockMaterials } from "./woodblock-materials";
 import { hexToHsl, isAlarmScarlet } from "./woodblock-palette";
 import {
@@ -24,20 +23,13 @@ import {
   WB_GC_STIFFNESS, WB_INK_IN, wbInkIn, WOODBLOCK_OBJECT_IDS,
 } from "./shaders/woodblock";
 import { WOODBLOCK_FRAG, WOODBLOCK_VERT } from "./shaders/woodblock-programs";
-import { inGarden, POND_CENTER } from "./garden/site";
-import { swayUniforms } from "./sway";
 import {
   ARCHETYPE_COUNT,
   buildArchetypeGeometry,
   buildGroundCoverKit,
   GROUNDCOVER_ARCHETYPES,
 } from "./groundcover-kit";
-import {
-  createGroundCoverMaterial,
-  createWoodblockRockDepthMaterial,
-  GROUNDCOVER_FADE,
-  GROUNDCOVER_STIFFNESS,
-} from "./groundcover-shader";
+import { createWoodblockRockDepthMaterial } from "./groundcover-shader";
 import {
   ARCHIPELAGO_GROUNDCOVER_URL,
   decodeGroundCover,
@@ -393,7 +385,7 @@ describe("Phase 4A — 7 opaque procedural ground-cover archetypes", () => {
 
 describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expansion", () => {
   it("removes entire clusters over the pool without shifting later deltas or quality bands", () => {
-    const [x, y, z] = POND_CENTER;
+    const x = -140, y = 17.45, z = 96.2;
     const input = makeTestAnchors();
     input[0] = [
       makeAnchor({ x, y, z, clusterCount: 3, stratum: 0 }),
@@ -403,7 +395,7 @@ describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expans
     ];
     const buf = encodeGroundCover(input);
     const full = decodeGroundCover(buf).archetypes[0];
-    const kept = decodeGroundCover(buf, inGarden).archetypes[0];
+    const kept = decodeGroundCover(buf, (ax, az) => Math.hypot(ax - x, az - z) < 20).archetypes[0];
     expect(kept.anchorCount).toBe(2);
     expect(kept.stratumPrefix).toEqual([0, 2, 2, 5]);
     for (const attr of ["aInstPos", "aInstGround", "aInstMeta"] as const) {
@@ -536,80 +528,13 @@ describe("Phase 4A — HBGC v1 binary codec & tangent-plane micro-cluster expans
 
     expect(() => decodeGroundCover(valid.slice(0, valid.byteLength - 4))).toThrow(/truncated/);
   });
-});
 
-describe("Phase 4A — Unified WebGL2 ground-cover shader (full & HB_LITE) + rockDepthMat", () => {
-  it("assembles full & HB_LITE variants cleanly with root blending, GUST_GLSL wind waves, SSS, and zero discard", () => {
-    const u = createWorldUniforms();
-    const mats = new HarbourMaterials(u);
-    const { colorMat, rockDepthMat, uniforms } = createGroundCoverMaterial(mats, {
-      stiffness: GROUNDCOVER_STIFFNESS.grass,
-      fade: GROUNDCOVER_FADE.grass,
-    });
-    expect(colorMat.name).toBe("hb_groundcover");
-    expect(rockDepthMat.name).toBe("hb_groundcover_rock_depth");
-    expect(uniforms.uStiffness.value).toBe(1.0);
-
-    // Full tier compilation
-    const full = assembleShader(colorMat);
-    expect("HB_LITE" in (full.defines ?? {})).toBe(false);
-    expect(full.vertexShader).toContain("attribute vec4 aInstPos;");
-    expect(full.vertexShader).toContain("attribute vec4 aInstGround;");
-    expect(full.vertexShader).toContain("attribute vec4 aInstMeta;");
-    expect(full.vertexShader).toContain("float hbGust(");
-    expect(full.vertexShader).toContain("hbGcRootSeasonColor");
-    expect(full.vertexShader).toContain("hbDrySeason()");
-    expect(full.vertexShader).toContain("vGustSheen =");
-    expect(full.vertexShader).toContain("hbAerialVert(vHbWorld);");
-    expect(full.fragmentShader).toContain("hbFoliageSSS(");
-    expect(full.fragmentShader).toContain("hbPool(vHbWorld, hbGcNw)");
-    expect(full.fragmentShader).toContain("hbBeamLight(vHbWorld, hbGcNw)");
-    expect(full.fragmentShader).toContain("hbAO(vHbWorld, hbGcNw)");
-    expect(full.fragmentShader).toContain("hbAerial(outgoingLight, vHbWorld, 0.0)");
-    expect(full.fragmentShader).not.toContain("discard;");
-    expect(full.uniforms.uSwayK).toBe(swayUniforms.uSwayK);
-    expect(full.uniforms.uSwayGust).toBe(swayUniforms.uSwayGust);
-    expect(full.uniforms.uSwayWind).toBe(u.uWindVec);
-    expect(full.uniforms.uSwayTime).toBe(u.uTime);
-    expect(full.uniforms.uAOTex).toBe(mats.ao.uAOTex);
-    expect(full.uniforms.uAOBounds).toBe(mats.ao.uAOBounds);
-    expect(full.uniforms.uHbSunDir).toBe(u.uSunDir);
-
-    // Second archetype shares the EXACT same customProgramCacheKey (1 unified WebGL2 program!)
-    const rockBuilt = createGroundCoverMaterial(mats, {
-      stiffness: GROUNDCOVER_STIFFNESS.rocks,
-      fade: GROUNDCOVER_FADE.rocks,
-    });
-    expect(rockBuilt.colorMat.customProgramCacheKey()).toBe(colorMat.customProgramCacheKey());
-
-    // Switching to Low tier invalidates tracked ground-cover materials and enables HB_LITE + HB_BEAM_VERT
-    const verBefore = colorMat.version;
-    const keyBefore = colorMat.customProgramCacheKey();
-    mats.setLite(true);
-    expect(colorMat.version).toBe(verBefore + 1);
-    expect(colorMat.customProgramCacheKey()).not.toBe(keyBefore);
-    expect(colorMat.customProgramCacheKey()).toContain("HB_LITE");
-    expect(colorMat.customProgramCacheKey()).toContain(mats.kitKey());
-
-    const lite = assembleShader(colorMat);
-    expect("HB_LITE" in (lite.defines ?? {})).toBe(true);
-    expect("HB_BEAM_VERT" in (lite.defines ?? {})).toBe(true);
-    expect(lite.vertexShader).toContain("hbBeamVert(vHbWorld);");
-    expect(lite.fragmentShader).not.toContain("discard;");
-
-    // Static shadow-casting rock depth material unpacks aInstPos + scale with zero sway and zero discard
-    const depthShader = assembleShader(rockDepthMat);
-    expect(depthShader.vertexShader).toContain("attribute vec4 aInstPos;");
-    expect(depthShader.vertexShader).toContain("attribute vec4 aInstGround;");
-    expect(depthShader.vertexShader).not.toContain("hbGust");
-    expect(depthShader.fragmentShader).not.toContain("discard");
-    expect(rockDepthMat.customProgramCacheKey()).toBe("hb_groundcover_rock_depth_v1");
-
-    colorMat.dispose();
-    rockDepthMat.dispose();
-    rockBuilt.colorMat.dispose();
-    rockBuilt.rockDepthMat.dispose();
-    mats.dispose();
+  it("rejects non-finite bounds and empty or overflowing extents", () => {
+    const valid = encodeGroundCover(makeTestAnchors());
+    const withFloat = (at: number, value: number) => { const bad = valid.slice(0); new DataView(bad).setFloat32(at, value, true); return bad; };
+    for (let at = 8; at < 32; at += 4) for (const value of [NaN, Infinity]) expect(() => decodeGroundCover(withFloat(at, value))).toThrow(/Invalid HBGC/);
+    for (let at = 20; at < 32; at += 4) for (const value of [0, -1]) expect(() => decodeGroundCover(withFloat(at, value))).toThrow(/Invalid HBGC scale/);
+    expect(() => decodeGroundCover(valid)).not.toThrow();
   });
 });
 
@@ -764,8 +689,9 @@ describe("Wave 3B — v3 woodblock ground cover (hb_wb_groundcover)", () => {
     expect(gcMain).toContain("hbSway(world.xyz, gcSway)");
     expect(WB_GC_STIFFNESS[GROUNDCOVER_ARCHETYPES.indexOf("rocks")]).toBe(0);
     expect(WB_GC_STIFFNESS[GROUNDCOVER_ARCHETYPES.indexOf("urban")]).toBe(0);
-    expect(WB_GC_FADE).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_FADE[a]));
-    expect([...WB_GC_STIFFNESS]).toEqual(GROUNDCOVER_ARCHETYPES.map((a) => GROUNDCOVER_STIFFNESS[a]));
+    // per archetype, in GROUNDCOVER_ARCHETYPES order: grass, understory, maquis, flowers, rocks, coastal, urban
+    expect(WB_GC_FADE).toEqual([[290, 520], [330, 580], [440, 790], [240, 440], [480, 880], [400, 720], [420, 780]]);
+    expect([...WB_GC_STIFFNESS]).toEqual([1, 0.65, 0.28, 0.95, 0, 0.12, 0]);
     // no noisy winter discard: whole tufts re-print in their winter pigment. The press's only discards are the alpha
     // cut and, beside it, the P3-04 ink-in dissolve (a uniform branch skipped once printed: never a season's noise)
     expect(mat.defines).not.toHaveProperty("WB_ALPHA_CUT");

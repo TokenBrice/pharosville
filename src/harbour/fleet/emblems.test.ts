@@ -401,3 +401,27 @@ describe("staged atlas identity", () => {
     atlas.dispose();
   });
 });
+
+it("reserves all 420 monograms with 21 occupied logo rows, retries hero uploads and releases canvases", async () => {
+  canvasHarness();
+  const store = assets();
+  store.json.mockResolvedValue({ slot: 128, cols: 32, width: 4096, height: 2688, ids: { last: 671 } });
+  const atlas = await EmblemAtlas.load(store as unknown as AssetStore, 420);
+  const coins = Array.from({ length: 420 }, (_, i) => coin(`monogram-${i}`));
+  atlas.begin(coins);
+  expect(coins.map((c) => atlas.slotFor(c))).toEqual(coins.map((_, i) => 672 + i));
+  atlas.end();
+  expect(atlas.texture.image.height).toBeLessThanOrEqual(4096);
+  const stageTexture = vi.fn().mockRejectedValueOnce(new Error("busy")).mockResolvedValue(undefined);
+  const preparation = { stageTexture } as unknown as PreparationService;
+  await expect(atlas.setHeroes([coins[0]], preparation)).rejects.toThrow("busy");
+  await atlas.setHeroes([coins[0]], preparation);
+  expect(stageTexture).toHaveBeenCalledTimes(2);
+  const first = atlas.heroUniform.value.image as HTMLCanvasElement;
+  await atlas.setHeroes([]);
+  expect([first.width, first.height]).toEqual([0, 0]);
+  await atlas.setHeroes([coins[1]], preparation);
+  const second = atlas.heroUniform.value.image as HTMLCanvasElement;
+  atlas.dispose();
+  expect([second.width, second.height]).toEqual([0, 0]);
+});

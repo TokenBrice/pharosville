@@ -4,19 +4,22 @@ import { getBeamUniforms } from "../beam/uniforms";
 import { abortable } from "../engine/transport";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { extraEnabled } from "../engine/extras";
+import { inPoly } from "../layout/geometry";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
 import {
-  DEWS_LEVELS, moonbowLight, recoveryLine, seasonForMonth, snowShare, targetsForLevel, weightsForSeason, WeatherDirector, type DirectorInput, type Season, type SeasonWeights, type WeatherBand, type WeatherState,
+  moonbowLight, recoveryLine, stormOf, targetsForLevel, WeatherDirector, type DirectorInput, type WeatherState,
 } from "./director";
 import type { Lightning, StrikeEvent } from "./lightning";
 import type { PrecipBudget, Precipitation } from "./precip";
 import type { Rainbow, RainbowApex } from "./rainbow";
 import type { StormSprayTarget } from "../ocean/spray-system";
+import type { SkyFront } from "../sky/sky-system";
 import { ensureGustService } from "./gust";
-import { dewRime, dewUniforms } from "./dew";
-import { moonAge, moonIllumination, parseMoonOverride } from "../season/calendar";
+import { fallbackSeasonWeights, moonAge, moonIllumination, parseMoonOverride, snowShareFor, type SeasonWeights } from "../season/calendar";
+import { DEWS_LEVEL } from "../model/readings";
+import type { DewsBand } from "../model/types";
 
 /**
  * WEATHER: the director that turns the supply-weighted DEWS band (readings) and the calendar season
@@ -36,7 +39,7 @@ import { moonAge, moonIllumination, parseMoonOverride } from "../season/calendar
  */
 export interface WeatherService {
   readonly state: Readonly<WeatherState>;
-  readonly band: WeatherBand | null;
+  readonly band: DewsBand | null;
   /** rain, snow intensity 0..1 */
   readonly precip: { readonly rain: number; readonly snow: number };
   /** current lightning flash 0..1 */
@@ -59,21 +62,6 @@ export interface WeatherService {
   onLightning(cb: (e: StrikeEvent) => void): () => void;
 }
 
-
-function calendarSeason(q: URLSearchParams): Season {
-  const s = q.get("season");
-  if (s === "spring" || s === "summer" || s === "autumn" || s === "winter") return s;
-  const m = Number(q.get("month"));
-  const now = new Date();
-  const y = now.getFullYear();
-  // a timezone whose DST runs in January is southern (the old index.html rule)
-  const southern = new Date(y, 0, 1).getTimezoneOffset() < new Date(y, 6, 1).getTimezoneOffset();
-  return seasonForMonth(m >= 1 && m <= 12 ? m : now.getMonth() + 1, southern);
-}
-
-/** spray-system.ts STORM_SPRAY_KEY: the registered symbol its mesh carries its storm hook under (no static import). */
-const STORM_SPRAY_KEY = Symbol.for("hb.stormSpray");
-
 /**
  * v3 DEWS DANGER back-light: the view-relative bearing (deg) behind the Pharos for the lightning's flash, or null
  * (v2, a lesser band, no tower, or the tower outside the strike span). Pure (tests).
@@ -91,7 +79,7 @@ export const RAIN_WB_STORM_VALUE = 0.68;
  * runs first), so it mirrors that grade itself: the deck's darkened light (0.3 × gloom, every press). On v3 the drops
  * also take what the sky does to the hemisphere afterwards (storm grey 1 − 0.12·storm, gloom 1 − 0.16·gloom eased at
  * night) and the woodblock stone's storm print value, so in ALERT → DANGER they print in the storm-graded light of the
- * stone they fall past instead of 1.5–2× brighter. `storm` is the sky's grade: smoothstep(cover, 0.38, 0.75). Pure.
+ * stone they fall past instead of 1.5–2× brighter. `storm` is the sky's grade (stormOf). Pure.
  */
 export function rainAmbientGrade(storm: number, gloom: number, night: number, woodblock: boolean): number {
   const c = (v: number) => Math.min(1, Math.max(0, v));
@@ -130,8 +118,11 @@ export class WeatherSystem implements WorldSystem {
   private readonly input: DirectorInput = { level: null, band: null, snowShare: 0, sunUp: 0, time: 0 };
   /** v3 archipelago: woodblock needle rain, DANGER back-lighting and the storm stacks' spray. */
   private woodblock = false;
-  private stormSpray: { mesh: THREE.Object3D; target: StormSprayTarget } | null = null;
-  private stormSprayAt = -1;
+  private stormSpray: StormSprayTarget | null = null;
+  /** W01: the crossing front as the sky takes it, and the two levels' targets it is read from (rewritten in place). */
+  private readonly skyFront: SkyFront = { coverFrom: 0, coverTo: 0, rainTo: 0, progress: 0 };
+  private readonly frontFrom = targetsForLevel(0);
+  private readonly frontTo = targetsForLevel(0);
 
   async init(ctx: EngineContext): Promise<void> {
     const [precipMod, lightningMod, rainbowMod] = await abortable(
@@ -147,16 +138,15 @@ export class WeatherSystem implements WorldSystem {
     const mats = getHarbourMaterials(ctx);
     this.woodblock = ctx.services.get("layout")?.version === 3;
     this.precip = new precipMod.Precipitation({
-      woodblock: this.woodblock,
       uAOTex: mats.ao.uAOTex, uAOBounds: mats.ao.uAOBounds, uPoolTex: mats.pool.uPoolTex, uPoolBounds: mats.pool.uPoolBounds,
       uWindowGlow: ctx.uniforms.uWindowGlow, beam: getBeamUniforms(ctx), noise: this.fx.noise,
       ocean: ctx.services.get("ocean")?.shared,
     });
-    this.lightning = new lightningMod.Lightning(this.woodblock);
+    this.lightning = new lightningMod.Lightning();
     this.lightning.forced = import.meta.env.DEV && this.q.get("strike") === "1";
     this.rainbow = new rainbowMod.Rainbow();
     ctx.scene.add(this.precip.fall, this.precip.ground, this.precip.squall, this.lightning.mesh, this.rainbow.mesh);
-    this.fallbackWeights = weightsForSeason(calendarSeason(this.q));
+    this.fallbackWeights = fallbackSeasonWeights((k) => this.q.get(k), new Date());
 
     // eslint-disable-next-line @typescript-eslint/no-this-alias -- getters below read live system state
     const sys = this;
@@ -191,28 +181,21 @@ export class WeatherSystem implements WorldSystem {
     const ocean = ctx.services.get("ocean");
     if (!layout || !ocean) return;
     this.anchorsBuilt = true;
-    const lines: Array<Array<[number, number]>> = [];
+    const lines: Array<{ pts: Array<[number, number]>; closed: boolean }> = [];
     const isl = layout.island;
-    if (isl?.coast) lines.push(isl.coast as Array<[number, number]>);
-    for (const l of [isl?.breakwater, isl?.mole]) if (l?.length) lines.push(l as Array<[number, number]>);
-    for (const p of isl?.islets ?? []) lines.push(p as Array<[number, number]>);
+    if (isl?.coast) lines.push({ pts: isl.coast as Array<[number, number]>, closed: true });
+    for (const l of [isl?.breakwater, isl?.mole]) if (l?.length) lines.push({ pts: l as Array<[number, number]>, closed: false });
+    for (const p of isl?.islets ?? []) lines.push({ pts: p as Array<[number, number]>, closed: true });
     const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
-    if (shoals?.length) lines.push(shoals);
+    if (shoals?.length) lines.push({ pts: shoals, closed: true });
     // the sheltered bay (the harbours' water) gets no surf
-    const bay = (isl?.bay ?? []) as Array<[number, number]>;
-    const inBay = (x: number, z: number) => {
-      let inside = false;
-      for (let i = 0, j = bay.length - 1; i < bay.length; j = i++) {
-        const [xi, zi] = bay[i], [xj, zj] = bay[j];
-        if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-      }
-      return inside;
-    };
+    const bay = isl?.bay ?? [];
+    const inBay = (x: number, z: number) => inPoly(x, z, bay);
     const out: Array<[number, number, number, number]> = [];
     const STEP = 9;
-    for (const line of lines) {
-      for (let i = 1; i < line.length; i++) {
-        const [ax, az] = line[i - 1], [bx, bz] = line[i];
+    for (const { pts, closed } of lines) {
+      for (let i = 1; i < pts.length + (closed ? 1 : 0); i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i % pts.length];
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 1e-3) continue;
         const nx = -(bz - az) / len, nz = (bx - ax) / len;
@@ -248,22 +231,22 @@ export class WeatherSystem implements WorldSystem {
     const readings = ctx.services.get("readings");
     const w = readings?.weather ?? null;
     const season = ctx.services.get("season");
-    const share = season?.snowShare ?? snowShare(season?.weights ?? this.fallbackWeights);
+    const share = season?.snowShare ?? snowShareFor(this.fallbackWeights);
     const sunUp = THREE.MathUtils.smoothstep(U.uSunDir.value.y, 0.03, 0.25) * (1 - U.uNight.value);
     // W07: tonight's moon (decorative calendar, ?moon= in dev) can hang the recovery as a moonbow
     if (this.elapsed - this.moonAt > 60 || this.moonAt < 0) {
       this.moonAt = this.elapsed;
-      this.moonIllum = moonIllumination(parseMoonOverride((k) => this.q.get(k)) ?? moonAge(Date.now()));
+      this.moonIllum = moonIllumination(parseMoonOverride((k) => this.q.get(k)) ?? moonAge(frame.nowMs));
     }
     const moonUp = moonbowLight(this.moonIllum, U.uNight.value);
     // dev ?front=<band>[&frontAt=0..1]: load on the current weather, then 2.5 s later a reading at <band> arrives
     //  (frontAt holds the front at that point of its sweep, for captures)
     const fq = (this.q.get("front") ?? "").toUpperCase();
-    const fLevel = fq in DEWS_LEVELS && this.elapsed > 2.5 ? DEWS_LEVELS[fq as WeatherBand] : null;
+    const fLevel = fq in DEWS_LEVEL && this.elapsed > 2.5 ? DEWS_LEVEL[fq as DewsBand] : null;
     const fAt = this.q.get("frontAt");
     this.clock ??= new MotionClock(ensureMotionService(ctx));
     const input = this.input;
-    input.level = fLevel ?? (w ? w.level : null); input.band = fLevel != null ? (fq as WeatherBand) : w?.band ?? null;
+    input.level = fLevel ?? (w ? w.level : null); input.band = fLevel != null ? (fq as DewsBand) : w?.band ?? null;
     input.snowShare = share; input.sunUp = sunUp; input.moonUp = moonUp; input.time = this.elapsed;
     // P3-03 a recovery is never celebrated on stale readings (the sea fog rolls in from 0.5)
     input.night = U.uNight.value; input.stale = (readings?.fog ?? 0) >= 0.5;
@@ -286,14 +269,6 @@ export class WeatherSystem implements WorldSystem {
     this.windVec.copy(this.windTo).multiplyScalar(s.windNow);
     U.uWindVec.value.copy(this.windVec);
     U.uWetness.value = s.wetness;
-    // W12 dew (spring/autumn dawns) and rime (cold winter dawns): decorative calendar + hour, never mist. v3 (Decision
-    // #8): the woodblock press prints clean flat shin-hanga pigments and no program reads uHbDew, so it stays dry
-    if (this.woodblock) dewUniforms.uHbDew.value.set(0, 0);
-    else {
-      const [dew, rime] = dewRime(season?.weights ?? this.fallbackWeights, U.uSunDir.value.y, ctx.timeOfDay.hour, season?.sunrise ?? 6.5,
-        season?.temperatureC ?? 12, s.precip);
-      dewUniforms.uHbDew.value.set(dew * (1 - U.uNight.value), rime);
-    }
     U.uPrecip.value.set(s.rain, s.snow);
 
     // ---- the sky: deck + wind (unless the engine's own ?cloud= / ?wind= pin them)
@@ -304,12 +279,12 @@ export class WeatherSystem implements WorldSystem {
       // W01: the front's deck and rain, ahead of the local weather (rain over the sea first)
       const f = s.front;
       if (f && !this.q.has("cloud")) {
-        const a = targetsForLevel(f.from), b = targetsForLevel(f.to);
-        sky.setFront({ coverFrom: a.cloud, coverTo: b.cloud, rainTo: Math.min(1, b.steady + b.shower * 0.6), progress: f.progress });
+        const a = targetsForLevel(f.from, this.frontFrom), b = targetsForLevel(f.to, this.frontTo), fr = this.skyFront;
+        fr.coverFrom = a.cloud; fr.coverTo = b.cloud; fr.rainTo = Math.min(1, b.steady + b.shower * 0.6); fr.progress = f.progress;
+        sky.setFront(fr);
       } else sky.setFront(null);
     }
-    // overcast mutes and greys the key light; under the deck the day grades darker and cooler (a clear
-    // sky stays warm). Runs after TimeOfDay, before the sky's storm grade and the island's lights.
+    // overcast mutes and greys the key light. Runs after TimeOfDay, before the sky's storm grade and the island's lights.
     const cover = this.q.has("cloud") ? Number(this.q.get("cloud")) || 0 : this.snapped ? s.cloud : 0;
     const oc = THREE.MathUtils.smoothstep(cover, 0.35, 1.0);
     if (oc > 1e-3) {
@@ -317,13 +292,6 @@ export class WeatherSystem implements WorldSystem {
       const l = 0.2126 * sun.r + 0.7152 * sun.g + 0.0722 * sun.b;
       sun.lerp(this.tmpC.setRGB(l, l, l), 0.4 * oc).multiplyScalar(1 - 0.5 * oc);
       U.uHemiSky.value.multiplyScalar(1 + 0.15 * oc);
-    }
-    const cool = THREE.MathUtils.smoothstep(cover, 0.3, 0.8) * (1 - U.uNight.value);
-    if (cool > 1e-3) {
-      const g = ctx.timeOfDay.grade;
-      g.gain[0] *= 1 - 0.13 * cool; g.gain[1] *= 1 - 0.07 * cool; g.gain[2] *= 1 + 0.02 * cool;
-      g.lift[0] *= 1 - 0.012 * cool; g.lift[2] *= 1 + 0.02 * cool;
-      g.warmSat *= 1 - 0.12 * cool;
     }
 
     // ---- motion + quality
@@ -349,22 +317,22 @@ export class WeatherSystem implements WorldSystem {
     this.lightning.update({
       dt, rate: s.strikesPerMin, strikeKm: s.strikeKm, suppressed: reduced, camera: cam, horizon,
       halfFovDeg: halfH, bandTopDeg: bandTop, fwdAz, night: U.uNight.value,
-      avoidTh: pharosTh, woodblock: this.woodblock,
+      avoidTh: pharosTh,
       ...(this.woodblock ? { backlightTh: backlightBearing(true, s.band, pharosTh, halfH) } : {}),
     });
     U.uLightning.value = this.lightning.flash;
-    this.flash.azimuth = fwdAz + THREE.MathUtils.degToRad(this.lightning.flashTh);
+    this.flash.azimuth = this.lightning.flashAz;
     this.flash.elevation = this.lightning.flashE;
 
     // ---- precipitation + splashes + storm spray
-    if (!this.anchorsBuilt) this.buildAnchors(ctx);
+    if (!this.woodblock && !this.anchorsBuilt) this.buildAnchors(ctx);
     const rig = ctx.rig;
     this.target.copy(rig.target).setY(0);
     const hemi = U.uHemiSky.value;
     const hl = 0.2126 * hemi.r + 0.7152 * hemi.g + 0.0722 * hemi.b;
     const sl = 0.2126 * U.uSunColor.value.r + 0.7152 * U.uSunColor.value.g + 0.0722 * U.uSunColor.value.b;
     // the sky's own eased storm grade (its smoothed cover, as the woodblock moods read it; this frame's target until then)
-    const skyStorm = THREE.MathUtils.smoothstep(sky?.shared.uWeatherSea.value.x ?? cover, 0.38, 0.75);
+    const skyStorm = stormOf(sky?.shared.uWeatherSea.value.x ?? cover);
     this.amb.setRGB(0.92, 0.97, 1.05).multiplyScalar((hl * 2.2 + sl * 0.05) * rainAmbientGrade(skyStorm, s.gloom, U.uNight.value, this.woodblock));
     const res = U.uResolution?.value;
     this.viewport.set(
@@ -381,7 +349,7 @@ export class WeatherSystem implements WorldSystem {
     if (this.woodblock) this.driveStormSpray(ctx, Math.max(spray, stormSea));
     this.precip.update({
       camera: cam, distance: rig.distance, target: this.target, rain: s.rain, snow: s.snow, wind: this.windVec,
-      spray, stormSea, flash: this.lightning.flash, ambient: this.amb, time: ptime, viewport: this.viewport, budget: this.precipBudget[tier],
+      spray: this.woodblock ? 0 : spray, stormSea, flash: this.lightning.flash, ambient: this.amb, time: ptime, viewport: this.viewport, budget: this.precipBudget[tier],
       // reduced motion: a static density print (the DEWS count and alpha stay, the phase holds)
       reduced,
       ...this.sheets(ctx, frame, tier),
@@ -393,24 +361,18 @@ export class WeatherSystem implements WorldSystem {
       moonbow * (1 - THREE.MathUtils.smoothstep(this.moonIllum, 0.35, 0.5)));
   }
 
-  /**
-   * v3: hand the storm sea to the spray pool's crag and reef stacks (spray-system.ts). The hook is found on the spray
-   * mesh (re-found, at most every 2 s, after the ocean rebuilds it) and its stacks are laid once per mesh.
-   */
+  /** v3: hand the storm sea to the live spray pool's crag and reef stacks (spray-system.ts), laid once per pool. */
   private driveStormSpray(ctx: EngineContext, storm: number): void {
-    let hook = this.stormSpray;
-    if (!hook?.mesh.parent && this.elapsed - this.stormSprayAt >= 2) {
-      this.stormSprayAt = this.elapsed;
-      const mesh = ctx.scene.getObjectByName("ocean-spray") as (THREE.Object3D & { [STORM_SPRAY_KEY]?: StormSprayTarget }) | undefined;
-      const target = mesh?.[STORM_SPRAY_KEY];
-      hook = this.stormSpray = mesh && target ? { mesh, target } : null;
-      if (hook && hook.target.stormStackCount === 0) {
+    const target = ctx.services.get("spray")?.storm ?? null;
+    if (target !== this.stormSpray) {
+      this.stormSpray = target;
+      if (target?.stormStackCount === 0) {
         const layout = ctx.services.get("layout");
         const crag = layout?.islands?.find((i) => i.id === "pharos-crag")?.land[0]?.outer;
-        hook.target.setStormOutlines(crag, layout?.zones?.shoals?.polygon);
+        target.setStormOutlines(crag, layout?.zones?.shoals?.polygon);
       }
     }
-    hook?.target.setStorm(storm);
+    target?.setStorm(storm);
   }
 
   /** E25 (M+; Low draws no sheets): rain in sheets along the shared gust field, scaled by the DEWS wind it already reads. */

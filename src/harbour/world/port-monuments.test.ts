@@ -16,6 +16,7 @@ import {
   outerLanternFogScale, outerLanternPositions, portcullisLift, portMonumentUrl, turnToward, windmillSpinRate,
   type PortMonumentAnchorV3, type PortMonumentContext, type PortMonumentLive, type PortMonumentSlug,
 } from "./port-monuments";
+import { BootFailure } from "../engine/failure";
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
 const file = (url: string) => `public${url}`;
@@ -690,6 +691,49 @@ describe("P3-B PortMonuments runtime: Nilometer programs and kinetic pivots", ()
     expect(tronMat.uniforms.uNiloValid.value).toBe(0);
     expect(pm.readout("tron")).toContain("Nilometer dry");
     pm.dispose();
+    mats.dispose();
+  });
+});
+
+describe("port monument preparation failures", () => {
+  const boot = (fail: (root: THREE.Object3D) => Promise<unknown>) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store = new LightsStore(), { ctx } = fakeCtx();
+    const services = { get: (k: string) => (k === "lights" ? store : k === "preparation" ? { prepareGroup: fail } : undefined) };
+    const full = { ...ctx, services } as unknown as PortMonumentContext;
+    return { store, full, pm: new PortMonuments({ firstFleetFramed: () => false }), lit: () => store.lights.filter((l) => l?.alive && l.kind === "outer_lantern").length };
+  };
+  const [first, second] = ANCHORS;
+
+  it("still shows a monument whose warm-up failed for an ordinary reason", async () => {
+    const { pm, full, lit } = boot(() => Promise.reject(new Error("fence lost")));
+    pm.init(full, [first], null);
+    await pm.startLazyLoad(full, [first], null);
+    expect(pm.loaded).toEqual([first.slug]); expect(pm.status).toBe("ready"); expect(lit()).toBe(4);
+    pm.dispose();
+  });
+
+  it("drops a monument whose program cannot link, with its lanterns, and says the load failed", async () => {
+    let call = 0;
+    const { pm, full, lit } = boot(async () => { if (!call++) throw new BootFailure("shader"); });
+    pm.init(full, [first, second], null);
+    await pm.startLazyLoad(full, [first, second], null);
+    expect(pm.loaded).toHaveLength(1); expect(pm.status).toBe("failed"); expect(lit()).toBe(4);
+    pm.dispose();
+  });
+
+  it("releases an unpublished Nilometer program exactly once when disposed mid-preparation", async () => {
+    let settle!: () => void, entered!: () => void;
+    const started = new Promise<void>((done) => { entered = done; });
+    const { pm, full } = boot(() => { entered(); return new Promise<void>((done) => { settle = done; }); });
+    const mats = new WoodblockMaterials(createWorldUniforms()), release = vi.spyOn(mats, "release");
+    const pending = pm.startLazyLoad(full, [first], mats);
+    await started;
+    const made = [...(pm as unknown as { pending: Set<unknown> }).pending];
+    expect(made).toHaveLength(1);
+    pm.dispose(); settle(); await pending;
+    expect(release.mock.calls.filter(([m]) => m)).toHaveLength(1);
+    expect(pm.loaded).toEqual([]);
     mats.dispose();
   });
 });

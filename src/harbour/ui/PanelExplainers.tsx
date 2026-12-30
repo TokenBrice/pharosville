@@ -1,10 +1,11 @@
-import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { optionalLazy } from "./OptionalLazy";
+import { Suspense, useEffect, useState, type ReactNode } from "react";
 import type { DewsBand, HarbourModel, PsiComponentsReading } from "../model/types";
 import { useStore, useUISlice } from "./hooks";
 import { age, bps, MINUS, money, share, titleCase } from "./format";
 
-const TemporalScroll = lazy(() => import("./TemporalScroll"));
-const OneRevolution = lazy(() => import("./OneRevolution"));
+const TemporalScroll = optionalLazy(() => import("./TemporalScroll"));
+const OneRevolution = optionalLazy(() => import("./OneRevolution"));
 
 /** Matching pigment dots for the Prism of the Pharos rays (mirrors beam/prism.ts PRISM_COLORS, without importing three). */
 const PRISM_SWATCH: Readonly<Record<keyof PsiComponentsReading, string>> = {
@@ -42,7 +43,7 @@ function Bars({ rows, max, label }: { rows: Array<{ key: string; label: ReactNod
 }
 
 /** The score is 100 less what each component costs (the trend can add points back), on one shared scale. */
-export function PsiComponents({ c, score }: { c: PsiComponentsReading; score: number }) {
+function PsiComponents({ c, score }: { c: PsiComponentsReading; score: number }) {
   const all = ([
     ["severity", "Severity", "how far off peg stressed coins trade", c.severity == null ? null : -c.severity],
     ["breadth", "Breadth", "how much supply is off peg", c.breadth == null ? null : -c.breadth],

@@ -11,8 +11,7 @@
 
 import { BUTTERWORTH_Q_DB, createHighpass, createLowpass } from "../engine/filters";
 import { clamp01 } from "./kit";
-import { armOneShot, contextCache, velocityGain, type SynthVoice } from "./silk-pluck";
-import { decayEnv, fadeGain } from "./wood-marimba";
+import { armOneShot, decayEnv, fadeGain, harmonicWave, velocityGain, type SynthVoice } from "./voice";
 
 /** One-line loudness trim (linear, after the velocity law). */
 export const WARM_BASS_GAIN_SCALE = 0.095;
@@ -30,15 +29,8 @@ export const WARM_BASS_HARMONICS: readonly number[] = warmBassHarmonics();
 
 const WAVES = new WeakMap<BaseAudioContext, Map<number, PeriodicWave>>();
 function warmWave(ac: BaseAudioContext, sawari: number, lift: boolean): PeriodicWave {
-  const q = Math.round(clamp01(Number.isFinite(sawari) ? sawari : 0) * 10), key = 2 * q + (lift ? 1 : 0), cache = contextCache(WAVES, ac);
-  let w = cache.get(key);
-  if (!w) {
-    const h = warmBassHarmonics(q / 10, lift), re = new Float32Array(h.length + 1), im = new Float32Array(h.length + 1);
-    h.forEach((a, k) => { im[k + 1] = a; });
-    w = ac.createPeriodicWave(re, im, { disableNormalization: true });
-    cache.set(key, w);
-  }
-  return w;
+  const q = Math.round(clamp01(Number.isFinite(sawari) ? sawari : 0) * 10);
+  return harmonicWave(WAVES, ac, 2 * q + (lift ? 1 : 0), () => warmBassHarmonics(q / 10, lift));
 }
 
 export interface WarmBassOptions {

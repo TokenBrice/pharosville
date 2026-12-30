@@ -6,7 +6,7 @@ import dead from "@shared/data/dead-stablecoins.json"; // the app's alias projec
 import narratives from "virtual:pharosville-cemetery-narratives";
 import type { DeadStablecoin } from "@shared/types/market";
 import scenery from "virtual:pharosville-cemetery";
-import { frozenToDeadShape, mergeCemeteryEntries, type RuntimeSlimRow } from "../ui/static-data";
+import { frozenToDeadShape, mergeCemeteryEntries, type RuntimeSlimRow } from "./static-data";
 import { wrecks } from "./readings";
 
 describe("the dead, as Wreck Cove tells them", () => {
@@ -16,21 +16,25 @@ describe("the dead, as Wreck Cove tells them", () => {
   const rec = deadSummaries();
   const bySym = (s: string, year?: string) => [...rec.values()].find((r) => r.symbol === s && (!year || r.deathDate.startsWith(year)))!;
 
-  it("merges all 43 frozen runtime-slim obituaries with the 92 dead coins and rejects id collisions", () => {
-    expect(deadRows).toHaveLength(92);
-    expect(slimRows.filter((r) => r.status === "frozen")).toHaveLength(43);
-    expect(merged).toHaveLength(135);
-    expect(new Set(merged.map((d) => d.id)).size).toBe(135);
-    expect(merged.filter((d) => d.archivedDataAvailable === true)).toHaveLength(43);
+  it("merges every frozen runtime-slim obituary with the dead coins and rejects id collisions", () => {
+    // (the daily data sync grows both lists: no count is pinned, only that neither is empty and nobody is lost)
+    const frozenRows = slimRows;
+    expect(frozenRows.every((r) => r.status === "frozen")).toBe(true);
+    expect(deadRows.length).toBeGreaterThan(0);
+    expect(frozenRows.length).toBeGreaterThan(0);
+    expect(merged).toHaveLength(deadRows.length + frozenRows.length);
+    expect(new Set(merged.map((d) => d.id))).toEqual(new Set([...deadRows, ...frozenRows].map((d) => d.id)));
+    expect(new Set(merged.map((d) => d.id)).size).toBe(merged.length);
+    expect(merged.filter((d) => d.archivedDataAvailable === true)).toHaveLength(frozenRows.length);
     const runtimeShape = (row: (typeof merged)[number]) => {
       const { contracts: _contracts, ...rest } = row;
       return rest;
     };
     expect(narratives).toEqual(merged.map(runtimeShape));
     expect(dead).toEqual(merged.map(runtimeShape)); // DetailPanels' alias resolves to the complete book without unused contracts
-    expect(scenery).toHaveLength(135);
+    expect(scenery).toHaveLength(merged.length);
     expect(scenery.some((d) => d.id === "mim-abracadabra" && d.symbol === "MIM")).toBe(true);
-    const frozen = slimRows.find((r) => r.status === "frozen")!;
+    const frozen = slimRows[0];
     const mapped = frozenToDeadShape(frozen);
     expect(mapped).toMatchObject({
       id: frozen.id, name: frozen.name, symbol: frozen.symbol,
@@ -45,7 +49,7 @@ describe("the dead, as Wreck Cove tells them", () => {
   });
 
   it("sorts every dead coin into a cause family", () => {
-    expect(rec.size).toBe(135);
+    expect(rec.size).toBe(merged.length);
     for (const r of rec.values()) expect(FAMILIES[r.family]).toBeDefined();
     expect(bySym("UST").family).toBe("spiral");
     expect(bySym("BUSD").family).toBe("decree");
@@ -68,7 +72,7 @@ describe("the dead, as Wreck Cove tells them", () => {
   it("installs complete narratives before detail panels mount", () => {
     installDeadRecords(dead as DeadStablecoin[]);
     expect([...deadRecords().values()]).toEqual((dead as DeadStablecoin[]).map(deadRecord));
-    expect(deadRecords().size).toBe(135);
+    expect(deadRecords().size).toBe(merged.length);
     expect(deadRecords().get("mim-abracadabra")?.symbol).toBe("MIM");
     expect(deadRecords().get("mim-abracadabra")?.obituary).toContain("Abracadabra");
     expect(deadRecords().get("mim-abracadabra")?.logo).toMatch(/\/logos\//);

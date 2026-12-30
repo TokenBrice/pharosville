@@ -1,93 +1,58 @@
-# Contributing To PharosVille
+# Contributing to PharosVille
 
-PharosVille is a public standalone app, but it also fronts a production stablecoin analytics surface. Small, well-evidenced changes are much easier to review and ship than broad rewrites.
+Keep each change focused so reviewers can check its effect on the live harbour.
+Open an issue first for features that change how PharosVille represents data,
+how readers interpret the world, or how much work it takes to maintain.
 
-## Good Contribution Lanes
+## Useful Contributions
 
-- Documentation fixes, examples, and operational clarity.
-- Visual regressions with screenshots and viewport/browser context.
-- Accessibility, performance, and UI quality fixes that preserve the desktop gate.
-- Data/signal reports with stablecoin or chain names, timestamps, and source links.
-- Asset-pipeline fixes that keep runtime media local (same-origin stablecoin and
-  harbor logos, checked models, and checked textures).
-
-Feature ideas should start as an issue before implementation when they change PharosVille visual semantics, data mapping, or maintenance cost.
-
-## Before Editing
-
-1. Read [AGENTS.md](./AGENTS.md).
-2. Read [Agent onboarding](./docs/pharosville/AGENT_ONBOARDING.md).
-3. Read only the task-specific docs named by the onboarding guide.
-4. Keep changes narrow and avoid unrelated refactors or formatting sweeps.
-5. Update user-facing docs when route behavior, operations, validation, data semantics, or visual contracts change.
-
-Important project rules:
-
-- Browser code calls same-origin `/api/*` only.
-- `PHAROS_API_KEY` must stay server-side and must never be exposed in browser-visible env vars, docs, fixtures, logs, query strings, or static assets.
-- Preserve the desktop gate. Unsupported viewports must not mount the world runtime or fetch world data.
-- Runtime media is limited to same-origin stablecoin and chain logos plus
-  checked files under `public/harbour/`.
-- Do not commit generated `dist/`, `test-results/`, local env files, or scratch artifacts.
+- Report visual regressions with a screenshot, browser and viewport dimensions.
+- For data issues, include the stablecoin or chain, timestamp and source link.
+- Improve accessibility, performance or controls while preserving the size gate.
+- Keep harbour assets local, with same-origin stablecoin and chain logos and
+  checked models and textures under `public/harbour/`.
+- Fix unclear instructions and add examples where a task is hard to reproduce.
 
 ## Local Setup
 
-Use Node 24:
+Read the [project rules](./AGENTS.md) and use the
+[onboarding guide](./docs/pharosville/AGENT_ONBOARDING.md) to find the docs
+and checks for your task. Choose a Node.js version supported by
+[`package.json`](./package.json).
 
 ```bash
 npm ci
+npm run hooks:install
 npm run onboard:agent
 npm run dev
 ```
 
-The maintained local dev server is `http://localhost:5173/`.
-
-For local data, initialize the shared key helper and smoke the proxy before debugging missing ships or dock data:
+The dev server runs at `http://localhost:5173/`. For live data, run
+`npm run setup:local-api-key` to store the server-side key across worktrees.
+Process environment variables and local `.env.local` files take precedence
+over the shared file. Restart the dev server after changing the key. Before
+debugging missing ships or dock data, check the endpoints and local proxy.
 
 ```bash
-npm run setup:local-api-key
 npm run smoke:api-local
 npm run smoke:dev-proxy
 ```
 
-Do not commit local secret files.
-
 ## Checks
 
-Use focused checks while iterating. For mixed or uncertain scope:
+Run focused tests as you work. Use `npm run validate:docs` for documentation
+and `npm run validate:changed` for mixed changes. For UI or Three.js changes,
+capture evidence with `npm run preview` on a real GPU. See
+[Testing](./docs/pharosville/TESTING.md) for the full list of checks.
 
-```bash
-npm run validate:changed
-```
-
-Docs-only changes:
-
-```bash
-npm run validate:docs
-```
-
-Before release-level confidence:
-
-```bash
-npm run validate:release
-```
-
-Maintainer version releases follow the protected workflow in
-[PharosVille Releases](./docs/pharosville/RELEASES.md). A changelog edit or
-deployment alone does not publish a version.
-
-For deployed changes:
-
-```bash
-npm run smoke:live -- --url https://pharosville.pharos.watch
-```
+Maintainers follow the protected [release workflow](./docs/pharosville/RELEASES.md)
+for versioned releases.
 
 ## Pull Requests
 
-- Use a descriptive title and explain why the change is needed.
-- Link related issues.
-- Include screenshots or video for UI/Three.js changes.
-- List validation commands and any skipped checks.
-- Call out risk around data mapping, assets, viewport gating, performance, or secrets.
-
-Do not include API keys, private tokens, upstream credentials, or operational secrets in issues, pull requests, screenshots, logs, docs, or fixtures.
+- Explain the change, link related issues and keep unrelated cleanup separate.
+- Update docs when behaviour, data meaning, visual cues or operations change.
+- Attach screenshots or video for UI and Three.js changes.
+- List checks run and explain any omissions. Flag risks to data mapping,
+  assets, viewport gating, performance or credential handling.
+- Keep secrets out of issues, pull requests, captures, logs, docs and fixtures.

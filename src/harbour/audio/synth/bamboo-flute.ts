@@ -3,7 +3,7 @@
 import { BUTTERWORTH_Q_DB, createBandpass, createLowpass } from "../engine/filters";
 import { SHARED_PINK_RMS, sharedPinkBuffer } from "./baren";
 import { clamp01 } from "./kit";
-import { armOneShot, contextCache, placedPanner, velocityGain, type SynthVoice } from "./silk-pluck";
+import { armOneShot, harmonicWave, placedPanner, velocityGain, waveKey, waveKeyHz, type SynthVoice } from "./voice";
 
 /** One-line loudness trim for Phase 2A-C (linear, after the velocity law). */
 export const BAMBOO_FLUTE_GAIN_SCALE = 0.1949;
@@ -41,18 +41,9 @@ export function bambooHarmonics(f0: number): Float32Array {
 }
 
 const WAVES = new WeakMap<BaseAudioContext, Map<number, PeriodicWave>>();
-/** Quarter-semitone cache key. */
-export const waveKey = (f: number): number => Math.round(48 * Math.log2(f / 440));
 function fluteWave(ac: BaseAudioContext, f0: number): PeriodicWave {
-  const cache = contextCache(WAVES, ac), key = waveKey(f0);
-  let w = cache.get(key);
-  if (!w) {
-    const h = bambooHarmonics(440 * Math.pow(2, key / 48)), re = new Float32Array(h.length + 1), im = new Float32Array(h.length + 1);
-    im.set(h, 1);
-    w = ac.createPeriodicWave(re, im, { disableNormalization: true });
-    cache.set(key, w);
-  }
-  return w;
+  const key = waveKey(f0);
+  return harmonicWave(WAVES, ac, key, () => bambooHarmonics(waveKeyHz(key)));
 }
 
 /** The vibrato detune curve (cents) for a vibrato segment of `len` s: eased in over 0.5 s, out to 0 over 0.1 s. */
@@ -138,6 +129,7 @@ export function triggerBambooFlute(
   seat.frequency.linearRampToValueAtTime(1500 + 1300 * v, start + 0.08);
   if (meri) seat.frequency.exponentialRampToValueAtTime(900, start + Math.min(0.6, held));
   const out = ac.createGain();
+  out.gain.value = 0;
   out.gain.setValueAtTime(level, start);
   out.gain.setValueAtTime(level, end - 0.05);
   out.gain.linearRampToValueAtTime(0, end);

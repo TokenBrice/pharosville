@@ -1,17 +1,15 @@
 #!/usr/bin/env node
-import "tsx/cjs";
 import { spawn } from "node:child_process";
-import { createRequire } from "node:module";
 import net from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
+import { PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS } from "../../shared/lib/pharosville-smoke-matrix.ts";
 import { discoverPharosApiConfig } from "./local-api-env.mjs";
-
-const require = createRequire(import.meta.url);
-const { PHAROSVILLE_SMOKE_ALLOWLIST_ENDPOINTS } = require("../../shared/lib/pharosville-smoke-matrix.ts");
+import { DEFAULT_REQUEST_TIMEOUT_MS, parsePositiveInt } from "./smoke-local-api.mjs";
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
-const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
+const SHUTDOWN_GRACE_MS = 5_000;
 const MAX_LOG_LINES = 60;
 
 function usage() {
@@ -64,17 +62,6 @@ function parseArgs(argv) {
   return { port, startupTimeoutMs, requestTimeoutMs };
 }
 
-function parsePositiveInt(value, label) {
-  if (!/^\d+$/.test(value)) {
-    throw new Error(`${label} must be a positive integer`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`${label} must be a positive integer`);
-  }
-  return parsed;
-}
-
 function parsePort(value) {
   if (!/^\d+$/.test(value)) {
     throw new Error("--port must be an integer between 1 and 65535");
@@ -99,141 +86,124 @@ function appendLog(logLines, line) {
   }
 }
 
-function extractFirstUrl(line) {
-  const clean = stripAnsi(line);
-  const matches = clean.match(/https?:\/\/[^\s)]+/g);
-  if (!matches) return null;
-  for (const match of matches) {
-    try {
-      const url = new URL(match);
-      return url.toString();
-    } catch {
-      // Continue scanning.
-    }
-  }
-  return null;
-}
-
-async function allocateEphemeralPort() {
+/** Resolves to a bindable loopback port: `requested`, or a free one. Rejects when `requested` is already in use. */
+async function claimPort(requested) {
   return await new Promise((resolve, reject) => {
     const server = net.createServer();
-    server.unref();
-    server.on("error", reject);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      if (!address || typeof address === "string" || !address.port) {
-        server.close(() => reject(new Error("Failed to allocate ephemeral port")));
-        return;
-      }
-      const { port } = address;
-      server.close((error) => {
-        if (error) {
-          reject(error);
-          return;
-        }
-        resolve(port);
-      });
+    server.once("error", (error) => {
+      reject(error.code === "EADDRINUSE" ? new Error(`Port ${requested} is already in use`) : error);
+    });
+    server.listen(requested ?? 0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close((error) => (error ? reject(error) : resolve(port)));
     });
   });
 }
 
+function hasExited(child) {
+  // `exitCode` stays null when a signal ended the process; `pid` is undefined when it never started.
+  return child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
+}
+
 function waitForProcessExit(child) {
   return new Promise((resolve) => {
-    if (child.exitCode !== null) {
-      resolve({ code: child.exitCode, signal: child.signalCode });
-      return;
-    }
-    child.once("exit", (code, signal) => resolve({ code, signal }));
+    if (hasExited(child)) resolve();
+    else child.once("exit", () => resolve());
   });
 }
 
-async function shutdownProcess(child) {
-  if (!child || child.exitCode !== null) return;
-
-  child.kill("SIGTERM");
-  const graceful = await Promise.race([
-    waitForProcessExit(child),
-    new Promise((resolve) => setTimeout(() => resolve(null), 5_000)),
-  ]);
-  if (graceful) return;
-
-  child.kill("SIGKILL");
-  await waitForProcessExit(child);
+function killTree(child, signal) {
+  try {
+    // npm may exit without stopping Vite, so signal the whole group the detached child leads.
+    if (process.platform !== "win32") process.kill(-child.pid, signal);
+    else child.kill(signal);
+  } catch {
+    child.kill(signal);
+  }
 }
 
-function startViteServer({ port, startupTimeoutMs, env }) {
+export async function shutdownProcess(child, graceMs = SHUTDOWN_GRACE_MS) {
+  if (!child || hasExited(child)) return;
+
+  const exited = waitForProcessExit(child);
+  killTree(child, "SIGTERM");
+  let timer;
+  const graceExpired = new Promise((resolve) => {
+    timer = setTimeout(resolve, graceMs);
+  });
+  try {
+    await Promise.race([exited, graceExpired]);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (hasExited(child)) return;
+
+  killTree(child, "SIGKILL");
+  await exited;
+}
+
+function startViteServer({ port, env }) {
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   const child = spawn(npmCmd, ["run", "dev", "--", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
     cwd: process.cwd(),
+    detached: process.platform !== "win32",
     env,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
   const logs = [];
-  let ready = false;
-  let readyResolve;
-  let readyReject;
-  const readyPromise = new Promise((resolve, reject) => {
-    readyResolve = resolve;
-    readyReject = reject;
-  });
-
-  const maybeCaptureUrl = (chunk) => {
-    const text = chunk.toString("utf8");
-    for (const line of text.split(/\r?\n/)) {
-      const trimmed = stripAnsi(line).trim();
-      if (!trimmed) continue;
-      appendLog(logs, trimmed);
-      if (ready) continue;
-      const detectedUrl = extractFirstUrl(trimmed);
-      if (!detectedUrl) continue;
-      ready = true;
-      readyResolve(detectedUrl);
+  const captureLogs = (chunk) => {
+    for (const line of chunk.toString("utf8").split(/\r?\n/)) {
+      appendLog(logs, stripAnsi(line).trim());
     }
   };
-
-  child.stdout.on("data", maybeCaptureUrl);
-  child.stderr.on("data", maybeCaptureUrl);
-  child.on("error", (error) => {
-    if (!ready) {
-      readyReject(error);
-    }
-  });
-  child.once("exit", (code, signal) => {
-    if (!ready) {
-      const suffix = logs.length > 0 ? `\n${logs.join("\n")}` : "";
-      readyReject(new Error(`Vite exited before ready (code=${code ?? "null"}, signal=${signal ?? "null"})${suffix}`));
-    }
-  });
-
-  const timeoutPromise = new Promise((_, reject) => {
-    setTimeout(() => reject(new Error(`Timed out waiting for Vite startup after ${startupTimeoutMs}ms`)), startupTimeoutMs);
-  });
-
-  const serverUrlPromise = Promise.race([readyPromise, timeoutPromise]);
-  return { child, logs, serverUrlPromise };
+  child.stdout.on("data", captureLogs);
+  child.stderr.on("data", captureLogs);
+  child.on("error", (error) => appendLog(logs, error.message));
+  return { child, logs };
 }
 
-async function waitForHttp(url, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = null;
-
-  while (Date.now() < deadline) {
+async function pollHttp(url, signal) {
+  for (;;) {
     try {
       const response = await fetch(url, {
         redirect: "manual",
-        signal: AbortSignal.timeout(2_000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
       });
+      await response.body?.cancel();
       if (response.status < 500) return;
-      lastError = new Error(`Server responded ${response.status}`);
-    } catch (error) {
-      lastError = error;
+    } catch {
+      // Not listening yet.
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await delay(200, undefined, { signal });
   }
+}
 
-  const suffix = lastError instanceof Error ? `: ${lastError.message}` : "";
-  throw new Error(`Vite did not become reachable at ${url} within ${timeoutMs}ms${suffix}`);
+/** Resolves once `url` answers; rejects as soon as `child` exits or the deadline passes. Leaves no timer behind. */
+export async function waitForHttp(url, { child, timeoutMs }) {
+  const polling = new AbortController();
+  let timer;
+  let onExit;
+  let onError;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`Vite did not become reachable at ${url} within ${timeoutMs}ms`)), timeoutMs);
+  });
+  const childFailed = new Promise((_, reject) => {
+    onExit = (code, signal) => reject(new Error(`Vite exited before ready (code=${code}, signal=${signal})`));
+    onError = reject;
+    child.once("exit", onExit);
+    child.once("error", onError);
+    if (child.exitCode !== null || child.signalCode !== null) onExit(child.exitCode, child.signalCode);
+  });
+
+  try {
+    await Promise.race([childFailed, deadline, pollHttp(url, polling.signal)]);
+  } finally {
+    clearTimeout(timer);
+    polling.abort();
+    child.off("exit", onExit);
+    child.off("error", onError);
+  }
 }
 
 function isJsonContentType(response) {
@@ -300,7 +270,6 @@ async function runSmoke(baseUrl, requestTimeoutMs) {
 
 async function main() {
   const { port: providedPort, startupTimeoutMs, requestTimeoutMs } = parseArgs(process.argv.slice(2));
-  const selectedPort = providedPort ?? await allocateEphemeralPort();
   const discovered = discoverPharosApiConfig(process.cwd());
 
   if (!discovered.apiKey) {
@@ -314,6 +283,7 @@ async function main() {
     process.exit(1);
   }
 
+  const selectedPort = await claimPort(providedPort);
   const env = {
     ...process.env,
     PHAROS_API_BASE: discovered.apiBase,
@@ -322,11 +292,8 @@ async function main() {
 
   console.log(`[smoke-dev-proxy] starting vite on port ${selectedPort}`);
 
-  const { child, logs, serverUrlPromise } = startViteServer({
-    port: selectedPort,
-    startupTimeoutMs,
-    env,
-  });
+  const { child, logs } = startViteServer({ port: selectedPort, env });
+  const serverUrl = `http://127.0.0.1:${selectedPort}/`;
 
   let signalHandling = false;
   const handleSignal = (signal) => {
@@ -340,16 +307,18 @@ async function main() {
   process.once("SIGINT", handleSignal);
   process.once("SIGTERM", handleSignal);
 
+  let failed = true;
   try {
-    const serverUrl = await serverUrlPromise;
-    await waitForHttp(serverUrl, startupTimeoutMs);
+    await waitForHttp(serverUrl, { child, timeoutMs: startupTimeoutMs });
     console.log(`[smoke-dev-proxy] probing ${serverUrl}`);
     await runSmoke(serverUrl, requestTimeoutMs);
+    failed = Boolean(process.exitCode);
   } finally {
+    // The child leads its own process group, so a Ctrl-C during shutdown must still reach the handler.
+    await shutdownProcess(child);
     process.removeListener("SIGINT", handleSignal);
     process.removeListener("SIGTERM", handleSignal);
-    await shutdownProcess(child);
-    if (process.exitCode && logs.length > 0) {
+    if (failed && logs.length > 0) {
       console.error("\n[smoke-dev-proxy] vite logs:");
       for (const line of logs) {
         console.error(line);

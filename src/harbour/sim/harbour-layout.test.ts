@@ -301,7 +301,7 @@ describe("the sim in the real harbour", () => {
   //    mooring fields, whose outings ran twice as often). A gate takes one event per 20 s bucket, so most of the
   //    hub's single-chain hulls stay in;
   //  - this fixture homes ~10% of 625 hulls (~62 each) at Tron, Solana and Base, whose v3 harbours are sized for
-  //    the real fleet (8, 39 and 48 berths, scripts/harbour/blender/island/capacity.json): ~95 overflow rafts lie
+  //    the real fleet (8, 39 and 48 berths, scripts/harbour/archipelago/capacity.json): ~95 overflow rafts lie
   //    in the roadstead water every gate's offshore loops sail, and outings keep RAFT_CLEAR off them (25 outing
   //    hulls; 147 and 16.2% under way were the veto lifted).
   // So the band's floor sits with the one-lane-node-per-pier ring harbour's (sim.test.ts, 8-18%), and the test
@@ -344,15 +344,15 @@ describe("the sim in the real harbour", () => {
     // as at boot: an empty sim, the workers' answers adopted, then the first payloads (structuredClone stands in for postMessage)
     // Arm b MUST keep real buildPlan: its own planning from runtime outingSeed(W) is what is under test.
     const b = new HarbourSim(buildHarbourModel({}, T0_MS, opts), layout, T0_MS, coast, buildPlan);
-    const W = buildSimLayout(layout, coast), base = W.slots.length;
+    const W = buildSimLayout(layout, coast);
     b.seedOutings(structuredClone(outingSeed(W)));
     b.setModel(model, T0_MS);
     expect(b.plan.boats.map((p) => [p.offset, ...p.segSlot, ...p.segLoop])).toEqual(a.plan.boats.map((p) => [p.offset, ...p.segSlot, ...p.segLoop]));
     W.slots.push(...structuredClone(b.rafts()));
     const { now } = b.pathRequests(T0_MS);
-    expect(now.some(([f, t, , l]) => l > 0 && f !== t)).toBe(true); // scenic legs among them
+    expect(now.some(([f, t]) => f !== t)).toBe(true); // circuit legs among them
     expect(now.some(([f, t, , l]) => l > 0 && f === t)).toBe(true); // and outings
-    b.seedPaths(b.plan, structuredClone(now.map(([f, t, c, l, loa, beam]): [string, PathRec, boolean] => { const r = buildPlanLegPath(W, base, f, t, c, l, loa, beam); return [pathKey(f, t, c, l, loa, beam), r.path, r.bad]; })));
+    b.seedPaths(b.plan, structuredClone(now.map(([f, t, c, l, loa, beam]): [string, PathRec, boolean] => { const r = buildPlanLegPath(W, f, t, c, l, loa, beam); return [pathKey(f, t, c, l, loa, beam), r.path, r.bad]; })));
     for (let k = 0; k < 40; k++) {
       const t = T0_MS + k * 3_000, pa = a.poseAt(t), pb = b.poseAt(t);
       expect(pb.position).toStrictEqual(pa.position);

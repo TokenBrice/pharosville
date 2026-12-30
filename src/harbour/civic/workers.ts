@@ -222,6 +222,7 @@ export class Workers {
   }
 
   dispose(): void {
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
     this.mesh.customDepthMaterial?.dispose();

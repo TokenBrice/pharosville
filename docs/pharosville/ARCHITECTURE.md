@@ -1,6 +1,6 @@
 # PharosVille Architecture
 
-Last updated: 2026-12-17
+Last updated: 2026-12-30
 
 PharosVille is The Harbour: a desktop-gated React shell around one imperative
 three.js WebGL2 world (`src/harbour/`), printed as a woodblock. The v3 world is
@@ -44,8 +44,10 @@ endpoints use PoP stale-while-revalidate: a fresh-cache miss answers from the
 edge last-good copy (marked `x-pharos-revalidating: 1`, `no-store`) while one
 background refresh per key updates both cache copies; past the 300 s grace
 window, or after a failed refresh, the copy carries `Warning: 110`. The three
-on-demand panel endpoints stay synchronous so an upstream 4xx is forwarded
-honestly. Header details: [SECURITY_HEADERS.md](./SECURITY_HEADERS.md).
+on-demand panel endpoints fetch synchronously on cache misses. Proxy credential
+and quota errors (401/403/429) follow the outage path to stale last-good or a JSON
+502. Other foreground 4xx retain their status with a controlled JSON replacement
+for non-JSON bodies. See [SECURITY_HEADERS.md](./SECURITY_HEADERS.md).
 
 ## Assets and delivery
 
@@ -65,8 +67,8 @@ Development keeps the gzip/JS-inflate GLB and WebP sea paths.
 | Pharos | `public/harbour/lighthouse.glb` | first frame |
 | Fleet LOD hulls + props | `kit-lod.pack` (38 entries) | eager preload |
 | Civic kit | `civic.pack` (17 entries) | eager preload |
-| Full-detail hulls | `kit-full.pack` (34 entries) | after reveal or on a close-view LOD miss |
-| Flora | `public/harbour/archipelago-flora.bin` + `public/harbour/flora/vegetation.glb` (42 merged `InstancedMesh` pools) | decorations frontier, after the first fleet frame |
+| Full-detail hulls | `kit-full.pack` (34 entries) | background, after the first fleet frame and Wreck Cove's kit |
+| Flora | `public/harbour/archipelago-flora.bin` + `public/harbour/flora/vegetation.glb` (41 merged `InstancedMesh` pools) | decorations frontier, after the first fleet frame |
 | Ground cover | `public/harbour/archipelago-groundcover.bin` | decorations frontier |
 | Seven outer-port monuments | `public/harbour/ports/` (Blender, `scripts/harbour/blender/ports/build_ports.py`) | decorations frontier |
 | Sea mask | `public/harbour/sea-sdf.webp` (NSD1 transport in production) | first frame, worker-decoded |
@@ -89,16 +91,19 @@ asset registry. The shell has no inline script, so the CSP pins no script hash.
   system's `prepareResources()` together (fetches, decodes, worker jobs), then
   runs `init()` strictly in registry order, awaiting each system's own
   preparation first.
-- **LOD-first fleet.** The fleet boots on `kit-lod.pack`; `kit-full.pack` is
-  requested in the background after reveal, or earlier on a close-view LOD miss,
-  and upgrades placeholders one hull at a time.
+- **LOD-first fleet.** The fleet boots on `kit-lod.pack`. Once decorations open
+  and Wreck Cove's kit settles, `kit-full.pack` loads in the background and
+  upgrades placeholders one hull at a time. A close view does not load it sooner.
 - **Workers.** `src/harbour/ocean/sdf-decode.worker.ts` decodes the NSD1 coast
   SDF and builds its mip chain off the main thread (the level-0 coast channel is
   available first); `src/harbour/sim/warm-legs.worker.ts` warms the first sim
   legs; the persistent planning worker prepares model, routes and first pose.
 - **Lazy UI.** `src/harbour/ui/mount.tsx` mounts the chart-paper overlay on its
-  own React root; `DetailPanels` warms at idle after reveal, and the cemetery
-  narratives and pre-launch book ship as compact separate chunks.
+  own React root. `DetailPanels` (panels, search, ledger) warms at idle after
+  reveal; inside it, the comparison folio, panel explainers, archive rolls,
+  vessel specimen and coin readings are further lazy chunks, as are the postcard
+  press and the audio rites. Cemetery narratives and the pre-launch book ship as
+  compact separate chunks.
 - **Decorations frontier.** Flora, ground cover, port monuments, life and
   identity dressing load only after the first fleet frame
   (`AssetStore.decorationsReady`), so the first-frame byte ledger never sees them.
@@ -124,8 +129,8 @@ contracts.
 ```text
 HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparation
   → atomic model + sim + readiness publication
-  → Engine frame: ordered updates → fleet-frame → Woodblock MRT press → composite → bloom + finish → canvas
-  → overlay UI (React root in src/harbour/ui/) reads services, never the scene
+  → Engine frame: ordered updates → fleet-frame → Woodblock MRT press → composite → bloom + finish → AA + washi → canvas
+  → overlay UI (React root in src/harbour/ui/) reads services, never scene meshes
 ```
 
 - `engine/`: `Engine` (renderer, scene, perspective camera on the bounded
@@ -141,10 +146,12 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
   onto woodblock surface programs, registers the `occlusion` service from the
   BVH, builds the waterfalls and hands its static root to `IslandSystem`, which
   runs the height field, AO and sun rig over it.
-- `CivicSystem` assembles 19 civic kinds from `public/harbour/civic/manifest.json`:
-  mint, burn, shipyard, customs, registry, chartroom, storm station,
-  harbourmaster, keeper's log, eight chain harbour offices, the hull stages and
-  the office works.
+- `public/harbour/civic/manifest.json` defines 19 civic kinds. `CivicSystem`
+  loads 18: nine set-pieces (mint, burn, shipyard, customs, registry, chartroom,
+  storm station, harbourmaster, keeper's log), eight chain harbour offices and
+  the hull stages. `OfficeWorksSystem` lazily loads the nineteenth, the office
+  works. The Bonded Warehouse is not a kit: the archipelago compiler builds it
+  into the cells.
 - Wreck Cove (`src/harbour/fleet/wreck-cove.ts`) stages a 135-slot register: the
   92 dead coins and the 43 frozen runtime coins, each a wreck whose form follows
   its cause family (`src/harbour/fleet/wreck-forms.ts`).
@@ -160,8 +167,10 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
   posed and submitted.
 - `readings/`: binds PSI, off-peg share, DEWS and staleness to the beam, sea
   state, storm cones and fog.
-- `ui/`: the chart-paper overlay (corner mark, hover tag, side panel, ledger,
-  search, chart labels).
+- `ui/`: the chart-paper overlay (corner mark, portolan strip, nautical
+  instruments, hover tag, side panel, ledger, search, chart labels). It reads
+  services; `store.ts` also owns two world cues, the selected boat's `RouteLine`
+  and the landmark-hover uniforms.
 
 ### Woodblock MRT press
 
@@ -174,143 +183,89 @@ HarbourFeed (/api/*, per-endpoint cadence) → off-frame model/worker preparatio
    and depth only. Colour and depth are blitted into the composer input so the
    beam shafts and other scene-linear passes keep working. Pass B then draws the
    non-MRT overlays — additive fire, glows, wakes, lettering — over that depth.
-2. **`WoodblockCompositePass`** (after the NaN scrub) prints the keylines: a
-   pressure-modulated depth-silhouette ring plus RT1 normal creases and
-   object-id edges, gilded rims, and the stale-data sumi fog (the Pharos and
-   the PSI beam stay clear).
+2. **`WoodblockCompositePass`** prints the keylines: a pressure-modulated
+   depth-silhouette ring plus RT1 normal creases and object-id edges, gilded
+   rims, and the stale-data sumi fog (the Pharos and the PSI beam stay clear).
+   The NaN scrub is folded into its scene fetch; there is no separate scrub pass.
 3. **Bloom + `WoodblockFinishEffect`**: hue-preserving softclip (replacing AgX
-   and the LUT), screen-locked washi tooth and the cut-washi haze bands.
-4. **FXAA**, or AMD FSR 1 (EASU + RCAS) when rendering below display DPR.
+   and the LUT), display encode and the cut-washi haze bands.
+4. **FXAA + `WoodblockPaperEffect`**: the screen-locked washi tooth and dither
+   print after the anti-aliasing. Below display DPR, AMD FSR 1 (EASU + RCAS)
+   upscales the FXAA result and RCAS prints the same washi at display resolution.
 
 Secondary solids join the press through one material path: `mats.kit()` in
 `src/harbour/world/materials.ts`, `chainedKitMaterial()` in
 `src/harbour/life/figure-kit.ts`, and `woodblockSolid()` wrap them so they write
 RT1 and get keylines; anything that is not an MRT writer is a Pass-B overlay.
 
-Shader preparation compiles against the real composer target and light state
-in bounded, cancellable 2 ms batches. The governor keeps the current tier
-drawing while one adjacent tier prepares, then publishes it atomically. After
-30 seconds an active batch warns once and keeps its partial work; the driver
-can still finish compilation synchronously on first use.
+Shader preparation compiles against the real composer target and light state in
+bounded, cancellable 2 ms batches. The governor keeps the current tier drawing
+while the next tier prepares, then publishes it atomically; severe overload may
+bypass intermediate rungs and drop straight to Low. After 30 seconds a scenery
+batch warns once and keeps its partial work, while a tier batch is disposed and
+its switch fails, leaving the current tier in place.
 
 `?prof=gpu` enables per-pass GPU profiling with reusable query rings; it is
 measurement tooling, not an alternate rendering mode.
 
 ## Sound and music
 
-Sound is opt-in. First paint loads 0 B of core audio JavaScript or media.
-Permissions-Policy denies autoplay. A Sound click, `M`, a popover mode
-selection or a remembered-on gesture outside the controls can start the
-`AudioContext` and load the core modules under `src/harbour/audio/`.
+Sound is opt-in and loads nothing at first paint. Behaviour (modes, cue rules,
+harmony, recovery, reduced motion, the three-option hybrid score and its sample
+policy) is specified in
+[CONTRACTS.md](./CONTRACTS.md#sound-and-reduced-motion); this table owns where it
+lives under `src/harbour/audio/`.
 
-The current mixer is a 4-bus engine (`src/harbour/audio/engine/`):
-ambience (HPF 45 Hz, 561 Hz pocket, 3.35 kHz fatigue cut, snow shelf and
-stale/fog veil), music (flat 0 dB 160 Hz low shelf, veil, attention trim), world cue and
-a dry ui-foley bus (HPF 120 Hz, never ducked) into one master chain with a
-32-voice cap (20 music, 5 world with up to 8 idle music seats borrowed when
-music is off, 2 ui, 5 ceremonial) and a `≤ 12 MiB` PCM ledger. Four per-layer
-music sends (`pad`, `lead`, `accomp`, `bass` with a 180 Hz wet HPF) run through
-a lockstep mirrored wet bus (subtracting the legacy dry music send once). The
-primary room is a CSP-safe `?worker&url` 8-line modulated Hadamard FDN reverb
-worklet (`src/harbour/audio/worklets/audio-reverb.worklet.ts`, URL from
-`src/harbour/audio/worklets/reverb-url.ts`: 4.2 s Day Pavilion ↔ 5.8 s
-Night/Mist with Jot frequency-dependent damping at 8 kHz) behind a 150 Hz
-shared Air HPF (`src/harbour/audio/engine/harbour-air.ts`), falling back lazily
-to compact mono-summed stereo velvet-noise convolution (1.4 s day ↔ 2.2 s
-night; full 1.8 s ↔ 3.0 s when native is forced at `≤ 48 kHz`). The output stage
-starts on a native limiter and hot-swaps to a CSP-safe `?worker&url`
-AudioWorklet lookahead limiter
-(`src/harbour/audio/worklets/audio-limiter.worklet.ts`, URL from
-`src/harbour/audio/worklets/limiter-url.ts`): a same-origin static module asset
-with zero `blob:`/`data:` URLs, zero `SharedArrayBuffer` and zero `_headers`
-relaxation.
+| Module | Owns |
+| --- | --- |
+| `controller.ts`, `SoundToggle.tsx`, `SoundPopover.tsx` | Four modes and settings (`harbour.sound.v2`), the speaker, the lazy popover |
+| `engine/` | 4-bus mixer (ambience, music, world cue, dry ui-foley) into one master chain; 32-voice cap (20 music, 5 world, 2 ui, 5 ceremonial); 12 MiB PCM ledger; cue governor |
+| `worklets/audio-reverb.worklet.ts` | 8-line FDN room, falling back to velvet-noise convolution |
+| `worklets/audio-limiter.worklet.ts` | Lookahead limiter, hot-swapped over a native limiter |
+| `ambience.ts`, `beds/` | Procedural garden beds and weather |
+| `music.ts`, `music/` | `MusicDirector`: seven movements, voice-led chords, `RegisterBag`, Layer C |
+| `synth/` | Eight procedural voices and the sample player |
+| `feed.ts`, `lamp-wave.ts`, `engine/one-third.ts` | World-to-sound inputs, Lamp-Wave chimes, the recovery cue |
+| `sounding-stone.ts`, `unplayed-names.ts` | On-demand audio rites |
+| `legend.ts` | Dependency-free *By ear* wording for the overlay (18 data-coupled cues) |
 
-The build splits audio into six audited lazy chunks (`ambience`, `music`,
-`feed`, `audio-shared`, `audio-limiter.worklet`, `audio-reverb.worklet`). `enforceCoreAudioIsolation()`
-in `vite.config.ts` fails the build if a core audio module lands in any other
-chunk, and `src/harbour/audio/legend.ts` stays dependency-free for the overlay.
-The overlay and *By ear* share the same 18 data-coupled cue mappings.
-`src/harbour/audio/SoundToggle.tsx` owns the speaker control. During playback
-both the speaker and `M` mute. When paused or unavailable, the speaker retries
-and `M` turns sound off. `src/harbour/audio/controller.ts` persists the four
-modes and settings in `harbour.sound.v2` with lossless migration from
-`harbour.sound` and `harbour.music`. The `SoundPopover.tsx` menu and its
-stylesheet load on first open.
-
-`MusicDirector` plays the seven movements of *Nagasaki-e — The Inked Air*
-(`src/harbour/audio/music/`). `RegisterBag` rotates the lead and Layer C adds
-lagoon and harmony gestures. The eight procedural voices in
-`src/harbour/audio/synth/` are silk pluck, felt tine, bamboo flute, reed air,
-warm bass, wood marimba, water harp and struck bronze.
-
-`src/harbour/audio/feed.ts` connects the world to Lamp-Wave chimes
-(`src/harbour/audio/lamp-wave.ts`) and the docking conch for all 10 live
-Titans (`fog < 0.35`, 180 s cap). On stale or unavailable data the *Kentō*
-reed drifts by `+5¢`, easing to `+1.5¢` after 10 minutes. Under reduced
-motion it stays static. The first reading seeds the recovery latch silently.
-A later rising edge triggers the one-shot
-cue in `src/harbour/audio/engine/one-third.ts`. UI foley stays observer-only
-(`src/harbour/audio/engine/ui-foley.ts`).
-
-The [sound contract](./CONTRACTS.md#sound-and-reduced-motion) covers three
-layers of the hybrid score.
-
-- **Option A** plays the complete score procedurally. Voice-led chords change
-  every 4–8 s within seven chapter keys, with thirds, sevenths and ninths.
-  An evolving stereo shō pad and crossfaded warm bass cover 95–100% of the
-  music beneath solo rests. The lead rotates through felt piano, breathy
-  legato flute and silk pluck. Quieter 2–4 kHz shore and waterfall beds leave
-  room for `koiRipples` droplets and the stereo Pharos breath. The default
-  volume is unity (step 10). A rising
-  glass-bronze bloom (`D4–A4–E5–F♯5–A5`) marks easing stress.
-- **Option B** adds a brook and one diurnal bed. Ambience swaps songbirds
-  for crickets when the night weight reaches 0.55 and restores birds below
-  0.45. Keeping the current bed between thresholds avoids repeated swaps at
-  twilight.
-- **Option C** progressively loads sparse multisamples of koto, piano, flute
-  and hand bell. Music pins the complete koto set and releases the procedural
-  silk bank once koto can take over. All samples decode at their source rate
-  (16 or 24 kHz) and share the engine's 12 MiB PCM ledger. If a sample fails
-  to load or fit, the procedural voice plays immediately.
-
-The build hashes the 22 CC0-1.0 MP3s (599,598 B), rewrites their paths in
-`public/harbour/audio/manifest.json` and hashes the resulting manifest.
-[Audio provenance](./AUDIO_PROVENANCE.md) records each source. Only the lazy
-`audio-shared` chunk carries the manifest URL. The loader waits for Sound
-opt-in, skips requests with `Save-Data` and aborts pending work on pause or
-disposal. First paint includes 0 B of audio media.
-
-The offline mix gate uses procedural synthesis alone by default.
-Run `npm run audio:gate -- --hybrid` to decode the full set once per page
-before rendering. The `p4-garden` gate checks program loudness at −20 ± 1.5
-LUFS and allows up to 3.5 LU of mono fold-down loss with a separate mono
-audibility check. The proposed waiver for 17 LU loudness range and music
-13 LU above ambience was rejected.
+The build splits audio into eight audited lazy chunks: `ambience`, `music`,
+`feed`, `audio-shared`, `audio-limiter.worklet`, `audio-reverb.worklet`,
+`sounding-stone` and `unplayed-names`. `enforceCoreAudioIsolation()` in
+`vite.config.ts` fails the build if a core audio module lands in any other chunk.
+Both worklets are same-origin `?worker&url` assets, with no `blob:`/`data:` URL,
+`SharedArrayBuffer` or header relaxation
+([SECURITY_HEADERS.md](./SECURITY_HEADERS.md)). Only `audio-shared` carries the
+hashed manifest URL of the 22 recordings
+([Audio provenance](./AUDIO_PROVENANCE.md)). The offline mix gate is described in
+[TESTING.md](./TESTING.md#audio-qa).
 
 ## Browser-local reading
 
-The Harbourmaster's “Since your last reading” keeps one browser-local
-observation at localStorage key `pharosville.reading.v1`, bounded to 64 KiB of
-UTF-8 JSON: save and source times, methodology identities, PSI, covered off-peg
-coin IDs and per-ID supply values and buckets. Older schema versions,
-malformed, oversized or future-dated records are no baseline. One replacement
-is scheduled at idle after coherent readings arrive; “Forget saved reading”
-removes it for the visit. This record is never transmitted.
+The Harbourmaster's “Since your last reading” uses the localStorage key
+`pharosville.reading.v2`, bounded to 64 KiB of UTF-8 JSON
+(`src/harbour/ui/harbour-report/digest.ts`). It holds the latest full observation
+(save and source times, methodology identities, PSI, covered off-peg coin IDs,
+per-ID supply values and buckets) plus up to 32 compact visit marks, which the
+Tide Stone and One Revolution also read. A `pharosville.reading.v1` record
+migrates losslessly on the next save. Malformed, oversized or future-dated
+records are no baseline. One save is scheduled at idle after coherent readings
+arrive; “Forget saved reading” removes it for the visit. Nothing is transmitted.
 
 ## Contracts and budgets
 
-Bundle caps are enforced by `npm run check:bundle-size`
-(`scripts/bundle-budgets.mjs`) and first-frame bytes by `npm run perf:bytes`;
-both are listed in `RUNTIME_FACTS.md`. Frame time and looks are judged only on
-the real GPU with `npm run preview` (`scripts/harbour/shot.mjs`); see
-[TESTING.md](./TESTING.md).
+Bundle caps (`scripts/bundle-budgets.mjs`, listed in
+[RUNTIME_FACTS.md](./RUNTIME_FACTS.md)) are enforced by
+`npm run check:bundle-size`; first-frame and media byte ceilings
+(`scripts/perf/budgets.json`) by `npm run perf:bytes`. Frame time and looks are
+judged only on the real GPU with `npm run preview`; see [TESTING.md](./TESTING.md).
 
 ## Validation
 
 ```bash
 npx vitest run src/harbour
 npm test
-npm run world:check
+npm run world:check -- --stage .
 npm run check:viewport-gate
 npm run validate:docs
 npm run test:visual

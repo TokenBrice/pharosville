@@ -4,10 +4,10 @@ afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.resetModules(); 
 
 it.each([
   ["", []],
-  ["?extras=none", ["crowns", "twilight", "nightsky", "storm", "precip", "score", "supersample", "spray", "godrays", "fsr"]],
+  ["?extras=none", ["crowns", "twilight", "storm", "precip", "spray", "fsr"]],
   ["?extras=all", []],
-  ["?extras=-spray,-godrays,-fsr", ["spray", "godrays", "fsr"]],
-  ["?extras=-crowns,+spray,-score,+score", ["crowns"]],
+  ["?extras=-spray,-storm,-fsr", ["storm", "spray", "fsr"]],
+  ["?extras=-crowns,+spray,-storm,+storm", ["crowns"]],
   ["?extras=-unknown,+unknown,crowns", []],
   ["?extras=-spray,+spray,-spray", ["spray"]],
   ["?extras=%2Bspray,-precip", ["precip"]],

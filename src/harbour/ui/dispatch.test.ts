@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import type { DewsBand, HarbourModel, HarbourPayloads } from "../model/types";
-import { buildHarbourDispatch } from "./dispatch";
-import { readDispatch } from "./DispatchSlip";
+import { readDispatch } from "./dispatch";
 
 const NOW = Date.UTC(2026, 11, 13, 12);
 const row = (id: string, symbol: string, supply: number, chains: Record<string, number> = { Ethereum: supply }) => ({
@@ -45,69 +44,51 @@ function snapshot(): HarbourModel {
 
 describe("the harbour dispatch", () => {
   it("reads the captured calm-sea plate: PSI, 28 individual alerts and Inspect HCHF, with no invented flow", () => {
-    const d = buildHarbourDispatch(snapshot())!;
-    expect(d.headline).toBe("PSI 94.1 · 28 coins at Alert or worse");
-    expect(d.severity).toBe("warn");
-    expect(d.cta).toEqual({ label: "Inspect HCHF", subject: { kind: "boat", id: "hchf-hedera-swiss-franc" } });
-    const alerts = d.entries.filter((e) => e.kind === "alert");
-    expect(alerts.map((e) => e.headline)).toEqual(["HCHF · DEWS Warning 75", "dEURO · DEWS Warning 73", "AL0 · DEWS Warning 70"]);
-    expect(alerts[0]).toMatchObject({ severity: "warn", target: { kind: "boat", id: "hchf-hedera-swiss-franc" }, sourceTimeMs: NOW - 416_000 });
-    expect(alerts[0].detail).toBe("28 coins at Alert or worse · supply-weighted weather Calm");
-    // a null net is never a $0 claim, and there is no flow entry at all
-    expect(d.entries.some((e) => e.kind === "flow")).toBe(false);
-    expect(JSON.stringify(d)).not.toMatch(/\$0\b/);
-    // the featured voyage is the largest multi-chain vessel, captioned as reported supply by chain
-    const voyage = d.entries.find((e) => e.kind === "voyage")!;
-    expect(voyage.target).toEqual({ kind: "boat", id: "usdt-tether" });
-    expect(voyage.detail).toMatch(/reported supply/);
-    // salience: warnings before the calm entries
-    expect(d.entries.map((e) => e.kind)).toEqual(["alert", "alert", "alert", "voyage"]);
-    for (const e of d.entries) expect(e.id && e.headline && e.detail).toBeTruthy();
-  });
-
-  it("leads with the Shoals when coins are off peg, and inspects the worst depeg", () => {
-    const m = snapshot();
-    m.readings.shoals = [{ id: "deuro-deuro", bps: 120, supply: 9e5 }, { id: "alert-5", bps: -410, supply: 1.5e6 }, { id: "quiet-coin", bps: 60, supply: 2e9 }];
-    const d = buildHarbourDispatch(m)!;
-    expect(d.headline).toBe("PSI 94.1 · 3 depegs on The Shoals");
-    expect(d.severity).toBe("alarm");
-    expect(d.cta).toEqual({ label: "Inspect AL5", subject: { kind: "boat", id: "alert-5" } });
-    expect(d.entries.slice(0, 3).map((e) => [e.kind, e.headline])).toEqual([
-      ["depeg", "AL5 410 bps off peg"], ["depeg", "dEURO 120 bps off peg"], ["depeg", "QUIET 60 bps off peg"],
+    const d = readDispatch(snapshot());
+    expect(d.psi).toEqual({ score: 94.1, band: "BEDROCK" });
+    expect(d.alerts).toHaveLength(28);
+    expect(d.lead?.symbol).toBe("HCHF");
+    expect(d.alerts?.slice(0, 3).map((b) => [b.symbol, b.dews, b.dewsScore])).toEqual([
+      ["HCHF", "WARNING", 75], ["dEURO", "WARNING", 73], ["AL0", "WARNING", 70],
     ]);
-    // a coin already listed off peg is not listed again as a warning
-    expect(d.entries.filter((e) => e.kind === "alert").map((e) => e.target.id)).not.toContain("deuro-deuro");
+    expect(d.depegs).toBeNull();
+    expect(d.extras).toHaveLength(1);
+    expect(d.extras[0].target).toEqual({ kind: "boat", id: "usdt-tether" });
+    expect(d.extras[0].detail).toMatch(/reported supply/);
   });
 
-  it("says calm only when genuinely quiet, and only names what current readings support", () => {
+  it("leads with the worst confirmed depeg and keeps both registers complete", () => {
+    const m = snapshot();
+    for (const [id, bps] of [["deuro-deuro", 120], ["alert-5", -410], ["quiet-coin", null]] as const) {
+      Object.assign(m.boats.find((b) => b.id === id)!, { activeDepeg: true, pegDeviationBps: bps });
+    }
+    const d = readDispatch(m);
+    expect(d.lead?.id).toBe("alert-5");
+    expect(d.depegs?.map((b) => b.symbol)).toEqual(["AL5", "dEURO", "QUIET"]);
+    expect(d.alerts).toHaveLength(28);
+  });
+
+  it("distinguishes empty observed registers from missing readings", () => {
     const m = snapshot();
     m.boats = m.boats.map((b) => ({ ...b, dews: "CALM" as const }));
-    const quiet = buildHarbourDispatch(m)!;
-    const vessels = m.boats.filter((b) => b.state !== "wrecked").length;
-    expect(quiet.headline).toBe(`PSI 94.1 · Calm watch across ${vessels} vessels`);
-    expect(quiet.cta).toBeNull();
-    expect(buildHarbourDispatch(null)).toBeNull();
+    expect(readDispatch(m)).toMatchObject({ alerts: [], depegs: null, lead: null });
+    m.boats = m.boats.map((b) => ({ ...b, pegDeviationBps: 0 }));
+    expect(readDispatch(m)).toMatchObject({ alerts: [], depegs: [], lead: null });
+    expect(readDispatch(null)).toEqual({ alerts: null, depegs: null, lead: null, psi: null, extras: [] });
   });
 
-  it("never declares a calm watch on stale or missing stress (or peg) readings: it names the gap", () => {
-    const vessels = (m: HarbourModel) => m.boats.filter((b) => b.state !== "wrecked").length;
-    // stale stress readings are no alerts, and no calm either; an unlit Pharos is no score
-    const stale = snapshot();
-    stale.truth.stress.state = "stale";
-    stale.readings.psi = { ...stale.readings.psi, lit: false };
-    const d = buildHarbourDispatch(stale)!;
-    expect(d.headline).toBe(`Stress readings stale · ${vessels(stale)} vessels on the register`);
-    expect(d.headline).not.toMatch(/calm/i);
-    expect(d.entries.some((e) => e.kind === "alert")).toBe(false);
-    expect(d.cta).toBeNull();
-    const missing = snapshot();
-    missing.truth.stress.state = "unknown";
-    expect(buildHarbourDispatch(missing)!.headline).toBe(`PSI 94.1 · Stress readings unavailable · ${vessels(missing)} vessels on the register`);
-    // quiet stress but a stale peg feed: nothing can say no coin is off peg
-    const peg = snapshot();
-    peg.boats = peg.boats.map((b) => ({ ...b, dews: "CALM" as const }));
-    peg.truth.pegSummary.state = "stale";
-    expect(buildHarbourDispatch(peg)!.headline).toBe(`PSI 94.1 · Peg readings stale · ${vessels(peg)} vessels on the register`);
+  it("withholds stale or missing registers even if the model retains observations", () => {
+    const m = snapshot();
+    m.boats[0].activeDepeg = true;
+    m.truth.stress.state = "stale";
+    m.readings.psi.lit = false;
+    expect(readDispatch(m)).toMatchObject({ alerts: null, psi: null, lead: { id: m.boats[0].id } });
+    m.truth.stress.state = "unknown";
+    m.truth.pegSummary.state = "stale";
+    expect(readDispatch(m)).toMatchObject({ alerts: null, depegs: null, lead: null });
+    m.truth.stress.state = m.truth.pegSummary.state = "current";
+    m.truth.stablecoins.state = "stale";
+    expect(readDispatch(m)).toMatchObject({ alerts: null, depegs: null, lead: null, extras: [] });
   });
 
   it("names the largest fully covered and valued net flow, never a partial one", () => {
@@ -119,7 +100,7 @@ describe("the harbour dispatch", () => {
       { stablecoinId: "usdc-circle", mintVolume24hUsd: 1e8, burnVolume24hUsd: 4e8, netFlow24hUsd: -3e8, netFlow7dUsd: null, coverage: covered, valuation: complete },
       { stablecoinId: "quiet-coin", mintVolume24hUsd: 2e8, burnVolume24hUsd: 1e8, netFlow24hUsd: 1e8, netFlow7dUsd: null, coverage: covered, valuation: { window24h: { completeness: "partial" as const } } },
     ];
-    const flow = buildHarbourDispatch(m)!.entries.find((e) => e.kind === "flow")!;
+    const flow = readDispatch(m).extras.find((e) => e.id.startsWith("flow:"))!;
     expect(flow.headline).toBe("USDC −$300M net burned in 24 h");
     expect(flow.target).toEqual({ kind: "boat", id: "usdc-circle" });
     expect(flow.detail).toBe("Largest fully covered net flow · on ethereum, tron, arbitrum, base");

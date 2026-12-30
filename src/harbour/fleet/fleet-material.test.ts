@@ -199,6 +199,8 @@ describe("W3 fleet shaders, E15 _AO, docked diversity & Top-10 Titans", () => {
     const aPaint = baked.getAttribute("aPaint") as THREE.BufferAttribute;
     const color = baked.getAttribute("color") as THREE.BufferAttribute;
     expect(aPaint.itemSize).toBe(3);
+    // The yard box is not a fitted tube. A rejected fit has zero radius at either end.
+    for (let i = 0; i < n; i++) expect(aPaint.getY(i)).toBe(0);
     expect(aPaint.getZ(0)).toBeCloseTo(0.55, 5);
     expect(aPaint.getZ(n)).toBeCloseTo(1.0, 5);
     // yard authored color is preserved instead of forced tarred brown

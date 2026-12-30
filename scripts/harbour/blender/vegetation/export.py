@@ -24,7 +24,8 @@ import sys
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, gzip_file, install, manifest_lock
 OUT_DIR = os.path.join(ROOT, 'outputs', 'terrain-veg-overhaul')
 FLORA_BIN = os.path.join(ROOT, 'public', 'harbour', 'archipelago-flora.bin')
 sys.path.insert(0, HERE)
@@ -66,13 +67,6 @@ def export_raw_glb(objs, path):
         export_texcoords=False,
         export_attributes=True,
     )
-
-
-def run_meshopt(src, dst):
-    # 'high' = 'medium' quantization (14-bit positions, 8-bit COLOR_0, raw FLOAT32 _SWAY) plus the 8-bit OCTAHEDRAL
-    # filter on NORMAL in place of 10-bit int16 normals (decoded error: mean 0.36 deg, max 1.15 deg); as the ports kit.
-    subprocess.run(['node', os.path.join(ROOT, 'scripts/harbour/meshopt.mjs'), src, dst, 'high'],
-                   check=True, timeout=600)
 
 
 def parse_glb_summary(path, read_raw_sway=False):
@@ -167,6 +161,11 @@ def flora_counts(path=FLORA_BIN):
 def main():
     flags = cli_flags()
     os.makedirs(OUT_DIR, exist_ok=True)
+    with export_dirs(OUT_DIR) as (_, raw_dir, staging):
+        build(flags, raw_dir, staging)
+
+
+def build(flags, raw_dir, staging):
     planted = flora_counts()
     for name in vp.SHELF_PROTOTYPES:
         assert planted[name] == 0, (
@@ -180,10 +179,11 @@ def main():
 
     bl_stats = {o.name: vp.compute_stats(o) for o in objs}
 
-    raw_glb = os.path.join(OUT_DIR, 'vegetation.raw.glb')
-    preview_glb = os.path.join(OUT_DIR, 'vegetation.preview.glb')
+    raw_glb = os.path.join(raw_dir, 'vegetation.raw.glb')
+    preview_glb = os.path.join(staging, 'vegetation.preview.glb')
     export_raw_glb(objs, raw_glb)
-    run_meshopt(raw_glb, preview_glb)
+    # High keeps _SWAY as FLOAT32 and applies the 8-bit OCTAHEDRAL filter to NORMAL.
+    compress(raw_glb, preview_glb, level='high', timeout=600)
 
     raw_info = parse_glb_summary(raw_glb, read_raw_sway=True)
     glb_info = parse_glb_summary(preview_glb, read_raw_sway=False)
@@ -321,23 +321,6 @@ def main():
     print('=' * 138 + '\n')
     assert budget_ok, f"Brotli-11 size {wire['brotli11'] / 1024:.1f} KB exceeds 185.0 KB budget!"
 
-    # Publish to public/harbour/flora/vegetation.glb (+ deterministic gzip -9 -n sibling unless --no-compress;
-    # `npm run harbour:compress` owns the .gz otherwise). --no-publish leaves public/ untouched.
-    if '--no-publish' in flags:
-        print(f"Preview only (--no-publish): {preview_glb} ({os.path.getsize(preview_glb):,} B)")
-    else:
-        pub_dir = os.path.join(ROOT, 'public', 'harbour', 'flora')
-        os.makedirs(pub_dir, exist_ok=True)
-        pub_glb = os.path.join(pub_dir, 'vegetation.glb')
-        shutil.copyfile(preview_glb, pub_glb)
-        print(f"Published: {pub_glb} ({os.path.getsize(pub_glb):,} B)")
-        if '--no-compress' not in flags:
-            pub_gz = pub_glb + '.gz'
-            r_gz = subprocess.run(['gzip', '-9', '-n', '-c', pub_glb], capture_output=True, check=True)
-            with open(pub_gz, 'wb') as fout:
-                fout.write(r_gz.stdout)
-            print(f"Published: {pub_gz} ({os.path.getsize(pub_gz):,} B)")
-
     stats_out = dict(
         prototypes=rows,
         totals=dict(
@@ -356,8 +339,28 @@ def main():
         sway_component_types=sw_types,
         bytes=dict(raw_unopt=raw_bytes, meshopt=wire['raw'], gzip9=wire['gzip9'], brotli11=wire['brotli11']),
     )
-    with open(os.path.join(OUT_DIR, 'vegetation-stats.json'), 'w') as f:
+    stats = os.path.join(staging, 'vegetation-stats.json')
+    with open(stats, 'w', encoding='utf-8', newline='\n') as f:
         json.dump(stats_out, f, indent=2)
+
+    # Keep the documented preview files even when --no-publish leaves public/ untouched.
+    preview = os.path.join(OUT_DIR, 'vegetation.preview.glb')
+    pairs = [(raw_glb, os.path.join(OUT_DIR, 'vegetation.raw.glb')), (preview_glb, preview)]
+    published = []
+    if '--no-publish' not in flags:
+        pub_dir = os.path.join(ROOT, 'public', 'harbour', 'flora')
+        os.makedirs(pub_dir, exist_ok=True)
+        pub_glb = os.path.join(pub_dir, 'vegetation.glb')
+        published.append((preview_glb, pub_glb))
+        if '--no-compress' not in flags:
+            gzip_file(preview_glb)
+            published.append((preview_glb + '.gz', pub_glb + '.gz'))
+    with manifest_lock(os.path.join(OUT_DIR, '.vegetation-manifest.lock')):
+        install([*pairs, *published, (stats, os.path.join(OUT_DIR, 'vegetation-stats.json'))])
+    if not published:
+        print(f"Preview only (--no-publish): {preview} ({os.path.getsize(preview):,} B)")
+    for _, path in published:
+        print(f"Published: {path} ({os.path.getsize(path):,} B)")
 
 
 if __name__ == '__main__':

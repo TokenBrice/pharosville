@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { CameraInput, classifyWheel, PINCH_GAIN, WHEEL_GAIN } from "./input";
 import { CameraRig } from "./camera-rig";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "./motion";
 import type { EngineContext } from "./types";
 
 let now = 0;
@@ -240,6 +240,58 @@ describe("glued drag, tilt keys and the rail", () => {
     expect(f.rig.mode).toBe("rail");
     expect(f.rig.yaw).toBeGreaterThan(yaw);
     f.input.update(1);
+    expect(f.pan).not.toHaveBeenCalled();
+  });
+});
+
+describe("input lifecycle and director hand-over", () => {
+  const curve = { altitudeKnots: [{ distance: 100, pitchDeg: 10, fovDeg: 25 }, { distance: 600, pitchDeg: 40, fovDeg: 25 }] };
+  const moves: Array<[string, (rig: CameraRig) => void]> = [
+    ["flight", (rig) => rig.flyTo({ target: [200, 0, 50], distance: 250, fovDeg: 25, pitchDeg: 20, yawDeg: 0 })],
+    ["chase", (rig) => rig.setChaseTarget(() => ({ x: 0, y: 2, z: 0, vx: 0, vz: 0, heading: 0, berthed: false }), "ship")],
+    ["rail", (rig) => rig.enterWaterlineRail({ points: [[0, 6, 100], [0, 6, 0]], fovDeg: 58, handoffDistance: 136 })],
+  ];
+  it.each(moves)("a coasting fling lets a new %s keep the camera", (_name, move) => {
+    const f = fixture(); f.rig.configure(curve);
+    f.pointer("pointerdown", 0); f.pointer("pointermove", 50); f.pointer("pointerup", 50);
+    f.input.update(1 / 60); expect(f.pan.mock.calls.length).toBeGreaterThan(1);
+    f.pan.mockClear(); move(f.rig);
+    const mode = f.rig.mode, gliding = f.rig.gliding;
+    f.input.update(1 / 60);
+    expect(f.pan).not.toHaveBeenCalled();
+    expect([f.rig.mode, f.rig.gliding]).toEqual([mode, gliding]);
+  });
+
+  it("removes the held-key listeners when disposed mid-press", () => {
+    const f = fixture(); f.rig.configure(curve);
+    const added = vi.spyOn(window, "addEventListener"), removed = vi.spyOn(window, "removeEventListener");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "e" }));
+    const held = added.mock.calls.filter(([type]) => type === "keyup" || type === "blur");
+    expect(held.length).toBeGreaterThan(0);
+    f.input.dispose();
+    for (const [type, listener] of held) expect(removed.mock.calls.some(([t, l]) => t === type && l === listener)).toBe(true);
+  });
+
+  it("leaves Q/E and PgUp/PgDn to an open modal wherever focus is", () => {
+    const f = fixture(); f.rig.configure(curve);
+    const yaw = f.rig.pendingYaw, pitch = f.rig.pendingPitch;
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.setAttribute("open", "");
+    for (const key of ["q", "PageDown"]) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      dialog.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    }
+    expect([f.rig.pendingYaw, f.rig.pendingPitch]).toEqual([yaw, pitch]);
+    dialog.remove();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "q" }));
+    expect(f.rig.pendingYaw).toBeLessThan(yaw);
+  });
+
+  it("drops a pointer that can no longer be captured", () => {
+    const f = fixture();
+    f.el.setPointerCapture = () => { throw new DOMException("gone", "NotFoundError"); };
+    expect(() => f.pointer("pointerdown", 0)).not.toThrow();
+    f.pointer("pointermove", 50);
     expect(f.pan).not.toHaveBeenCalled();
   });
 });

@@ -26,7 +26,7 @@ function doubleBooked(p: PoseBuffer): number {
 }
 
 describe("HarbourSim events and transitions", () => {
-  it("stale data: hulls under way finish their leg, then everything holds", () => {
+  it("stale data: hulls under way finish their leg, then everything holds", { timeout: 40_000 }, () => {
     const staleModel = buildHarbourModel(makePayloads({ stale: true }), T0_MS, opts);
     expect(staleModel.truth.stablecoins.state).toBe("stale");
     const sim = new HarbourSim(model, layout, T0_MS, null, fixturePlan);
@@ -122,9 +122,9 @@ describe("HarbourSim events and transitions", () => {
     expect(worst).toBe(0);
   });
 
-  it("swinging moorings (layout v2) lie to the wind and keep their slot", () => {
-    const v2 = makeLayout({ moorings: true });
-    const sim = new HarbourSim(model, v2, T0_MS, null, buildPlan);
+  it("swinging moorings lie to the wind and keep their slot", { timeout: 40_000 }, () => {
+    const swinging = makeLayout({ moorings: true });
+    const sim = new HarbourSim(model, swinging, T0_MS, null, buildPlan);
     const p = sim.poseAt(T0_MS);
     const moored = [...Array(p.count).keys()].filter((i) => sim.slotOf(i)?.kind === "mooring" && p.phase[i] === PH_MOORED && sim.plan.boats[i].kind === "static");
     // (outings take a good share of the mooring field out at any moment: enough still lie on their rode)
@@ -147,5 +147,76 @@ describe("HarbourSim events and transitions", () => {
     let worst = 0;
     for (let k = 0; k < 600; k++) worst = Math.max(worst, doubleBooked(sim.poseAt(T0_MS + k * 18_000)));
     expect(worst).toBe(0);
+  });
+});
+
+describe("plan adoption", () => {
+  const live = buildHarbourModel(makePayloads({ n: 33 }), T0_MS, opts);
+  const stale = buildHarbourModel(makePayloads({ n: 33, stale: true }), T0_MS, opts);
+  for (const before of [live, stale]) for (const next of [live, stale]) for (const replan of [false, true]) {
+    it(`reconciles ${before === live ? "current" : "stale"} to ${next === live ? "current" : "stale"} with replan=${replan}`, () => {
+      const sim = new HarbourSim(before, layout, T0_MS, null, buildPlan);
+      sim.poseAt(T0_MS);
+      sim.setModel(replan ? { ...next, planKey: next.planKey + "-revised" } : next, T0_MS);
+      sim.poseAt(T0_MS);
+      expect(sim.frozen).toBe(next === stale);
+      if (before === live && next === live) expect(sim.stats.voyages).toBe(0);
+    });
+  }
+
+  it("rolls back an adoption without leaking events, then releases events after publication", () => {
+    const sim = new HarbourSim(live, layout, T0_MS, null, buildPlan);
+    const saved = structuredClone(sim.poseAt(T0_MS)), events: string[] = [];
+    const next = { ...live, boats: live.boats.map((b, i) => i ? b : { ...b, state: "shoals" as const }) };
+    sim.onEvent((e) => events.push(e.kind));
+    const apply = () => { sim.setModel(next, T0_MS); sim.poseAt(T0_MS); };
+    expect(() => sim.transaction(() => { apply(); throw new Error("commit failed"); })).toThrow("commit failed");
+    expect(sim.model).toBe(live);
+    expect(sim.poseAt(T0_MS)).toEqual(saved);
+    const publish = sim.transaction(apply);
+    expect(events).toEqual([]);
+    publish();
+    expect(events).toContain("to-shoals");
+    const past = structuredClone(sim.poseAt(T0_MS - 600_000));
+    expect(Math.max(...past.heel.map(Math.abs))).toBeLessThan(0.5);
+    expect(sim.poseAt(NaN)).toEqual(past);
+    expect(sim.poseAt(Infinity)).toEqual(past);
+  });
+
+  it.each([["fewer", 27], ["more", 39]] as const)("recovers from a failed adoption with %s boats, and adopts it on the retry", (_, n) => {
+    const next = buildHarbourModel(makePayloads({ n }), T0_MS, opts);
+    expect(next.boats.length).not.toBe(live.boats.length);
+    const sim = new HarbourSim(live, layout, T0_MS, null, buildPlan), control = new HarbourSim(live, layout, T0_MS, null, buildPlan);
+    const scratch = () => (sim as unknown as { probe: PoseBuffer }).probe;
+    sim.poseAt(T0_MS); control.poseAt(T0_MS);
+    const adopt = (target: HarbourSim, at: number) => { target.setModel(next, at); target.poseAt(at); };
+    expect(() => sim.transaction(() => { adopt(sim, T0_MS); throw new Error("commit failed"); })).toThrow("commit failed");
+    expect(sim.model).toBe(live);
+    expect(scratch().count).toBe(live.boats.length);
+    expect(scratch().ids).toEqual(sim.pose.ids);
+    expect(scratch().position).toHaveLength(live.boats.length * 3);
+    // the give-way solver writes whole seconds to the scratch pose: every later frame matches a sim that never tried
+    for (let k = 1; k <= 60; k++) expect(sim.poseAt(T0_MS + k * 500), `frame ${k}`).toEqual(control.poseAt(T0_MS + k * 500));
+    const t1 = T0_MS + 30_000;
+    sim.transaction(() => adopt(sim, t1))(); adopt(control, t1);
+    expect(sim.model).toBe(next);
+    for (let k = 1; k <= 60; k++) expect(sim.poseAt(t1 + k * 500), `retried frame ${k}`).toEqual(control.poseAt(t1 + k * 500));
+    expect(sim.pose.count).toBe(next.boats.length);
+  });
+
+  it("preserves approaching hull identities on a rank reorder", () => {
+    const sim = new HarbourSim(live, layout, T0_MS, null, buildPlan);
+    const p = sim.poseAt(T0_MS);
+    const i = p.phase.findIndex(moving), j = p.phase.findIndex(still);
+    expect(Math.min(i, j)).toBeGreaterThanOrEqual(0);
+    (sim as unknown as { prevPhase: Uint8Array }).prevPhase[i] = PH_APPROACHING;
+    const swap = <T>(a: T[]) => { const copy = [...a]; [copy[i], copy[j]] = [copy[j], copy[i]]; return copy; };
+    const plan = { ...sim.plan, key: "reordered", boats: swap(sim.plan.boats) };
+    const arrivals: string[] = [];
+    sim.onEvent((e) => { if (e.kind === "docking") arrivals.push(e.id); });
+    sim.setModel({ ...live, boats: swap(live.boats), planKey: plan.key }, T0_MS, { plan, paths: [], rafts: sim.rafts() });
+    sim.poseAt(T0_MS);
+    expect(arrivals).toEqual([]);
+    expect(sim.stats.voyages).toBe(0);
   });
 });

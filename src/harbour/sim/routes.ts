@@ -160,7 +160,7 @@ export interface LegControl {
   unreachable?: boolean;
 }
 
-/** v3 routing options: the hull's class (for her air-draft profile) and whether the leg avoids every conflict zone. */
+/** Routing options: the hull's class (for her air-draft profile) and whether the leg avoids every conflict zone. */
 export interface RouteOptions { avoidZones?: boolean }
 
 /**
@@ -169,8 +169,8 @@ export interface RouteOptions { avoidZones?: boolean }
  */
 export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: number; z: number; h: number } | null, to: Slot, loa: number, beam = loa * 0.32, via: readonly Vec2[] | null = null, opts: RouteOptions = {}): LegControl {
   const g = L.graph;
-  // v3: lanes this hull may not sail (profile mask, air draft under a span, avoided conflict zones)
-  const blocked = L.v3 ? blockedHops(L, profileFor(L, loa, beam), !!opts.avoidZones) : null;
+  // lanes this hull may not sail (profile mask, air draft under a span, avoided conflict zones)
+  const blocked = blockedHops(L, profileFor(L, loa, beam), !!opts.avoidZones);
   const extras: PathExtras = { keepOff: L.keepOff, hard: L.hard, windFrom: L.windFrom };
   // ---- where the hull leaves from
   const berthLike = !!from && (from.mode === "alongside" || from.mode === "finger" || from.mode === "pontoon");
@@ -258,10 +258,10 @@ export function legControlPoints(L: SimLayout, from: Slot | null, at: { x: numbe
   let rp: Vec2[] = via
     ? [...(startNode >= 0 ? [[g.x[startNode], g.z[startNode]] as Vec2] : []), ...via]
     : route!.map((k) => [g.x[k], g.z[k]] as Vec2);
-  // v3: an explicit answer when no lane joins the ends for this hull (never a straight line across islands)
-  const unreachable = !!L.v3 && !via && startNode >= 0 && to.inNode >= 0 && startNode !== to.inNode && route!.length === 0;
-  // v3: bridge-span control points on the route (never cut, skipped, detoured or smoothed)
-  const pins: Vec2[] = route && g.pinned ? route.flatMap((k, i) => (g.pinned![k] ? [rp[i]] : [])) : [];
+  // an explicit answer when no lane joins the ends for this hull (never a straight line across islands)
+  const unreachable = !via && startNode >= 0 && to.inNode >= 0 && startNode !== to.inNode && route!.length === 0;
+  // bridge-span control points on the route (never cut, skipped, detoured or smoothed)
+  const pins: Vec2[] = route ? route.flatMap((k, i) => (g.pinned[k] ? [rp[i]] : [])) : [];
   const isPin = (p: Vec2) => pins.includes(p);
   const firstPin = pins.length ? rp.indexOf(pins[0]) : Infinity, lastPin = pins.length ? rp.indexOf(pins[pins.length - 1]) : -1;
   let arr = arrive;

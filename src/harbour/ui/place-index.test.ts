@@ -119,6 +119,14 @@ describe("the place index over the production layout", () => {
 });
 
 describe("deep-link aliases", () => {
+  it.each(["coin", "ship"])("preserves shared alias and chart precedence for ?%s=", (key) => {
+    const search = `?${key}=ship.USDC-Circle&place=passage`;
+    const hash = "#chart=1&sel=place.pharos";
+    expect(parseSubjectAliases({ search, hash })).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, chart: true, alias: key });
+    expect(parseSubjectAliases({ search: search + "&chart=0", hash }).chart).toBe(false);
+    expect(parseSubjectAliases({ search: search + "&sel=", hash })).toMatchObject({ subject: null, invalid: true });
+  });
+
   it("normalizes coin / ship / chain / place to a canonical subject, keeping sel authoritative", () => {
     expect(parseSubjectAliases({ search: "?coin=usdt-tether", hash: "" })).toMatchObject({ subject: { kind: "ship", id: "usdt-tether" }, alias: "coin", invalid: false });
     expect(parseSubjectAliases({ search: "?ship=usdc-circle", hash: "" }).subject).toEqual({ kind: "ship", id: "usdc-circle" });

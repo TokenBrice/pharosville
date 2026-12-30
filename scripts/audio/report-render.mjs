@@ -11,6 +11,7 @@
  * Only node:zlib (deflate) and its own CRC32/PNG encoder are used. All helpers are exported pure so
  * src/harbour/audio/mix-report.test.ts can verify the PNG magic/determinism and markdown without I/O.
  */
+import { parseArgs } from "node:util";
 import { deflateSync } from "node:zlib";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -111,6 +112,7 @@ function heat(v) {
   return [last[0], last[1], last[2], 255];
 }
 
+const reportPassed = (report) => report?.pass === true && !report.targets?.some((target) => target.pass === false);
 const num = (v) => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** Fixed-scale summary: loudness and laptop bars (-48…-6 LUFS) + true-peak column (-12…0 dBTP). */
@@ -140,7 +142,8 @@ export function renderSummaryPng(report) {
   names.forEach((name, i) => {
     const row = scenes[name] ?? {};
     const y = top + i * rowH;
-    const passing = row.truePeak == null ? false : row.truePeak <= -1;
+    const target = report.targets?.find((t) => t.id === `${name}-true-peak`);
+    const passing = target ? target.pass === true : num(row.truePeak) != null && row.truePeak <= -1;
     const rowLabel = passing ? [74, 196, 160, 255] : [236, 86, 92, 255];
     rect(c, 16, y + 9, 24, y + 17, rowLabel);
     const integrated = num(row.integrated);
@@ -160,7 +163,7 @@ export function renderSummaryPng(report) {
     const tp = num(row.truePeak);
     if (tp != null) {
       const x = scaleX(tp, TRUEPEAK_SCALE.min, TRUEPEAK_SCALE.max, tpStart, tpEnd);
-      rect(c, x - 2, y + 5, x + 3, y + 14, tp <= -1 ? [74, 196, 160, 255] : [246, 72, 76, 255]);
+      rect(c, x - 2, y + 5, x + 3, y + 14, passing ? [74, 196, 160, 255] : [246, 72, 76, 255]);
     } else {
       rect(c, tpStart, y + 6, tpStart + 20, y + 12, [120, 40, 44, 255]);
     }
@@ -168,33 +171,40 @@ export function renderSummaryPng(report) {
   return encodePng(width, height, c.data);
 }
 
-/** Parse a RIFF/WAVE file (16-bit PCM or 32-bit IEEE float); returns sample metadata + interleaved access. */
+/** Parse a RIFF/WAVE file (8/16/24-bit PCM or 32-bit IEEE float); returns sample metadata + interleaved access. */
 export function parseWav(buffer) {
   const b = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
   if (b.length < 12 || b.toString("ascii", 0, 4) !== "RIFF" || b.toString("ascii", 8, 12) !== "WAVE") throw new Error("parseWav: not a RIFF/WAVE file");
-  let offset = 12, format = 1, channels = 2, sampleRate = 48000, bits = 16, dataStart = -1, dataSize = 0;
+  let offset = 12, format, channels, sampleRate, bits, dataStart = -1, dataSize = 0;
   while (offset + 8 <= b.length) {
     const id = b.toString("ascii", offset, offset + 4);
     const size = b.readUInt32LE(offset + 4);
     const start = offset + 8;
-    if (id === "fmt " && start + 16 <= b.length) {
+    if (start + size > b.length) throw new Error(`parseWav: truncated ${id} chunk`);
+    if (id === "fmt ") {
+      if (size < 16) throw new Error("parseWav: invalid fmt chunk");
       format = b.readUInt16LE(start); channels = b.readUInt16LE(start + 2); sampleRate = b.readUInt32LE(start + 4); bits = b.readUInt16LE(start + 14);
     } else if (id === "data") {
-      dataStart = start; dataSize = Math.min(size, b.length - start); break;
+      dataStart = start; dataSize = size; break;
     }
     offset = start + size + (size & 1);
   }
   if (dataStart < 0) throw new Error("parseWav: missing data chunk");
+  if (format === undefined) throw new Error("parseWav: missing fmt chunk");
+  if (!(format === 1 && [8, 16, 24].includes(bits)) && !(format === 3 && bits === 32)) {
+    throw new Error(`parseWav: unsupported format ${format} with ${bits} bits`);
+  }
+  if (!channels || !sampleRate) throw new Error("parseWav: invalid channel count or sample rate");
   const bytesPerSample = bits / 8;
   const frameBytes = bytesPerSample * channels;
-  const frames = frameBytes > 0 ? Math.floor(dataSize / frameBytes) : 0;
+  if (dataSize % frameBytes) throw new Error("parseWav: incomplete sample frame");
+  const frames = dataSize / frameBytes;
   const read = (frame, ch) => {
     const pos = dataStart + frame * frameBytes + ch * bytesPerSample;
     if (format === 3 && bits === 32) return b.readFloatLE(pos);
     if (format === 1 && bits === 16) return b.readInt16LE(pos) / 32768;
     if (format === 1 && bits === 24) return ((b[pos] | (b[pos + 1] << 8) | (b[pos + 2] << 16)) << 8 >> 8) / 8388608;
-    if (format === 1 && bits === 8) return (b[pos] - 128) / 128;
-    return 0;
+    return (b[pos] - 128) / 128;
   };
   return { format, channels, sampleRate, bits, frames, read };
 }
@@ -314,6 +324,11 @@ export function normalizeReport(report) {
     scenes[name] = {
       seconds: round(row.seconds),
       perceptual: row.perceptual ?? null,
+      ambienceSirenCount: num(row.ambienceSirenCount),
+      limiterMode: row.limiterMode ?? null, airMode: row.airMode ?? null, hybridMode: row.hybridMode ?? null,
+      stems: row.stems ?? null, stemSnr: row.stemSnr ?? null,
+      pocketShare: num(row.pocketShare), fatigueShareDb: num(row.fatigueShareDb),
+      oneThirdCount: num(row.oneThirdCount), lampNoteCount: num(row.lampNoteCount), phrases: row.phrases ?? [],
       integrated: round(row.integrated, 2), laptop: round(row.laptop, 2),
       momentaryMax: round(row.momentaryMax, 2), shortTermMax: round(row.shortTermMax, 2), shortTermMin: round(row.shortTermMin, 2),
       lra: round(row.lra, 2), samplePeak: round(row.samplePeak, 2), truePeak: round(row.truePeak, 3),
@@ -329,6 +344,7 @@ export function normalizeReport(report) {
     };
   }
   const targets = Array.isArray(report?.targets) ? report.targets.map((t) => ({
+    ...(t.subset ? { subset: true } : {}),
     id: String(t.id), goal: String(t.goal ?? ""),
     value: typeof t.value === "number" ? round(t.value, 3) : (typeof t.value === "string" ? t.value : null),
     pass: t.pass === true ? true : t.pass === false ? false : null,
@@ -337,7 +353,9 @@ export function normalizeReport(report) {
     schema: "pharosville.audio.mix-normalized/1",
     stage: report?.stage ?? "p4-garden",
     label: report?.label ?? "",
-    pass: report?.pass === true,
+    subset: report?.subset === true, hybridMode: report?.hybridMode ?? null, mute: report?.mute ?? [],
+    allowNativeLimiter: report?.allowNativeLimiter === true, allowNativeAir: report?.allowNativeAir === true,
+    pass: reportPassed(report),
     seed: Number.isFinite(report?.seed) ? report.seed : null,
     sampleRate: Number.isFinite(report?.sampleRate) ? report.sampleRate : null,
     snapshotDigest: report?.snapshot?.digest ?? null,
@@ -354,8 +372,9 @@ export function renderMarkdown(report) {
   const lines = [];
   lines.push("# PharosVille audio review");
   lines.push("");
-  lines.push(`**Result:** ${report?.pass ? "PASS" : "FAIL"}  `);
+  lines.push(`**Result:** ${reportPassed(report) ? "PASS" : "FAIL"}  `);
   lines.push(`**Stage:** ${report?.stage ?? "p4-garden"}  `);
+  if (report?.subset) lines.push("**Scope:** Selected scenes only  ");
   if (report?.label) lines.push(`**Label:** ${report.label}  `);
   if (report?.date) lines.push(`**Captured:** ${report.date}  `);
   if (report?.snapshot?.digest) lines.push(`**Layout v3 digest:** \`${report.snapshot.digest}\`  `);
@@ -366,7 +385,7 @@ export function renderMarkdown(report) {
   lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |");
   for (const name of names) {
     const r = scenes[name] ?? {};
-    lines.push(`| ${name} | ${fmt(r.integrated)} | ${fmt(r.laptop)} | ${fmt(r.truePeak, 2)} | ${fmt(r.lra)} | ${fmt(r.flatness, 3)} | ${fmt(r.stereo?.corr, 3)} | ${Number.isFinite(r.sirenCount) ? r.sirenCount : "—"} |`);
+    lines.push(`| ${name} | ${fmt(r.integrated)} | ${fmt(r.laptop)} | ${fmt(r.truePeak, 2)} | ${fmt(r.lra)} | ${fmt(r.flatness, 3)} | ${fmt(r.stereo?.corr, 3)} | ${num(r.ambienceSirenCount ?? r.sirenCount) ?? "—"} |`);
   }
   lines.push("");
   lines.push("![Summary](summary.png)");
@@ -378,7 +397,7 @@ export function renderMarkdown(report) {
   lines.push("| Status | Target | Value | Goal |");
   lines.push("| --- | --- | ---: | --- |");
   for (const t of targets) {
-    const status = t.pass === null ? "INFO" : t.pass ? "PASS" : "FAIL";
+    const status = t.subset ? "SKIP" : t.pass === null ? "INFO" : t.pass ? "PASS" : "FAIL";
     lines.push(`| ${status} | \`${t.id}\` | ${t.value ?? "—"} | ${String(t.goal ?? "").replaceAll("|", "\\|")} |`);
   }
   lines.push("");
@@ -397,13 +416,13 @@ export function buildReportArtefacts(report, wavBuffer = null) {
 }
 
 async function main(argv) {
-  const args = {};
-  const positional = [];
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (!a.startsWith("--")) { positional.push(a); continue; }
-    const n = argv[i + 1];
-    if (n === undefined || n.startsWith("--")) args[a.slice(2)] = true; else { args[a.slice(2)] = n; i++; }
+  const pathOption = { type: "string" };
+  const { values: args, positionals: positional } = parseArgs({
+    args: argv, allowPositionals: true,
+    options: { in: pathOption, report: pathOption, out: pathOption, "out-dir": pathOption, wav: pathOption },
+  });
+  if (positional.length > 2 || [...positional, ...Object.values(args)].some((value) => !value.trim())) {
+    throw new Error("expected [report.json] [review-dir] [--wav dir]");
   }
   const input = resolve(String(args.in ?? args.report ?? positional[0] ?? "outputs/audio/mix-report.json"));
   const outDir = resolve(String(args.out ?? args["out-dir"] ?? positional[1] ?? "outputs/audio/review"));
@@ -420,7 +439,7 @@ async function main(argv) {
     const priority = ["music-on", "calm", "stroll-garden", "night-summer"];
     const names = Object.keys(report.scenes ?? {});
     for (const name of [...priority.filter((n) => names.includes(n)), ...names.filter((n) => !priority.includes(n))]) {
-      if (panels.length === 4 || (panels.length && !priority.includes(name))) break;
+      if (panels.length === 4) break;
       if (!/^[a-z0-9.-]+$/i.test(name)) continue;
       try {
         panels.push({ name, buffer: await readFile(resolve(wavDir, `${name}.wav`)) });
@@ -435,9 +454,16 @@ async function main(argv) {
   await writeFile(resolve(outDir, "spectrogram.png"), artefacts.spectrogramPng);
   await writeFile(resolve(outDir, "normalized.json"), artefacts.normalizedJson);
   await writeFile(resolve(outDir, "index.md"), artefacts.markdown);
-  console.log(`report-render: ${report.pass ? "PASS" : "FAIL"} · ${Object.keys(report.scenes ?? {}).length} scenes → ${outDir} (summary.png, spectrogram.png, normalized.json, index.md${panels.length ? `, ${panels.length} WAV panels` : ", band spectrogram"})`);
-  return 0;
+  console.log(`report-render: ${reportPassed(report) ? "PASS" : "FAIL"} · ${Object.keys(report.scenes ?? {}).length} scenes → ${outDir} (summary.png, spectrogram.png, normalized.json, index.md${panels.length ? `, ${panels.length} WAV panels` : ", band spectrogram"})`);
+  return reportPassed(report) ? 0 : 1;
 }
 
 const isMain = typeof process !== "undefined" && process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) process.exit(await main(process.argv.slice(2)));
+if (isMain) {
+  try {
+    process.exitCode = await main(process.argv.slice(2));
+  } catch (error) {
+    console.error(`report-render: ${error.message}\nUsage: report-render.mjs [--in report.json] [--out review-dir] [--wav dir]`);
+    process.exitCode = 2;
+  }
+}

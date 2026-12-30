@@ -15,7 +15,10 @@ export function u01(s: string): number {
   return fnv1a(s) / 4294967296;
 }
 
-export const HULL_CLASSES: readonly HullClass[] = ["flagship", "large", "medium", "small", "boat", "skiff"];
+/** Every hull class, largest first. */
+export const CLASS_ORDER: readonly HullClass[] = ["flagship", "large", "medium", "small", "boat", "skiff"];
+/** Nominal hull length by class (m); a layout's own hull table overrides it. */
+export const LOA: Readonly<Record<HullClass, number>> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
 /** Hull class by supply decade (BRIEF scale ladder). */
 export function hullClassFor(usd: number): HullClass {
@@ -58,6 +61,11 @@ function hslToHex(h: number, s: number, l: number): string {
   return `#${hex(r)}${hex(g)}${hex(b)}`;
 }
 
+/** "Hyperliquid L1" → "hyperliquid-l1": the slug of a chain's pier, office plot and crest. */
+export function chainSlug(chain: string): string {
+  return chain.trim().toLowerCase().replace(/\s+/g, "-");
+}
+
 export function pierIdFor(chain: string): string {
-  return "pier-" + chain.toLowerCase().replace(/\s+/g, "-");
+  return "pier-" + chainSlug(chain);
 }

@@ -884,7 +884,8 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 /* ------------------------------------------------------------------ sheets and cards over the world */
 /* Guide and Help share a sheet. Only the reading scrolls so the guide's actions stay within reach. */
 .hb-help, .hb-guide { right: 14px; top: var(--top, 14px); width: min(100% - 28px, 30em); max-height: calc(100dvh - var(--top, 14px) - 14px); }
-.hb-help { z-index: 2; }
+.hb-guide { z-index: 2; }
+.hb-help { z-index: 3; }
 .hb-help-body { padding: 0 var(--s6) var(--s6); }
 .hb-help-preferences { display: grid; gap: var(--s3); margin-top: var(--s5); }
 .hb-guide { --top:72px; padding: var(--s3) var(--s5); }
@@ -910,8 +911,7 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 
 /* ------------------------------------------------------------------ touch and smaller screens
    Touch has no hover: the key strip stays open and its keyboard glyphs step aside; any coarse pointer makes every
-   control a 44 px target. Under 900 px wide the panel is a bottom sheet of at most half the height (store.ts
-   SHEET_BELOW_PX / SHEET_FRACTION keep a flown-to selection clear of it), its text a centred column of 46 em. */
+   control a 44 px target. Under 900 px wide the panel is a bottom sheet of at most half the height, its text a centred column of 46 em. */
 @media (hover: none) {
   :is(.hb-keys, .hb-slip) kbd { display: none; }
   .hb-help { --top:72px; }
@@ -989,3 +989,7 @@ dialog[open] ~ .hb-slip[data-mode="names"], .hb-guide ~ .hb-slip { display: none
 }
 .hb-peek { display: none; }
 @media (max-width: 899.98px) { .hb-panel .hb-peek { display: inline-flex; } .hb-panel[data-peek] { max-height: 88px; overflow: hidden; } }
+
+/* "Choose a ship": a section-captioned list of rows and the family's Cancel (harbour-ui.css), over the veil */
+.hb-ship-chooser.hb-paper { pointer-events: auto; position: fixed; margin: auto; padding: var(--s5) var(--s6); width: min(100vw - 28px, 22em); color: var(--ink); }
+.hb-ship-chooser .hb-control { margin-top: var(--s3); }

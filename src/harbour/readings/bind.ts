@@ -15,7 +15,7 @@
  *   freshness  → sea fog, ONLY when /api/stablecoins is dated stale
  */
 import { bySupply } from "../model/supply";
-import { seaStep } from "../model/readings";
+import { DEWS_LEVEL, seaStep, weatherForLevel } from "../model/readings";
 import type {
   ConditionBand, DewsBand, EndpointKey, EndpointTruth, FlowsReading, HarbourModel, SeaStateReading, StormFlag, StormSignalShape,
 } from "../model/types";
@@ -140,12 +140,6 @@ export function seaStepForShare(share: number): SeaStep {
   return seaStep(share);
 }
 
-const DEWS_LEVEL: Record<DewsBand, number> = { CALM: 0, WATCH: 1, ALERT: 2, WARNING: 3, DANGER: 4 };
-/** Same law as model/readings.ts weatherReading (kept in step; used for the dev override only). */
-export function weatherForLevel(level: number): { cloud: number; wind: number } {
-  return { cloud: Math.min(1, 0.15 + level * 0.22), wind: Math.min(1, 0.2 + level * 0.2) };
-}
-
 /** `globalChange7dPct` is a FRACTION despite its name (see src/systems/supply-tide.ts). */
 export function tideFromFraction(fraction: number | null | undefined): TideReading {
   if (typeof fraction !== "number" || !Number.isFinite(fraction)) return { pct: null, level: 0 };
@@ -156,12 +150,6 @@ export function tideFromPct(pct: number): TideReading {
   if (Math.abs(pct) < TIDE_SLACK_PCT) return { pct, level: 0 };
   const m = Math.min(1, Math.sqrt(Math.abs(pct) / TIDE_FULL_SCALE_PCT));
   return { pct, level: pct < 0 ? -m : m };
-}
-
-/** Gauge height of a percentage on the same compressed scale (for the painted graduations). */
-export function tideLevelForPct(pct: number): number {
-  const m = Math.min(1, Math.sqrt(Math.abs(pct) / TIDE_FULL_SCALE_PCT));
-  return pct < 0 ? -m : m;
 }
 
 /** Mast signal for a weather band: cones = the band's level, pennant at Danger. */
@@ -187,8 +175,6 @@ export interface DeriveInput {
   model: HarbourModel;
   /** /api/chains globalChange7dPct (a fraction), when the payload is present. */
   chainsChange7d: number | null | undefined;
-  /** True once the feed has attempted /api/stablecoins (before that the harbour is SYNCING, not foggy). */
-  stablecoinsAttempted: boolean;
   /** /api/chains rows (name + change30dPct), for the T6 office states. */
   chainRows?: ReadonlyArray<{ name: string; change30dPct?: number | null | undefined }> | undefined;
   /** The previous office states (the works hysteresis). */

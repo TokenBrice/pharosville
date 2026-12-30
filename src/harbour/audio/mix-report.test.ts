@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import {
   centroid, chroma12, crest, cueOverFloor, energyAbove, flatness, inScaleShare, integrated, laptop, loudnessRange, meter, meterFull, octaveBands,
@@ -11,14 +16,14 @@ import { runScoreSim } from "../../../scripts/audio/score-sim.mjs";
 import { AUDIO_GATE_SCENES } from "../../../scripts/pharosville/validate-deploy-gate.mjs";
 import {
   LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, PINNED_LAYOUT_V3_CANONICAL_DIGEST, PINNED_LAYOUT_V3_DIGEST,
-  SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid, sha256Hex, verifyLayoutDigest,
+  SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, cragYawRad, polygonCentroid, sha256Hex, snapshotReceipt, verifyLayoutDigest,
 } from "../../../scripts/audio/v3-snapshots.mjs";
 import layout from "../data/layout.json";
 import { gust } from "../weather/gust";
 import { Feeder } from "./feed";
 import { MUSIC_POLYPHONY } from "./music/sequencer";
 // @ts-expect-error -- plain Node .mjs helper without a declaration file
-import { PNG_MAGIC, SPECTRUM_SCALE, buildReportArtefacts, crc32, encodePng, normalizeReport, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
+import { PNG_MAGIC, SPECTRUM_SCALE, buildReportArtefacts, crc32, encodePng, normalizeReport, parseWav, renderMarkdown, renderSpectrogramPng, renderSummaryPng } from "../../../scripts/audio/report-render.mjs";
 
 /** Self-tests of the offline mix gate's meters (scripts/audio/loudness.mts) against EBU Tech 3341/3342 cases. */
 const SR = 48000;
@@ -609,16 +614,36 @@ describe("offline mix gate: v3 snapshots", () => {
     }
   });
 
-  it("matches Feeder spatial proximity and pan inputs on every v3 snapshot (outer coasts, islandTreeAnchor, gust)", () => {
+  it("keeps the Pharos rotation in radians and converts only the camera fallback from degrees", () => {
+    // The pinned layout has zero rotation, which would hide a second degrees-to-radians conversion.
+    expect(cragYawRad(-Math.PI / 3, 90)).toBe(-Math.PI / 3);
+    expect(cragYawRad(0, 90)).toBe(0);
+    expect(cragYawRad(undefined, 90)).toBeCloseTo(Math.PI / 2, 12);
+    const crag = V3_SNAPSHOTS["pharos-crag"];
+    expect(crag.right[0]).toBeCloseTo(Math.cos(layout.pharos.rotationY), 12);
+    expect(crag.right[1]).toBeCloseTo(-Math.sin(layout.pharos.rotationY), 12);
+  });
+
+  it("hears the arch at Heart and Waterline, the canal monument at Waterline and both falls from Stroll Garden", () => {
+    expect(V3_SNAPSHOTS.heart.inputs.arch).toBe(1);
+    expect(V3_SNAPSHOTS.waterline.inputs).toMatchObject({ arch: 1, monumentTint: 0.8 });
+    expect(V3_SNAPSHOTS["stroll-garden"].inputs.waterfallBalance).toBeCloseTo(0.8504, 4);
+  });
+
+  it("matches Feeder spatial inputs and records the crag yaw on every v3 snapshot", () => {
     const noop = () => {};
     const keys = [
       "zoom", "shore", "shorePan", "shoreBack", "harbour", "reef", "reefPan", "reefBack", "fire", "firePan",
       "mint", "mintPan", "mintBack", "burn", "burnPan", "burnBack", "cove", "covePan", "ship", "shipPan", "shipBack",
       "town", "townPan", "townBack", "trees", "treesPan", "land", "waterfall", "waterfallPan",
-      "garden", "gardenPan", "reserve", "reservePan", "monument", "monumentPan", "paw",
+      "waterfallPan2", "waterfallBalance", "garden", "gardenPan", "reserve", "reservePan",
+      "monument", "monumentPan", "monumentTint", "arch", "paw",
     ] as const;
+    const receipt = snapshotReceipt();
     for (const name of SNAPSHOT_NAMES) {
       const s = V3_SNAPSHOTS[name];
+      expect(Number.isFinite(s.cragYaw), `${name}.cragYaw`).toBe(true);
+      expect(s.cragYaw).toBe(layout.pharos.rotationY);
       const [rx, rz] = s.right, [fx, fz] = s.forward;
       const ctx = {
         services: new Map<string, unknown>([
@@ -646,8 +671,13 @@ describe("offline mix gate: v3 snapshots", () => {
       const fed = feeder.feed(0);
       feeder.dispose();
       for (const k of keys) {
+        expect(Number.isFinite(s.inputs[k]), `${name}.${k}`).toBe(true);
         expect(s.inputs[k], `${name}.${k}`).toBeCloseTo(fed[k] as number, 6);
       }
+      const { waterfallPan2, waterfallBalance, monumentTint, arch } = s.inputs;
+      expect(receipt.snapshots).toMatchObject({
+        [name]: { cragYaw: s.cragYaw, inputs: { waterfallPan2, waterfallBalance, monumentTint, arch } },
+      });
     }
   });
 });
@@ -682,6 +712,48 @@ describe("offline mix gate: staged mix targets", () => {
     "first10s-with-music": goodRow({ phrases: [3.5], stems: { music: -27 }, ambienceSirenCount: 0 }),
     "stroll-garden": goodRow({ integrated: -39, perceptual: { bandsDb: { "60-120": -15, "2k-4k": -20 } } }),
     "night-summer": goodRow({ integrated: -41.5 }),
+  });
+
+  it("grades --scenes calm,storm without substituting calm for arrival", () => {
+    const { calm, storm } = baseScenes();
+    const targets = mixTargets({ calm, storm }, { requiredScenes: ["calm", "storm"] });
+    expect(targets.filter((t) => t.pass === false)).toEqual([]);
+    expect(targets.find((t) => t.id === "arrival-onset")).toMatchObject({ value: null, pass: null, subset: true });
+    expect(targets.find((t) => t.id === "storm-over-calm")).toMatchObject({ value: 8, pass: true });
+    expect(targets.find((t) => t.id === "fatigue-storm-delta")).toMatchObject({ value: 1, pass: true });
+    const missing = mixTargets({ calm }, { requiredScenes: ["calm", "first10s-with-music"] });
+    expect(missing.find((t) => t.id === "arrival-onset")).toMatchObject({ value: null, pass: false });
+  });
+
+  it("grades --scenes storm and distinguishes skipped gates from reported values", () => {
+    const { storm } = baseScenes();
+    const targets = mixTargets({ storm }, { requiredScenes: ["storm"] });
+    expect(targets.filter((t) => t.pass === false)).toEqual([]);
+    for (const id of ["calm-loudness", "arrival-onset", "music-flatness", "unavailable-differs-from-calm", "arrival-first-phrase",
+      "storm-over-calm", "fatigue-storm-delta", "storm-near-over-storm"]) {
+      expect(targets.find((t) => t.id === id), id).toMatchObject({ pass: null, subset: true });
+    }
+    expect(targets.find((t) => t.id === "storm-laptop-loss")?.subset).toBeUndefined();
+    expect(targets.find((t) => t.id === "storm-non-mute")?.pass).toBe(true);
+    const failed = mixTargets({ storm: { ...storm, truePeak: null } }, { requiredScenes: ["storm", "calm"] });
+    expect(failed.filter((t) => t.pass === false).map((t) => t.id)).toEqual(expect.arrayContaining(["storm-true-peak", "calm-missing"]));
+  });
+
+  it("measures all comparisons and prefers plain arrival in a full report", () => {
+    const scenes = Object.fromEntries(STAGE_REQUIRED_SCENES["p4-garden"].map((name) => [name, goodRow({
+      integrated: -38, duty: 0.5, energyAbove250: 0.7, nearClaps: 1, hornOverFloor: 5,
+      ambienceSirenCount: 0, oneThirdCount: 1, lampNoteCount: 6,
+    })]));
+    Object.assign(scenes, baseScenes(), {
+      "stale-kento": goodRow({ stems: { music: -28 }, ambienceSirenCount: 0 }),
+      first10s: goodRow({ firstOnsetSec: 2.5 }),
+    });
+    const targets = mixTargets(scenes);
+    expect(targets.filter((t) => t.subset || t.pass === false)).toEqual([]);
+    expect(targets.find((t) => t.id === "arrival-onset")).toMatchObject({ value: 2.5, pass: true });
+    expect(targets.find((t) => t.id === "storm-over-calm")).toMatchObject({ value: 8, pass: true });
+    expect(targets.find((t) => t.id === "fatigue-storm-delta")).toMatchObject({ value: 1, pass: true });
+    expect(targets.find((t) => t.id === "storm-near-over-storm")).toMatchObject({ value: -7, pass: null });
   });
 
   it("core gates fail null peaks, omit legacy INFO rows and still let requiredScenes narrow a subset", () => {
@@ -994,6 +1066,14 @@ describe("offline mix gate: staged mix targets", () => {
     const targets = mixTargets(gateScenes, { stage: "p4-garden", requiredScenes: AUDIO_GATE_SCENES });
     expect(targets.filter((t) => t.pass === false)).toEqual([]);
     expect(targets.filter((t) => t.id.endsWith("-missing"))).toEqual([]);
+    expect(targets.filter((t) => t.subset).map((t) => t.id)).toEqual([
+      "breeze-over-calm", "warning-over-calm", "rough-over-calm", "storm-rough-over-calm", "storm-near-over-storm",
+    ]);
+    const late = mixTargets({
+      ...gateScenes, calm: { ...gateScenes.calm, firstOnsetSec: 0.5 },
+      "first10s-with-music": { ...gateScenes["first10s-with-music"], firstOnsetSec: 6.5 },
+    }, { requiredScenes: AUDIO_GATE_SCENES });
+    expect(late.find((t) => t.id === "arrival-onset")).toMatchObject({ value: 6.5, pass: false });
     expect(targets.find((t) => t.id === "storm-non-mute")?.pass).toBe(true);
   });
 });
@@ -1094,6 +1174,75 @@ describe("offline mix gate: review renderer", () => {
     expect(renderSpectrogramPng(miniReport).equals(spec)).toBe(true);
   });
 
+  function stereoWav() {
+    const frames = Math.round(0.05 * SR), wav = Buffer.alloc(44 + frames * 8);
+    wav.write("RIFF", 0); wav.writeUInt32LE(36 + frames * 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(3, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(SR, 24); wav.writeUInt32LE(SR * 8, 28);
+    wav.writeUInt16LE(8, 32); wav.writeUInt16LE(32, 34); wav.write("data", 36); wav.writeUInt32LE(frames * 8, 40);
+    for (let i = 0; i < frames; i++) {
+      const v = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / SR);
+      wav.writeFloatLE(v, 44 + i * 8); wav.writeFloatLE(v, 48 + i * 8);
+    }
+    return wav;
+  }
+
+  it("keeps a failed raw peak red even when its display rounds to −1 dBTP", () => {
+    const targets = mixTargets({ calm: { integrated: -39, truePeak: -0.9996 } }, { requiredScenes: ["calm"] });
+    const report = { pass: true, scenes: { calm: { truePeak: -1 } }, targets };
+    expect(normalizeReport(report).pass).toBe(false);
+    expect(renderMarkdown(report)).toContain("**Result:** FAIL");
+    const png: Buffer = renderSummaryPng(report);
+    const idat = png.indexOf("IDAT");
+    const raw = inflateSync(png.subarray(idat + 4, idat + 4 + png.readUInt32BE(idat - 4)));
+    const pixel = (x: number, y: number) => {
+      const i = y * (1 + 4 * png.readUInt32BE(16)) + 1 + 4 * x;
+      return [...raw.subarray(i, i + 3)];
+    };
+    expect(pixel(18, 40)).toEqual([236, 86, 92]);
+    expect(pixel(919, 37)).toEqual([246, 72, 76]);
+  });
+
+  it("rejects missing, malformed, unsupported and truncated WAV chunks", () => {
+    const wav = stereoWav();
+    expect(() => parseWav(wav.subarray(0, -1))).toThrow(/truncated/);
+    wav.writeUInt16LE(16, 34);
+    expect(() => parseWav(wav)).toThrow(/unsupported/);
+    wav.writeUInt32LE(12, 16);
+    expect(() => parseWav(wav)).toThrow(/fmt/);
+    wav.writeUInt32LE(16, 16);
+    wav.write("JUNK", 12);
+    expect(() => parseWav(wav)).toThrow(/missing fmt/);
+  });
+
+  it("retains garden metrics and run options, displaying the gated ambience siren count", () => {
+    const modes = { hybridMode: "hybrid", mute: ["needle"], allowNativeAir: true, allowNativeLimiter: true };
+    const row = {
+      sirenCount: 5, ambienceSirenCount: 0, limiterMode: "native", airMode: "native", hybridMode: "hybrid",
+      stems: { music: -22 }, stemSnr: { activeDiff: 4 }, pocketShare: 0.1, fatigueShareDb: -25,
+      oneThirdCount: 1, lampNoteCount: 6, phrases: [2.25],
+    };
+    const report = { ...modes, scenes: { example: row } };
+    expect(normalizeReport(report)).toMatchObject(report);
+    expect(renderMarkdown(report)).toMatch(/\| example .*\| 0 \|/);
+  });
+
+  it("renders four non-priority WAV panels and returns 1 after writing failed evidence", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "pv-report-"));
+    try {
+      const scenes = Object.fromEntries(["storm", "night", "breeze", "warning", "rough"].map((name) => [name, {}]));
+      const input = join(dir, "report.json");
+      await writeFile(input, JSON.stringify({ pass: false, scenes, wavDir: dir }));
+      for (const name of Object.keys(scenes)) await writeFile(join(dir, `${name}.wav`), stereoWav());
+      const result = spawnSync(process.execPath, ["scripts/audio/report-render.mjs", `--in=${input}`, "--out", dir], { encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stdout).toContain("4 WAV panels");
+      expect((await readFile(join(dir, "spectrogram.png"))).readUInt32BE(20)).toBe(396 * 4);
+      expect(await readFile(join(dir, "index.md"), "utf8")).toContain("FAIL");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("builds normalized JSON and markdown, and renders a WAV spectrogram", () => {
     const artefacts = buildReportArtefacts(miniReport);
     const norm = normalizeReport(miniReport) as {
@@ -1114,14 +1263,7 @@ describe("offline mix gate: review renderer", () => {
     expect(renderMarkdown(miniReport)).toContain("PASS");
     expect(renderMarkdown(miniReport)).toContain("summary.png");
     // tiny 32-bit float stereo WAV: 0.05 s of silence + an in-band tone
-    const frames = Math.round(0.05 * SR), wav = Buffer.alloc(44 + frames * 8);
-    wav.write("RIFF", 0); wav.writeUInt32LE(36 + frames * 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
-    wav.writeUInt16LE(3, 20); wav.writeUInt16LE(2, 22); wav.writeUInt32LE(SR, 24); wav.writeUInt32LE(SR * 8, 28);
-    wav.writeUInt16LE(8, 32); wav.writeUInt16LE(32, 34); wav.write("data", 36); wav.writeUInt32LE(frames * 8, 40);
-    for (let i = 0; i < frames; i++) {
-      const v = 0.2 * Math.sin((2 * Math.PI * 1000 * i) / SR);
-      wav.writeFloatLE(v, 44 + i * 8); wav.writeFloatLE(v, 48 + i * 8);
-    }
+    const wav = stereoWav();
     const spec = renderSpectrogramPng(miniReport, wav);
     expect(spec.subarray(0, 8).equals(PNG_MAGIC)).toBe(true);
     const panels = ["music-on", "calm", "stroll-garden", "night-summer"].map((name) => ({ name, buffer: wav }));
@@ -1138,8 +1280,21 @@ describe("mix-report command line", () => {
     });
   });
 
+  it("accepts inline values but rejects typos, valued switches and missing arguments", () => {
+    expect(parseMixReportArgs(["--scenes=storm", "--wav16=out/wav"]).args).toEqual({ scenes: "storm", wav16: "out/wav" });
+    for (const argv of [["--hybird"], ["--hybrid", "true"], ["--hybrid=false"], ["--out"], ["--out", "--audit"],
+      ["--stage="], ["--scenes", " , "], ["--scenes="], ["--scenes", "calm,"], ["unexpected"]]) {
+      expect(parseMixReportArgs(argv).error, argv.join(" ")).toContain("Usage:");
+    }
+    for (const command of [["scripts/audio/report-render.mjs"], ["--import", "tsx", "scripts/audio/score-sim.mts"]]) {
+      const result = spawnSync(process.execPath, [...command, "--typo"], { encoding: "utf8" });
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stderr).toContain("--typo");
+    }
+  });
+
   it("refuses the retired --procedural-only (alone or with --hybrid) instead of silently rendering hybrid", () => {
-    for (const argv of [["--procedural-only"], ["--hybrid", "--procedural-only"], ["--stage", "p4-garden", "--hybrid", "--audit", "--procedural-only"]]) {
+    for (const argv of [["--procedural-only=true"], ["--procedural-only"], ["--hybrid", "--procedural-only"], ["--stage", "p4-garden", "--hybrid", "--audit", "--procedural-only"]]) {
       expect(parseMixReportArgs(argv).error, argv.join(" ")).toMatch(/--procedural-only is retired/);
     }
   });

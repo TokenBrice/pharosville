@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED_BRANCH = "main";
-const REQUIRED_STATUS_CHECKS = ["validate", "visual"];
+const REQUIRED_STATUS_CHECKS = ["validate", "visual", "world"];
 const DEFAULT_APPROVAL_POLICY = {
   maximum: Number.POSITIVE_INFINITY,
   minimum: 0,
@@ -14,21 +14,29 @@ function toUnique(values) {
   return [...new Set(values)];
 }
 
-function wildcardMatch(pattern, branch) {
-  const normalizedBranch = branch.replace(/^refs\/heads\//, "");
-  const expanded = pattern.trim()
-    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    .replace(/\\\*/g, ".*");
-  return new RegExp(`^(?:refs/heads/)?${expanded}$`, "i").test(normalizedBranch);
+function stripHeadsPrefix(ref) {
+  return ref.trim().replace(/^refs\/heads\//, "");
 }
 
-function matchesBranch(branch, conditions) {
-  const refName = conditions?.ref_name;
-  if (!refName) return true;
-  const include = Array.isArray(refName.include) ? refName.include : [];
-  const exclude = Array.isArray(refName.exclude) ? refName.exclude : [];
-  const includesAny = include.length === 0 || include.some((pattern) => wildcardMatch(pattern, branch));
-  return includesAny && !exclude.some((pattern) => wildcardMatch(pattern, branch));
+/** GitHub ruleset ref patterns: `~ALL`, `~DEFAULT_BRANCH`, or fnmatch where only `**` crosses a slash. */
+function refPatternMatches(pattern, branch) {
+  if (pattern === "~ALL") return true;
+  if (pattern === "~DEFAULT_BRANCH") return branch === REQUIRED_BRANCH;
+  const source = stripHeadsPrefix(pattern).replace(/\*\*\/|\*\*|\*|\?|[.+^${}()|[\]\\]/g, (token) => ({
+    "**/": "(?:.*/)?",
+    "**": ".*",
+    "*": "[^/]*",
+    "?": "[^/]",
+  })[token] ?? `\\${token}`);
+  return new RegExp(`^${source}$`).test(branch);
+}
+
+/** A ruleset that includes no refs applies to nothing on GitHub, so it does not match here either. */
+function matchesBranch(rawBranch, conditions) {
+  const branch = stripHeadsPrefix(rawBranch);
+  const { exclude, include } = conditions?.ref_name ?? {};
+  const matchesAny = (patterns) => Array.isArray(patterns) && patterns.some((pattern) => refPatternMatches(pattern, branch));
+  return matchesAny(include) && !matchesAny(exclude);
 }
 
 export function approvalPolicyForCollaborators(collaborators) {
@@ -66,6 +74,13 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   if (ruleset?.target && ruleset.target !== "branch") {
     failures.push(`ruleset target is ${ruleset.target}, expected branch`);
   }
+  const enforced = ruleset?.enforcement === "active";
+  if (!enforced) {
+    failures.push(`ruleset enforcement is ${ruleset?.enforcement ?? "missing"}, expected active`);
+  }
+  for (const [type, effect] of [["deletion", "branch deletion is allowed"], ["non_fast_forward", "force pushes are allowed"]]) {
+    if (!rules.some((rule) => rule?.type === type)) failures.push(`${type} rule is missing in ruleset (${effect})`);
+  }
 
   const statusRule = rules.find((rule) => rule?.type === "required_status_checks");
   const reviewRule = rules.find((rule) => rule?.type === "pull_request");
@@ -99,15 +114,15 @@ export function validateBranchRulesetProtection(ruleset, branch, approvalPolicy 
   return {
     checks: toUnique(checks),
     failures,
-    isActive: matchesBranch(branch, ruleset?.conditions ?? {}),
+    isActive: enforced && matchesBranch(branch, ruleset?.conditions),
     name: ruleset?.name || "unnamed ruleset",
   };
 }
 
-function validateBranchRulesets(payload, branch, approvalPolicy) {
+export function validateBranchRulesets(payload, branch, approvalPolicy) {
   const rulesets = Array.isArray(payload) ? payload.filter((item) => item && typeof item === "object") : [];
   if (rulesets.length === 0) {
-    return { checks: [], failures: ["no rulesets are configured for this repository"], activeName: "none" };
+    return { checks: [], failures: ["no branch rulesets are configured for this repository"], activeName: "none" };
   }
   const validations = rulesets.map((ruleset) => validateBranchRulesetProtection(ruleset, branch, approvalPolicy));
   const passing = validations.filter((validation) => validation.failures.length === 0 && validation.isActive);
@@ -123,7 +138,7 @@ function validateBranchRulesets(payload, branch, approvalPolicy) {
     return { checks: [], failures: [`no active ruleset found for branch ${branch}`], activeName: "none" };
   }
   return {
-    checks: toUnique(validations.flatMap((validation) => validation.checks)),
+    checks: toUnique(active.flatMap((validation) => validation.checks)),
     failures: active.flatMap((validation) => validation.failures.map((failure) => `${validation.name}: ${failure}`)),
     activeName: active.map((validation) => validation.name).join(", "),
   };
@@ -134,7 +149,8 @@ function usage() {
     "Usage: node scripts/pharosville/check-branch-protection.mjs [--repo <owner/repo>] [--branch <branch-name>]",
     "",
     "Checks the GitHub branch protection settings for the target branch and",
-    "validates required status checks + merge controls.",
+    "validates required status checks + merge controls. Falls back to the",
+    "repository's active rulesets when classic protection is not configured.",
   ].join("\n");
 }
 
@@ -162,23 +178,34 @@ function parseArgs(argv) {
   return { repo, branch };
 }
 
-function resolveRepository(repoArg) {
-  if (repoArg?.includes("/")) {
-    const [owner, repo] = repoArg.split("/");
-    if (!owner || !repo) throw new Error(`Invalid repo format: ${repoArg}`);
-    return { owner, repo: repo.replace(/\.git$/, "") };
+/** Accepts only a literal `owner/repo`: the value is spliced into GitHub API paths. */
+export function parseRepositorySlug(value) {
+  const slug = value.replace(/\.git$/, "");
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(slug) || slug.split("/").some((part) => /^\.+$/.test(part))) {
+    throw new Error(`Invalid repository, expected <owner>/<repo>: ${JSON.stringify(value)}`);
   }
-  if (repoArg) throw new Error(`Invalid repository argument: ${repoArg}`);
+  const [owner, repo] = slug.split("/");
+  return { owner, repo };
+}
 
-  const gitUrl = execSync("git remote get-url origin", { encoding: "utf8" }).trim();
-  const match = /^(?:https?:\/\/github\.com\/|git@github\.com:)([^/]+)\/([^/]+?)(?:\.git)?$/.exec(gitUrl);
-  if (match) return { owner: match[1], repo: match[2] };
-  throw new Error(`Cannot parse GitHub repo from origin remote: ${gitUrl}`);
+export function assertSafeBranchName(branch) {
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._/+#@=-]*$/.test(branch) || branch.includes("..")) {
+    throw new Error(`Invalid branch name: ${JSON.stringify(branch)}`);
+  }
+}
+
+function resolveRepository(repoArg) {
+  if (repoArg) return parseRepositorySlug(repoArg);
+
+  const gitUrl = execFileSync("git", ["remote", "get-url", "origin"], { encoding: "utf8" }).trim();
+  const match = /^(?:https?:\/\/github\.com\/|git@github\.com:)([^/]+\/[^/]+)$/.exec(gitUrl);
+  if (match) return parseRepositorySlug(match[1]);
+  throw new Error("Cannot parse a GitHub repository from the origin remote; pass --repo <owner/repo>.");
 }
 
 function hasGhCli() {
   try {
-    execSync("gh --version", { stdio: "ignore" });
+    execFileSync("gh", ["--version"], { stdio: "ignore" });
     return true;
   } catch {
     return false;
@@ -186,9 +213,18 @@ function hasGhCli() {
 }
 
 function runGhApiJson(path) {
-  const raw = execSync(`gh api ${path}`, { encoding: "utf8", stdio: "pipe" }).trim();
+  const raw = execFileSync("gh", ["api", path], { encoding: "utf8", stdio: "pipe" }).trim();
   if (!raw) throw new Error(`Empty response from gh api ${path}`);
   return JSON.parse(raw);
+}
+
+/** The list endpoint omits `rules` and `conditions`, so each branch ruleset is fetched on its own. */
+function fetchBranchRulesets(owner, repo) {
+  const summaries = runGhApiJson(`/repos/${owner}/${repo}/rulesets?per_page=100`);
+  if (!Array.isArray(summaries)) throw new Error("Unexpected rulesets response from GitHub.");
+  return summaries
+    .filter((summary) => summary?.target === "branch" && Number.isInteger(summary.id))
+    .map((summary) => runGhApiJson(`/repos/${owner}/${repo}/rulesets/${summary.id}`));
 }
 
 export function validateBranchProtection(payload, branch, approvalPolicy = DEFAULT_APPROVAL_POLICY) {
@@ -234,7 +270,8 @@ function printIncomplete(heading, failures, command) {
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const { owner, repo } = resolveRepository(args.repo);
-  const branch = args.branch || REQUIRED_BRANCH;
+  const { branch } = args;
+  assertSafeBranchName(branch);
   const endpoint = `/repos/${owner}/${repo}/branches/${encodeURIComponent(branch)}/protection`;
 
   if (!hasGhCli()) {
@@ -257,7 +294,7 @@ function main() {
     payload = runGhApiJson(endpoint);
   } catch (error) {
     try {
-      const rulesetResult = validateBranchRulesets(runGhApiJson(`/repos/${owner}/${repo}/rulesets`), branch, approvalPolicy);
+      const rulesetResult = validateBranchRulesets(fetchBranchRulesets(owner, repo), branch, approvalPolicy);
       if (rulesetResult.failures.length === 0) {
         console.log(`Branch protection check for ${owner}/${repo}#${branch}`);
         console.log(`- Active rulesets: ${rulesetResult.activeName}`);

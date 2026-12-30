@@ -363,3 +363,30 @@ describe("cove picking: offset nameboards and the ridge", () => {
     expect(f.picking.pickPlaces(x, y)).toEqual({ kind: "wreck", id: "behind" });
   });
 });
+
+it("anchors the second tug and clears world highlighting on disposal", () => {
+  const { ctx, analytic, point, ui } = fixture([]);
+  Object.assign(ctx.services.get("sim")!.tugs, { count: 2, x: [-20, 20], z: [0, 0] });
+  const hit = analytic.pickPlaces(...point(20, 2, 0))!;
+  expect(hit).toMatchObject({ id: "harbour-tug", at: [20, 0, 0] });
+  expect(analytic.worldPosition(hit)).toEqual([20, 0, 0]);
+  expect(analytic.screenPosition(hit)?.x).toBeCloseTo(point(20, 6, 0)[0]);
+  const world = { setHover: vi.fn(), setSelected: vi.fn(), setChartLens: vi.fn() };
+  const focus = vi.fn();
+  ctx.services.set("picking", world as never);
+  ctx.services.set("cove", { focus } as never);
+  ui.dispose();
+  expect(world.setHover).toHaveBeenCalledWith(null);
+  expect(world.setSelected).toHaveBeenCalledWith(null);
+  expect(world.setChartLens).toHaveBeenCalledWith(null);
+  expect(focus).toHaveBeenCalledWith(null, null);
+});
+
+it("marches a vertical ray through land at a bounded step", () => {
+  const { analytic, ground } = fixture([], () => 8);
+  const ray = new THREE.Ray(new THREE.Vector3(0, 100, 0), new THREE.Vector3(0, -1, 0));
+  const out = new THREE.Vector3();
+  const surface = analytic as unknown as { surface(r: THREE.Ray, g: typeof ground, seaLevel: number, out: THREE.Vector3): boolean };
+  expect(surface.surface(ray, ground, 0, out)).toBe(true);
+  expect(out.y).toBe(8);
+});

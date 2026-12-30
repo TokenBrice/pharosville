@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { buildOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
 import type { EngineContext } from "../engine/types";
-import { isPointOccluded, occlusionSources, PICK_OCCLUSION_TOLERANCE, terrainOccludes, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
+import { isPointOccluded, occlusionSources, PICK_OCCLUSION_TOLERANCE, terrainOccludes, vesselSampleHeights, vesselVisibility } from "../layout/geometry";
 import { boxesSoup } from "./__fixtures__/bvh-boxes";
 
 /**

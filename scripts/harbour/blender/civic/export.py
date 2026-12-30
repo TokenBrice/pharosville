@@ -3,10 +3,12 @@
     blender -b --factory-startup -P scripts/harbour/blender/civic/export.py [-- --only mint,burn] [--no-compress]
     npm run harbour:compress        # then: .glb -> .glb.gz next to each file
 
-Raw GLBs -> outputs/harbour/civic/raw/ (scratch)
+Raw GLBs (--no-compress) -> outputs/harbour/civic/raw/ (scratch)
 Runtime  -> public/harbour/civic/<file>.glb (EXT_meshopt_compression) + public/harbour/civic/manifest.json
+Every GLB is compressed and checked in a private staging directory first; only a complete set is published.
+--no-compress publishes nothing: its manifest goes to outputs/harbour/civic/raw/manifest.json.
 """
-import sys, os, json, math, subprocess
+import sys, os, json, math
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -16,10 +18,13 @@ from cv_lib import descendants, tri_count, reset_scene, CHAINS
 import hb_lib
 from cv_build import BUILDERS, FOOT
 
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-RAW = os.path.join(ROOT, 'outputs', 'harbour', 'civic', 'raw')
+sys.path.insert(0, os.path.dirname(HERE))
+from _export_util import ROOT, compress, export_dirs, manifest_lock, write_manifest
+
+OUTPUT = os.path.join(ROOT, 'outputs', 'harbour', 'civic')
 OUT = os.path.join(ROOT, 'public', 'harbour', 'civic')
-os.makedirs(RAW, exist_ok=True); os.makedirs(OUT, exist_ok=True)
+os.makedirs(OUTPUT, exist_ok=True)
+os.makedirs(OUT, exist_ok=True)
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 ONLY = set(ARGV[ARGV.index('--only') + 1].split(',')) if '--only' in ARGV else None
 COMPRESS = '--no-compress' not in ARGV
@@ -134,16 +139,8 @@ def bake_ao(root, distance=4.0, samples=48, strength=0.6):
         print('AO baked', root.name, o.name, 'mean occlusion', round(float(np.mean(occ_all)), 3))
 
 
-def compress(src, dst):
-    cmd = ['npx', '-y', '@gltf-transform/cli@4.1.1', 'meshopt', src, dst, '--level', 'medium']
-    r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    if r.returncode != 0:
-        print('COMPRESS FAIL', dst, r.stderr[-800:])
-        raise SystemExit(1)
-
-
 MAN_PATH = os.path.join(OUT, 'manifest.json')
-MANIFEST = json.load(open(MAN_PATH)) if (ONLY and os.path.exists(MAN_PATH)) else dict(
+MANIFEST = dict(
     version=1,
     style='Classical harbour - civic kit (Ptolemaic Alexandria: stoas, temple fronts, terracotta, painted polychromy, bronze)',
     generator='scripts/harbour/blender/civic/export.py (lookdev: scripts/harbour/blender/civic/lineup.py)',
@@ -161,32 +158,42 @@ MANIFEST = json.load(open(MAN_PATH)) if (ONLY and os.path.exists(MAN_PATH)) else
     kinds={},
 )
 
-report = []
-for kind, fn in BUILDERS.items():
-    if ONLY and kind not in ONLY:
-        continue
-    reset_scene(); ensure_materials()
-    root, info = fn()
-    if kind not in AO_SKIP_KINDS and '--no-ao' not in ARGV:
-        bake_ao(root)
-    name = fname(kind)
-    path, tris = export(root, name)
-    budget = BUDGET.get(kind, 6000)
-    e = dict(file=name, footprint=list(FOOT[kind]) if kind != 'hull-stages' else None, tris=tris, budget=budget,
-             nodes=node_info(root))
-    e.update(info)
-    MANIFEST['kinds'][kind] = e
-    report.append((name, tris, budget))
+with export_dirs(OUTPUT, COMPRESS) as (_, RAW, STAGED):
 
-for r in report:
-    print(f'EXPORT {r[0]:36s} tris={r[1]:6d} budget={r[2]:6d} {"OVER" if r[1] > r[2] else "ok"}')
-if COMPRESS:
+    report = []
+    for kind, fn in BUILDERS.items():
+        if ONLY and kind not in ONLY:
+            continue
+        reset_scene(); ensure_materials()
+        root, info = fn()
+        if kind not in AO_SKIP_KINDS and '--no-ao' not in ARGV:
+            bake_ao(root)
+        name = fname(kind)
+        path, tris = export(root, name)
+        budget = BUDGET.get(kind, 6000)
+        e = dict(file=name, footprint=list(FOOT[kind]) if kind != 'hull-stages' else None, tris=tris, budget=budget,
+                 nodes=node_info(root))
+        e.update(info)
+        MANIFEST['kinds'][kind] = e
+        report.append((name, tris, budget))
+
     for r in report:
-        compress(os.path.join(RAW, r[0]), os.path.join(OUT, r[0]))
-    for k, e in MANIFEST['kinds'].items():
-        p = os.path.join(OUT, e['file'])
-        if os.path.exists(p):
-            e['kb'] = round(os.path.getsize(p) / 1024, 1)
-with open(MAN_PATH, 'w') as f:
-    json.dump(MANIFEST, f, indent=1)
-print('manifest written', MAN_PATH)
+        print(f'EXPORT {r[0]:36s} tris={r[1]:6d} budget={r[2]:6d} {"OVER" if r[1] > r[2] else "ok"}')
+    if COMPRESS:
+        for r in report:
+            compress(os.path.join(RAW, r[0]), os.path.join(STAGED, r[0]))
+        for e in MANIFEST['kinds'].values():
+            e['kb'] = round(os.path.getsize(os.path.join(STAGED, e['file'])) / 1024, 1)
+        with manifest_lock(os.path.join(ROOT, 'outputs', 'harbour', '.civic-manifest.lock')):
+            if ONLY and os.path.exists(MAN_PATH):    # merge the rebuilt kinds into the manifest as it stands now
+                with open(MAN_PATH, encoding='utf-8') as f:
+                    M = json.load(f)
+                M['kinds'].update(MANIFEST['kinds'])
+            else:
+                M = MANIFEST
+            pairs = [(os.path.join(STAGED, r[0]), os.path.join(OUT, r[0])) for r in report]
+            write_manifest(MAN_PATH, M, pairs, kit=False)
+        print('manifest written', MAN_PATH)
+    else:
+        write_manifest(os.path.join(RAW, 'manifest.json'), MANIFEST, kit=False)
+        print('raw export only; scratch manifest', os.path.join(RAW, 'manifest.json'))

@@ -7,13 +7,13 @@ import type { HarbourLayout } from "../layout/types";
 import { cloudShadowUniforms } from "../sky/cloud-shadow";
 import { sunShadowUniforms } from "../world/sun-shadow";
 import { shoalCoordsCpu } from "./shaders/ocean-disp";
-import { buildSeaSdf, defaultSeaBounds, landMaskFromHeights, SDF_COAST_RANGE, sdfMainlandFade, seaSdfInputFromLayout, type Bounds4, type HeightField } from "./sea-sdf";
+import { buildSeaSdf, defaultSeaBounds, landMaskFromHeights, SDF_COAST_RANGE, seaSdfInputFromLayout, type Bounds4, type HeightField } from "./sea-sdf";
 import { acquireFxTextures, type FxTextures } from "./textures";
 import { WakeField, type WakeMode, type WakeService } from "./wake";
 import { updateAerial } from "../world/aerial";
 import { runupUniforms } from "../world/runup";
 import { hullSwell, pointSwell, SEA_STATES, waveHeight } from "./waves";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { buildZoneMask, type SeaZoneLike } from "./zone-mask";
 import { loadSdfImage } from "./sdf-image";
 import { buildSdfMipChain, type SdfMipLevel } from "./sdf-codec";
@@ -59,10 +59,15 @@ export interface OceanService {
   coastAt(x: number, z: number): number;
   dampAt(x: number, z: number): number;
   bindDynPool?(tex: THREE.Texture | null, intensity: number, bounds?: Bounds4): void;
+  /**
+   * Runs once every system has updated and before the draw: uploads the collars the fleet pushed this frame and lays the
+   * sail reflections from its final poses. Three collects attributes ahead of onBeforeRender, so neither can wait for it.
+   */
+  flushPostFleet?(): void;
   bindNightGlints?(posArr: readonly THREE.Vector4[], colArr: readonly THREE.Vector4[], count: number): void;
   /**
    * The Koi Lagoon's ellipse (centre x, z; semi-axes rx, rz, m) the v3 woodblock sea discards inside (the flat printed
-   * lagoon disc owns that water), or null for none. v3 seeds it from the layout's Stroll Garden hole; v2 ignores it.
+   * lagoon disc owns that water), or null for none. Seeded from the layout's Stroll Garden hole.
    */
   setKoiLagoon?(lagoon: KoiHole | null): void;
   readonly shared: {
@@ -71,7 +76,7 @@ export interface OceanService {
     uSdf: THREE.IUniform<THREE.Texture>;
     uSdfBounds: THREE.IUniform<THREE.Vector4>;
     uSceneCenter: THREE.IUniform<THREE.Vector2>;
-    /** 1: v2 (the retired mainland SDF fades out 470..560 m from the scene centre); 0: v3 (the archipelago SDF spans the chart). */
+    /** Always 0: the archipelago SDF spans the chart (1 faded a retired mainland out 470..560 m from the scene centre). */
     uMainlandFade: THREE.IUniform<number>;
   };
 }
@@ -244,7 +249,8 @@ function oceanGeometry(bounds: Bounds4): THREE.BufferGeometry {
 
 async function loadSdf(ctx: EngineContext, url: string) {
   const img = await loadSdfImage(ctx, url);
-  if (!img) return null;
+  // the mip chain, the CPU swell and the shader's bounds all read one side length
+  if (!img || img.width !== img.height) return null;
   const tex = new THREE.DataTexture(img.data, img.width, img.height, THREE.RGBAFormat);
   tex.colorSpace = THREE.NoColorSpace;
   tex.premultiplyAlpha = false;
@@ -299,8 +305,6 @@ export class OceanSystem implements WorldSystem {
   private upperTierLoad: Promise<void> | null = null;
   private disposed = false;
   private ctxRef: EngineContext | null = null;
-  /** v3 archipelago: the woodblock sea (OCEAN_FRAG_WOODBLOCK) and its smeared sail reflections. */
-  private woodblock = false;
   private sailReflections: SailReflectionSystem | null = null;
   private readSails: ((scene: THREE.Scene, out: SailReflectionInput[]) => SailReflectionInput[]) | null = null;
   private readonly sails: SailReflectionInput[] = [];
@@ -321,9 +325,8 @@ export class OceanSystem implements WorldSystem {
     const initTier: QualityTier = quality?.tier ?? "medium";
     const needUpper = initTier !== "low";
 
-    this.woodblock = layout.version === 3;
     const [
-      { OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK, OCEAN_VERT },
+      { OCEAN_FRAG_WOODBLOCK, OCEAN_VERT },
       { SHOALS_PIGMENTS: shoalsPigments },
       { WakeCollars },
       projMod,
@@ -338,7 +341,7 @@ export class OceanSystem implements WorldSystem {
         needUpper ? import("./projected-grid") : Promise.resolve(null),
         needUpper ? import("./wake-ribbons") : Promise.resolve(null),
         needUpper && this.sprayEnabled ? import("./spray-system") : Promise.resolve(null),
-        this.woodblock ? import("./sail-reflections") : Promise.resolve(null),
+        import("./sail-reflections"),
       ]),
       ctx.signal,
     );
@@ -354,6 +357,7 @@ export class OceanSystem implements WorldSystem {
       if (loaded.mipmaps?.length) this.applySdfMipmaps(loaded.mipmaps);
       else this.buildSdfMipmaps();
     } else {
+      console.warn("[harbour/ocean] sea SDF unavailable; building it from the layout");
       this.layout = layout;
       this.awaitGround = true;
       const n = 1024;
@@ -401,7 +405,7 @@ export class OceanSystem implements WorldSystem {
       uSdf,
       uSdfBounds,
       uSceneCenter,
-      uMainlandFade: { value: this.woodblock ? 0 : 1 },
+      uMainlandFade: { value: 0 },
     };
 
     const gridUniforms = this.projectedGrid?.uniforms ?? {
@@ -427,7 +431,7 @@ export class OceanSystem implements WorldSystem {
 
     this.material = new THREE.ShaderMaterial({
       vertexShader: OCEAN_VERT,
-      fragmentShader: this.woodblock ? OCEAN_FRAG_WOODBLOCK : OCEAN_FRAG,
+      fragmentShader: OCEAN_FRAG_WOODBLOCK,
       uniforms: {
         ...shared,
         uNight: W.uNight, uHaze: W.uHaze, uCameraPos: W.uCameraPos, uSunDir: W.uSunDir, uSunColor: W.uSunColor,
@@ -470,17 +474,14 @@ export class OceanSystem implements WorldSystem {
     });
     this.material.uniforms.uWake.value = this.wake.texture;
     this.material.uniforms.uWakeLive.value = this.wake.live;
-    if (this.woodblock) {
-      this.material.userData.wbMrt = true;
-      Object.assign(this.material.uniforms, this.woodblockUniforms(layout, shoalsPigments, sky));
-      if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
-      if (sailMod) {
-        this.sailReflections = new sailMod.SailReflectionSystem(sailMod.MAX_SAIL_REFLECTIONS, this.seaTime);
-        this.readSails = sailMod.readSceneFleetSails;
-        ctx.scene.add(this.sailReflections.mesh);
-      }
-    }
-    this.material.customProgramCacheKey = this.woodblock ? () => `hb_ocean_wb_${Number(this.lite)}` : () => `hb_ocean_${Number(this.lite)}`;
+    this.material.userData.wbMrt = true;
+    Object.assign(this.material.uniforms, this.woodblockUniforms(layout, shoalsPigments, sky));
+    if (layout.sea?.fairways) this.loadFairways(ctx, layout.sea.fairways);
+    this.sailReflections = new sailMod.SailReflectionSystem(sailMod.MAX_SAIL_REFLECTIONS, this.seaTime);
+    this.sailReflections.bindSea(this.material.uniforms);
+    this.readSails = sailMod.readSceneFleetSails;
+    ctx.scene.add(this.sailReflections.mesh);
+    this.material.customProgramCacheKey = () => `hb_ocean_wb_${Number(this.lite)}`;
     this.material.onBeforeCompile = (shader) => {
       if (this.lite) shader.defines = { ...shader.defines, HB_LITE: "" };
     };
@@ -527,17 +528,19 @@ export class OceanSystem implements WorldSystem {
       }
 
       this.wakeRibbons?.setTier(tier);
+      // a ribbon resize frees its old target even when the wake's own mode holds, so rebind before setMode can return early
+      rebindWakeTextures();
       const wantWakeMode: WakeMode = low ? "r16f" : "rgba16f";
       if (allowResize && ctx.renderer) {
         this.wake.setMode(ctx.renderer, wantWakeMode, wakeRes, rebindWakeTextures);
-      } else {
-        rebindWakeTextures();
       }
 
       this.spray?.setTier(tier);
       if (!low && needsUpper()) {
         void this.ensureTierModules(registerPrep).then(() => {
           if (!this.disposed && this.tier !== "low") applyQuality(this.tier);
+        }).catch((error: unknown) => {
+          if (!this.disposed && !ctx.signal?.aborted) console.warn("[harbour/ocean] tier modules unavailable", error);
         });
       }
     };
@@ -548,7 +551,7 @@ export class OceanSystem implements WorldSystem {
     this.mesh.onBeforeRender = (renderer, _scene, camera) => {
       const target = renderer.getRenderTarget();
       if (this.inPreparation || !this.wakeRibbons?.active || !ctx.rig?.target || camera !== ctx.camera ||
-          (target !== ctx.composer?.inputBuffer && (!this.woodblock || target !== ctx.services.get("post")?.woodblock?.mrt.target))) return;
+          (target !== ctx.composer?.inputBuffer && target !== ctx.services.get("post")?.woodblock?.mrt.target)) return;
       this.wakeRibbons.render(renderer, ctx.rig.target.x, ctx.rig.target.z, ctx.rig.distance, this.lastDt, this.clock ? this.clock.live : 1);
       this.material.uniforms.uWakeLive.value = this.wakeRibbons.texture;
     };
@@ -588,6 +591,7 @@ export class OceanSystem implements WorldSystem {
       prepareTier: (tier) => {
         return tier !== "low" && needsUpper() ? this.ensureTierModules(registerPrep) : undefined;
       },
+      flushPostFleet: () => { this.flushPostFleet(ctx); },
       setSeaState: (s) => this.setSeaState(s),
       get seaState() { return getState(); },
       heightAt,
@@ -650,6 +654,7 @@ export class OceanSystem implements WorldSystem {
     const getSpray = () => this.spray;
     const sampleSprayWaterY = (x: number, z: number) => svc.heightAt(x, z);
     const spraySvc: SprayService = {
+      get storm() { return getSpray(); },
       get enabled() { return Boolean(getSpray()?.enabled); },
       get activeCount() { return getSpray()?.activeCount ?? 0; },
       get maxParticles() { return getSpray()?.maxParticles ?? 0; },
@@ -751,7 +756,7 @@ export class OceanSystem implements WorldSystem {
     };
   }
 
-  /** The v3 sea's Koi Lagoon hole (see OceanService.setKoiLagoon); a no-op on v2, whose sea has no such uniform. */
+  /** The v3 sea's Koi Lagoon hole (see OceanService.setKoiLagoon). */
   setKoiLagoon(lagoon: KoiHole | null): void {
     const u = this.material?.uniforms.uWbKoiHole as THREE.IUniform<THREE.Vector4> | undefined;
     if (u) koiHoleUniform(lagoon, u.value);
@@ -887,18 +892,14 @@ export class OceanSystem implements WorldSystem {
   private coastAt(x: number, z: number): number {
     const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
     if (u < 0 || u > 1 || v < 0 || v > 1) return 200;
-    const k = this.woodblock ? 0 : sdfMainlandFade(x, z, this.scx, this.scz);
-    const r = this.sampleCoastLinear(u, v);
-    return (r + (1 - r) * k - 0.5) * SDF_COAST_RANGE;
+    return (this.sampleCoastLinear(u, v) - 0.5) * SDF_COAST_RANGE;
   }
 
   private evalShoalAt(x: number, z: number, out: [number, number, number]): number {
     const coast = this.coastAt(x, z);
     if (coast < 56) {
       const u = (x - this.bx0) / this.bw, v = (z - this.bz0) / this.bh;
-      const k = this.woodblock ? 0 : sdfMainlandFade(x, z, this.scx, this.scz);
-      const g = this.sampleDepthLinear(u, v);
-      const depth = (k > 0 ? g + (1 - g) * k : g) * 40;
+      const depth = this.sampleDepthLinear(u, v) * 40;
       const eS = 0.004;
       const gx = this.sampleCoastMip2(u + eS, v) - this.sampleCoastMip2(u - eS, v);
       const gz = this.sampleCoastMip2(u, v + eS) - this.sampleCoastMip2(u, v - eS);
@@ -931,7 +932,7 @@ export class OceanSystem implements WorldSystem {
     const input = seaSdfInputFromLayout(this.layout, this.bounds, n);
     const data = buildSeaSdf(input, landMaskFromHeights(input, ground, this.layout.deckY ?? 1.2));
     const tex = this.sdfTex as THREE.DataTexture;
-    (tex.image.data as Uint8Array).set(data);
+    tex.image.data = data;
     this.sdfData = data;
     for (let i = 0; i < n * n; i++) this.coastR[i] = data[i * 4];
     this.buildSdfMipmaps();
@@ -1022,7 +1023,7 @@ export class OceanSystem implements WorldSystem {
     u.uWake.value = this.wake.texture;
     u.uWakeRgba.value = this.wake.wakeMode === "rgba16f" ? 1 : 0;
     if (!this.wakeRibbons?.active) u.uWakeLive.value = this.wake.live;
-    if (this.woodblock) this.updateWoodblock(ctx);
+    this.updateWoodblock(ctx);
   }
 
   private updateWoodblock(ctx: EngineContext): void {
@@ -1045,16 +1046,31 @@ export class OceanSystem implements WorldSystem {
       (u.uWbBowK.value as THREE.Vector2).set(bow.k, bow.silver);
     } else (u.uWbBowK.value as THREE.Vector2).set(0, 0);
     // dawn's rose-pearl solar ribbon vs dusk's liquid gold, by the dawn plate's weight on the one light clock
-    const dawn = dawnRibbonShare({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+    const dawn = dawnRibbonShare(this.readLight(ctx));
     if (dawn !== this.ribbonDawn) {
       this.ribbonDawn = dawn;
       solarRibbonPigments(dawn, u.uWbRibbonDeep.value as THREE.Color, u.uWbGoldPale.value as THREE.Color);
     }
+  }
+
+  /** After FleetSystem has posed frame N's hulls and the rig has moved the camera (OceanService.flushPostFleet). */
+  private flushPostFleet(ctx: EngineContext): void {
+    if (this.disposed) return;
+    this.collars.flush();
     if (this.sailReflections && this.readSails && ctx.camera) {
+      const night = ctx.uniforms.uNight.value;
       // the mirrored cloth warms on the same solar dusk as the stone and the sea's gold ribbons
-      const dusk = this.sailReflections.solarDusk({ night, sunY: ctx.uniforms.uSunDir.value.y, hour: ctx.timeOfDay?.hour ?? 12 });
+      const dusk = this.sailReflections.solarDusk(this.readLight(ctx));
       this.sailReflections.update(this.readSails(ctx.scene, this.sails), ctx.camera.position, night, dusk);
     }
+  }
+
+  private readonly light = { night: 0, sunY: 0, hour: 12 };
+  /** The one light clock (night share, sun height, light hour), rewritten in place. */
+  private readLight(ctx: EngineContext): Readonly<{ night: number; sunY: number; hour: number }> {
+    const l = this.light;
+    l.night = ctx.uniforms.uNight.value; l.sunY = ctx.uniforms.uSunDir.value.y; l.hour = ctx.timeOfDay?.hour ?? 12;
+    return l;
   }
 
   private readonly nightCream = new THREE.Color();
@@ -1101,6 +1117,7 @@ export class OceanSystem implements WorldSystem {
     this.dynPoolFallback = null;
     this.fx?.release();
     this.fx = null;
+    runupUniforms.uRunup.value.set(0, 0);
     ctx.services.delete("ocean");
     ctx.services.delete("wake");
     ctx.services.delete("wakeCollars");

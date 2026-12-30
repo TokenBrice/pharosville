@@ -11,10 +11,10 @@ outputs/
 /agents/
 .worktrees/
 .claude/*
-!.claude/skills/
-.claude/skills/*
-!.claude/skills/changelog-collect/
-!.claude/skills/changelog-collect/SKILL.md
+!.claude/skills
+.codex/
+.agents/*
+!.agents/skills/
 .superpowers/
 .DS_Store
 .env

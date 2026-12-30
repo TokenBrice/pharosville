@@ -180,6 +180,39 @@ describe("lazySystem()", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("disposes an implementation whose init fails, and never updates or resizes it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { Impl, log, built } = implementation({ adds: true, init: async () => { throw new Error("no kit"); } });
+    const lazy = new (lazySystem("demo", async () => Impl, decorationsReady))();
+    const { ctx, assets } = context();
+    await lazy.init(ctx);
+    assets.decorationsReady = true;
+    lazy.update(frame, ctx);
+    await flush();
+    lazy.update(frame, ctx); lazy.resize?.(1, 1, ctx); lazy.dispose(ctx);
+    expect(log).toEqual(["construct", "init", "dispose"]);
+    expect(built[0].mesh.parent).toBeNull();
+    expect(warn).toHaveBeenCalledOnce();
+  });
+
+  it("disposes an implementation once its init settles after the entry was disposed", async () => {
+    const gate = deferred<void>();
+    const { Impl, log } = implementation({ init: () => gate.promise });
+    const lazy = new (lazySystem("demo", async () => Impl, decorationsReady))();
+    const { ctx, assets } = context();
+    await lazy.init(ctx);
+    assets.decorationsReady = true;
+    lazy.update(frame, ctx);
+    await flush();
+    lazy.update(frame, ctx);
+    lazy.dispose(ctx);
+    expect(log).toEqual(["construct", "init"]); // not torn down mid-init
+    gate.resolve();
+    await flush();
+    lazy.update(frame, ctx);
+    expect(log).toEqual(["construct", "init", "dispose"]);
+  });
+
   it("prepare: compiles init's scene additions detached and publishes the implementation only then", async () => {
     const gate = deferred<void>();
     const prepareGroup = vi.fn(() => gate.promise);

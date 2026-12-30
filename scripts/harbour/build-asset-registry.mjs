@@ -6,11 +6,14 @@ import { dirname, resolve, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, brotliDecompressSync, constants } from "node:zlib";
+import { transform } from "esbuild";
 import sharp from "sharp";
 import { readAssetPack } from "../../src/harbour/engine/asset-pack.ts";
 import { decodeSdfBytes } from "../../src/harbour/ocean/sdf-codec.ts";
 import { glbCapacity } from "./glb-json.mjs";
 import { assertRigAirDrafts } from "./rig-air-draft.mts";
+
+export const PACK_COUNTS = Object.freeze({ "kit-lod": 38, "kit-full": 34, civic: 17 });
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -19,6 +22,17 @@ const br = (bytes) => brotliCompressAsync(bytes, { params: { [constants.BROTLI_P
 async function walk(dir) {
   return (await Promise.all((await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))
     .map((e) => e.isDirectory() ? walk(resolve(dir, e.name)) : [resolve(dir, e.name)]))).flat();
+}
+
+export async function buildArrivalShellCss(css, urls) {
+  // Match only original URL arguments, never an immutable path's suffix or a replacement.
+  const keys = Object.keys(urls).sort((a, b) => b.length - a.length).map(RegExp.escape);
+  if (keys.length) {
+    const pattern = new RegExp(`(\\burl\\(\\s*["']?)(${keys.join("|")})(?=[?#"')\\s])`, "g");
+    css = css.replace(pattern, (_, prefix, path) => prefix + urls[path]);
+  }
+  const { code } = await transform(css, { loader: "css", minify: true });
+  return code;
 }
 
 export async function buildAssetRegistry(output) {
@@ -60,10 +74,10 @@ export async function buildAssetRegistry(output) {
   // v3 civic includes compiler-built kinds (the Alexandrian warehouse hall lives inside archipelago-*.glb),
   // so only kinds the civic kit manifest ships enter the eager civic pack.
   const civicFiles = [...new Set(layout.civic.filter((p) => civic.kinds[p.kind]).map((p) => `/harbour/civic/${civic.kinds[p.kind].file}`))];
-  if (kitLodFiles.length !== 38 || new Set(kitLodFiles).size !== 38
-    || kitFullFiles.length !== 34 || new Set(kitFullFiles).size !== 34
-    || civicFiles.length !== 17 || new Set(civicFiles).size !== 17) throw new Error("Unexpected pack membership");
-  const packSpecs = [["kit-lod.pack", kitLodFiles], ["kit-full.pack", kitFullFiles], ["civic.pack", civicFiles]];
+  const packSpecs = [["kit-lod", kitLodFiles], ["kit-full", kitFullFiles], ["civic", civicFiles]].map(([name, files]) => {
+    if (files.length !== PACK_COUNTS[name] || new Set(files).size !== files.length) throw new Error("Unexpected pack membership");
+    return [`${name}.pack`, files];
+  });
   const packedModels = new Set(packSpecs.flatMap(([, files]) => files));
   const publicFiles = [...await walk(resolve(root, "public/harbour")), ...await walk(resolve(root, "public/fonts"))];
   // Compress/write packs, standalone files, and the sea NSD1 blob concurrently on the libuv pool,
@@ -156,26 +170,21 @@ export async function buildAssetRegistry(output) {
     for (const [from, to] of Object.entries(registry.urls)) text = text.replaceAll(JSON.stringify(from), JSON.stringify(to));
     registry.urls[original] = await emit(original.slice(1), Buffer.from(text));
   }
-  let css = await readFile(resolve(root, "public/arrival-shell.css"), "utf8");
-  for (const [from, to] of Object.entries(registry.urls)) css = css.replaceAll(from, to);
+  const css = await buildArrivalShellCss(await readFile(resolve(root, "public/arrival-shell.css"), "utf8"), registry.urls);
   registry.urls["/arrival-shell.css"] = await emit("arrival-shell.css", Buffer.from(css));
-  const v3 = layout.version === 3;
+  if (layout.version !== 3) throw new Error("Expected archipelago layout v3");
   // v3 (Archipelago): sea + manifests first; cells, lighthouse, occlusion BVH and fairways trail at low priority.
-  // The legacy v2 island, terrain, vegetation-instance and groundcover media is retired.
-  const LOW_PRIORITY_PRELOADS = new Set(v3 ? [
+  const LOW_PRIORITY_PRELOADS = new Set([
     ...(layout.archipelago?.cells ?? []),
     "/harbour/lighthouse.glb",
     ...(layout.archipelago?.occlusionBvh ? [layout.archipelago.occlusionBvh] : []),
     ...(layout.sea.fairways ? [layout.sea.fairways] : []),
-  ] : [
-    "/harbour/lighthouse.glb",
-    "/harbour/flora/vegetation.glb",
   ]);
   const preloadEntry = (original) => ({
     url: registry.models[original]?.url ?? registry.urls[original],
     ...(LOW_PRIORITY_PRELOADS.has(original) ? { fetchpriority: "low" } : {}),
   });
-  registry.preloads = v3 ? [
+  registry.preloads = [
     preloadEntry(layout.sea.sdf),
     ...(layout.sea.fairways ? [preloadEntry(layout.sea.fairways)] : []),
     preloadEntry("/harbour/civic/manifest.json"),
@@ -186,13 +195,7 @@ export async function buildAssetRegistry(output) {
     ...(layout.archipelago?.cells ?? []).map(preloadEntry),
     ...(layout.archipelago?.occlusionBvh ? [preloadEntry(layout.archipelago.occlusionBvh)] : []),
     preloadEntry("/harbour/lighthouse.glb"),
-  ] : [
-    layout.sea.sdf,
-    "/harbour/civic/manifest.json",
-    "/harbour/kit/manifest.json",
-    "/harbour/lighthouse.glb",
-    "/harbour/flora/vegetation.glb",
-  ].map(preloadEntry);
+  ];
   if (registry.preloads.some((entry) => !entry.url)) throw new Error("Missing first-frame registry transport");
   registry.release = sha(Buffer.from(JSON.stringify({ urls: registry.urls, models: registry.models }))).slice(0, 24);
   await writeFile(resolve(output, "asset-registry.json"), JSON.stringify(registry));
@@ -204,5 +207,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   if (!process.argv.includes("--output") || !output) throw new Error("Usage: node scripts/harbour/build-asset-registry.mjs --output DIR");
   await mkdir(resolve(output), { recursive: true });
   const registry = await buildAssetRegistry(resolve(output));
-  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact 34/38/17 kit-full/kit-lod/civic packs, sea RGBA/coast and rig air drafts verified`);
+  console.log(`asset registry ${registry.release}: ${registry.files.length} objects; exact ${PACK_COUNTS["kit-full"]}/${PACK_COUNTS["kit-lod"]}/${PACK_COUNTS.civic} kit-full/kit-lod/civic packs, sea RGBA/coast and rig air drafts verified`);
 }

@@ -12,7 +12,7 @@ import { SidePanel } from "./Panel";
 import { Search } from "./Search";
 import { readingCoverage } from "./source-state";
 import { preloadDetails } from "./details";
-import { backingItinerary } from "./store";
+import { backingItinerary } from "../fleet/route-line";
 import { panelFixture } from "./__fixtures__/store";
 import { browserObservation } from "./harbour-report/digest";
 import { harbourReport } from "./harbour-report/report";

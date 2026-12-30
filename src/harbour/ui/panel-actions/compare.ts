@@ -5,8 +5,9 @@
  */
 import { resolveChainId } from "@shared/lib/chains";
 import { formatCompare, type CompareSubject } from "@shared/lib/selection-link";
-import { isCoreBoat, isTokenizedFund, type Boat, type EndpointKey, type Freshness, type Harbour, type HarbourModel } from "../../model/types";
-import { bps, money, pctChange, titleCase } from "../format";
+import { isTokenizedFund, type Boat, type EndpointKey, type Freshness, type Harbour, type HarbourModel } from "../../model/types";
+import { chainConcentration, hhi } from "../concentration";
+import { bps, change7d, formatUtcMs, money, pctChange, titleCase } from "../format";
 import { READING_NAMES } from "../source-state";
 
 export const COMPARE_METRICS = [
@@ -18,31 +19,23 @@ export const COMPARE_METRICS = [
   ["spread", "Chain spread · HHI"],
   ["fresh", "Source freshness"],
 ] as const;
-export type CompareMetric = (typeof COMPARE_METRICS)[number][0];
+type CompareMetric = (typeof COMPARE_METRICS)[number][0];
 
 /** `state` "n/a": the reading does not apply to this subject (or the subject is not on the register). */
 export interface CompareCell { text: string; source: EndpointKey | null; state: Freshness | "n/a"; stale: boolean }
-export interface CompareColumn { subject: CompareSubject; kind: "ship" | "chain" | "missing"; label: string; cells: Record<CompareMetric, CompareCell> }
-export interface CompareSource { key: EndpointKey; name: string; state: Freshness; updatedAtMs: number | null }
-export interface CompareTable { columns: CompareColumn[]; sources: CompareSource[]; generatedAtMs: number; link: string }
+interface CompareColumn { subject: CompareSubject; kind: "ship" | "chain" | "missing"; label: string; cells: Record<CompareMetric, CompareCell> }
+interface CompareSource { key: EndpointKey; name: string; state: Freshness; updatedAtMs: number | null }
+interface CompareTable { columns: CompareColumn[]; sources: CompareSource[]; generatedAtMs: number; link: string }
 
 const ABSENT: CompareCell = { text: "Not found in the current register.", source: null, state: "n/a", stale: false };
 const na = (text: string): CompareCell => ({ text, source: null, state: "n/a", stale: false });
-
-const utc = (ms: number | null | undefined) => ms != null && Number.isFinite(ms) ? `${new Date(ms).toISOString().replace("T", " ").replace(/\.\d{3}Z$/, "")} UTC` : "unverified";
-
-/** Herfindahl–Hirschman index over shares (0–1, the shares renormalised to their own sum). */
-export function hhi(values: readonly number[]): number | null {
-  const pos = values.filter((v) => Number.isFinite(v) && v > 0), total = pos.reduce((a, b) => a + b, 0);
-  return total > 0 ? pos.reduce((a, v) => a + (v / total) ** 2, 0) : null;
-}
 
 function harbourFor(model: HarbourModel, id: string): Harbour | null {
   return model.harbours.find((h) => h.chain.toLowerCase() === id || resolveChainId(h.chain) === id) ?? null;
 }
 
 /** Bare ids answer as a coin first, then as a chain; prefixed ids answer only as their kind. */
-export function resolveCompareSubject(model: HarbourModel | null, s: CompareSubject): { boat: Boat | null; harbour: Harbour | null } {
+function resolveCompareSubject(model: HarbourModel | null, s: CompareSubject): { boat: Boat | null; harbour: Harbour | null } {
   if (!model) return { boat: null, harbour: null };
   const boat = s.kind === "ship" ? model.boats.find((b) => b.id === s.id) ?? null : null;
   return { boat, harbour: boat || (s.kind === "ship" && !s.bare) ? null : harbourFor(model, s.id) };
@@ -62,27 +55,26 @@ function freshnessCell(model: HarbourModel, keys: EndpointKey[]): CompareCell {
 
 function boatColumn(model: HarbourModel, b: Boat): CompareColumn {
   const fund = isTokenizedFund(b), wrecked = b.state === "wrecked";
-  const change = b.supply != null && b.supplyPrevWeek != null && b.supplyPrevWeek > 0 ? b.supply / b.supplyPrevWeek - 1 : null;
+  const change = change7d(b);
   const index = hhi(b.chainShares.map((c) => c.usd));
+  const chains = b.chainShares.filter((c) => c.usd > 0).length;
   const graded = model.truth.safetyGrades?.state === "current";
   const cells: Record<CompareMetric, CompareCell> = {
     supply: b.supply == null ? missing(model, "stablecoins", b.partialSupply ? "Partial reporting; total unavailable." : "Unavailable.") : read(model, "stablecoins", money(b.supply)),
-    change7d: fund ? na("Not compared for tokenized funds.") : change == null || !Number.isFinite(change) ? missing(model, "stablecoins", "Comparison unavailable.") : read(model, "stablecoins", pctChange(change)),
+    change7d: fund ? na("Not compared for tokenized funds.") : change == null ? missing(model, "stablecoins", "Comparison unavailable.") : read(model, "stablecoins", pctChange(change)),
     peg: fund ? na("Does not apply to a tokenized fund.") : wrecked ? na("Not read for a dead coin.") : b.nullPeg || b.pegDeviationBps == null
       ? (b.activeDepeg ? read(model, "pegSummary", "Off peg · deviation unreported") : missing(model, "pegSummary", "No peg reading."))
       : read(model, "pegSummary", `${bps(b.pegDeviationBps)}${b.activeDepeg ? " · off peg" : ""}`),
     dews: fund || wrecked ? na("Not read for this vessel.") : b.dews ? read(model, "stress", `${titleCase(b.dews)}${b.dewsScore != null ? ` ${Math.round(b.dewsScore)}` : ""}`) : missing(model, "stress", "No stress reading."),
-    grade: fund ? na("Tokenized funds are not graded.") : graded ? read(model, "safetyGrades", b.grade ?? "Not rated") : b.grade ? read(model, "safetyGrades", `Last received grade: ${b.grade}`) : missing(model, "safetyGrades", "No grade reading."),
-    spread: index == null ? missing(model, "stablecoins", "No chain breakdown reported.") : read(model, "stablecoins", `${b.chainShares.filter((c) => c.usd > 0).length} chains · HHI ${index.toFixed(3)}`),
+    grade: fund ? na("Tokenized funds are not graded.") : graded ? read(model, "safetyGrades", b.grade && b.grade !== "NR" ? b.grade : "Not rated") : b.grade && b.grade !== "NR" ? read(model, "safetyGrades", `Last received grade: ${b.grade}`) : missing(model, "safetyGrades", "No grade reading."),
+    spread: index == null ? missing(model, "stablecoins", "No chain breakdown reported.") : read(model, "stablecoins", `${chains} ${chains === 1 ? "chain" : "chains"} · HHI ${index} / 10,000`),
     fresh: freshnessCell(model, fund ? ["stablecoins"] : ["stablecoins", "pegSummary", "stress", "safetyGrades"]),
   };
   return { subject: { kind: "ship", id: b.id }, kind: "ship", label: b.symbol, cells };
 }
 
 function chainColumn(model: HarbourModel, s: CompareSubject, h: Harbour): CompareColumn {
-  const coins = model.boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked")
-    .map((b) => b.chainShares.find((c) => c.chain === h.chain)?.usd ?? 0).filter((v) => v > 0);
-  const index = hhi(coins);
+  const { count, index } = chainConcentration(model.boats, h.chain);
   const cid = resolveChainId(h.chain);
   const chainRow = (model.readings.chainRows ?? []).find((r) => (r.id && cid && resolveChainId(r.id) === cid) || r.name === h.chain);
   const ch7d = chainRow?.change7dPct;
@@ -92,18 +84,28 @@ function chainColumn(model: HarbourModel, s: CompareSubject, h: Harbour): Compar
     peg: na("Does not apply to a chain."),
     dews: na("Does not apply to a chain."),
     grade: h.healthScore != null && Number.isFinite(h.healthScore) ? read(model, "chains", `Not graded · chain health ${Math.round(h.healthScore)}`) : missing(model, "chains", "Not graded; no chain health reading."),
-    spread: index == null ? missing(model, "stablecoins", "No coin holdings reported.") : read(model, "stablecoins", `${coins.length} coins · HHI ${index.toFixed(3)}`),
+    spread: index == null ? missing(model, "stablecoins", "No coin holdings reported.") : read(model, "stablecoins", `${count} ${count === 1 ? "coin" : "coins"} · HHI ${index} / 10,000`),
     fresh: freshnessCell(model, ["stablecoins", "chains"]),
   };
   return { subject: { kind: "chain", id: cid ?? s.id }, kind: "chain", label: h.chain, cells };
 }
 
+export function columnKey({ kind, subject }: CompareColumn): string {
+  return (kind === "missing" ? (subject.bare ? "bare" : subject.kind) : kind) + "." + subject.id;
+}
+
 export function compareTable(model: HarbourModel | null, subjects: readonly CompareSubject[], nowMs: number): CompareTable {
+  const seen = new Set<string>();
   const columns = subjects.map((s): CompareColumn => {
     const { boat, harbour } = resolveCompareSubject(model, s);
     if (model && boat) return boatColumn(model, boat);
     if (model && harbour) return chainColumn(model, s, harbour);
     return { subject: s, kind: "missing", label: s.id, cells: Object.fromEntries(COMPARE_METRICS.map(([k]) => [k, ABSENT])) as Record<CompareMetric, CompareCell> };
+  }).filter((column) => {
+    const key = columnKey(column);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
   });
   const keys = new Set<EndpointKey>();
   for (const c of columns) for (const cell of Object.values(c.cells)) if (cell.source) keys.add(cell.source);
@@ -112,7 +114,7 @@ export function compareTable(model: HarbourModel | null, subjects: readonly Comp
   return { columns, sources, generatedAtMs: nowMs, link: `https://pharosville.pharos.watch/${cmp ? `?cmp=${cmp}` : ""}` };
 }
 
-const mdCell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+const mdCell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 const cite = (c: CompareCell) => c.source ? `${c.text} [${c.source}]` : c.text;
 
 /** A Markdown citation: the aligned table, then every source with its freshness and update time, then the link. */
@@ -120,8 +122,8 @@ export function compareMarkdown(t: CompareTable): string {
   const head = `| Reading | ${t.columns.map((c) => mdCell(c.label)).join(" | ")} |`;
   const rule = `|---|${t.columns.map(() => "---").join("|")}|`;
   const rows = COMPARE_METRICS.map(([k, label]) => `| ${label} | ${t.columns.map((c) => mdCell(cite(c.cells[k]))).join(" | ")} |`);
-  const sources = t.sources.map((s) => `- [${s.key}] ${s.name}: ${s.state}; source updated ${utc(s.updatedAtMs)}.`);
-  return [`PharosVille comparison folio, generated ${utc(t.generatedAtMs)}.`, "", head, rule, ...rows, "", "Sources:", ...sources, "", `Link (opens current readings): ${t.link}`].join("\n");
+  const sources = t.sources.map((s) => `- [${s.key}] ${s.name}: ${s.state}; source updated ${formatUtcMs(s.updatedAtMs)}.`);
+  return [`PharosVille comparison folio, generated ${formatUtcMs(t.generatedAtMs)}.`, "", head, rule, ...rows, "", "Sources:", ...sources, "", `Link (opens current readings): ${t.link}`].join("\n");
 }
 
 const csvCell = (s: string) => {
@@ -134,7 +136,7 @@ export function compareCsv(t: CompareTable): string {
   const rows = [["reading", "subject_kind", "subject_id", "subject", "value", "source", "source_state", "source_updated_utc", "generated_utc"]];
   for (const [k, label] of COMPARE_METRICS) for (const c of t.columns) {
     const cell = c.cells[k], src = cell.source ? by.get(cell.source) : undefined;
-    rows.push([label, c.kind, c.subject.id, c.label, cell.text, cell.source ?? "", cell.state, src ? utc(src.updatedAtMs) : "", utc(t.generatedAtMs)]);
+    rows.push([label, c.kind, c.subject.id, c.label, cell.text, cell.source ?? "", cell.state, src ? formatUtcMs(src.updatedAtMs) : "", formatUtcMs(t.generatedAtMs)]);
   }
   return rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }

@@ -102,8 +102,8 @@ export function lensClassKey(lens: ChartLens, boat: Pick<Boat, "id" | "grade" | 
       if (!current(ev.truth, "stablecoins")) return null;
       const now = boat.supply, prev = boat.supplyPrevWeek;
       if (now == null || prev == null || !Number.isFinite(now) || !Number.isFinite(prev) || now <= 0 || prev <= 0) return null;
-      const m = now / prev - 1;
-      return m > TIDE_BAND ? "expanding" : m < -TIDE_BAND ? "contracting" : "steady";
+      const delta = now - prev, band = TIDE_BAND * prev;
+      return delta > band ? "expanding" : delta < -band ? "contracting" : "steady";
     }
     case "flow": {
       if (!current(ev.truth, "mintBurn") || !current(ev.truth, "stablecoins") || !ev.flows) return null;

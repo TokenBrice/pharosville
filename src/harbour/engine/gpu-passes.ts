@@ -13,6 +13,9 @@ function distribution(values: number[]) {
   return { samples: values.length, p10Ms: percentile(0.1), p50Ms: percentile(0.5), p95Ms: percentile(0.95), meanMs: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null };
 }
 
+/** Frames between sweeps for hooked objects that left the scene. */
+const HOOK_PRUNE_FRAMES = 600;
+
 /** Opt-in submission diagnostics, not presentation timing. No hooks or queries exist until installed.
  * Requires exclusive ownership of TIME_ELAPSED_EXT (the engine disables governor queries in this mode).
  * Effects merged into one draw remain one label; per-pass values are not fictitious effect timings.
@@ -36,7 +39,8 @@ export class GpuPassProfiler {
   private composerLabel = "";
   private readonly invalidFrames = new Set<number>();
   private readonly targets = new WeakMap<THREE.WebGLRenderTarget, string>();
-  private readonly hooked = new WeakSet<THREE.Object3D>();
+  /** Each hooked object's restore: detached ones are dropped (pruneHooks), so a long session never pins retired scenery. */
+  private readonly hooked = new Map<THREE.Object3D, () => void>();
   private readonly materialLabels = new WeakMap<THREE.Material, string>();
   private readonly pending: Sample[] = [];
   private readonly free: WebGLQuery[] = [];
@@ -101,7 +105,6 @@ export class GpuPassProfiler {
       if (scene === window.__harbour?.ctx.scene) {
         scene.traverse((object) => {
           if (this.hooked.has(object) || (!(object as THREE.Mesh).isMesh && !(object as THREE.Points).isPoints && !(object as THREE.Line).isLine)) return;
-          this.hooked.add(object);
           const before = object.onBeforeRender, after = object.onAfterRender;
           const beforeShadow = object.onBeforeShadow, afterShadow = object.onAfterShadow;
           object.onBeforeShadow = (...args) => {
@@ -126,7 +129,7 @@ export class GpuPassProfiler {
             this.label = "scene";
             this.materialLabel = "unattributed";
           };
-          this.undo.push(() => { object.onBeforeRender = before; object.onAfterRender = after; object.onBeforeShadow = beforeShadow; object.onAfterShadow = afterShadow; });
+          this.hooked.set(object, () => { object.onBeforeRender = before; object.onAfterRender = after; object.onBeforeShadow = beforeShadow; object.onAfterShadow = afterShadow; });
         });
         this.label = "scene";
       } else {
@@ -138,8 +141,6 @@ export class GpuPassProfiler {
           n === "hb_wake_decay_rgba" ? "wake-decay"
           : n === "hb_wake_stationary" ? "wake-stationary"
           : n === "hb_wake_ribbon" ? "wake-ribbons"
-          : n === "hb_godrays_mask" ? "godrays-mask"
-          : n === "hb_godrays_blur" ? "godrays-blur"
           : n === "hb_fsr_easu" ? "fsr1-easu"
           : n === "hb_fsr_rcas" ? "fsr1-rcas"
           : n === "SeaShadowMask" ? "SeaShadowMask"
@@ -181,10 +182,22 @@ export class GpuPassProfiler {
         // A frame starts AFTER composition: update-time offscreen submissions belong to the next render.
         this.frame++;
         this.poll();
+        if (this.frame % HOOK_PRUNE_FRAMES === 0) this.pruneHooks();
         this.sampling = this.collecting && (Math.imul(this.frame, 0x9e3779b1) >>> 30) === 0;
       }
     };
     this.undo.push(() => { composer.render = compose; });
+  }
+
+  /** Restore and forget every hooked object no longer in the harbour scene (hooked afresh if it returns). */
+  private pruneHooks(): void {
+    const scene = window.__harbour?.ctx.scene;
+    for (const [object, restore] of this.hooked) {
+      let root = object;
+      while (root.parent) root = root.parent;
+      if (root === scene) continue;
+      restore(); this.hooked.delete(object);
+    }
   }
 
   private poll(): void {
@@ -222,6 +235,7 @@ export class GpuPassProfiler {
     this.frames.clear(); this.invalidFrames.clear();
     this.discarded = this.skipped = this.disjointPolls = 0;
     this.collecting = true; this.sampling = false;
+    this.pruneHooks();
   }
   /** Rendering continues while already-issued queries drain asynchronously. */
   pause(): void { this.collecting = false; this.sampling = false; }
@@ -244,6 +258,8 @@ export class GpuPassProfiler {
     if (this.disposed) return;
     this.disposed = true;
     for (const undo of this.undo.reverse()) undo();
+    for (const restore of this.hooked.values()) restore();
+    this.hooked.clear();
     for (const p of this.pending) this.gl.deleteQuery(p.q);
     for (const q of this.free) this.gl.deleteQuery(q);
     this.pending.length = this.free.length = 0;

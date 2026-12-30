@@ -35,7 +35,8 @@ function sync(): void {
     return;
   }
   resetPosterState();
-  root.innerHTML = arrival;
+  // The first admission finds the first-byte card still in place.
+  if (!root.querySelector(".pv-arrival")) root.innerHTML = arrival;
   // Only JavaScript admission promises the harbour (D20): the first-byte card is finished without it.
   root.querySelector(".pv-arrival__stage")!.textContent = "Raising the harbour.";
   // Inert hints are activated only after BOTH shared predicates pass; React and world discovery overlap.
@@ -43,6 +44,9 @@ function sync(): void {
     hint.rel = hint.dataset.pvPreload!;
   }
   void import("./harbour/app/react-entry").then(({ mountApp }) => {
+    if (ticket !== generation) return;
+    // The window may have shrunk while the chunk loaded, before its resize event: ask the gate again.
+    sync();
     if (ticket === generation && admitted) unmount = mountApp(root);
   }).catch((error: unknown) => {
     if (ticket !== generation || !admitted) return;
@@ -64,5 +68,6 @@ export function disposeAdmission(): void {
   window.removeEventListener("resize", sync);
   unmount?.();
   leave?.();
+  unmount = leave = undefined;
 }
 import.meta.hot?.dispose(disposeAdmission);

@@ -200,4 +200,15 @@ describe("owned asset transport", () => {
     expect(load).toHaveBeenCalledOnce(); expect(revoke).toHaveBeenCalledOnce();
     assets.dispose(); decoded.dispose();
   });
+
+  it("keeps one texture per colour space, whichever is asked for first", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, headers: new Headers(), blob: async () => new Blob() })));
+    vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 1, height: 1, close: vi.fn() })));
+    const assets = new AssetStore();
+    const linear = assets.texture("/data.webp", false), srgb = assets.texture("/data.webp");
+    expect(linear).not.toBe(srgb);
+    expect(assets.texture("/data.webp", false)).toBe(linear);
+    linear.catch(() => {}); srgb.catch(() => {});
+    assets.dispose();
+  });
 });

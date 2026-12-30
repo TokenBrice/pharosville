@@ -84,7 +84,7 @@ describe("P3-A pv5 explainers", () => {
     await act(async () => { fireEvent.click(compose); });
     expect(screen.getByText("ARCHIVE / COMPOSITE — NOT A SINGLE LIVE FRAME")).toBeTruthy();
     expect(screen.getByText(/PSI source: current/)).toBeTruthy();
-    expect(screen.getByRole("button", { hidden: true, name: "Save PNG" })).toBeTruthy();
+    expect((screen.getByRole("button", { hidden: true, name: "Save PNG" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("the chain: health band, five factors and the dominant coin, withheld when chains are stale", () => {

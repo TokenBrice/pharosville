@@ -2,9 +2,9 @@
 
 export type Rng = () => number;
 
-/** mulberry32: fast, 32-bit state, uniform in [0, 1). */
-export function makeRng(seed: number): Rng {
-  let a = seed >>> 0;
+/** mulberry32: fast, 32-bit state, uniform in [0, 1). `skip` starts that many draws in, without drawing them. */
+export function makeRng(seed: number, skip = 0): Rng {
+  let a = (seed + Math.imul(skip, 0x6d2b79f5)) >>> 0;
   return () => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;

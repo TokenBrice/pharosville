@@ -1,9 +1,11 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
+import { chainSlug } from "../model/classify";
 import type { OfficeState } from "../readings/bind";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
+import { archipelagoHandoff } from "../world/archipelago-system";
 import { getHarbourMaterials } from "../world/materials";
-import { CIVIC_BASE, type CivicManifest } from "./assemble";
+import { CIVIC_BASE, cloneKit, type CivicManifest } from "./assemble";
 
 /**
  * T6 chain offices read the month (readings.offices: /api/chains change30dPct, works ≥ +8 % held to +6 %, furled
@@ -25,7 +27,6 @@ const WHEEL_RATE = 0.3;
 export const BLOCK_SWAY = { amp: 0.035, ampCross: 0.02, rate: 2.1, rateCross: 1.3 } as const;
 /** REVIEW #7: the kit stands a quarter larger than built (scaffold ~11 m, up past the eaves), so works read at heart. */
 const KIT_SCALE = 1.25;
-const slugOf = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
 interface CivicPlots { readonly plots?: ReadonlyMap<string, { kind: string; root: THREE.Object3D }> }
 
@@ -49,8 +50,13 @@ export class OfficeWorksSystem implements WorldSystem {
   readonly name = "office-works";
   private state: "wait" | "loading" | "ready" | "off" = "wait";
   private readonly sites = new Map<string, Site>();
+  /** Office states by chain slug, re-read when the readings change. */
+  private readonly want = new Map<string, OfficeState>();
+  private wantVersion = -1;
   private motion: MotionService | null = null;
   private primed = false;
+  private disposed = false;
+  private readonly owned = new Set<THREE.BufferGeometry | THREE.Material>();
 
   init(ctx: EngineContext): void { this.motion = ensureMotionService(ctx); }
 
@@ -58,11 +64,14 @@ export class OfficeWorksSystem implements WorldSystem {
     this.state = "loading";
     try {
       const spec = (await ctx.assets.json<CivicManifest>(CIVIC_BASE + "manifest.json")).kinds["office-works"];
+      if (this.disposed || ctx.signal?.aborted) return;
       const flank = (spec?.anchors?.flank ?? {}) as Record<string, { pos: [number, number, number]; rotY: number }>;
       if (!spec) { this.state = "off"; return; }
-      const src = (await ctx.assets.gltf(CIVIC_BASE + spec.file)).scene;
-      ctx.signal?.throwIfAborted();
+      const src = await cloneKit(ctx.assets, CIVIC_BASE + spec.file, this.owned, ctx.signal);
+      if (this.disposed || ctx.signal?.aborted) { this.dispose(); return; }
+      // Decode the kit transforms before recovering woodblock patterns and restoring moving pivots.
       getHarbourMaterials(ctx).apply(src);
+      archipelagoHandoff(ctx)?.materials?.apply(src, { legacyColors: true });
       // the wheel turns about its axle and the block swings from its rope top: re-pivot both on their manifest origins
       // (the material port baked them in place)
       const origin = (name: string) => spec.nodes.find((n) => n.name === name)?.origin;
@@ -88,8 +97,8 @@ export class OfficeWorksSystem implements WorldSystem {
       }
       this.state = "ready";
     } catch (e) {
-      if (!ctx.signal?.aborted) console.warn("[harbour] office works unavailable", e);
-      this.state = "off";
+      if (!this.disposed && !ctx.signal?.aborted) console.warn("[harbour] office works unavailable", e);
+      this.dispose();
     }
   }
 
@@ -102,15 +111,18 @@ export class OfficeWorksSystem implements WorldSystem {
     if (this.state !== "ready") return;
     const readings = ctx.services.get("readings");
     if (!readings || readings.version <= 0) return;
-    const want = new Map<string, OfficeState>();
-    for (const [name, st] of Object.entries(readings.offices)) want.set(slugOf(name), st);
+    if (readings.version !== this.wantVersion) {
+      this.wantVersion = readings.version;
+      this.want.clear();
+      for (const [name, st] of Object.entries(readings.offices)) this.want.set(chainSlug(name), st);
+    }
     const reduced = this.motion?.reduced ?? false;
     const instant = reduced || !this.primed;
     this.primed = true;
     const step = frame.delta / EASE_SEC;
     const identity = ctx.services.get("identity");
     for (const s of this.sites.values()) {
-      const st = want.get(s.chain) ?? "neutral";
+      const st = this.want.get(s.chain) ?? "neutral";
       const wT = st === "works" ? 1 : 0, fT = st === "furled" ? 1 : 0;
       s.works = instant ? wT : wT > s.works ? Math.min(1, s.works + step) : Math.max(0, s.works - step);
       s.furl = instant ? fT : fT > s.furl ? Math.min(1, s.furl + step) : Math.max(0, s.furl - step);
@@ -127,6 +139,10 @@ export class OfficeWorksSystem implements WorldSystem {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.state = "off";
+    for (const resource of this.owned) resource.dispose();
+    this.owned.clear();
     for (const s of this.sites.values()) s.group.removeFromParent();
     this.sites.clear();
   }

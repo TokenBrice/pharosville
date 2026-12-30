@@ -5,10 +5,9 @@ import * as THREE from "three";
  * settle into the same air as the sea and sky: blended toward the hour's haze (uHaze / uHorizon, the colours the
  * horizon is painted with) and slightly desaturated, by camera distance × the hour's `uFogDensity`.
  *
- * It is NOT the stale-data fog (readings/fog.ts): it is static (no noise, no drift, no animation), capped at
- * AERIAL_CAP, zero inside the harbour radius (so the heart and the Pharos are untouched), and identical in every data
- * state (it reads only the clock's haze keys). House flags and crests use their own materials and are exempt; the
- * fleet exempts the hovered / selected hull and its pennant. Legend: "distance".
+ * The tint has no noise or drift and never signals data freshness. It is capped at AERIAL_CAP and falls to zero
+ * inside the harbour radius, keeping the heart and the Pharos clear. House flags and crests use their own materials.
+ * The fleet exempts the hovered or selected hull and its pennant.
  *
  * Module-level uniforms (like cloud-shadow) so the kit materials bind them without a context; the ocean system sets
  * the scene centre and radii from the layout. Until then the tint is off (w = 0).
@@ -30,10 +29,7 @@ export function updateAerial(centerX: number, centerZ: number, harbourR: number,
   aerialUniforms.uAerialCap.value = AERIAL_CAP * (1 - 0.45 * night);
 }
 
-/**
- * Called once a frame by SkySystem with the clock's sun direction and night weight (strictly decorative/time-of-day,
- * identical across all data states so StaleFog stays semantically separate).
- */
+/** SkySystem supplies the clock's sun direction and night weight each frame, independent of data freshness. */
 export function updateAerialSun(sunDir: THREE.Vector3, night: number): void {
   const sunUp = THREE.MathUtils.smoothstep(sunDir.y, -0.02, 0.08);
   const lowSun = 1 - THREE.MathUtils.smoothstep(sunDir.y, 0.08, 0.55);

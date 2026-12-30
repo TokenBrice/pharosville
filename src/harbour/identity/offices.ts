@@ -82,6 +82,10 @@ export class OfficeDresser {
   private readonly v = new THREE.Vector3();
   /** T6: the merged awnings (world space), each chain's vertex run and its rest positions. */
   private readonly awnings: Array<{ mesh: THREE.Mesh; rest: Float32Array; runs: Map<string, { start: number; count: number }> }> = [];
+  /** What the dressing made and nothing else frees: the merged office meshes, the copied geometry of a mesh that merged with no other, the tinted awning materials. */
+  private readonly merged: THREE.Mesh[] = [];
+  private readonly copies: THREE.BufferGeometry[] = [];
+  private readonly tinted: THREE.Material[] = [];
   private readonly furlK = new Map<string, number>();
   private disposed = false;
 
@@ -175,6 +179,7 @@ export class OfficeDresser {
             k.color?.copy(tint);
             return k;
           });
+          this.tinted.push(...mats);
           candidate.material = Array.isArray(m.material) ? mats : mats[0];
         }
       }
@@ -186,15 +191,17 @@ export class OfficeDresser {
     }
     if (this.disposed) {
       for (const { original, candidate } of replacements) if (candidate.geometry !== original.geometry) candidate.geometry.dispose();
+      this.freeTinted();
       return [];
     }
     for (const { original, candidate } of replacements) {
+      if (candidate.geometry !== original.geometry) this.copies.push(candidate.geometry);
       original.geometry = candidate.geometry; original.material = candidate.material;
       const chain = awnChain.get(candidate);
       if (chain) awn.push({ chain, mesh: original }); else dressed.push(original);
     }
     // dressed crests and awnings never move again: one draw per material for all the offices (and one shadow draw)
-    mergeStaticMeshes(dressed, scene, "offices");
+    this.merged.push(...mergeStaticMeshes(dressed, scene, "offices"));
     if (awn.length) this.mergeAwnings(awn, scene);
     for (const o of tops) {
       const chain = chainAt(o);
@@ -231,6 +238,8 @@ export class OfficeDresser {
       l.push(e);
     }
     for (const [mat, l] of byMat) {
+      // a chain's awnings stand together, so each chain is one vertex run whatever order the scene gave them in
+      l.sort((a, b) => (a.chain < b.chain ? -1 : a.chain > b.chain ? 1 : 0));
       let verts = 0, idx = 0;
       for (const e of l) { verts += e.mesh.geometry.getAttribute("position").count; idx += e.mesh.geometry.index?.count ?? e.mesh.geometry.getAttribute("position").count; }
       const cs = l[0].mesh.geometry.getAttribute("color").itemSize;
@@ -251,8 +260,7 @@ export class OfficeDresser {
         if (g.index) for (let k = 0; k < g.index.count; k++) I[i0 + k] = g.index.getX(k) + v0;
         else for (let k = 0; k < pos.count; k++) I[i0 + k] = k + v0;
         const r = runs.get(e.chain);
-        // one chain may carry several awning meshes: they are appended back to back
-        if (r && r.start + r.count === v0) r.count += pos.count; else runs.set(e.chain, { start: v0, count: pos.count });
+        if (r) r.count += pos.count; else runs.set(e.chain, { start: v0, count: pos.count });
         v0 += pos.count; i0 += g.index?.count ?? pos.count;
       }
       const geo = new THREE.BufferGeometry();
@@ -274,5 +282,13 @@ export class OfficeDresser {
     }
   }
 
-  dispose(): void { this.disposed = true; this.panelMat.dispose(); for (const a of this.awnings) { a.mesh.removeFromParent(); a.mesh.geometry.dispose(); } }
+  private freeTinted(): void { for (const m of this.tinted.splice(0)) m.dispose(); }
+
+  dispose(): void {
+    this.disposed = true;
+    this.panelMat.dispose();
+    this.freeTinted();
+    for (const g of this.copies.splice(0)) g.dispose(); // (a merged one is freed already: harmless)
+    for (const m of [...this.merged.splice(0), ...this.awnings.splice(0).map((a) => a.mesh)]) { m.removeFromParent(); m.geometry.dispose(); }
+  }
 }

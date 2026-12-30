@@ -1,7 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { canonicalSubjectUrl, canonicalizeSubjectSearch, formatSubject, parseSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectKind } from "./selection-link";
+import { getChainResilienceTier, resolveChainId } from "./chains";
+import { canonicalPlaceId, canonicalSubjectUrl, canonicalizeSubjectSearch, formatSubject, parseSubject, parseSubjectUrl, pickToSubject, subjectToPick, type SubjectKind } from "./selection-link";
 
 describe("durable subject codec", () => {
+  it.each(["constructor", "toString", "__proto__"])("does not resolve inherited properties for %s", (name) => {
+    expect(canonicalPlaceId(name)).toBe(name);
+    expect(resolveChainId(name)).toBeNull();
+    expect(getChainResilienceTier(name)).toBe(2);
+  });
+  it("keeps place.constructor a string and resolves chain aliases without case sensitivity", () => {
+    expect(parseSubject("place.constructor")).toEqual({ kind: "place", id: "constructor" });
+    expect(resolveChainId("kaia")).toBe("klaytn");
+    expect(resolveChainId("OP-MAINNET")).toBe("optimism");
+    expect(resolveChainId("op mainnet")).toBe("optimism");
+    expect(resolveChainId("ZKSYNC ERA")).toBe("zksync");
+    expect(getChainResilienceTier("ethereum")).toBe(1);
+    expect(getChainResilienceTier("harmony")).toBe(3);
+  });
   for (const kind of ["ship", "chain", "yard", "wreck", "place"] as SubjectKind[]) {
     it(`round trips ${kind} without resolving membership`, () => {
       const subject = { kind, id: "not-in-a-registry" };
@@ -66,7 +81,10 @@ describe("friendly share-link aliases", () => {
     expect(read("?coin=not a coin")).toMatchObject({ subject: null, invalid: true, alias: "coin" });
     expect(read("?coin=usdc-circle&chain=base")).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, alias: "coin" });
     expect(read("?coin=usdc-circle&chart=1#sel=chain.base")).toMatchObject({ subject: { kind: "ship", id: "usdc-circle" }, chart: true });
-    expect(read("?place=pigeonnier")).toMatchObject({ subject: { kind: "place", id: "pigeonnier" } });
+    for (const link of ["?place=pigeonnier", "?place=place.pigeonnier", "?sel=place.pigeonnier"]) {
+      expect(read(link)).toMatchObject({ subject: { kind: "place", id: "pigeonnier" }, obsolete: true, invalid: false });
+    }
+    expect(read("?coin=old%20pigeonnier")).toMatchObject({ subject: null, obsolete: false, invalid: true });
   });
   it("canonicalises once without clobbering unrelated params", () => {
     expect(canonicalizeSubjectSearch("?t=6.5&coin=usdc-circle&chart=1")).toBe("?t=6.5&chart=1&sel=ship.usdc-circle");
@@ -109,6 +127,18 @@ describe("comparison folio links (?cmp=)", () => {
       subjects: [{ kind: "ship", id: "usdc-circle" }, { kind: "ship", id: "usdc-circle", bare: true }, { kind: "ship", id: "a", bare: true }], invalid: 1, truncated: 2,
     });
     expect(parseCompareSearch("?coin=usdc-circle")).toEqual({ subjects: [], invalid: 0, truncated: 0 });
+  });
+  it("enforces the 128-character limit on the complete emitted token and counts overflow beyond 16 parts", async () => {
+    const { formatCompare, parseCompareSearch } = await import("./selection-link");
+    for (const kind of ["ship", "chain"] as const) {
+      const id = "x".repeat(127 - kind.length);
+      expect(formatCompare([{ kind, id }])).toBe(`${kind}.${id}`);
+      expect(formatCompare([{ kind, id: id + "x" }])).toBeNull();
+    }
+    const bare = "x".repeat(128);
+    expect(formatCompare([{ kind: "ship", id: bare, bare: true }])).toBe(bare);
+    const entries = Array.from({ length: 18 }, (_, i) => `ship.c${i}`);
+    expect(parseCompareSearch(`?cmp=${entries.join(",")},, %20,`)).toMatchObject({ invalid: 0, truncated: 15 });
   });
   it("never disturbs sel or the friendly aliases, and rewrites only cmp", async () => {
     const { withCompareSearch, formatCompare } = await import("./selection-link");

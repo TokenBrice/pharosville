@@ -3,10 +3,11 @@ import type {
   Pier, PolygonV3, PortMonumentAnchorV3, Vec2, Vec3,
 } from "../../../src/harbour/layout/types";
 import type { CivicPlot, SeaZone } from "../../../src/harbour/identity/types";
+import { CLASS_ORDER, LOA } from "../../../src/harbour/model/classify";
 import { slotFootprint } from "../../../src/harbour/sim/footprint";
 import fleet from "../../../src/harbour/sim/hull-footprints.json";
 import civicKit from "../../../public/harbour/civic/manifest.json";
-import requirements from "../blender/island/capacity.json";
+import requirements from "./capacity.json";
 import { composeCove, COVE_LABEL, COVE_STACKS, CoveGround, coveGrid, coveOutline, coveStackOutline, coveZone } from "./cove";
 
 export type World = HarbourLayout & Required<Pick<HarbourLayout,
@@ -15,8 +16,8 @@ export type World = HarbourLayout & Required<Pick<HarbourLayout,
 export const capacity: Record<string, Record<HullClass, number>> = requirements;
 export const cells = ["archipelago-west", "archipelago-east", "archipelago-outer"];
 const hull: LayoutHullTable = {
-  classes: ["flagship", "large", "medium", "small", "boat", "skiff"],
-  loa: { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 },
+  classes: [...CLASS_ORDER],
+  loa: { ...LOA },
   beam: { flagship: 6.6, large: 5.2, medium: 4.8, small: 3.4, boat: 3.2, skiff: 2.2 },
   mastAboveDeck: { flagship: 22, large: 15, medium: 10.5, small: 9, boat: 6.8, skiff: 4.7 },
   mooring: { flagship: "finger", large: "finger", medium: "finger", small: "finger", boat: "finger", skiff: "swing" },
@@ -952,7 +953,8 @@ export function buildWorld(): World {
       at(point(mid + s, side * (b.width / 2 + 1.6)), +(heptaDeck(mid + s, length) - 3.4).toFixed(3))));
   };
   const front = ({ position: [x, y, z], footprint: [, d], rotationY }: CivicPlot) => at(local([x, z], rotationY, [0, d / 2 + 1.5]), y + 3);
-  return {
+  // a copy: the shared tables (hull, kit footprints, site tuples) never alias a world a caller may edit
+  return structuredClone<World>({
     version: 3, units: "m", axes: "Y up, +X east, +Z south", seaLevel: 0, deckY: 1.2, quayY: 2.4,
     bounds: { min: [-768, -40, -768], max: [768, 110, 768] }, wind: { bowHeadingRad: Math.PI },
     camera: {
@@ -991,7 +993,7 @@ export function buildWorld(): World {
     ],
     sea: { bounds: [-768, -768, 768, 768], sdf: "/harbour/sea-sdf.webp", fairways: "/harbour/fairways.png" },
     archipelago: { cells: cells.map(id => "/harbour/" + id + ".glb"), occlusionBvh: "/harbour/occlusion.bvh", digest: "", portMonuments: monuments },
-  };
+  });
 }
 
 /** Stroll Garden tiers (m): the lagoon lawn, the first and second mossy terraces and the summit crag. */

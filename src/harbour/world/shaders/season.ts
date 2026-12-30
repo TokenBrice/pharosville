@@ -1,4 +1,3 @@
-import { DEW_GLSL } from "../../weather/dew";
 import { DRY_SEASON_GLSL, SLOPE_TAP_M, SPRING_TURF_GLSL, STRAW_GLSL } from "../ground-year";
 import { PATTERN_CHERRY, PATTERN_MAPLE, PATTERN_POND, PATTERN_LEAF, PATTERN_LEAF_EVERGREEN, PATTERN_CROP, SNOW_SLOPE, SNOW_LEAF_KEEP, SNOW_CROWN_KEEP, ICICLE_WALL_PATTERNS } from "./constants";
 
@@ -38,7 +37,7 @@ bool hbDropLeaf(float pid, vec3 vc, vec3 W) {
 
 /**
  * PERF: the Low tier's lighter kit (HB_LITE): decorative extras that carry no data drop out of the compiled program
- * (gilt/bronze metal sheen, dew and rime, the meadows' terrain dryness, the lamplighting wave on the light pools, the
+ * (gilt/bronze metal sheen, the meadows' terrain dryness, the lamplighting wave on the light pools, the
  * gust paws in the crowns' sway, the fleet's topside weathering), and the beam swath's soft amount is computed per vertex.
  * Every reading (beam light, sea state run-up, hover, weather, season colours, aerial distance) stays.
  *
@@ -259,7 +258,6 @@ vec3 hbFoliage(vec3 col, vec3 vc, float pid, vec3 W, float dW) {
   return mix(decid, needles, conifer);
 }
 
-${DEW_GLSL}
 void hbWeather(inout vec3 alb, inout float rough, vec3 N, float pid, vec3 W, float dW, out float snow, out float puddle) {
   snow = 0.0; puddle = 0.0;
   if (hbIs(pid, ${PATTERN_POND.toFixed(1)}) > 0.5) return;
@@ -328,6 +326,5 @@ void hbWeather(inout vec3 alb, inout float rough, vec3 N, float pid, vec3 W, flo
     alb = mix(alb, alb * 0.4, puddle);
     rough = mix(rough, 0.03, puddle);
   }
-  hbDewRime(alb, rough, pid, W, N, snow);
 }
 `;

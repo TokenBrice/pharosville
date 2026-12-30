@@ -39,6 +39,30 @@ describe("startWelcome", () => {
   };
   const sides = () => [...page.querySelectorAll(".pharosville-gauge__side")].map((side) => [side.textContent, side.getAttribute("data-met")]);
 
+  it("does not copy an old edge subject on Back or show a stale clipboard fallback after teardown", async () => {
+    history.replaceState(null, "", "/?coin=USDC");
+    const subject = page.querySelector<HTMLElement>("#pv-shared-subject")!;
+    subject.dataset.pvSel = "ship.usdc-circle"; subject.hidden = false;
+    subject.textContent = "Shared coin link: USD Coin (USDC).";
+    const status = page.querySelector<HTMLElement>("[data-pv-copy-status]")!;
+    status.textContent = "Old status";
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const stop = startWelcome(page);
+    expect(status.textContent).toBe("");
+    const button = page.querySelector<HTMLButtonElement>("[data-pv-copy]")!;
+    button.click();
+    expect(writeText).toHaveBeenLastCalledWith(CANONICAL_ORIGIN + "?sel=ship.usdc-circle");
+    history.replaceState(null, "", "/?place=pharos");
+    dispatchEvent(new PopStateEvent("popstate"));
+    button.click();
+    expect(writeText).toHaveBeenLastCalledWith(CANONICAL_ORIGIN + "?sel=place.pharos");
+    expect(subject.textContent).not.toContain("USDC");
+    stop();
+    await Promise.resolve();
+    expect(status.textContent).toBe("");
+  });
+
   it("copies the canonical harbour link and says what it opens", async () => {
     const writeText = vi.fn(() => Promise.resolve());
     vi.stubGlobal("navigator", { clipboard: { writeText } });

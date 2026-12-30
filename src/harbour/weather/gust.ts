@@ -16,7 +16,7 @@
  */
 import * as THREE from "three";
 import type { EngineContext, FrameState } from "../engine/types";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 
 /** How fast the paws travel downwind (m/s): a breeze's cat's-paws run at roughly half the wind speed. */
 export const GUST_SPEED = 6;

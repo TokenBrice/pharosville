@@ -2,11 +2,13 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { extname, join, normalize, relative, resolve, sep } from "node:path";
+import { extname, join, normalize, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { HYBRID_KINDS, HYBRID_TIERS } from "../../src/harbour/audio/engine/hybrid-loader.ts";
 import { isCompleteGlb } from "../harbour/glb-json.mjs";
+import { blankImageProblem } from "../harbour/sync-logos.mjs";
+import { DECLARED_FORMATS, findMediaFileProblems } from "./media-formats.mjs";
 
 const repoRoot = process.cwd();
 const publicRoot = resolve(repoRoot, "public");
@@ -14,8 +16,9 @@ const logosRoot = resolve(publicRoot, "logos");
 const errors = [];
 const referencedLogos = new Set();
 const referencedHarbourMedia = new Set();
-// Retired v2 runtime media: deleted from public/, never fetched by the v3 world. Source files may still
-// mention these paths until the v2 runtime cleanup lands; they must neither require the file nor ship it.
+const CEMETERY_REGISTER = "src/harbour/model/cemetery-logos.json";
+// Retired v2 runtime media: deleted from public/, never fetched by the v3 world. No source may name these
+// paths and none of the files may ship.
 const RETIRED_HARBOUR_MEDIA = new Set([
   "/harbour/island.glb",
   "/harbour/island.glb.gz",
@@ -31,8 +34,6 @@ const RETIRED_HARBOUR_MEDIA = new Set([
   "/harbour/chart-lettering.png",
 ]);
 const retiredPatterns = [
-  /\/chains\/[^"'`]+\.(?:jpe?g|png|svg|webp)/i,
-  /\/logos\/cemetery\//,
   /\/pharosville\/assets\//,
   /\/sail-emblems\//,
   // the retired Garden Observatory world (deleted at the Harbour cutover)
@@ -40,297 +41,13 @@ const retiredPatterns = [
   /garden-reading-atlas/,
 ];
 
-/** Below this a file cannot hold a header plus pixels, whatever the format. */
-export const MIN_MEDIA_BYTES = 64;
-/** The largest hand-authored logo in the inventory is 74 KB; past this an "SVG" is a bitmap. */
-export const MAX_SVG_BYTES = 262_144;
-
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const JPEG_EOI = Buffer.from([0xff, 0xd9]);
-
-/**
- * Structural sanity check for a media file: does the container agree with the
- * bytes actually on disk? This is not a decode, but it catches the corruption
- * that renders blank in the browser — truncation above all.
- */
-export function findMediaFileProblems(mediaPath, bytes) {
-  const extension = extname(mediaPath).toLowerCase();
-  // The logo sync also plans its JSON URL manifest; it is not an image.
-  if (extension === ".json") return [];
-  if (bytes.length === 0) return ["file is empty"];
-  if (extension === ".mp3") return findMp3Problems(bytes);
-  if (bytes.length < MIN_MEDIA_BYTES) {
-    return [`file is only ${bytes.length} bytes, too small to hold an image`];
-  }
-  const declared = DECLARED_FORMATS.get(extension);
-  if (!declared) return [];
-
-  // Dispatch on the container actually present, not the extension: a PNG named
-  // .jpg still decodes in every browser. Swapping vector for raster does not.
-  const actual = detectMediaFormat(bytes);
-  if (!actual) {
-    return ["is not a recognizable image: no PNG, JPEG, WebP, or SVG container found"];
-  }
-  if (actual === "mp3") return [`is MP3 audio behind a ${extension} image extension`];
-  if ((actual === "svg") !== (declared === "svg")) {
-    const label = actual === "svg" ? "an SVG" : `a ${actual.toUpperCase()}`;
-    return [`is ${label} behind a ${extension} extension, so it is served with the wrong media type`];
-  }
-
-  switch (actual) {
-    case "png":
-      return findPngProblems(bytes);
-    case "jpeg":
-      return findJpegProblems(bytes);
-    case "webp":
-      return findWebpProblems(bytes);
-    case "avif":
-      return findAvifProblems(bytes);
-    default:
-      return findSvgProblems(bytes);
-  }
-}
-
-const DECLARED_FORMATS = new Map([
-  [".png", "png"],
-  [".jpg", "jpeg"],
-  [".jpeg", "jpeg"],
-  [".webp", "webp"],
-  [".avif", "avif"],
-  [".svg", "svg"],
-  [".mp3", "mp3"],
-]);
-
-const AVIF_BRANDS = new Set(["avif", "avis"]);
-
-function isMpegLayer3Sync(bytes) {
-  if (bytes.length < 3 || bytes[0] !== 0xff || (bytes[1] & 0xe0) !== 0xe0) return false;
-  return (bytes[1] & 0x18) !== 0x08 && (bytes[1] & 0x06) === 0x02 && (bytes[2] & 0xf0) !== 0xf0 && (bytes[2] & 0x0c) !== 0x0c;
-}
-
-function detectMediaFormat(bytes) {
-  if ((bytes.length >= 3 && bytes.toString("latin1", 0, 3) === "ID3") || isMpegLayer3Sync(bytes)) return "mp3";
-  if (bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return "png";
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
-  if (bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP") {
-    return "webp";
-  }
-  if (bytes.length >= 12 && bytes.toString("latin1", 4, 8) === "ftyp") return "avif";
-  if (/<svg[\s>]/i.test(bytes.toString("utf8", 0, 4096))) return "svg";
-  return null;
-}
-
-/** Header and minimum size only. Decoding is left to the playback engine. */
-export function findMp3Problems(bytes) {
-  if (bytes.length < 128) return [`MP3 is only ${bytes.length} bytes, expected at least 128`];
-  return detectMediaFormat(bytes) === "mp3" ? [] : ["MP3 is missing an ID3 header or MPEG frame sync"];
-}
-
-function findPngProblems(bytes) {
-  let offset = 8;
-  let sawIdat = false;
-  let sawIend = false;
-
-  while (offset < bytes.length) {
-    if (offset + 8 > bytes.length) {
-      return [`PNG chunk header at byte ${offset} is truncated`];
-    }
-    const length = bytes.readUInt32BE(offset);
-    const type = bytes.toString("latin1", offset + 4, offset + 8);
-    if (length > 0x7fffffff) {
-      return [`PNG chunk ${type} declares an out-of-range length of ${length} bytes`];
-    }
-    const present = Math.max(0, bytes.length - offset - 12);
-    if (length > present) {
-      return [`PNG chunk ${type} declares ${length} bytes but only ${present} are present`];
-    }
-
-    if (offset === 8) {
-      if (type !== "IHDR") return [`PNG starts with a ${type} chunk instead of IHDR`];
-      const width = bytes.readUInt32BE(offset + 8);
-      const height = bytes.readUInt32BE(offset + 12);
-      if (width === 0 || height === 0) {
-        return [`PNG declares zero dimensions (${width}x${height})`];
-      }
-    }
-    if (type === "IDAT") sawIdat = true;
-    offset += 12 + length;
-    if (type === "IEND") {
-      sawIend = true;
-      break;
-    }
-  }
-
-  const problems = [];
-  if (!sawIdat) problems.push("PNG carries no image data (no IDAT chunk)");
-  if (!sawIend) problems.push("PNG is truncated: the stream never reaches IEND");
-  return problems;
-}
-
-function findJpegProblems(bytes) {
-  let offset = 2;
-  let scanOffset = -1;
-  let sawFrame = false;
-
-  while (offset + 4 <= bytes.length) {
-    if (bytes[offset] !== 0xff) {
-      return [`JPEG segment at byte ${offset} is malformed: expected a marker`];
-    }
-    let markerOffset = offset;
-    while (markerOffset + 1 < bytes.length && bytes[markerOffset + 1] === 0xff) markerOffset += 1;
-    const marker = bytes[markerOffset + 1];
-    offset = markerOffset;
-
-    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
-      offset += 2;
-      continue;
-    }
-    if (marker === 0xd9) break;
-
-    if (offset + 4 > bytes.length) {
-      return [`JPEG segment 0x${marker.toString(16)} is truncated at byte ${offset}`];
-    }
-    const length = bytes.readUInt16BE(offset + 2);
-    const present = bytes.length - offset - 2;
-    if (length < 2) {
-      return [`JPEG segment 0x${marker.toString(16)} declares an invalid length of ${length}`];
-    }
-    if (length > present) {
-      return [
-        `JPEG segment 0x${marker.toString(16)} declares ${length} bytes but only ${present} are present`,
-      ];
-    }
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      const height = bytes.readUInt16BE(offset + 5);
-      const width = bytes.readUInt16BE(offset + 7);
-      if (width === 0 || height === 0) {
-        return [`JPEG declares zero dimensions (${width}x${height})`];
-      }
-      sawFrame = true;
-    }
-    offset += 2 + length;
-    if (marker === 0xda) {
-      scanOffset = offset;
-      break;
-    }
-  }
-
-  const problems = [];
-  if (!sawFrame) problems.push("JPEG carries no frame header (no SOFn segment)");
-  if (scanOffset < 0) {
-    problems.push("JPEG carries no scan data (no SOS segment)");
-  } else if (bytes.lastIndexOf(JPEG_EOI) < scanOffset) {
-    // 0xFFD9 cannot occur inside entropy-coded data, so its absence means truncation.
-    problems.push("JPEG is truncated: the scan never reaches an EOI marker");
-  }
-  return problems;
-}
-
-function findWebpProblems(bytes) {
-  const declared = bytes.readUInt32LE(4) + 8;
-  if (declared > bytes.length) {
-    return [`WebP RIFF header declares ${declared} bytes but the file is ${bytes.length}`];
-  }
-
-  let offset = 12;
-  let sawImage = false;
-  while (offset + 8 <= declared) {
-    const fourcc = bytes.toString("latin1", offset, offset + 4);
-    const size = bytes.readUInt32LE(offset + 4);
-    const present = bytes.length - offset - 8;
-    if (size > present) {
-      return [`WebP chunk ${fourcc} declares ${size} bytes but only ${present} are present`];
-    }
-    if (fourcc === "VP8 " || fourcc === "VP8L" || fourcc === "VP8X") sawImage = true;
-    offset += 8 + size + (size % 2);
-  }
-
-  return sawImage ? [] : ["WebP carries no image chunk (VP8, VP8L, or VP8X)"];
-}
-
-/**
- * Structural check of the ISO-BMFF container of an AVIF image: the leading ftyp box must declare an
- * AVIF (or HEIF-compatible) brand and every top-level box must fit inside the file, with media data present.
- */
-function findAvifProblems(bytes) {
-  if (bytes.length < 16) return ["AVIF header is truncated: missing complete ftyp box"];
-  if (bytes.toString("latin1", 4, 8) !== "ftyp") return ["AVIF does not start with an ftyp box"];
-  const ftypSize = bytes.readUInt32BE(0);
-  if (ftypSize < 16 || (ftypSize - 16) % 4 !== 0 || ftypSize > bytes.length) {
-    return [`AVIF ftyp box declares ${ftypSize} bytes but the file is ${bytes.length}`];
-  }
-  const brands = [bytes.toString("latin1", 8, 12)];
-  for (let offset = 16; offset + 4 <= ftypSize; offset += 4) {
-    brands.push(bytes.toString("latin1", offset, offset + 4));
-  }
-  if (!brands.some((brand) => AVIF_BRANDS.has(brand))) {
-    return [`AVIF ftyp box has no AVIF brand (expected avif or avis; found ${brands.join(", ")})`];
-  }
-
-  let offset = 0;
-  let sawMediaData = false;
-  while (offset < bytes.length) {
-    if (offset + 8 > bytes.length) return [`AVIF box header at byte ${offset} is truncated`];
-    let size = bytes.readUInt32BE(offset);
-    const type = bytes.toString("latin1", offset + 4, offset + 8);
-    let header = 8;
-    if (size === 1) {
-      if (offset + 16 > bytes.length) return [`AVIF ${type} box extended size at byte ${offset} is truncated`];
-      const high = bytes.readUInt32BE(offset + 8);
-      const low = bytes.readUInt32BE(offset + 12);
-      size = high * 2 ** 32 + low;
-      header = 16;
-    } else if (size === 0) {
-      size = bytes.length - offset;
-    }
-    if (size < header) return [`AVIF ${type} box at byte ${offset} declares an invalid size of ${bytes.readUInt32BE(offset)}`];
-    if (offset + size > bytes.length) {
-      return [`AVIF ${type} box at byte ${offset} declares ${size} bytes but only ${bytes.length - offset} are present`];
-    }
-    if (type === "mdat" && size > header) sawMediaData = true;
-    offset += size;
-  }
-  return sawMediaData ? [] : ["AVIF carries no media data box (no mdat)"];
-}
-
-const SVG_ROOT_PATTERN = /<svg\b[^>]*>/i;
-const EMBEDDED_RASTER_PATTERN = /data:image\/(?:png|jpe?g|gif|webp|bmp|tiff);base64,\s*([A-Za-z0-9+/=\s]+)/gi;
-
-function findSvgProblems(bytes) {
-  const text = bytes.toString("utf8");
-
-  let rasterBytes = 0;
-  for (const match of text.matchAll(EMBEDDED_RASTER_PATTERN)) rasterBytes += match[1].length;
-  if (rasterBytes * 2 > text.length) {
-    const share = Math.round((rasterBytes / text.length) * 100);
-    return [`is a bitmap wearing an .svg extension: ${share}% of the file is base64 raster data`];
-  }
-  if (bytes.length > MAX_SVG_BYTES) {
-    return [
-      `SVG is ${Math.round(bytes.length / 1024)} KB, far past the ${Math.round(MAX_SVG_BYTES / 1024)} KB ceiling for vector art`,
-    ];
-  }
-
-  const root = SVG_ROOT_PATTERN.exec(text);
-  if (!root) return ["is not an SVG: no <svg> root element"];
-  const rootTag = root[0];
-
-  const problems = [];
-  if (!rootTag.endsWith("/>") && !/<\/svg\s*>\s*$/i.test(text)) {
-    problems.push("SVG is truncated: no closing </svg> tag");
-  }
-  const hasViewBox = /\bviewBox\s*=\s*["'][^"']*\d/i.test(rootTag);
-  const hasSize = /\bwidth\s*=\s*["'][^"']*\d/i.test(rootTag) && /\bheight\s*=\s*["'][^"']*\d/i.test(rootTag);
-  if (!hasViewBox && !hasSize) {
-    problems.push("SVG has neither a viewBox nor an intrinsic width/height, so it has no size to render at");
-  }
-  return problems;
-}
-
-function main() {
+async function main() {
+  const production = productionSources();
   validateStablecoinLogos();
-  validateHarbourMedia();
-  validateNoRetiredRuntimeReferences();
+  const markCount = validateCemeteryLogos() + validateChainMarks(production);
+  await validateVisibleGraveMarks();
+  validateHarbourMedia(production);
+  validateNoRetiredRuntimeReferences(production);
 
   if (errors.length > 0) {
     console.error("PharosVille runtime media validation failed:");
@@ -339,7 +56,7 @@ function main() {
   }
 
   console.log(
-    `PharosVille runtime media validation passed for ${referencedLogos.size} logos and ${referencedHarbourMedia.size} Harbour media files.`,
+    `PharosVille runtime media validation passed for ${referencedLogos.size} logos, ${markCount} chain and cemetery marks and ${referencedHarbourMedia.size} Harbour media files.`,
   );
 }
 
@@ -369,6 +86,11 @@ function validateStablecoinLogos() {
     referencedLogos.add(mediaPath.slice("/logos/".length));
   }
 
+  // A grave may share a top-level logo, which then needs no entry of its own in the logo book.
+  for (const path of cemeteryLogoPaths()) {
+    if (path.startsWith("/logos/") && !path.startsWith("/logos/cemetery/")) referencedLogos.add(path.slice("/logos/".length));
+  }
+
   // Original logo bytes remain registered build sources. The runtime map may
   // name an additional exact, smaller WebP, but never an unregistered source.
   const runtimeMapPath = resolve(logosRoot, "lossless.json");
@@ -378,7 +100,7 @@ function validateStablecoinLogos() {
   } else {
     for (const [source, target] of Object.entries(runtimeMap)) {
       if (!source.startsWith("/logos/") || !referencedLogos.has(source.slice("/logos/".length))) {
-        errors.push(`lossless.json source is not registered in data/logos.json: ${source}`);
+        errors.push(`lossless.json source is not registered in data/logos.json or ${CEMETERY_REGISTER}: ${source}`);
         continue;
       }
       if (typeof target !== "string" || target !== `${source}.lossless.webp`) {
@@ -397,31 +119,77 @@ function validateStablecoinLogos() {
     .map((entry) => entry.name)) {
     if (fileName === "lossless.json") continue;
     if (!referencedLogos.has(fileName)) {
-      errors.push(`Top-level stablecoin logo is not referenced by data/logos.json: ${fileName}`);
+      errors.push(`Top-level stablecoin logo is not referenced by data/logos.json or ${CEMETERY_REGISTER}: ${fileName}`);
     }
   }
+}
+
+function cemeteryLogoPaths() {
+  return new Set(Object.values(JSON.parse(readFileSync(resolve(repoRoot, CEMETERY_REGISTER), "utf8"))));
+}
+
+/**
+ * Each registered mark must render. Marks of the cemetery's own live in logos/cemetery/ and need a grave each; one that
+ * matches a top-level logo is registered there instead of shipping twice.
+ */
+function validateCemeteryLogos() {
+  const paths = cemeteryLogoPaths();
+  for (const path of paths) validatePublicPath(path, CEMETERY_REGISTER);
+  const files = readdirSync(join(logosRoot, "cemetery"));
+  for (const file of files) {
+    if (!paths.has(`/logos/cemetery/${file}`)) errors.push(`Cemetery logo is not referenced by ${CEMETERY_REGISTER}: ${file}`);
+  }
+  return files.length;
+}
+
+/** A blank mark loads without an error, so its grave would show nothing at all. Only a checkout without sharp skips this, never CI. */
+async function validateVisibleGraveMarks() {
+  try {
+    import.meta.resolve("sharp");
+  } catch (error) {
+    if (error.code !== "ERR_MODULE_NOT_FOUND" || process.env.CI) throw error;
+    console.log("NOTICE grave marks were not decoded: sharp is not installed (npm ci)");
+    return;
+  }
+  for (const path of cemeteryLogoPaths()) {
+    const file = join(publicRoot, path.slice(1));
+    if (path.includes("..") || !existsSync(file)) continue; // reported by validateCemeteryLogos
+    const problem = await blankImageProblem(readFileSync(file));
+    if (problem) errors.push(`${CEMETERY_REGISTER} file shows nothing: ${path} ${problem}`);
+  }
+}
+
+/** Chain marks are addressed as `/chains/<slug>.svg`; every shipped one must render, and every literal path must exist. */
+function validateChainMarks(production) {
+  const files = readdirSync(join(publicRoot, "chains"));
+  for (const file of files) {
+    if (extname(file) === ".svg") validatePublicPath(`/chains/${file}`, "public/chains");
+    else errors.push(`Unexpected file in public/chains: ${file}`);
+  }
+  for (const [sourcePath, source] of production) {
+    for (const [path] of source.matchAll(/(?<![\w.])\/chains\/[A-Za-z0-9._-]+\.(?:jpe?g|png|svg|webp)\b/g)) {
+      validatePublicFileExists(path, sourcePath);
+    }
+  }
+  return files.length;
 }
 
 /**
  * Every same-origin `/harbour/...` asset the runtime, the layout and the first-paint shell name must
  * exist; images must also be structurally decodable, and GLBs must carry a glTF 2 binary header.
  */
-function validateHarbourMedia() {
-  const sources = [
-    ...productionSourceFiles().filter((file) => file.startsWith("src/")),
-    "src/harbour/data/layout.json",
-    "index.html",
-  ];
-  for (const sourcePath of sources) {
-    const source = readFileSync(resolve(repoRoot, sourcePath), "utf8");
-    for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json|mp3)\b/g)) {
+function validateHarbourMedia(production) {
+  const data = ["src/harbour/data/layout.json", "index.html"]
+    .map((path) => [path, readFileSync(resolve(repoRoot, path), "utf8")]);
+  for (const [sourcePath, source] of [...production, ...data]) {
+    for (const match of source.matchAll(/(?<![\w.])\/harbour\/[A-Za-z0-9._/-]+\.(?:glb|png|jpe?g|webp|avif|json|mp3|bin|bvh)\b/g)) {
       const mediaPath = match[0];
       if (referencedHarbourMedia.has(mediaPath)) continue;
       if (RETIRED_HARBOUR_MEDIA.has(mediaPath)) {
         errors.push(`${sourcePath} references retired v2 runtime media: ${mediaPath}`);
         continue;
       }
-      if (extname(mediaPath) === ".glb" || extname(mediaPath) === ".json") {
+      if ([".glb", ".json", ".bin", ".bvh"].includes(extname(mediaPath))) {
         if (!validatePublicFileExists(mediaPath, sourcePath)) continue;
         referencedHarbourMedia.add(mediaPath);
         if (extname(mediaPath) === ".glb") {
@@ -598,9 +366,8 @@ function validatePublicFileExists(mediaPath, source) {
   return true;
 }
 
-function validateNoRetiredRuntimeReferences() {
-  for (const sourcePath of productionSourceFiles()) {
-    const source = readFileSync(resolve(repoRoot, sourcePath), "utf8");
+function validateNoRetiredRuntimeReferences(production) {
+  for (const [sourcePath, source] of production) {
     for (const pattern of retiredPatterns) {
       if (pattern.test(source)) {
         errors.push(`${sourcePath} still references retired runtime media matching ${pattern}`);
@@ -632,7 +399,8 @@ function validatePublicPath(mediaPath, source) {
   return true;
 }
 
-function productionSourceFiles() {
+/** `[path, text]` of every tracked production source, read once for all the reference scans. */
+function productionSources() {
   return execFileSync("git", ["ls-files", "src"], { cwd: repoRoot, encoding: "utf8" })
     .split("\n")
     .filter(Boolean)
@@ -640,9 +408,9 @@ function productionSourceFiles() {
     .filter((file) => !/(?:^|\/)(?:__fixtures__|__tests__|tests?)\//.test(file))
     .filter((file) => !/\.test\.(?:ts|tsx)$/.test(file))
     .filter((file) => existsSync(resolve(repoRoot, file)))
-    .map((file) => relative(repoRoot, resolve(repoRoot, file)).split(sep).join("/"));
+    .map((file) => [file, readFileSync(resolve(repoRoot, file), "utf8")]);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main();
+  await main();
 }

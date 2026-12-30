@@ -12,7 +12,7 @@
  *     [--hybrid]                         preload all hybrid samples (default: procedural synthesis alone)
  *                                        (the retired --procedural-only is refused with exit 2)
  *     [--label after] [--scenes calm,storm,...] [--mute needle,formant]   (a tuning diagnostic: bus, graph node or bed voice names)
- *     [--wav outputs/audio/wav]          also write each render as 32-bit float IEEE stereo WAV
+ *     [--wav outputs/audio/wav]          write stereo WAVs under a unique run directory here
  *     [--wav16]                          write 16-bit PCM WAV instead (with --wav)
  *     [--snapshot]                       verify the v3 layout snapshot and write its receipt
  *     [--audit]                          record extended run metadata in the report
@@ -24,10 +24,10 @@
  * Exit 0 when every target passes, 1 when one fails, 2 on a setup error.
  */
 import { spawn } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseMixReportArgs } from "./mix-report-args.mts";
 import { mixTargets, STAGE_REQUIRED_SCENES } from "./mix-targets.mts";
@@ -48,7 +48,9 @@ const label = String(args.label ?? "");
 const mute = typeof args.mute === "string" ? args.mute.split(",") : [];
 const wav16 = args.wav16 === true || typeof args.wav16 === "string";
 const wavArg = typeof args.wav === "string" ? args.wav : typeof args.wav16 === "string" ? args.wav16 : null;
-const wavDir = wavArg ? resolve(wavArg) : null;
+let wavDir = null;
+let reportDir = null;
+let published = false;
 const wantSnapshot = args.snapshot === true;
 const audit = args.audit === true;
 /** a diagnostic escape hatch: renders must run the AudioWorklet limiter/reverb unless the operator asks otherwise */
@@ -125,7 +127,7 @@ let viteChild = null;
 async function stopVite() {
   const child = viteChild;
   viteChild = null;
-  if (!child || child.exitCode !== null) return;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
   await new Promise((resolveExit) => {
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* already gone */ } resolveExit(); }, 3000);
     child.once("exit", () => { clearTimeout(timer); resolveExit(); });
@@ -138,7 +140,7 @@ async function startVite() {
   if (explicitUrl) {
     const identity = await checkout(explicitUrl);
     if (!identity) throw new Error(`mix-report: no dev server of this checkout at ${explicitUrl} (start one: npx vite --port 5203 --strictPort, or omit --url)`);
-    const currentRoot = realpathSync(process.cwd());
+    const currentRoot = realpathSync(ROOT);
     if (identity.root !== currentRoot) {
       throw new Error(`mix-report: checkout mismatch: ${explicitUrl} serves ${identity.root}, current checkout is ${currentRoot}`);
     }
@@ -150,8 +152,10 @@ async function startVite() {
     if (closing) throw new Error("mix-report: aborted while starting Vite");
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
-    const child = spawn(process.execPath, [viteBin, "--host", "127.0.0.1", "--port", String(port), "--strictPort"], { cwd: ROOT, stdio: "ignore", env: { ...process.env } });
+    const child = spawn(process.execPath, [viteBin, "--host", "127.0.0.1", "--port", String(port), "--strictPort"], { cwd: ROOT, stdio: ["ignore", "ignore", "pipe"], env: { ...process.env } });
     viteChild = child;
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr = (stderr + chunk).slice(-8192); });
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
       if (closing) {
@@ -165,12 +169,17 @@ async function startVite() {
     }
     if (child.exitCode === null) lastReason = `timed out waiting for ephemeral vite on port ${port}`;
     await stopVite();
+    if (stderr) {
+      const key = process.env.PHAROS_API_KEY?.trim();
+      lastReason += `\n${key ? stderr.trim().replaceAll(key, "[redacted]") : stderr.trim()}`;
+    }
   }
   throw new Error(`mix-report: could not start an ephemeral Vite dev server (${lastReason})`);
 }
 
 let release = null;
 let page = null;
+let ownedContext = null;
 let hard = null;
 let finishPromise = null;
 async function finish(exit) {
@@ -183,18 +192,22 @@ async function finish(exit) {
       page = null;
       await currentPage.close().catch(() => {});
     }
+    await ownedContext?.close().catch(() => {});
     if (release) {
       const currentRelease = release;
       release = null;
       await currentRelease().catch(() => {});
     }
     await stopVite().catch(() => {});
+    if (!published && wavDir) rmSync(wavDir, { recursive: true, force: true });
+    if (reportDir && (!published || !wantSnapshot)) rmSync(reportDir, { recursive: true, force: true });
     process.exit(exit);
   })();
   return finishPromise;
 }
 const installSignal = (signal, exit) => {
-  process.once(signal, () => {
+  process.on(signal, () => {
+    if (closing) return;
     console.error(`mix-report: ${signal}, cleaning up`);
     void finish(exit);
   });
@@ -212,7 +225,7 @@ try {
   const startedAt = new Date();
   release = await captureLock("standard");
   const browser = await connectShared("standard");
-  const context = browser.contexts()[0] ?? await browser.newContext();
+  const context = browser.contexts()[0] ?? (ownedContext = await browser.newContext());
   page = await context.newPage();
 
   const api = [];
@@ -227,6 +240,15 @@ try {
   const explicitScenes = typeof args.scenes === "string" && args.scenes.trim().length > 0;
   const want = explicitScenes ? args.scenes.split(",").map((s) => s.trim()).filter(Boolean) : names;
 
+  for (const name of want) if (!names.includes(name)) throw new Error(`mix-report: unknown scene ${name}`);
+  // Old reports continue to reference their own immutable evidence until the final rename.
+  await mkdir(dirname(out), { recursive: true });
+  reportDir = mkdtempSync(resolve(dirname(out), "mix-run-"));
+  if (wavArg) {
+    await mkdir(wavArg, { recursive: true });
+    wavDir = mkdtempSync(resolve(wavArg, "wav-run-"));
+  }
+  const receiptPath = resolve(reportDir, "v3-snapshot-receipt.json");
   let snapshotReceipt = null;
   if (wantSnapshot) {
     snapshotReceipt = await page.evaluate(async () => {
@@ -239,8 +261,6 @@ try {
     if (diskDigest && snapshotReceipt.digest !== diskDigest) {
       throw new Error(`v3 snapshot receipt digest ${snapshotReceipt.digest} does not match layout.json archipelago.digest ${diskDigest}`);
     }
-    const receiptPath = resolve(dirname(out), "v3-snapshot-receipt.json");
-    await mkdir(dirname(receiptPath), { recursive: true });
     await writeFile(receiptPath, `${JSON.stringify(snapshotReceipt, null, 2)}\n`);
     console.log(`snapshot ${snapshotReceipt.digest} → ${receiptPath}`);
   }
@@ -283,7 +303,6 @@ try {
     }
     await page.evaluate((n) => window.__mix.free(n), name);
     if (wavDir && pcm) {
-      await mkdir(wavDir, { recursive: true });
       await writeFile(resolve(wavDir, `${name}.wav`), wav(pcm, metrics.sr, wav16 ? 16 : 32));
     }
     const m = metrics.meter;
@@ -355,9 +374,10 @@ try {
     label, stage, hybridMode, mute, url: base, date: new Date().toISOString(), browser: browser.version(), checkout: identity, apiRequests: api,
     ephemeralServer: spawned, seed: await page.evaluate(() => window.__mix.SEED), sampleRate, scenes, bank, targets: T,
     pass: T.every((t) => t.pass !== false) && api.length === 0,
-    ...(allowNativeLimiter ? { allowNativeLimiter: true } : {}),
+    allowNativeLimiter, allowNativeAir,
+    subset: explicitScenes && STAGE_REQUIRED_SCENES[stage].some((name) => !want.includes(name)),
     ...(wavDir ? { wavDir, wavBits: wav16 ? 16 : 32 } : {}),
-    ...(snapshotReceipt ? { snapshot: { digest: snapshotReceipt.digest, canonicalDigest: snapshotReceipt.canonicalDigest, receipt: "v3-snapshot-receipt.json" } } : {}),
+    ...(snapshotReceipt ? { snapshot: { digest: snapshotReceipt.digest, canonicalDigest: snapshotReceipt.canonicalDigest, receipt: relative(dirname(out), receiptPath) } } : {}),
     ...(audit ? {
       audit: {
         startedAt: startedAt.toISOString(), durationMs: Date.now() - startedAt.getTime(), node: process.version,
@@ -368,11 +388,14 @@ try {
     } : {}),
   };
   console.log("");
-  for (const t of T) console.log(`${t.pass === null ? "INFO" : t.pass ? "PASS" : "FAIL"}  ${t.id.padEnd(30)} ${String(t.value).padStart(7)}   (${t.goal})`);
+  for (const t of T) console.log(`${t.subset ? "SKIP" : t.pass === null ? "INFO" : t.pass ? "PASS" : "FAIL"}  ${t.id.padEnd(30)} ${String(t.value).padStart(7)}   (${t.goal})`);
   console.log(`\nbank (synthesis ms to first clip): ${JSON.stringify(bank)}`);
   if (api.length) console.log(`WARNING: the page made API requests: ${api.join(", ")}`);
-  await mkdir(dirname(out), { recursive: true });
-  await writeFile(out, JSON.stringify(report, null, 1));
+  const tempReport = resolve(reportDir, "mix-report.json.tmp");
+  await writeFile(tempReport, JSON.stringify(report, null, 1));
+  if (closing) throw new Error("mix-report: aborted before publication");
+  renameSync(tempReport, out);
+  published = true;
   console.log(`\n${report.pass ? "ALL PASS" : "FAIL"} → ${out}`);
   code = report.pass ? 0 : 1;
 } catch (e) {

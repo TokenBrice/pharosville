@@ -599,8 +599,8 @@ def crest_panel(K, root, c, size, frame_col, coll=None, n=(0, -1, 0)):
 
 # =================================================================== "Ptolemaic harbour" kit (classical-town PLAN §3.2)
 # Low terracotta roofs with ridge caps and antefixes, painted bands, orders with entablatures, deep-set plain openings
-# with board shutters, velaria on free poles, roof terraces with pergolas, exedra, tholos. Harvested from the concept
-# boards agents/2026-10-15-classical-town/{A-alexandria,C-vernacular}/frames.py. Fronts face -y unless n is given.
+# with board shutters, velaria on free poles, roof terraces with pergolas, exedra, tholos. Fronts face -y unless n is
+# given.
 def _span(a, b):
     """(a, unit tangent, length) of the horizontal segment a -> b (z dropped)."""
     a, b = Vector((a[0], a[1], 0)), Vector((b[0], b[1], 0))

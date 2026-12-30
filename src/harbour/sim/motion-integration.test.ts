@@ -28,7 +28,7 @@ vi.mock("../data/fetch", () => ({ HarbourFeed: class {
   stop() {}
   publish(p: HarbourPayloads) { this.payloads = p; this.listener(); }
 } }));
-vi.mock("../ui/services", () => ({ ensureMotionService: () => ({ reduced: state.reduced, subscribe: (fn: (v: boolean) => void) => { state.motion = fn; return () => {}; } }) }));
+vi.mock("../engine/motion", () => ({ ensureMotionService: () => ({ reduced: state.reduced, subscribe: (fn: (v: boolean) => void) => { state.motion = fn; return () => {}; } }) }));
 vi.mock("./warm-legs", () => ({ warmLegsOffThread: (layout: ReturnType<typeof makeLayout>) => {
   const L = buildSimLayout(layout), base = L.slots.length;
   return {
@@ -36,7 +36,7 @@ vi.mock("./warm-legs", () => ({ warmLegsOffThread: (layout: ReturnType<typeof ma
     async prepare(model: Parameters<typeof buildPlan>[0], nowMs: number) {
       L.slots.length = base;
       const plan = buildPlan(model, L), req = planPathRequests(plan.boats, nowMs, () => false);
-      return { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base), paths: [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, base, ...r); return [pathKey(...r), result.path, result.bad]; }) };
+      return { plan: { key: plan.key, boats: plan.boats, stats: plan.stats }, rafts: L.slots.slice(base), paths: [...req.now, ...req.soon].map((r) => { const result = buildPlanLegPath(L, ...r); return [pathKey(...r), result.path, result.bad]; }) };
     },
     async paths(planRevision: number, layoutKey: string) { return { planRevision, layoutKey, paths: [] }; },
   };
@@ -132,7 +132,7 @@ it.each([[false, false], [false, true], [true, false], [true, true]])("ages inst
   expect(aged.truth.stablecoins.state).toBe("stale");
   expect(sim.model).toBe(aged);
   expect(system.readiness.revision).toBe(revision);
-  expect(deriveTargets({ model: aged, stablecoinsAttempted: true, chainsChange7d: payloads.chains?.data?.globalChange7dPct })).toMatchObject({
+  expect(deriveTargets({ model: aged, chainsChange7d: payloads.chains?.data?.globalChange7dPct })).toMatchObject({
     fog: true, psi: { lit: false }, sea: null, weather: null, cones: null, stormFlags: [], tide: { pct: null }, flows: { available: false },
   });
   expect(aged.readings.psi.lit).toBe(false);

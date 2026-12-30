@@ -15,7 +15,7 @@
 import * as THREE from "three";
 import type { CameraPreset } from "../engine/camera-rig";
 import type { Engine } from "../engine/engine";
-import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
+import { fitPresetToAspect, heroPoints } from "../layout/framing";
 import { defaultPresetName, toCameraPreset } from "../layout/layout-system";
 import type { Vec3 } from "../layout/types";
 import { lampWaveUniforms } from "../lights/lamp-wave";
@@ -217,7 +217,7 @@ export function posterRegistration(engine: Engine, box: { left: number; top: num
   // further out than the raw preset). Projecting through the raw preset put the poster's hero ~200 px (at 1600 wide)
   // left of where the key art draws it, and the settle dragged the poster's tower that far off the live one.
   const hero = heroPoints(layout), aspect = image.width / image.height;
-  const poster = placeCamera(fitPresetToAspect(toCameraPreset(preset), aspect, hero, footPoints(layout)), aspect, posterCam);
+  const poster = placeCamera(fitPresetToAspect(toCameraPreset(preset), aspect, hero), aspect, posterCam);
   const live = ctx.camera, canvas = ctx.renderer.domElement.getBoundingClientRect();
   live.updateMatrixWorld(true);
   const c = Math.max(box.width / image.width, box.height / image.height);

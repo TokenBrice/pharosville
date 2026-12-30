@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import sharp, { type OutputInfo } from "sharp";
 import { Color, LinearSRGBColorSpace, Matrix4, PerspectiveCamera, Vector3 } from "three";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { deserializeOcclusionBVH, raycastOcclusionBVH, serializeOcclusionBVH, type OcclusionBVH } from "../../../src/harbour/engine/bvh";
 import { distanceTransform } from "../../../src/harbour/ocean/sea-sdf";
@@ -10,10 +11,10 @@ import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import {
   ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, RETIRED_MASTS, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
-  box, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
+  box, buildWorld, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, pointIn, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
 import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../../../src/harbour/world/woodblock-palette";
-import { fairways, readCoast, SIZE } from "./sdf-gen";
+import { fairways, raster, readCoast, SIZE } from "./sdf-gen";
 import { SDF_DEPTH_RANGE, SDF_STRUCT_RANGE } from "../../../src/harbour/ocean/sea-sdf";
 import {
   ARCADE, bakeAO, BALUSTRADE, BELT, CLEAVE, FLORA_FILE, FORECOURT, Mesher, FORUM, GLB_BUDGET, GLB_HEADROOM, HERO_BEARINGS, HERO_SCALE, ISHIBASHI, KINDS, LANTERN_CAGE, LANTERN_GOLD, LANTERN_ROD,
@@ -21,28 +22,29 @@ import {
   SUMMIT_OUTCROP, VOUSSOIR_STEP, type AOBucket,
 } from "./mesh-gen";
 import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
-import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
+import { decodeGroundCover } from "../../../src/harbour/world/hbgc-codec";
 import {
   BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, visibleBVH, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
-  navigation, near, polygonGap, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
+  checkForecourt, checkRuntimeUrls, navigation, near, polygonGap, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
-import { checkStage, layout, root } from "./stage";
-import { compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected } from "./closure.mjs";
+import { checkStage, layout, manifest, root, targets } from "./stage";
+import { COMPILER_OUTPUTS, compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected } from "./closure.mjs";
 import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
-import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/hbvg-codec";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import { getBounds, NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
-  BOARD_CLEAR, COVE, COVE_BOULDERS, COVE_GAP, COVE_LEAN, COVE_PINE_POCKETS, COVE_POCKET_Y, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_STACKS, CoveGround, coveAt, coveBoulders,
+  BOARD_CLEAR, COVE, COVE_BOULDERS, COVE_GAP, COVE_LEAN, COVE_PINE_POCKETS, COVE_POCKET_Y, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_SLOTS_MIN, COVE_STACKS, CoveGround, coveAt, coveBoulders,
   coveFrame, coveLean, coveMesh, coveOutline, coveStackRings, dirAt,
-  DECREE_RANKS, epitaphPose, familiesFor, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
+  DECREE_RANKS, epitaphPose, familiesFor, HERO_SLOTS, TAIL_RANK, LAMP_CLEAR, pieceY, propFootprint, SHELF_FLOOR, slotFootprint, slotPostMargin, type CoveProp, type CoveSlotSpec,
 } from "./cove";
 import { checkWreckCove, onShelf, registerPosts, ringGap } from "./validate";
 
@@ -477,7 +479,7 @@ describe("Archipelago v3 offline compiler", () => {
     let offIsland: string | null = null, scarletFlower: string | null = null;
     for (const a of decoded.archetypes) for (let i = 0; i < a.instanceCount; i++) {
       const x = a.aInstPos[4 * i], z = a.aInstPos[4 * i + 2];
-      const hit = islandPolys.find(([, polys]) => polys.some(r => pointInZone(r, [x, z])));
+      const hit = islandPolys.find(([, polys]) => polys.some(r => pointIn(r, [x, z])));
       if (!hit) { offIsland ??= `${a.archetype} at ${x.toFixed(1)},${z.toFixed(1)} off every island`; continue; }
       per[hit[0]] = (per[hit[0]] ?? 0) + 1;
       // the Rule of One Scarlet: no flower cup in the runtime's poppy band (instVar < 0.28)
@@ -767,14 +769,6 @@ describe("Archipelago v3 offline compiler", () => {
       return [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]];
     }));
   };
-  const inPoly = (poly: Array<[number, number]>, x: number, z: number) => {
-    let c = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, zi] = poly[i], [xj, zj] = poly[j];
-      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-    }
-    return c;
-  };
   /** 64-px grayscale Atlas silhouette (4x4 supersampled, square bbox) and shape descriptors of an island. */
   const silhouette = (chain: string) => {
     const polys = coveLand(chain), pts = polys.flat(), xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
@@ -782,7 +776,7 @@ describe("Archipelago v3 offline compiler", () => {
     const gray = new Float32Array(N * N), filled: Array<[number, number]> = [];
     for (let j = 0; j < N * SS; j++) for (let i = 0; i < N * SS; i++) {
       const x = x0 + (i + 0.5) / (N * SS) * span, z = z0 + (j + 0.5) / (N * SS) * span;
-      if (!polys.some(p => inPoly(p, x, z))) continue;
+      if (!polys.some(p => pointIn(p, [x, z]))) continue;
       gray[Math.floor(j / SS) * N + Math.floor(i / SS)] += 1 / (SS * SS);
       filled.push([x, z]);
     }
@@ -895,7 +889,7 @@ describe("Archipelago v3 offline compiler", () => {
     const lacquer = ["#8c4a36", "#a65e46", "#6e3b2d"];
     let checked = 0, badBengara: string | null = null;
     for (const kind of ["archipelago-west_arch", "archipelago-west_ornament"]) for (const { p, hex } of await cellColours("archipelago-west", kind)) {
-      if (!onCauseway(p.x, p.z) && !garden.some(r => pointInZone(r, [p.x, p.z]))) continue;
+      if (!onCauseway(p.x, p.z) && !garden.some(r => pointIn(r, [p.x, p.z]))) continue;
       checked++;
       if (lacquer.some(l => near255(hex, l))) badBengara ??= `Bengara ${hex} at ${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}`;
     }
@@ -1171,15 +1165,6 @@ describe("Archipelago v3 offline compiler", () => {
   });
 });
 
-function pointInZone(poly: Array<[number, number]>, [x, z]: [number, number]) {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-  }
-  return c;
-}
-
 /**
  * First open-land terrace edge (outside civic footprints and plazas) on a coarse scan: [x, z, a face height its centre
  * ground sample misses by >= FLORA_SEAT, the upper face height].
@@ -1202,6 +1187,98 @@ function findTerraceEdge(bvh: OcclusionBVH, w: World, coast: CoastGrid): [number
   }
   return null;
 }
+
+function expectDecreeEnvelopes(ranked: typeof COVE_RANKED, ranks: typeof DECREE_RANKS, families: typeof familiesFor) {
+  const expected = new Set<number>();
+  ranked.forEach((coin, i) => {
+    const rank = i + 1, decree = causeFamily(coin) === "decree";
+    if (decree) expected.add(rank);
+    expect(families(rank).includes("decree"), coin.id).toBe(rank <= TAIL_RANK || decree);
+  });
+  expect(expected.size).toBeGreaterThan(0);
+  expect(ranks).toEqual(expected);
+  expect(ranked.filter(d => isHero(d.peakMcap)).length).toBeLessThanOrEqual(HERO_SLOTS);
+}
+
+describe("Wreck Cove as the register grows", () => {
+  afterEach(() => {
+    vi.doUnmock("../../../shared/data/dead-stablecoins.json");
+    vi.resetModules();
+  });
+
+  it.each([9, 15, 25])("packs and validates the register with %i extra non-decree rows", async (growth) => {
+    const size = COVE_REGISTER.length + growth;
+    const rows = (await import("../../../shared/data/dead-stablecoins.json")).default as unknown as Array<{ id: string; symbol: string; peakMcap: number }>;
+    const template = rows.reduce((a, b) => (b.peakMcap > 0 && b.peakMcap < (a.peakMcap || Infinity) ? b : a));
+    // the newly dead arrive at every size a $1B hero is not, so they rank among the old ones too
+    const extra = Array.from({ length: growth }, (_, i) => ({ ...structuredClone(template), id: `synthetic-${i}`, symbol: `SYN${i}`, causeOfDeath: "abandoned", peakMcap: 10 ** (4 + (i % 5)) }));
+    vi.resetModules();
+    vi.doMock("../../../shared/data/dead-stablecoins.json", () => ({ default: [...rows, ...extra] }));
+    const grown = await import("./cove"), { buildWorld: build } = await import("./world"), { checkWreckCove: check } = await import("./validate");
+    expect(grown.COVE_REGISTER).toHaveLength(size);
+    expect(grown.COVE_SLOTS).toBe(size);
+    expectDecreeEnvelopes(grown.COVE_RANKED, grown.DECREE_RANKS, grown.familiesFor);
+    expect(grown.DECREE_RANKS.size).toBe(DECREE_RANKS.size);
+    expect(grown.DECREE_RANKS).not.toEqual(DECREE_RANKS);
+    const world = build(), report = check(world as World);
+    expect(report.slots).toBe(size);
+    expect(report.boards).toBe(size);
+    expect(report.sand + report.water).toBe(size);
+    expect(report.sandLow).toBeGreaterThanOrEqual(-1);
+    expect(report.boardLow).toBeGreaterThanOrEqual(BOARD_CLEAR);
+    expect(report.lampLow).toBeGreaterThanOrEqual(LAMP_CLEAR);
+    expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
+  }, 60_000);
+});
+
+describe("compiler contracts", () => {
+  it("publishes exactly the outputs the closure excludes from its own hash, the manifest last", () => {
+    expect(targets).toBe(COMPILER_OUTPUTS);
+    expect(new Set(targets).size).toBe(targets.length);
+    expect(targets.slice(-2)).toEqual([layout, manifest]);
+    expect(targets.filter(p => /\.glb(\.gz)?$/.test(p)))
+      .toEqual(cells.flatMap(id => [`public/harbour/${id}.glb`, `public/harbour/${id}.glb.gz`]));
+    const { files } = JSON.parse(readFileSync(join(root, manifest), "utf8"));
+    expect(Object.keys(files)).toEqual(targets.filter(p => !/\.(glb\.gz|webp)$/.test(p) && p !== manifest));
+  });
+
+  it("refuses a layout whose runtime URLs are not the installed files", () => {
+    expect(() => checkRuntimeUrls(w)).not.toThrow();
+    const none = structuredClone(w); none.archipelago.cells = [];
+    expect(() => checkRuntimeUrls(none)).toThrow(/cell list/);
+    const short = structuredClone(w); short.archipelago.cells.pop();
+    expect(() => checkRuntimeUrls(short)).toThrow(/cell list/);
+    const sdf = structuredClone(w); sdf.sea.sdf = "/harbour/other.webp";
+    expect(() => checkRuntimeUrls(sdf)).toThrow(/sea SDF/);
+  });
+
+  it("clips land west and east of the raster instead of wrapping it round the row", () => {
+    const at = (x0: number, x1: number) => raster([{ outer: [[x0, -200], [x1, -200], [x1, 200], [x0, 200]], holes: [] }], 64).reduce((a, v) => a + v, 0);
+    expect(at(-5000, -4000)).toBe(0);
+    expect(at(4000, 5000)).toBe(0);
+    expect(at(-5000, 5000)).toBeGreaterThan(0);
+    expect(at(-5000, 0)).toBe(at(0, 5000));
+  });
+
+  it("builds every world from scratch: an edited one never leaks into the next", () => {
+    const a = buildWorld(), before = structuredClone(a);
+    for (const pier of a.piers) pier.berths.length = 0;
+    for (const island of a.islands) for (const l of island.land) for (const p of l.outer) p[0] += 99;
+    a.camera.presets.passage.target[0] += 99;
+    a.archipelago.cells.length = 0;
+    expect(buildWorld()).toEqual(before);
+  });
+
+  it("measures concave rings, and keeps the forecourt off the plinths", () => {
+    const ell: Array<[number, number]> = [[0, 0], [10, 0], [10, 2], [2, 2], [2, 10], [0, 10]];
+    expect(polygonGap(ell, [[1, 8]])).toBe(-1); // in the arm
+    expect(polygonGap(ell, [[8, 8]])).toBeCloseTo(6, 9); // in the notch
+    expect(checkForecourt(w)).toBeGreaterThanOrEqual(1);
+    const crowded = structuredClone(w), [x0, z0, x1, z1] = FORECOURT.parterres[0];
+    crowded.civic[0].position = [(x0 + x1) / 2, crowded.civic[0].position[1], (z0 + z1) / 2];
+    expect(() => checkForecourt(crowded)).toThrow(/clips/);
+  });
+});
 
 describe("Wreck Cove (Wave 2)", () => {
   type WreckCoveZone = NonNullable<World["zones"]["wreckCove"]> & { memorialArc: Array<{ rank: number; position: [number, number, number]; headingRad: number }>; props: CoveProp[]; bay: Array<[number, number]> };
@@ -1227,13 +1304,10 @@ describe("Wreck Cove (Wave 2)", () => {
     expect(w.labels.find((l) => l.id === "wreck-cove")!.anchor[0]).toBeGreaterThan(COVE.center[0] + COVE.rIn * 0.5);
   });
 
-  it("authors 135 ranked slots for the merged dead + frozen register, the 20-post memorial and the cove's props, every one apart", () => {
-    expect(COVE_SLOTS).toBe(135);
-    expect(COVE_REGISTER).toHaveLength(135);
+  it("authors a ranked slot for every one of the merged dead + frozen register, the 20-post memorial and the cove's props, every one apart", () => {
+    expect(COVE_SLOTS).toBe(Math.max(COVE_SLOTS_MIN, COVE_REGISTER.length));
     expect(COVE_RANKED.filter((d) => isHero(d.peakMcap)).map((d) => d.symbol)).toEqual(["BUSD", "UST", "MIM", "FEI", "USDN"]);
-    expect([...DECREE_RANKS].sort((a, b) => a - b)).toEqual([1, 13, 45, 52, 56, 79]);
-    expect(familiesFor(45)).toContain("decree");
-    expect(familiesFor(44)).not.toContain("decree");
+    expectDecreeEnvelopes(COVE_RANKED, DECREE_RANKS, familiesFor);
     expect(slots.length).toBe(COVE_SLOTS);
     expect(slots.length).toBeGreaterThanOrEqual(COVE_REGISTER.length);
     expect(slots.filter((s) => s.kit === "wreck_great_hulk").map((s) => s.rank)).toEqual([1, 2, 3, 4]);
@@ -1252,10 +1326,11 @@ describe("Wreck Cove (Wave 2)", () => {
     ]);
     const report = result.wreckCove;
     expect(report.slots).toBe(slots.length);
-    expect(report.sand).toBe(34);
-    expect(report.water).toBe(101);
+    expect(report.sand + report.water).toBe(slots.length);
+    expect(report.sand).toBe(slots.filter((s) => s.sits === "sand").length);
+    expect(report.sand).toBeGreaterThanOrEqual(30);
     expect(report.heroes).toBe(5);
-    expect(report.boards).toBe(135);
+    expect(report.boards).toBe(COVE_REGISTER.length);
     expect(report.tightest).toBeGreaterThanOrEqual(COVE_GAP - 0.02);
     expect(report.sandLow).toBeGreaterThanOrEqual(-1);
     expect(report.fairway).toBeGreaterThan(6);
@@ -1325,11 +1400,11 @@ describe("Wreck Cove (Wave 2)", () => {
       // a sideways camera sweep at half height meets the rock
       const side = raycastOcclusionBVH(bvh, x - 40, COVE_STACKS[k][3] / 2, z, 1, 0, 0, 80);
       expect(side && side.distance < 40).toBe(true);
-      expect(pointInZone(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
+      expect(pointIn(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
     }
     for (let k = 0; k < COVE_STACKS.length; k++) {
       const { toe, crest, apex } = coveStackRings(k);
-      for (const p of [...toe, ...crest, apex]) expect(pointInZone(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
+      for (const p of [...toe, ...crest, apex]) expect(pointIn(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
       expect(Math.min(...toe.map((p) => p[1]))).toBeGreaterThanOrEqual(-0.05); // the toe at the waterline
     }
     // the drowned skirts stay relief: nothing solid under the sea
@@ -1404,6 +1479,20 @@ describe("compiler closure and toolchain fingerprint", () => {
     expect(closure).not.toContain("package-lock.json");
   });
 
+  it("keeps the renderer out of the compiler closure: only the pure codecs cross from the runtime", async () => {
+    const closure = await compilerClosure(), pkgs = await compilerPackages();
+    expect(closure).toEqual(expect.arrayContaining(["src/harbour/world/hbvg-codec.ts", "src/harbour/world/hbgc-codec.ts"]));
+    expect(closure.length).toBeLessThanOrEqual(51);
+    expect(closure.filter(p => p.startsWith("src/harbour/ui/"))).toEqual([]);
+    expect(closure.filter(p => /^src\/harbour\/(sky|ocean\/shaders|weather|beam)\/|-system\.ts$|^data\/logos\.json$/.test(p))).toEqual([]);
+    // the fleet's pure tables (wreck forms and the hull variants they read) are real compiler inputs; its renderer is not
+    expect(closure.filter(p => p.startsWith("src/harbour/fleet/")))
+      .toEqual(["titans.ts", "variants.ts", "wreck-forms.ts"].map(f => "src/harbour/fleet/" + f));
+    expect(pkgs.filter(p => p === "postprocessing" || p.startsWith("virtual:"))).toEqual([]);
+    // loaded through createRequire, so no import trace finds it
+    expect(pkgs).toContain("gltf-validator");
+  });
+
   it("fingerprints only the compiler's locked dependency graph", async () => {
     const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
     const pkgs = await compilerPackages();
@@ -1418,7 +1507,7 @@ describe("compiler closure and toolchain fingerprint", () => {
       return fingerprintLockfile(doc, pkgs);
     };
     expect(bump("node_modules/eslint")).toBe(base);
-    for (const key of ["node_modules/three", "node_modules/sharp", "node_modules/esbuild"]) expect(bump(key), key).not.toBe(base);
+    for (const key of ["node_modules/three", "node_modules/sharp", "node_modules/esbuild", "node_modules/gltf-validator"]) expect(bump(key), key).not.toBe(base);
     // a transitive dependency of a compiler package counts too
     const sharpDep = Object.keys(lock.packages["node_modules/sharp"].dependencies)[0];
     expect(bump("node_modules/" + sharpDep)).not.toBe(base);

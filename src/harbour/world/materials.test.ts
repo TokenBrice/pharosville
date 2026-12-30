@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { createWorldUniforms } from "../engine/uniforms";
 import { chainedKitMaterial } from "../life/figure-kit";
@@ -64,7 +64,7 @@ describe("evergreen classifier", () => {
     u.uFoliage.value.set(0, 0, 0, 1);
     const colour = assembleShader(mats.kit());
     expect(colour.fragmentShader).toContain("if (hbDropLeaf(hbPid, hbVc, vHbWorld)) discard;");
-    for (const shader of [colour, assembleShader(mats.kitDepth(true)), assembleShader(mats.kitDepth())]) {
+    for (const shader of [colour, assembleShader(mats.kitDepth())]) {
       expect(shader.defines).toHaveProperty("HB_BARE");
       expect(shader.fragmentShader).toContain(GLSL_LEAF_FALL);
     }
@@ -117,7 +117,7 @@ describe("snow by slope", () => {
 describe("seasonal colour/depth publication", () => {
   it("uses one immutable descriptor for keys/defines, excluding animated uniforms", () => {
     const u = createWorldUniforms(), mats = new HarbourMaterials(u);
-    const kit = mats.kit({ pattern: 8 }), depth = mats.kitDepth(), predepth = mats.kitDepth(true);
+    const kit = mats.kit({ pattern: 8 }), depth = mats.kitDepth();
     const scene = new THREE.Scene(); scene.add(new THREE.Mesh(new THREE.BoxGeometry(), kit));
     const check = () => {
       const f = mats.featureIdentity(8);
@@ -128,9 +128,9 @@ describe("seasonal colour/depth publication", () => {
       expect(shader.defines).toMatchObject(shaderFeatureDefines(f));
     };
     for (const lite of [true, false]) {
-      const versions = [kit.version, depth.version, predepth.version];
+      const versions = [kit.version, depth.version];
       mats.setLite(lite); mats.setLite(lite); check();
-      expect([kit.version, depth.version, predepth.version]).toEqual(versions.map((v) => v + 1));
+      expect([kit.version, depth.version]).toEqual(versions.map((v) => v + 1));
     }
     let changes = 0, previous = mats.kitKey();
     const version = kit.version;
@@ -143,11 +143,11 @@ describe("seasonal colour/depth publication", () => {
       previous = next;
     }
     expect(kit.version).toBe(version + changes);
-    const identity = mats.featureIdentity(), key = mats.kitKey(), versions = [kit.version, depth.version, predepth.version];
+    const identity = mats.featureIdentity(), key = mats.kitKey(), versions = [kit.version, depth.version];
     u.uTime.value++; u.uSnowCover.value = 0.7; u.uWetness.value = 0.4;
     mats.invalidateSeason(scene);
     expect(mats.featureIdentity()).toBe(identity); expect(mats.kitKey()).toBe(key);
-    expect([kit.version, depth.version, predepth.version]).toEqual(versions);
+    expect([kit.version, depth.version]).toEqual(versions);
     expect(mats.kit({ pattern: 0 }).customProgramCacheKey()).not.toBe(kit.customProgramCacheKey());
     mats.dispose(); (scene.children[0] as THREE.Mesh).geometry.dispose();
   });
@@ -261,52 +261,17 @@ describe("D11 analytical emissives (uLampAnalytic)", () => {
   });
 });
 
-describe("Phase 1B instanced vegetation material (vegSolid / vegDepth)", () => {
-  it("caches vegSolid/vegDepth, includes veg-instanced in cache keys, binds prepareSeasonDepth, and invalidates across seasons", () => {
-    const u = createWorldUniforms();
-    u.uFoliage.value.set(0, 1, 0, 0);
-    const mats = new HarbourMaterials(u);
-    const solid = mats.vegSolid();
-    const depth = mats.vegDepth(false);
-    const predepth = mats.vegDepth(true);
-    expect(mats.vegSolid()).toBe(solid);
-    expect(mats.vegDepth()).toBe(depth);
-    expect(mats.vegDepth(true)).toBe(predepth);
-    expect(solid.name).toBe("hb_veg_solid");
-    expect(depth.name).toBe("hb_veg_depth");
-    expect(predepth.name).toBe("hb_veg_predepth");
-    expect(predepth.colorWrite).toBe(false);
-    expect(solid.customProgramCacheKey()).toContain("veg-instanced");
-    expect(depth.customProgramCacheKey()).toContain("veg-instanced");
-    expect(predepth.customProgramCacheKey()).toContain("veg-instanced");
-
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(), solid);
-    mesh.castShadow = true;
-    const scene = new THREE.Scene();
-    scene.add(mesh);
-    mats.prepareSeasonDepth(scene);
-    expect(mesh.customDepthMaterial).toBe(depth);
-
-    const v0 = [solid.version, depth.version, predepth.version];
-    const k0 = [solid.customProgramCacheKey(), depth.customProgramCacheKey(), predepth.customProgramCacheKey()];
-    u.uFoliage.value.set(0, 0, 0, 1); // winter
-    mats.invalidateSeason(scene);
-    expect([solid.version, depth.version, predepth.version]).toEqual(v0.map((v) => v + 1));
-    expect([solid.customProgramCacheKey(), depth.customProgramCacheKey(), predepth.customProgramCacheKey()]).not.toEqual(k0);
-
+describe("Phase 1B autumn foliage", () => {
+  it("prints the rebalanced autumn deciduous mix with close-up leaf-cluster breakup in the kit program", () => {
+    const mats = new HarbourMaterials(createWorldUniforms());
     // Opus P1 autumn deciduous rebalance: 40% sunlit ochre-gold, 25% warm amber, 15% muted terracotta-rust, 20% holdout olive-green
     // plus close-up ~0.40 m botanical needle/leaf-cluster cellular breakup in patterns.ts
-    expect(solid.side).toBe(THREE.FrontSide);
-    expect(depth.side).toBe(THREE.FrontSide);
-    expect(predepth.side).toBe(THREE.FrontSide);
-    const assembled = assembleShader(solid);
+    const assembled = assembleShader(mats.kit());
     expect(assembled.fragmentShader).toContain("t < 0.40 ?");
     expect(assembled.fragmentShader).toContain("t < 0.65 ?");
     expect(assembled.fragmentShader).toContain("t < 0.80 ?");
     expect(assembled.fragmentShader).toContain("vec3(0.54, 0.34, 0.095)");
     expect(assembled.fragmentShader).toContain("hbLeafCell(");
-
-    mesh.geometry.dispose();
     mats.dispose();
   });
 });
@@ -520,4 +485,13 @@ it("E03a: lifts the Pharos' stone (plain marble, ashlar limestone) by LIMEWASH; 
   for (let i = 0; i < c.count; i++) expect(c.getW(i)).toBe(bytes[i * 4 + 3] / 255);
   expect([0, 1, 2, 3, 4].map((i) => patternIdOf(c.getW(i)))).toEqual([0, 2, 12, 4, 0]);
   expect(limewash(new THREE.BufferGeometry())).toBe(0);
+});
+
+describe("HarbourMaterials ownership", () => {
+  it("stops listening to quality once disposed", () => {
+    const stop = vi.fn(), services = new Map<string, unknown>([["quality", { tier: "high", onChange: () => stop }]]);
+    const mats = getHarbourMaterials({ uniforms: createWorldUniforms(), services } as unknown as EngineContext);
+    mats.dispose(); mats.dispose();
+    expect(stop).toHaveBeenCalledOnce();
+  });
 });

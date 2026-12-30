@@ -13,13 +13,11 @@ import { LANDMARK_HOVER_GLSL, landmarkHover } from "./landmark-hover";
 import { decodeInto, deferPatternDecode, setBounds, takePatternTransform } from "../engine/static-merge";
 import type { WorldUniforms } from "../engine/uniforms";
 import { CLOUD_SHADOW_GLSL, cloudShadowUniforms } from "../sky/cloud-shadow";
-import { StaticDepthRegistry } from "./depth-prepass";
 import { AERIAL_GLSL, AERIAL_VERT_GLSL, aerialUniforms } from "./aerial";
 import { RUNUP_GLSL, runupUniforms } from "./runup";
 import { BEAM_LIGHT_GLSL, BEAM_LIGHT_VERT_GLSL, beamLightUniforms } from "../beam/beam-light-glsl";
 import { getBeamUniforms } from "../beam/uniforms";
 import { LAMP_WAVE_GLSL, lampWaveUniforms } from "../lights/lamp-wave";
-import { dewUniforms } from "../weather/dew";
 import { SWAY_VERTEX_APPLY, SWAY_VERTEX_DECL, swayUniforms } from "./sway";
 import { METAL_GLSL } from "./metal";
 import { CROWN_CALL_GLSL, CROWN_GLSL } from "./shaders/crowns";
@@ -295,19 +293,11 @@ const WIN_MAX = 2.6;
 /** Emissive gain of the plain window kind (kind 1 only): its openings are smaller and deeper than framed panes. */
 const PLAIN_GAIN = 1.8;
 
-function mkDepth(name: string, prepass: boolean, side: THREE.Side): THREE.MeshDepthMaterial {
-  const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side });
-  m.name = name;
-  if (prepass) m.colorWrite = false;
-  return m;
-}
-
 export class HarbourMaterials {
   readonly pool: PoolUniforms;
   readonly ao: AOUniforms;
   private readonly cache = new Map<string, THREE.Material>();
   private readonly fb0: THREE.DataTexture;
-  readonly staticDepth = new StaticDepthRegistry(this);
   readonly rimK: THREE.IUniform<number> = { value: 1 };
   /** The Pharos beam as a light (beam/beam-light-glsl.ts): bound by getHarbourMaterials. */
   readonly beam: Record<string, THREE.IUniform> = {};
@@ -362,8 +352,9 @@ export class HarbourMaterials {
     this.wbMrt = on;
     syncWoodblockSolids(on, this.lite);
     for (const [k, m] of this.cache) {
-      if (k.startsWith("kit:")) markWbMrt(m, on);
-      if (k.startsWith("kit:") || k.startsWith("veg:")) m.needsUpdate = true;
+      if (!k.startsWith("kit:")) continue;
+      markWbMrt(m, on);
+      m.needsUpdate = true;
     }
     for (const m of this.mrtDerived) markWbMrt(m, on);
     // every derived colour program chains the kit hook and keys on its MRT suffix (the fleet included)
@@ -411,7 +402,6 @@ export class HarbourMaterials {
       const m = o as THREE.Mesh;
       if (!m.castShadow || m.customDepthMaterial || Array.isArray(m.material) || !m.material) return;
       if (m.material.name === "hb_kit") m.customDepthMaterial = this.kitDepth();
-      else if (m.material.name === "hb_veg_solid") m.customDepthMaterial = this.vegDepth();
     });
   }
 
@@ -420,16 +410,15 @@ export class HarbourMaterials {
     if (sig === this.publishedFeatures) return;
     this.publishedFeatures = sig;
     const changed = new Set<THREE.Material>(this.derived);
-    for (const [k, m] of this.cache) if (k.startsWith("kit") || k.startsWith("veg")) changed.add(m);
+    for (const [k, m] of this.cache) if (k.startsWith("kit")) changed.add(m);
     root?.traverse((o) => {
       const mesh = o as THREE.Mesh;
       for (const m of Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : []) {
         const k = m.customProgramCacheKey();
-        if (k.includes("hb_kit_") || k.includes("veg-instanced")) { changed.add(m); if (mesh.customDepthMaterial) changed.add(mesh.customDepthMaterial); }
+        if (k.includes("hb_kit_")) { changed.add(m); if (mesh.customDepthMaterial) changed.add(mesh.customDepthMaterial); }
       }
     });
     for (const m of changed) m.needsUpdate = true;
-    this.staticDepth.invalidate();
   }
 
   private cached<T extends THREE.Material>(key: string, make: () => T, bump = false): T {
@@ -456,7 +445,7 @@ export class HarbourMaterials {
     const fallbackPid = (opts.pattern ?? 0).toFixed(1);
     m.onBeforeCompile = (shader) => {
       const features = this.featureIdentity(opts.pattern ?? 0);
-      Object.assign(shader.uniforms, this.shared(), cloudShadowUniforms, dewUniforms, aerialUniforms, runupUniforms, { uAerialDensity: this.uniforms.uFogDensity, uAerialHaze: this.uniforms.uHaze });
+      Object.assign(shader.uniforms, this.shared(), cloudShadowUniforms, aerialUniforms, runupUniforms, { uAerialDensity: this.uniforms.uFogDensity, uAerialHaze: this.uniforms.uHaze });
       injectVaryings(shader);
       shader.vertexShader = patch(shader.vertexShader, "#include <common>", `#include <common>\n${AERIAL_VERT_GLSL}`, { id: "world.4.common" });
       shader.vertexShader = patch(shader.vertexShader, "    vHbWorld = (modelMatrix * hbW).xyz;\n  }", "    vHbWorld = (modelMatrix * hbW).xyz;\n    hbAerialVert(vHbWorld);\n  }", { id: "world.5.-vHbWorld-modelMatrix-hbW-xyz-" });
@@ -576,7 +565,6 @@ export class HarbourMaterials {
       float spec = pow(max(dot(reflect(-hbVw, hbNw), uHbSunDir), 0.0), 4.0);
       outgoingLight += uHbSunColor * g * spec * hbSnow * hbCs * 0.5;
     }
-    outgoingLight += uHbSunColor * hbDewGlint(hbPid, vHbWorld, hbNw, hbVw, uHbSunDir, hbSdW) * hbCs * 0.6;
     #ifndef HB_FLEET
       if (hbIs(hbPid, ${PATTERN_POND.toFixed(1)}) < 0.5) {
         float pigment = max(step(${PATTERN_CHERRY.toFixed(1)}, hbPid), max(hbIs(hbPid, 7.0), metalnessFactor));
@@ -606,12 +594,13 @@ export class HarbourMaterials {
   }
 
   /**
-   * Depth twin of the kit. Both variants compile out leaf discard outside the legacy bare-crown
-   * activation boundary; an always-attached shadow twin must not run noise/discard in summer.
+   * Shadow twin of the kit. It compiles out leaf discard outside the bare-crown activation boundary: an
+   * always-attached shadow twin must not run noise/discard in summer. It never sways (sway.ts).
    */
-  kitDepth(prepass = false, side: THREE.Side = THREE.DoubleSide): THREE.MeshDepthMaterial {
-    return this.cached(prepass ? `kit-predepth:${side}` : "kit-depth", () => {
-      const m = mkDepth(prepass ? "hb_kit_predepth" : "hb_kit_depth", prepass, side);
+  kitDepth(): THREE.MeshDepthMaterial {
+    return this.cached("kit-depth", () => {
+      const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
+      m.name = "hb_kit_depth";
     m.onBeforeCompile = (shader) => {
       const features = this.featureIdentity();
       Object.assign(shader.uniforms, { uFoliage: this.uniforms.uFoliage, uSeasonPhase: this.uniforms.uSeasonPhase });
@@ -629,14 +618,6 @@ export class HarbourMaterials {
     #endif
     vHbWorld = (modelMatrix * hbW).xyz;
   }`, { id: "world.19.project_vertex" });
-      // the static depth prepass must bend the same crowns the colour pass bends (08-T3 sway), or a crown swaying
-      // away from the camera fails LessEqual against its own rest depth; the shadow twin stays static (sway.ts)
-      if (prepass) {
-        Object.assign(shader.uniforms, { uSwayWind: this.uniforms.uWindVec, uSwayTime: this.uniforms.uTime }, swayUniforms);
-        if (features.lite) shader.defines = { ...shader.defines, HB_LITE: "" };
-        shader.vertexShader = patch(shader.vertexShader, "#include <common>", `#include <common>\n${SWAY_VERTEX_DECL}`, { id: "world.20.common" });
-        shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", `#include <begin_vertex>\n${SWAY_VERTEX_APPLY}`, { id: "world.21.begin_vertex" });
-      }
       shader.fragmentShader = patch(shader.fragmentShader, "#include <common>", `#include <common>\n${GLSL_NOISE}\n${GLSL_LEAF_FALL}\nvarying vec3 vHbWorld;\nvarying vec4 vHbCol;`, { id: "world.22.common" });
       shader.fragmentShader = patch(shader.fragmentShader, "#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
   #ifdef HB_BARE
@@ -651,44 +632,8 @@ export class HarbourMaterials {
   }
   #endif`, { id: "world.23.clipping_planes_fragment" });
     };
-    m.customProgramCacheKey = () => `hb_kit_${prepass ? "predepth_v4_sw" : "depth_v3"}_${this.kitKey()}`;
+    m.customProgramCacheKey = () => `hb_kit_depth_v3_${this.kitKey()}`;
     return m;
-    }, true);
-  }
-
-  /** Instanced vegetation solid material: chains kit with HB_VEG_INSTANCED + per-instance aVegMeta (FrontSide on verified watertight prototypes). */
-  vegSolid(opts: { side?: THREE.Side } = {}): THREE.MeshStandardMaterial {
-    const side = opts.side ?? THREE.FrontSide;
-    return this.cached(`veg:${side}`, () => {
-      const base = this.kit({ side });
-      const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.78, metalness: 0, vertexColors: true, side });
-      m.name = "hb_veg_solid";
-      m.onBeforeCompile = (shader, renderer) => {
-        base.onBeforeCompile(shader, renderer);
-        shader.defines = { ...shader.defines, HB_VEG_INSTANCED: "" };
-        shader.vertexShader = patch(shader.vertexShader, "#include <common>", "#include <common>\nattribute vec4 aVegMeta;\nvarying vec4 vVegMeta;", { id: "world.veg.1.common" });
-        shader.vertexShader = patch(shader.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\nvVegMeta = aVegMeta;", { id: "world.veg.2.begin_vertex" });
-      };
-      m.customProgramCacheKey = () => `hb_veg-instanced_${this.kitKey()}${this.mrtKey()}`;
-      this.track(m);
-      return m;
-    }, true);
-  }
-
-  /** Instanced vegetation depth twin: static shadow (prepass=false) or swaying predepth (prepass=true) with HB_VEG_INSTANCED. */
-  vegDepth(prepass = false, side: THREE.Side = THREE.FrontSide): THREE.MeshDepthMaterial {
-    return this.cached(prepass ? `veg-predepth:${side}` : `veg-depth:${side}`, () => {
-      const base = this.kitDepth(prepass, side);
-      const m = mkDepth(prepass ? "hb_veg_predepth" : "hb_veg_depth", prepass, side);
-      m.onBeforeCompile = (shader, renderer) => {
-        base.onBeforeCompile(shader, renderer);
-        shader.defines = { ...shader.defines, HB_VEG_INSTANCED: "" };
-        if (prepass) {
-          shader.vertexShader = patch(shader.vertexShader, "#include <common>", "#include <common>\nattribute vec4 aVegMeta;", { id: "world.veg.3.common" });
-        }
-      };
-      m.customProgramCacheKey = () => `hb_veg-instanced_${prepass ? "predepth_v1_sw" : "depth_v1"}_${this.kitKey()}`;
-      return m;
     }, true);
   }
 
@@ -874,10 +819,13 @@ if (uWindowGlow > 1e-3 && uLampAnalytic < 0.5) totalEmissiveRadiance *= mix(1.0,
     });
   }
 
+  /** The quality subscription getHarbourMaterials() made for this instance. */
+  stopQuality: (() => void) | undefined;
+
   dispose(): void {
+    this.stopQuality?.(); this.stopQuality = undefined;
     if (this.wbMrt) syncWoodblockSolids(false, false);
     this.wbMrt = false;
-    this.staticDepth.dispose();
     for (const m of this.cache.values()) m.dispose();
     this.cache.clear();
     this.fb0.dispose();
@@ -928,7 +876,7 @@ export function getHarbourMaterials(ctx: EngineContext): HarbourMaterials {
     if (q) {
       const mats = m;
       mats.setLite(q.tier === "low");
-      q.onChange((s) => mats.setLite(s.tier === "low"));
+      mats.stopQuality = q.onChange((s) => mats.setLite(s.tier === "low"));
     }
     ctx.services.set("materials", m);
   }

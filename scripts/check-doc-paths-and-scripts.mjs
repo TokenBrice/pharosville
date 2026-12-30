@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const markdownLinkPattern = /!?\[[^\]]*]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+const markdownLinkPattern = /!?\[[^\]]*]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g;
 const codeSpanPattern = /`([^`\n]+)`/g;
 // npm flags before the script name (`npm run -s typecheck`) are not the script.
 const npmRunPattern = /\bnpm\s+run\s+(?:-{1,2}[A-Za-z-]+\s+)*([A-Za-z0-9:_][A-Za-z0-9:_-]*)/g;
@@ -29,10 +29,22 @@ const onboardingLintRules = [
     pattern: /\bplaning artifacts\b/gi,
   },
 ];
-const repoRootPathPattern =
-  /\b(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/[A-Za-z0-9._~!$&'()+,;=:@%/\-[\]*{}]+)(?=$|[\s`),.;])/g;
-const repoRootPathStartPattern =
-  /^(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/)/;
+// Repository-root paths recognised in prose and code spans. `outputs/` and `agents/` are untracked scratch.
+const rootFiles = [
+  "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "README.md", "eslint.config.mjs", "index.html", "package-lock.json",
+  "package.json", "playwright.config.ts", "playwright.dist.config.ts", "tsconfig.json", "vite.config.ts",
+  "vitest.config.ts", "wrangler.toml",
+];
+const rootDirectories = [
+  ".agents", ".githooks", ".github", "assets", "data", "docs", "functions", "public", "scripts", "shared", "src", "tests",
+];
+const alternatives = (names) => names.map((name) => name.replaceAll(".", "\\.")).join("|");
+// The lookbehind skips matches inside longer paths, URLs and package names.
+const repoRootPathPattern = new RegExp(
+  `(?<![A-Za-z0-9_@/.-])(?:${alternatives(rootFiles)}|(?:${alternatives(rootDirectories)})/[A-Za-z0-9._~!$&'()+,;=:@%/\\-[\\]*{}]+)(?=$|[\\s\`),.;])`,
+  "g",
+);
+const repoRootPathStartPattern = new RegExp(`^(?:${alternatives(rootFiles)}|(?:${alternatives(rootDirectories)})/)`);
 
 const ignoredReferencePattern =
   /^(?:https?:|mailto:|#|\/(?:api|pharosville)(?:\/|$)|[a-z]+:)/i;
@@ -48,11 +60,7 @@ export function listTrackedMarkdownFiles(repoRoot = process.cwd()) {
     .toString("utf8")
     .split("\0")
     .filter(Boolean)
-    .filter((path) => existsSync(resolve(repoRoot, path)))
-    // Active repository plans are documentation contracts and must not carry
-    // stale paths or commands. Delete completed plans instead of exempting
-    // the entire planning directory.
-    .filter((path) => !path.startsWith("docs/superpowers/"));
+    .filter((path) => existsSync(resolve(repoRoot, path)));
 }
 
 export function findDocumentedNpmRunCommands(text) {
@@ -74,16 +82,54 @@ export function findPathReferencesInMarkdown(filePath, text) {
   return dedupeReferences(references);
 }
 
+/** `[text](path#anchor)` links; `target` is null for a link within the same document. */
+function findAnchorLinks(text) {
+  return [...text.matchAll(markdownLinkPattern)].flatMap((match) => {
+    const [path, anchor] = match[1].split("#");
+    const target = path ? cleanReference(path) : null;
+    if (!anchor || (path && !target)) return [];
+    return [{ kind: "link", target, anchor, line: lineNumberForIndex(text, match.index) }];
+  });
+}
+
+/** The anchors GitHub gives a Markdown document: one slug per heading, numbered when repeated, plus explicit HTML ids. */
+export function markdownAnchors(text) {
+  const anchors = new Set();
+  let fence = null;
+  for (const line of text.split(/\r?\n/)) {
+    const [, marker] = /^ {0,3}(`{3,}|~{3,})/.exec(line) ?? [];
+    if (fence) {
+      if (marker?.startsWith(fence) && !line.trim().slice(marker.length)) fence = null;
+      continue;
+    }
+    if (marker) {
+      fence = marker;
+      continue;
+    }
+    for (const [, id] of line.matchAll(/<[a-z][^>]*\s(?:id|name)=["']([^"']+)["']/gi)) anchors.add(id);
+    const heading = /^ {0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (!heading) continue;
+    const slug = heading[1]
+      .replace(/!?\[([^\]]*)]\([^)]*\)/g, "$1")
+      .replace(/(`[^`]*`)|<[^>]+>/g, "$1")
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}\p{Pc}\- ]/gu, "")
+      .replaceAll(" ", "-");
+    let unique = slug;
+    for (let count = 1; anchors.has(unique); count += 1) unique = `${slug}-${count}`;
+    anchors.add(unique);
+  }
+  return anchors;
+}
+
 export function isOnboardingMarkdownPath(filePath) {
   return onboardingScopePrefixes.some((prefix) => filePath === prefix || filePath.startsWith(prefix));
 }
 
 // Maximum age of a "Last updated:" date in onboarding-scope docs before we
-// emit a warning. Set to 0 to disable. Override with PV_DOC_STALENESS_DAYS env.
-const DOC_STALENESS_DAYS = Number.parseInt(
-  process.env.PV_DOC_STALENESS_DAYS ?? "30",
-  10,
-);
+// emit a warning. Override with PV_DOC_STALENESS_DAYS: 0 disables it, a non-number falls back to 30.
+const configuredStalenessDays = Number(process.env.PV_DOC_STALENESS_DAYS || "30");
+const DOC_STALENESS_DAYS = Number.isFinite(configuredStalenessDays) ? configuredStalenessDays : 30;
 
 const lastUpdatedDatePattern = /^Last updated:\s*(\d{4}-\d{2}-\d{2})/m;
 
@@ -166,9 +212,18 @@ export function checkOnboardingDocs({ repoRoot = process.cwd(), markdownFiles } 
 export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, packageScripts, exists = existsSync }) {
   const missingScripts = [];
   const missingPaths = [];
+  const missingAnchors = [];
+  const inlineTexts = new Map(markdownFiles.filter((file) => typeof file.text === "string").map((file) => [resolve(repoRoot, file.path), file.text]));
+  const readText = (path) => inlineTexts.get(path) ?? readFileSync(path, "utf8");
+  const anchorsByPath = new Map();
+  const anchorsOf = (path) => {
+    if (!anchorsByPath.has(path)) anchorsByPath.set(path, markdownAnchors(readText(path)));
+    return anchorsByPath.get(path);
+  };
 
   for (const file of markdownFiles) {
-    const text = typeof file.text === "string" ? file.text : readFileSync(resolve(repoRoot, file.path), "utf8");
+    const documentPath = resolve(repoRoot, file.path);
+    const text = readText(documentPath);
     for (const command of findDocumentedNpmRunCommands(text)) {
       if (!packageScripts.has(command.scriptName)) {
         missingScripts.push({ filePath: file.path, ...command });
@@ -176,20 +231,42 @@ export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, pa
     }
 
     for (const reference of findPathReferencesInMarkdown(file.path, text)) {
-      const resolved = resolveReferencePath(repoRoot, file.path, reference.target);
-      if (!resolved) continue;
-      if (!exists(resolved.checkPath) && !existsAsDirectoryImport(resolved.checkPath, exists)) {
+      for (const target of expandBraces(reference.target)) {
+        const candidates = resolveReferencePaths(repoRoot, file.path, { ...reference, target });
+        if (candidates.length === 0 || candidates.some(({ path }) => referenceExists(path, exists))) continue;
         missingPaths.push({
           filePath: file.path,
           line: reference.line,
-          target: reference.target,
-          checkedPath: resolved.displayPath,
+          target,
+          checkedPath: candidates.map(({ displayPath }) => displayPath).join(" or "),
         });
       }
     }
+
+    for (const link of findAnchorLinks(text)) {
+      const path = link.target === null
+        ? documentPath
+        : resolveReferencePaths(repoRoot, file.path, link).map((candidate) => candidate.path).find((candidate) => exists(candidate));
+      // A missing file is reported above; only Markdown has heading anchors (`file.ts#L10` is a line).
+      if (!path?.endsWith(".md") || anchorsOf(path).has(decodeAnchor(link.anchor))) continue;
+      missingAnchors.push({
+        filePath: file.path,
+        line: link.line,
+        target: `${link.target ?? ""}#${link.anchor}`,
+        checkedPath: normalizeDisplayPath(relative(repoRoot, path)),
+      });
+    }
   }
 
-  return { missingScripts, missingPaths };
+  return { missingScripts, missingPaths, missingAnchors };
+}
+
+function decodeAnchor(anchor) {
+  try {
+    return decodeURIComponent(anchor);
+  } catch {
+    return anchor;
+  }
 }
 
 function collectMarkdownLinkReferences(filePath, text, references) {
@@ -198,6 +275,7 @@ function collectMarkdownLinkReferences(filePath, text, references) {
     const target = cleanReference(match[1]);
     if (target) {
       references.push({
+        kind: "link",
         filePath,
         target,
         line: lineNumberForIndex(text, match.index ?? 0),
@@ -212,6 +290,7 @@ function collectCodeSpanReferences(filePath, text, references) {
     const target = cleanReference(match[1]);
     if (!target || !isPathLikeReference(target)) continue;
     references.push({
+      kind: "code",
       filePath,
       target,
       line: lineNumberForIndex(text, match.index ?? 0),
@@ -224,9 +303,9 @@ function collectBarePathReferences(filePath, text, references) {
   for (const match of text.matchAll(repoRootPathPattern)) {
     const target = cleanReference(match[0]);
     if (!target) continue;
-    if (isEmbeddedBarePathMatch(text, match.index ?? 0)) continue;
     if (!hasBarePathSignal(target)) continue;
     references.push({
+      kind: "bare",
       filePath,
       target,
       line: lineNumberForIndex(text, match.index ?? 0),
@@ -247,11 +326,6 @@ function hasBarePathSignal(target) {
   return lastPart.includes(".");
 }
 
-function isEmbeddedBarePathMatch(text, index) {
-  const previous = index > 0 ? text[index - 1] : "";
-  return /[A-Za-z0-9_@/.-]/.test(previous);
-}
-
 function cleanReference(rawTarget) {
   const withoutAnchor = rawTarget.trim().split("#")[0];
   const withoutQuery = withoutAnchor.split("?")[0];
@@ -264,26 +338,38 @@ function cleanReference(rawTarget) {
   return cleaned;
 }
 
-function resolveReferencePath(repoRoot, markdownPath, target) {
-  if (isAbsolute(target)) {
-    const absolute = resolve(target);
-    const repoRelative = relative(repoRoot, absolute);
-    if (repoRelative.startsWith("..") || isAbsolute(repoRelative)) return null;
-    return {
-      checkPath: globCheckPath(absolute),
-      displayPath: repoRelative || ".",
-    };
-  }
+/** `a/{b,c}.ts` names both files; a brace group without a comma is a placeholder and stays as written. */
+function expandBraces(target) {
+  const group = /\{([^{}]*,[^{}]*)\}/.exec(target);
+  if (!group) return [target];
+  const [before, after] = [target.slice(0, group.index), target.slice(group.index + group[0].length)];
+  return group[1].split(",").flatMap((option) => expandBraces(`${before}${option.trim()}${after}`));
+}
 
-  const basePath = target.startsWith("./") || target.startsWith("../")
-    ? resolve(repoRoot, dirname(markdownPath), target)
-    : resolve(repoRoot, target);
-  const repoRelative = relative(repoRoot, basePath);
-  if (repoRelative.startsWith("..") || isAbsolute(repoRelative)) return null;
-  return {
-    checkPath: globCheckPath(basePath),
-    displayPath: normalizeDisplayPath(repoRelative),
-  };
+/** Where a reference may live, in order; empty when it points outside the repository. */
+function resolveReferencePaths(repoRoot, markdownPath, { kind, target }) {
+  const fromDocument = () => resolve(repoRoot, dirname(markdownPath), target);
+  const paths = [];
+  if (isAbsolute(target)) {
+    // GitHub resolves `/docs/...` from the repository root.
+    paths.push(repoRootPathStartPattern.test(target.slice(1)) ? resolve(repoRoot, target.slice(1)) : resolve(target));
+  } else if (target.startsWith("./") || target.startsWith("../")) {
+    paths.push(fromDocument());
+  } else if (kind === "link") {
+    paths.push(fromDocument());
+    if (repoRootPathStartPattern.test(target)) paths.push(resolve(repoRoot, target));
+  } else {
+    paths.push(resolve(repoRoot, target));
+  }
+  return [...new Set(paths)]
+    .map((path) => ({ path, displayPath: normalizeDisplayPath(relative(repoRoot, path)) }))
+    .filter(({ displayPath }) => !displayPath.startsWith("..") && !isAbsolute(displayPath));
+}
+
+/** A literal match wins, so `functions/api/[[path]].ts` is a file; otherwise a glob is checked up to its first wildcard. */
+function referenceExists(path, exists) {
+  const checkPath = globCheckPath(path);
+  return exists(path) || (checkPath !== path && exists(checkPath)) || existsAsDirectoryImport(path, exists);
 }
 
 // Falls back to TypeScript-style directory imports when a doc reference points
@@ -327,14 +413,14 @@ function main() {
   const repoRoot = process.cwd();
   const packageScripts = loadPackageScripts(resolve(repoRoot, "package.json"));
   const markdownFiles = listTrackedMarkdownFiles(repoRoot).map((path) => ({ path }));
-  const { missingScripts, missingPaths } = checkMarkdownFiles({ repoRoot, markdownFiles, packageScripts });
+  const { missingScripts, missingPaths, missingAnchors } = checkMarkdownFiles({ repoRoot, markdownFiles, packageScripts });
 
   const onboardingFiles = markdownFiles.filter((file) => isOnboardingMarkdownPath(file.path));
   const { findings: onboardingFindings } = checkOnboardingDocs({ repoRoot, markdownFiles: onboardingFiles });
 
   let failed = false;
 
-  if (missingScripts.length > 0 || missingPaths.length > 0) {
+  if (missingScripts.length > 0 || missingPaths.length > 0 || missingAnchors.length > 0) {
     failed = true;
     console.error("Documentation path/script check failed:");
     if (missingScripts.length > 0) {
@@ -347,6 +433,12 @@ function main() {
       console.error("\nMissing local paths referenced by markdown:");
       for (const finding of missingPaths) {
         console.error(`- ${finding.filePath}:${finding.line} ${finding.target} -> ${finding.checkedPath}`);
+      }
+    }
+    if (missingAnchors.length > 0) {
+      console.error("\nLinks to headings that do not exist:");
+      for (const finding of missingAnchors) {
+        console.error(`- ${finding.filePath}:${finding.line} ${finding.target} -> no such heading in ${finding.checkedPath}`);
       }
     }
   }

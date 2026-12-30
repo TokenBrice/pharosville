@@ -1,32 +1,19 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PharosVilleClient } from "./client";
 import { ArrivalShell, HARBOUR_GUIDE } from "./components/arrival-shell";
-import { DesktopOnlyFallback, SCREEN_REASON, SmallScreenWelcome, WELCOME_DETAILS, WINDOW_REASON } from "./desktop-only-fallback";
-import { FALLBACK_LINKS } from "./fallback-links";
+import { MIN_LONG_SIDE_PX, MIN_SHORT_SIDE_PX } from "./systems/viewport-gate";
 
-const harbourModuleLoaded = vi.hoisted(() => vi.fn());
-const worldFetch = vi.fn();
+const indexHtml = readFileSync(resolve("index.html"), "utf8");
+const shell = new DOMParser().parseFromString(indexHtml, "text/html");
+const profile = `${MIN_LONG_SIDE_PX}×${MIN_SHORT_SIDE_PX}`;
 
-vi.mock("./harbour/app/harbour-app", () => {
-  harbourModuleLoaded();
-  return { HarbourApp: () => <div>world runtime</div> };
-});
-
-function setViewport(screenWidth: number, screenHeight: number, width: number, height: number): void {
-  Object.defineProperty(window, "screen", {
-    configurable: true,
-    value: {
-      width: screenWidth,
-      height: screenHeight,
-      orientation: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
-    },
-  });
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
-  Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+function setViewport(sw: number, sh: number, width: number, height: number): void {
+  vi.stubGlobal("screen", { width: sw, height: sh });
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
 }
 
 function addPoster(): HTMLElement {
@@ -36,97 +23,124 @@ function addPoster(): HTMLElement {
   return poster;
 }
 
-describe("PharosVilleClient viewport gate", () => {
+describe("first-byte welcome and admission through main", () => {
+  let dispose: (() => void) | undefined;
+  const loadHarbour = vi.fn(() => ({ HarbourApp: () => <div>world runtime</div> }));
+  const matchMedia = vi.fn();
+
   beforeEach(() => {
-    harbourModuleLoaded.mockClear();
-    worldFetch.mockReset();
-    vi.stubGlobal("fetch", worldFetch);
+    vi.resetModules();
+    loadHarbour.mockClear();
+    matchMedia.mockClear();
+    vi.stubGlobal("matchMedia", matchMedia);
+    vi.stubGlobal("fetch", vi.fn());
+    vi.doMock("./error-reporter", () => ({ installClientErrorReporter: vi.fn(), reportClientError: vi.fn() }));
+    vi.doMock("./harbour/app/harbour-app", loadHarbour);
+    document.body.innerHTML = shell.body.innerHTML;
   });
 
   afterEach(() => {
-    cleanup();
-    document.getElementById("pv-poster")?.remove();
-    document.documentElement.removeAttribute("data-pv-live");
+    act(() => dispose?.());
+    dispose = undefined;
+    document.body.replaceChildren();
+    delete document.documentElement.dataset.pvGate;
+    vi.doUnmock("./harbour/app/harbour-app");
+    vi.doUnmock("./error-reporter");
     vi.unstubAllGlobals();
+    expect(matchMedia).not.toHaveBeenCalledWith(expect.stringMatching(/orientation\s*:/i));
   });
 
-  it("welcomes a small 390×844 screen without importing the world or fetching", () => {
-    setViewport(390, 844, 390, 844);
-    render(<PharosVilleClient />);
-    expect(screen.getByRole("heading", { name: "PharosVille" })).toBeTruthy();
-    expect(screen.getByText("Illustration, not live readings")).toBeTruthy();
-    expect(screen.getByRole("img").getAttribute("alt")).toContain("Illustration, not live readings.");
-    expect(screen.getByText(/no live readings are embedded here/)).toBeTruthy();
-    expect(screen.getByText(/open a larger screen/)).toBeTruthy();
-    // S08-F6: the reason and the action come before the illustration
-    const reason = screen.getByText(SCREEN_REASON);
-    expect(reason.compareDocumentPosition(screen.getByRole("img")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Open Pharos analytics" }).getAttribute("href")).toBe("https://pharos.watch/");
-    expect(harbourModuleLoaded).not.toHaveBeenCalled();
-    expect(worldFetch).not.toHaveBeenCalled();
-  });
+  async function start() {
+    await act(async () => {
+      dispose = (await import("./main")).disposeAdmission;
+      await vi.dynamicImportSettled();
+    });
+  }
 
-  it("drops the full-window poster when the gate blocks", () => {
-    const poster = addPoster();
-    setViewport(390, 844, 390, 844);
-    render(<PharosVilleClient />);
-    expect(poster.isConnected).toBe(false);
-  });
-
-  it("uses viewport dimensions, not orientation, while keeping the world behind the gate", () => {
-    setViewport(2560, 1440, 720, 560);
-    render(<PharosVilleClient />);
-    expect(screen.getByText(WINDOW_REASON)).toBeTruthy();
-    expect(screen.queryByText(/open a larger screen/)).toBeNull();
-    expect(harbourModuleLoaded).not.toHaveBeenCalled();
+  it.each([
+    [390, 844, 1440, 900, false], [719, 600, 720, 600, false], [599, 720, 600, 720, false],
+    [720, 600, 720, 599, true], [600, 720, 600, 719, true],
+  ])("keeps the welcome for screen %s×%s and window %s×%s without loading the world", async (sw, sh, w, h, capable) => {
+    setViewport(sw, sh, w, h);
+    const page = document.getElementById("pv-welcome")!;
+    await start();
+    expect(document.documentElement.dataset.pvGate).toBe("welcome");
+    expect(page.dataset.screenCapable).toBe(String(capable));
+    expect(page.querySelector<HTMLButtonElement>("[data-pv-copy]")?.hidden).toBe(false);
+    expect(document.getElementById("pv-poster")).toBeNull();
+    expect(loadHarbour).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it.each([
-    [719, 600, 719, 600], [600, 719, 600, 719],
-    [720, 600, 720, 599], [412, 915, 412, 915],
-  ])("blocks the sorted screen/window boundary %s×%s / %s×%s before world import", (sw, sh, width, height) => {
-    setViewport(sw, sh, width, height);
-    render(<PharosVilleClient />);
-    expect(screen.queryByText("world runtime")).toBeNull();
-    expect(harbourModuleLoaded).not.toHaveBeenCalled();
-    expect(worldFetch).not.toHaveBeenCalled();
-    expect(screen.getByRole("navigation", { name: "Pharos analytics" }).querySelectorAll("a")).toHaveLength(5);
+    [720, 600, 600, 720], [600, 720, 720, 600], [744, 1133, 744, 1000], [1133, 744, 1133, 670],
+  ])("admits screen %s×%s and window %s×%s either way round and keeps the poster", async (sw, sh, w, h) => {
+    setViewport(sw, sh, w, h);
+    await start();
+    expect(document.documentElement.dataset.pvGate).toBe("arrival");
+    expect(await screen.findByText("world runtime")).toBeTruthy();
+    expect(document.getElementById("pv-poster")).not.toBeNull();
   });
 
-  it.each([
-    [720, 600, 720, 600], [600, 720, 600, 720],
-    [744, 1133, 744, 1000], [1133, 744, 1133, 670],
-  ])("admits the sorted gate %s×%s / %s×%s and keeps the poster for the crossfade", async (sw, sh, width, height) => {
-    const poster = addPoster();
-    setViewport(sw, sh, width, height);
-    render(<PharosVilleClient />);
-    await waitFor(() => expect(screen.getByText("world runtime")).toBeTruthy());
-    expect(poster.isConnected).toBe(true);
-    expect(screen.queryByRole("img")).toBeNull();
-  });
-
-  it("unmounts at shrink and remounts at the exact boundary without orientation admission", async () => {
+  it("unmounts on shrink and readmits at the rotated boundary", async () => {
+    const resize = (width: number, height: number) => act(async () => {
+      setViewport(2560, 1440, width, height);
+      window.dispatchEvent(new Event("resize"));
+      await vi.dynamicImportSettled();
+    });
     setViewport(2560, 1440, 720, 600);
-    render(<PharosVilleClient />);
-    await waitFor(() => expect(screen.getByText("world runtime")).toBeTruthy());
-    setViewport(2560, 1440, 719, 600);
-    fireEvent(window, new Event("resize"));
+    await start();
+    expect(await screen.findByText("world runtime")).toBeTruthy();
+    await resize(719, 600);
     expect(screen.queryByText("world runtime")).toBeNull();
-    expect(screen.getByText(WINDOW_REASON)).toBeTruthy();
-    setViewport(2560, 1440, 600, 720);
-    fireEvent(window, new Event("resize"));
+    expect(document.querySelector("[data-pv-gauge]")?.textContent).toContain("719 of 720 px");
+    await resize(600, 720);
+    expect(await screen.findByText("world runtime")).toBeTruthy();
+  });
+});
+
+describe("harbour chunk failure", () => {
+  afterEach(() => { cleanup(); vi.doUnmock("./harbour/app/harbour-app"); vi.doUnmock("./error-reporter"); vi.resetModules(); });
+
+  it("reports a failed lazy harbour and asks for it again on the next mount", async () => {
+    const reportClientError = vi.fn();
+    vi.resetModules();
+    vi.doMock("./error-reporter", () => ({ reportClientError }));
+    vi.doMock("./harbour/app/harbour-app", () => { throw new Error("chunk failed"); });
+    const { PharosVilleClient: Client } = await import("./client");
+    const first = render(<Client />);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toContain("could not load"));
+    expect(reportClientError).toHaveBeenCalledExactlyOnceWith("render", { code: "module-load" }, "harbour-app-load");
+    first.unmount();
+    vi.doMock("./harbour/app/harbour-app", () => ({ HarbourApp: () => <div>world runtime</div> }));
+    render(<Client />);
     await waitFor(() => expect(screen.getByText("world runtime")).toBeTruthy());
+  });
+
+  it("shows a root crash on the arrival shell, over the poster and out of the revealed state", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.resetModules();
+    vi.doMock("./error-reporter", () => ({ reportClientError: vi.fn() }));
+    vi.doMock("./harbour/app/harbour-app", () => ({ HarbourApp: () => { throw new Error("render failed"); } }));
+    const poster = addPoster();
+    document.documentElement.setAttribute("data-pv-live", "");
+    const { App } = await import("./App");
+    render(<App />);
+    const reload = await screen.findByRole("button", { name: "Reload harbour" });
+    // .pv-arrival stands at z-index 20 over the poster's 5 (arrival-shell.css), but fades out while the page is live
+    expect(reload.closest(".pv-arrival")).not.toBeNull();
+    await waitFor(() => expect(document.documentElement.hasAttribute("data-pv-live")).toBe(false));
+    expect(poster.isConnected).toBe(true);
+    expect(screen.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["https://pharos.watch/", "https://pharos.watch/stability-index/"]);
+    poster.remove();
+    vi.restoreAllMocks();
   });
 });
 
 describe("first-paint poster and arrival shell", () => {
   afterEach(cleanup);
-  const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
-  const indexDoc = new DOMParser().parseFromString(indexHtml, "text/html");
-  const html = () => indexDoc;
 
   it("keeps identity, the guide and useful links without executing a module", () => {
-    const shell = html();
     expect(shell.title).toBe("PharosVille: a living stablecoin harbour");
     expect(shell.querySelector("#root h1")?.textContent).toBe("PharosVille");
     expect([...shell.querySelectorAll("#root dt")].map((node) => node.textContent)).toEqual(HARBOUR_GUIDE.map((row) => row.term));
@@ -143,7 +157,6 @@ describe("first-paint poster and arrival shell", () => {
   });
 
   it("paints a poster outside the React root, an illustration with no live numbers and no inline script", () => {
-    const shell = html();
     const poster = shell.querySelector("body > #pv-poster");
     expect(poster?.getAttribute("aria-hidden")).toBe("true");
     const sources = [...(poster?.querySelectorAll("source, img") ?? [])].map((node) => node.getAttribute("srcset") ?? node.getAttribute("src"));
@@ -157,35 +170,28 @@ describe("first-paint poster and arrival shell", () => {
 
   it("keeps the no-JS, loading and small-screen guide descriptions identical", () => {
     const descriptions = (root: ParentNode, selector: string) => [...root.querySelectorAll(selector)].map((node) => node.textContent);
-    const noJsCopy = descriptions(html(), "#root .pv-arrival__guide dd");
+    const noJsCopy = descriptions(shell, "#root .pv-arrival__guide dd");
     const arrival = render(<ArrivalShell stage="Raising the harbour." />);
-    const smallScreen = render(<DesktopOnlyFallback />);
     expect(noJsCopy).toHaveLength(3);
     expect(descriptions(arrival.container, ".pv-arrival__guide dd")).toEqual(noJsCopy);
-    expect(descriptions(smallScreen.container, ".pharosville-narrow__guide dd")).toEqual(noJsCopy);
-    expect(descriptions(html(), "#pv-welcome .pharosville-narrow__guide dd")).toEqual(noJsCopy);
+    expect(descriptions(shell, "#pv-welcome .pharosville-narrow__guide dd")).toEqual(noJsCopy);
   });
 
-  // D20: the welcome is first-byte HTML (finished without JavaScript), the same words as the React welcome.
-  it("serves the finished welcome in the first byte, with the same copy as the React welcome", () => {
-    const shell = html();
+  it("serves both size explanations and the handoff controls before JavaScript runs", () => {
     const page = shell.getElementById("pv-welcome")!;
-    expect(page.tagName).toBe("DIV");
     expect(page.closest("#root")).toBeNull();
-    const words = (root: ParentNode, branch: "screen" | "window") => [...root.querySelectorAll(
-      ".pharosville-narrow__mark, .pharosville-narrow__promise, .pharosville-narrow__reason, .pharosville-narrow__actions a, figcaption, .pharosville-narrow__inner > p:not([class]), dt, dd, summary, .pharosville-narrow__more p, nav a, .pharosville-narrow__size",
-    )].filter((node) => !node.closest(`[data-pv-branch="${branch === "screen" ? "window" : "screen"}"]`))
-      .map((node) => [node.textContent!.trim(), node.getAttribute("href")]);
-    const forBranch = (branch: "screen" | "window") => {
-      const copy = page.cloneNode(true) as HTMLElement;
-      copy.querySelectorAll(`[data-pv-branch="${branch === "screen" ? "window" : "screen"}"]`).forEach((node) => node.remove());
-      return copy;
-    };
-    expect(words(forBranch("screen"), "screen")).toEqual(words(render(<SmallScreenWelcome windowCanFit={false} />).container, "screen"));
-    cleanup();
-    expect(words(forBranch("window"), "window")).toEqual(words(render(<SmallScreenWelcome windowCanFit />).container, "window"));
-    expect(page.querySelector('[data-pv-branch="screen"].pharosville-narrow__reason')?.textContent).toBe(SCREEN_REASON);
-    expect(page.querySelector('[data-pv-branch="window"].pharosville-narrow__reason')?.textContent).toBe(WINDOW_REASON);
+    expect(page.querySelector("h1")?.textContent).toBe("PharosVille");
+    expect(page.querySelector('.pharosville-narrow__reason[data-pv-branch="screen"]')?.textContent)
+      .toBe("The live harbour needs a larger screen. Explore the same readings on Pharos.");
+    expect(page.querySelector('.pharosville-narrow__reason[data-pv-branch="window"]')?.textContent)
+      .toBe(`Give this window at least ${profile} CSS pixels, either way round. The harbour opens automatically.`);
+    expect(page.querySelector(".pharosville-narrow__size")?.textContent).toContain("no live readings are embedded here");
+    expect(page.querySelector('.pharosville-narrow__size [data-pv-branch="screen"]')?.textContent)
+      .toContain(`at least ${profile}, with either dimension first`);
+    const analytics = page.querySelector(".pharosville-narrow__actions a");
+    expect(analytics?.textContent).toBe("Open Pharos analytics");
+    expect(analytics?.getAttribute("href")).toBe("https://pharos.watch/");
+    expect(page.querySelector("figcaption")?.textContent).toBe("Illustration, not live readings");
     // the reason and the action precede the illustration; the handoff stays inert until the welcome's module wires it
     expect(page.querySelector(".pharosville-narrow__gate + .pharosville-gate__illustration")).not.toBeNull();
     expect(page.querySelector<HTMLButtonElement>("[data-pv-copy]")?.hidden).toBe(true);
@@ -201,18 +207,23 @@ describe("first-paint poster and arrival shell", () => {
     expect(page.querySelectorAll("#pv-shared-subject")).toHaveLength(1);
     expect(page.querySelector("#pv-shared-subject")?.hasAttribute("hidden")).toBe(true);
     expect(page.querySelectorAll("details")).toHaveLength(2);
-    expect(page.querySelector("#pv-welcome nav, nav")?.querySelectorAll("a")).toHaveLength(5);
+    const links = page.querySelectorAll('nav[aria-label="Pharos analytics"] a');
+    expect([...links].map((a) => a.getAttribute("href"))).toEqual(
+      ["stability-index", "stablecoins", "chains", "depeg", "cemetery"].map((path) => `https://pharos.watch/${path}/`),
+    );
   });
 
   it("names the stability index one way across the welcome surfaces (Q15)", () => {
-    expect(FALLBACK_LINKS[0]).toEqual({ href: "https://pharos.watch/stability-index/", label: "Pharos Stability Index — market-wide stability" });
-    expect(indexHtml).toContain("Pharos Stability Index — market-wide stability");
+    const links = shell.querySelectorAll('#pv-welcome a[href="https://pharos.watch/stability-index/"]');
+    expect(links).toHaveLength(2);
+    for (const link of links) expect(link.textContent).toBe("Pharos Stability Index — market-wide stability");
     expect(indexHtml).not.toMatch(/fleet-wide health score|Peg Stability Index/);
   });
 
   it("teaches the welcome's details in the harbour's own approved words", () => {
     const approved = ["src/harbour/ui/Ledger.tsx", "src/harbour/ui/facts.ts"].map((file) => readFileSync(resolve(process.cwd(), file), "utf8")).join("\n");
-    const sentences = WELCOME_DETAILS.flatMap((detail) => detail.text.flatMap((text) => text.split(/(?<=\.) /)));
+    const paragraphs = shell.querySelectorAll("#pv-welcome details p:not(:has(a))");
+    const sentences = [...paragraphs].flatMap((p) => p.textContent.trim().split(/(?<=\.) /));
     expect(sentences.length).toBeGreaterThan(5);
     for (const sentence of sentences) expect(approved, sentence).toContain(sentence);
   });
@@ -222,7 +233,6 @@ describe("first-paint poster and arrival shell", () => {
     vi.doMock("./harbour/app/harbour-app", () => { throw new Error("test module transfer failure"); });
     try {
       const { PharosVilleClient: FreshClient } = await import("./client");
-      setViewport(1440, 900, 1440, 900);
       render(<FreshClient />);
       await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(/could not load/));
       expect(screen.getByRole("link", { name: "Open Pharos analytics" }).getAttribute("href")).toBe("https://pharos.watch/");

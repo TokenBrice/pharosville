@@ -49,21 +49,17 @@ const trapAt = (p: Trap, t: number): number => {
 
 export class DuckScheduler {
   private traps: Trap[] = [];
-  /** Duty accounting needs only time spans, never historical ramps in the intersection loop. */
-  private history: [number, number][] = [];
-  private lastNow = 0;
 
   get count(): number { return this.traps.length; }
 
   schedule(req: DuckRequest): void {
     const depthDb = Math.min(0, Math.max(DUCK_MIN_DB, Number.isFinite(req.depthDb) ? req.depthDb : 0));
-    if (depthDb >= 0) return;
+    if (depthDb >= 0 || !Number.isFinite(req.from + req.until + req.attack + req.release)) return;
     const attack = Math.max(DUCK_MIN_ATTACK, req.attack);
     const release = Math.max(DUCK_MIN_RELEASE, req.release);
     const down = req.from + attack;
     const until = Math.max(down, req.until);
     this.traps.push({ from: req.from, down, until, end: until + release, depth: dbToGain(depthDb) });
-    this.lastNow = Math.max(this.lastNow, req.from);
   }
 
   /** Envelope gain at t (1 = no duck). */
@@ -120,7 +116,6 @@ export class DuckScheduler {
 
   /** Writes the envelope from t0 onto `param` (see the module note on the click-free splice). */
   apply(param: DuckParam, now: number, t0: number, horizon: number): EnvelopePoint[] {
-    this.lastNow = Math.max(this.lastNow, now);
     const pts = this.envelopePoints(t0, horizon);
     param.cancelScheduledValues(t0);
     const first = pts[0]!;
@@ -137,34 +132,6 @@ export class DuckScheduler {
     return e;
   }
 
-  /** Forgets ducks fully released before `beforeSec` (keep an hour for duty accounting). */
-  prune(beforeSec: number): void {
-    this.lastNow = Math.max(this.lastNow, beforeSec);
-    const cutoff = beforeSec - 3600;
-    // Pruned batches arrive in release order. Avoid copying the hour on every new cue.
-    if (this.history.length && this.history[0]![1] <= cutoff) {
-      this.history = this.history.filter(([, end]) => end > cutoff);
-    }
-    this.traps = this.traps.filter((p) => {
-      if (p.end >= beforeSec) return true;
-      if (p.end > cutoff) this.history.push([p.from, p.end]);
-      return false;
-    });
-  }
-
-  /** Fraction of the trailing window (default one hour, ending at the latest known time) spent ducked. */
-  hourlyDutyFraction(windowSec = 3600, now: number = this.lastNow): number {
-    if (!(windowSec > 0)) return 0;
-    const lo = now - windowSec;
-    const spans = this.history.concat(this.traps.map((p): [number, number] => [p.from, p.end]))
-      .map(([a, b]): [number, number] => [Math.max(lo, a), Math.min(now, b)])
-      .filter(([a, b]) => b > a)
-      .sort((x, y) => x[0] - y[0]);
-    let covered = 0, curA = -Infinity, curB = -Infinity;
-    for (const [a, b] of spans) {
-      if (a > curB) { if (curB > curA) covered += curB - curA; curA = a; curB = b; } else curB = Math.max(curB, b);
-    }
-    if (curB > curA) covered += curB - curA;
-    return covered / windowSec;
-  }
+  /** Forgets ducks fully released before `beforeSec`. */
+  prune(beforeSec: number): void { this.traps = this.traps.filter((p) => p.end >= beforeSec); }
 }

@@ -55,6 +55,7 @@ export const PHAROSVILLE_RELEASE_VERSIONS = {
   sailsAndShores: "v2.1.0",
   inkAndAir: "v2.2.0",
   prismAndTide: "v2.3.0",
+  trimAndTrue: "v2.3.1",
 } as const;
 
-export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.prismAndTide;
+export const PHAROSVILLE_LATEST_VERSION = PHAROSVILLE_RELEASE_VERSIONS.trimAndTrue;

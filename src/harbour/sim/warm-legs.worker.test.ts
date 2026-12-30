@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../engine/deferred";
 import { buildSimLayout } from "./layout-graph";
-import { buildPlan, legTimes, seedLegTimes, type BoatPlan } from "./plan";
+import { buildPlan, legTimes, seedLegTimes } from "./plan";
+import type { BoatPlan } from "./plan-core";
 import { planPathRequests, reservePlanHolds } from "./plan-paths";
 import { outingSeed, seedOutings } from "./outings";
 import { matchingSeeds } from "./seeds";

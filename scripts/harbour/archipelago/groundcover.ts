@@ -1,10 +1,12 @@
 import type { Vec2, Vec3 } from "../../../src/harbour/layout/types";
+import {
+  CLUSTER_RADIUS, GROUNDCOVER_ARCHETYPES, HBGC_HEADER_BYTES, HBGC_MAGIC, HBGC_MAX_SCALE, HBGC_MIN_SCALE, HBGC_VERSION,
+} from "../../../src/harbour/world/hbgc-codec";
 
 /**
  * The archipelago's ground cover (HBGC v1, `archipelago-groundcover.bin`): the offline scatter of the runtime's
  * instanced grass tufts, understory ferns, karikomi / maquis mounds, pastel wildflowers, scree, coastal reeds and urban
- * planters over the v3 islands. Byte-compatible with `decodeGroundCover` (src/harbour/world/groundcover-system.ts) and
- * with the reference encoder `encode_hbgc_v1` (scripts/harbour/blender/island/hb_groundcover.py).
+ * planters over the v3 islands. Byte-compatible with `decodeGroundCover` (src/harbour/world/hbgc-codec.ts).
  *
  * The scatter reads the compiled ground itself: a 0.5 m top-surface grid stamped from every cell's terrain and relief
  * triangles (height, smooth normal, the vertex COLOR_0 and its baked AO), with the carved and built buckets stamped
@@ -15,9 +17,8 @@ import type { Vec2, Vec3 } from "../../../src/harbour/layout/types";
  */
 
 export const GROUNDCOVER_FILE = "archipelago-groundcover.bin";
-export const GC_ARCHETYPES = ["grass", "understory", "maquis", "flowers", "rocks", "coastal", "urban"] as const;
+export const GC_ARCHETYPES = GROUNDCOVER_ARCHETYPES;
 export type GcArchetype = typeof GC_ARCHETYPES[number];
-export const HBGC_MIN_SCALE = 0.65, HBGC_MAX_SCALE = 1.45;
 /** Stratum fractions [rescue, low, medium, high] per archetype (the reference encoder's). */
 export const GC_STRATA: ReadonlyArray<readonly [number, number, number, number]> = [
   [0, 0.30, 0.62, 1], [0, 0.35, 0.66, 1], [0.22, 0.45, 0.72, 1], [0, 0.25, 0.60, 1], [0.45, 0.65, 0.82, 1], [0, 0.35, 0.68, 1], [0.38, 0.58, 0.78, 1],
@@ -71,16 +72,16 @@ export function encodeHBGC(byArch: GcAnchor[][]): Uint8Array {
   // the f32 header round-trips the bounds the decoder will use
   const f32 = (v: number) => Math.fround(v), min = lo.map(f32), scale = hi.map((h, i) => f32(Math.max(h - min[i], 1e-3)));
   const q16 = (v: number, i: number) => clamp(Math.round((v - min[i]) / scale[i] * 65535), 0, 65535);
-  const total = all.length, out = new Uint8Array(32 + byArch.length * 8 + total * 12), view = new DataView(out.buffer);
-  out.set([0x48, 0x42, 0x47, 0x43]); // "HBGC"
-  view.setUint16(4, 1, true);
+  const total = all.length, out = new Uint8Array(HBGC_HEADER_BYTES + byArch.length * 8 + total * 12), view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode(HBGC_MAGIC));
+  view.setUint16(4, HBGC_VERSION, true);
   view.setUint16(6, byArch.length, true);
   for (let i = 0; i < 3; i++) { view.setFloat32(8 + 4 * i, min[i], true); view.setFloat32(20 + 4 * i, scale[i], true); }
-  let off = 32 + byArch.length * 8;
+  let off = HBGC_HEADER_BYTES + byArch.length * 8;
   for (const [ai, list] of byArch.entries()) {
     const sorted = [...list].sort((a, b) => b.score - a.score), n = sorted.length, [f0, f1, f2] = GC_STRATA[ai];
     const c0 = Math.round(n * f0), c1 = Math.max(c0, Math.round(n * f1)), c2 = Math.max(c1, Math.round(n * f2));
-    [c0, c1, c2, n].forEach((c, k) => view.setUint16(32 + ai * 8 + k * 2, c, true));
+    [c0, c1, c2, n].forEach((c, k) => view.setUint16(HBGC_HEADER_BYTES + ai * 8 + k * 2, c, true));
     const rows = [sorted.slice(0, c0), sorted.slice(c0, c1), sorted.slice(c1, c2), sorted.slice(c2)].flatMap(sl => sl.map(a => {
       const qx = q16(a.x, 0), qy = q16(a.y, 1), qz = q16(a.z, 2);
       return { m: morton(qx, qz), qx, qy, qz, c: rgb565(a.r, a.g, a.b), nx: clamp(Math.round(a.nx * 127), -127, 127) & 0xff,
@@ -235,8 +236,6 @@ function mulberry(seed: number) {
   };
 }
 
-/** The runtime's tangent-plane cluster radius (m) per archetype index (`CLUSTER_RADIUS` in groundcover-system.ts). */
-const CLUSTER_RADIUS = [0.55, 0.72, 0.82, 0.48, 0.75, 0.65, 0.45];
 /** Minimum spacing (m) between two anchors of one archetype (others keep 0.8 m). */
 const SPACING: Record<GcArchetype, number> = { grass: 1.5, understory: 1.5, maquis: 1.5, flowers: 2.2, rocks: 1.4, coastal: 1.1, urban: 2 };
 /** Steepest ground (normal y) an archetype grows on. */

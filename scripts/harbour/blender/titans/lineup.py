@@ -1,7 +1,9 @@
 """Top-10 Major Titans - lookdev lineups (style C golden), reading live data/logos.json & data/brand-colors.json.
 
     blender -b --factory-startup -P scripts/harbour/blender/titans/lineup.py -- \
-        --mode board|sailing|docked|lod|closeup_a|closeup_b|one [--vid titan_usdt] [--samples 48] [--pct 100] [--out DIR]
+        --mode board|docked|lod|closeup_a|closeup_b|one [--vid titan_usdt] [--samples 48] [--pct 100] [--out DIR]
+
+`--mode sailing` is another name for board; any other mode exits 2 before anything is built.
 
 Reuses the hull kit's preview materials, sea and light (scripts/harbour/blender/hulls/lineup.py), enhances
 hb_opaque to visualize E15 `_AO` and adds preview materials for `hb_fleet_window` and `hb_emissive`.
@@ -12,10 +14,11 @@ import json
 import math
 import subprocess
 import importlib
+from pathlib import Path
 
 sys.dont_write_bytecode = True
-HERE = os.path.dirname(os.path.abspath(__file__))
-HULLS = os.path.abspath(os.path.join(HERE, '..', 'hulls'))
+HERE = str(Path(__file__).resolve().parent)
+HULLS = str(Path(HERE).parent / 'hulls')
 ARGV = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
 
 
@@ -23,11 +26,15 @@ def arg(n, d):
     return ARGV[ARGV.index(n) + 1] if n in ARGV else d
 
 
+MODES = ('board', 'sailing', 'docked', 'lod', 'closeup_a', 'closeup_b', 'one')
 MODE = arg('--mode', 'board')
+if MODE not in MODES:
+    print(f'titans/lineup.py: unknown --mode {MODE!r} (expected {", ".join(MODES)})', file=sys.stderr, flush=True)
+    sys.exit(2)
 HEADING = float(arg('--heading', '-24'))
 TAG = arg('--tag', '')
-ROOT = os.path.abspath(os.path.join(HERE, '..', '..', '..', '..'))
-OUT = arg('--out', os.path.join(ROOT, 'outputs', 'wb-w4-lineup'))
+ROOT = str(Path(HERE).parents[3])
+OUT = arg('--out', os.path.join(ROOT, 'outputs', 'harbour', 'titans', 'lineup'))
 os.makedirs(OUT, exist_ok=True)
 
 # Import kit lineup for preview materials, sea, sky & camera helpers (unknown mode renders nothing)
@@ -265,7 +272,7 @@ def render_grid(vids, out_name, title, res=(2800, 1700), pitch=30.0, yaw=0.0, in
     return path
 
 
-if MODE == 'board':
+if MODE in ('board', 'sailing'):
     # All 10 Titans in 2 rows of 5 (top row: #1-#5, bottom row: #6-#10), sailing port tack
     scene.render.resolution_x, scene.render.resolution_y = 2800, 1750
     roots, labels = [], []

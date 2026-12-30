@@ -1,4 +1,5 @@
 import { boatSupply, bySupply, reportedSupply, supplyTotal } from "./supply";
+import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import DEAD_STABLECOINS from "virtual:pharosville-cemetery";
 import LISTING_POLICY from "virtual:pharosville-listing-policy";
 import brandColors from "../../../data/brand-colors.json";
@@ -60,7 +61,7 @@ for (const [parentId, variants] of Object.entries(LISTING_POLICY.variantsByParen
 
 function sortedChainUsd(row: CoinRow): Array<[string, number]> {
   return Object.entries(row.chainCirculating ?? {})
-    .map(([c, v]) => [c, typeof v?.current === "number" && v.current > 0 ? v.current : 0] as [string, number])
+    .map(([c, v]) => [c, num(v?.current) ?? 0] as [string, number])
     .filter(([, v]) => v > 0)
     .sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0]));
 }
@@ -80,12 +81,14 @@ export function brandSecondaryOf(id: string): string | null {
 
 // ------------------------------------------------------------------ pv5 explainers: sanitised, never defaulted
 
+/** A finite sum: absurd but finite inputs may overflow, and Infinity would turn every share into NaN. */
+const sumUsd = (values: Iterable<number>): number => { let t = 0; for (const v of values) t += v; return Math.min(Number.MAX_VALUE, t); };
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
 const rec = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
 const oneOf = <T extends string>(v: unknown, all: readonly T[]): T | null => (all.includes(v as T) ? (v as T) : null);
 const HEALTH_BANDS: readonly ChainHealthBand[] = ["robust", "healthy", "mixed", "fragile", "concentrated"];
-const PSI_BAND_LIST: readonly ConditionBand[] = ["BEDROCK", "STEADY", "TREMOR", "FRACTURE", "CRISIS", "MELTDOWN"];
+const PSI_BANDS = Object.keys(PSI_SWEEP_DURATION) as ConditionBand[];
 const PSI_PARTS = ["severity", "breadth", "stressBreadth", "trend"] as const;
 
 /** The PSI components, or null unless severity, breadth and trend are finite (stressBreadth may be unreported). */
@@ -109,7 +112,7 @@ export function psiArchiveOf(stability: StabilityPayload | null): PsiArchiveDay[
   return (stability?.history ?? []).flatMap((h) => {
     const date = num(h?.date), score = num(h?.score);
     return date != null && date > 0 && score != null
-      ? [{ date, score, band: oneOf(h.band, PSI_BAND_LIST), components: psiComponentsOf(h.components), methodologyVersion: str(h.methodologyVersion) }] : [];
+      ? [{ date, score, band: oneOf(h.band, PSI_BANDS), components: psiComponentsOf(h.components), methodologyVersion: str(h.methodologyVersion) }] : [];
   }).sort((a, b) => a.date - b.date).slice(-30);
 }
 
@@ -157,11 +160,12 @@ export function flowGaugeOf(v: unknown): FlowGauge | null {
     flightIntensity: num(g.flightIntensity), trackedCoins: num(g.trackedCoins), trackedMcapUsd: num(g.trackedMcapUsd) };
 }
 
-/** Largest-remainder quantization to `step`, every stop keeping at least one step. */
+/** Largest-remainder quantization to `step`, every stop keeping at least one step (while there are steps enough). */
 export function quantizeShares(shares: number[], step = CIRCUIT_SHARE_STEP): number[] {
-  const units = Math.round(1 / step);
+  if (!shares.length) return [];
+  const units = Math.round(1 / step), least = shares.length > units ? 0 : 1;
   const raw = shares.map((s) => s * units);
-  const q = raw.map((r) => Math.max(1, Math.floor(r)));
+  const q = raw.map((r) => Math.max(least, Math.floor(r)));
   let left = units - q.reduce((a, b) => a + b, 0);
   const order = raw.map((r, i) => [r - Math.floor(r), i] as const).sort((a, b) => b[0] - a[0] || a[1] - b[1]);
   for (let k = 0; left > 0; k = (k + 1) % order.length, left--) q[order[k][1]]++;
@@ -174,17 +178,19 @@ export function quantizeShares(shares: number[], step = CIRCUIT_SHARE_STEP): num
 }
 
 function circuitFor(chainUsd: Array<[string, number]>, supply: number, chains: readonly string[], piered: Set<string>): CircuitStop[] {
-  const attributed = chainUsd.reduce((a, [, v]) => a + v, 0);
+  const attributed = sumUsd(chainUsd.map(([, v]) => v));
   if (attributed <= 0) {
     const home = chains.find((c) => piered.has(c));
     return [{ chain: home ?? null, where: home ? pierIdFor(home) : FAR, share: 1, rawShare: 1 }];
   }
   const tot = Math.max(supply, attributed);
-  const pierShares = chainUsd.filter(([c]) => piered.has(c)).map(([c, v]) => [c, v / tot] as const);
-  const kept = pierShares.slice(0, MAX_PIER_STOPS).filter(([, s]) => s >= MIN_STOP_SHARE);
-  const far = 1 - kept.reduce((a, [, s]) => a + s, 0);
+  const pierShares = chainUsd.filter(([c]) => piered.has(c)).map(([c, v]) => [c, v / tot, v] as const);
+  // float dust must not fold a stop of exactly the minimum share
+  const stops = (share: number) => share >= MIN_STOP_SHARE - 1e-12;
+  const kept = pierShares.slice(0, MAX_PIER_STOPS).filter(([, s]) => stops(s));
+  const far = (tot - sumUsd(kept.map(([, , v]) => v))) / tot;
   let cand: Array<[string | null, number]> = kept.map(([c, s]) => [c, s]);
-  if (far >= MIN_STOP_SHARE) cand.push([null, far]);
+  if (stops(far)) cand.push([null, far]);
   if (cand.length === 0) cand = pierShares.length ? [[pierShares[0][0], 1]] : [[null, 1]];
   const z = cand.reduce((a, [, s]) => a + s, 0);
   cand.sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0])));
@@ -237,7 +243,11 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const reviewHold: ReviewHoldEntry[] = [];
   let excludedCount = 0;
 
+  const seen = new Set<string>();
   for (const a of coins) {
+    // one boat per coin (the feed already rejects a register that repeats one)
+    if (seen.has(a.id)) continue;
+    seen.add(a.id);
     if (EXCLUDED_IDS.has(a.id) || /^\d+$/.test(a.id)) {
       excludedCount++;
       continue;
@@ -277,7 +287,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       continue;
     }
     const gradeRow = gradeById.get(a.id);
-    if (FUND_IDS.has(a.id) || Boolean(gradeRow?.notRatedReason?.startsWith("tokenized-fund"))) {
+    if (FUND_IDS.has(a.id) || str(gradeRow?.notRatedReason)?.startsWith("tokenized-fund")) {
       fundRows.push(a);
       continue;
     }
@@ -293,13 +303,11 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   }
   reviewHold.sort(bySupplyDesc);
 
-  // Chain totals strictly from core stablecoins, so circuits, harbours and /api/chains reconcile
+  // Chain totals strictly from live core stablecoins, so circuits, harbours and /api/chains reconcile (a wreck trades nowhere)
   const chainTot = new Map<string, number>();
   for (const a of coreRows) {
-    for (const [c, v] of Object.entries(a.chainCirculating ?? {})) {
-      const cur = v?.current;
-      if (typeof cur === "number" && cur > 0) chainTot.set(c, (chainTot.get(c) ?? 0) + cur);
-    }
+    if (deadIds.has(a.id)) continue;
+    for (const [c, usd] of sortedChainUsd(a)) chainTot.set(c, sumUsd([chainTot.get(c) ?? 0, usd]));
   }
   const byChainSupply = [...chainTot.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   const pieredList = options.pieredChains ?? byChainSupply.slice(0, DEFAULT_PIERED_CHAINS).map(([c]) => c);
@@ -312,7 +320,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const coreBoats: Boat[] = coreRows.map((a) => {
     const amounts = boatSupply(a);
     const chainUsd = sortedChainUsd(a);
-    const attributed = chainUsd.reduce((s, [, v]) => s + v, 0);
+    const attributed = sumUsd(chainUsd.map(([, v]) => v));
     const circuit = circuitFor(chainUsd, amounts.supply ?? attributed, a.chains ?? [], piered);
     const p = pegById.get(a.id);
     const sig = stress?.signals?.[a.id];
@@ -337,10 +345,10 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       activeDepeg,
       nullPeg: !p || typeof p.currentDeviationBps !== "number" || !Number.isFinite(p.currentDeviationBps),
       dews: asDewsBand(sig?.band),
-      dewsScore: typeof sig?.score === "number" ? sig.score : null,
+      dewsScore: num(sig?.score),
       grade: gradeRow?.grade ?? null,
-      ratingStatus: gradeRow?.ratingStatus ?? null,
-      gradeReason: gradeRow?.notRatedReason ?? null,
+      ratingStatus: str(gradeRow?.ratingStatus),
+      gradeReason: str(gradeRow?.notRatedReason),
       listingClass: "core-stablecoin",
       fundMeta: null,
       state,
@@ -354,7 +362,7 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const reserveBoats: Boat[] = fundRows.map((a) => {
     const amounts = boatSupply(a);
     const chainUsd = sortedChainUsd(a);
-    const attributed = chainUsd.reduce((s, [, v]) => s + v, 0);
+    const attributed = sumUsd(chainUsd.map(([, v]) => v));
     const gradeRow = gradeById.get(a.id);
     // Reserve Anchorage slots are authored to the `large` (18 m) envelope; cap $10B+ funds at `large` so adjacent hulls never collide.
     const rawCls = amounts.supply == null ? "skiff" : hullClassFor(amounts.supply);
@@ -379,8 +387,8 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       dews: null,
       dewsScore: null,
       grade: gradeRow?.grade ?? "NR",
-      ratingStatus: gradeRow?.ratingStatus ?? "not-rated",
-      gradeReason: gradeRow?.notRatedReason ?? "tokenized-fund-not-graded",
+      ratingStatus: str(gradeRow?.ratingStatus) ?? "not-rated",
+      gradeReason: str(gradeRow?.notRatedReason) ?? "tokenized-fund-not-graded",
       listingClass: "tokenized-fund",
       fundMeta: fundMetaFor(a),
       state: "reserve",
@@ -392,9 +400,9 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
   const boats: Boat[] = [...coreBoats, ...reserveBoats];
   boats.sort(bySupplyDesc);
 
-  const grand = byChainSupply.reduce((s, [, v]) => s + v, 0);
+  const grand = sumUsd(byChainSupply.map(([, v]) => v));
   const visitors = new Map<string, number>();
-  for (const b of coreBoats) for (const s of b.circuit) if (s.chain) visitors.set(s.chain, (visitors.get(s.chain) ?? 0) + 1);
+  for (const b of coreBoats) if (b.state !== "wrecked") for (const s of b.circuit) if (s.chain) visitors.set(s.chain, (visitors.get(s.chain) ?? 0) + 1);
   const chainRows = new Map((chainsPayload?.chains ?? []).map((c) => [c.name, c]));
   const harbours: Harbour[] = byChainSupply.map(([chain, usd]) => {
     const row = chainRows.get(chain);
@@ -405,8 +413,8 @@ export function buildHarbourModel(payloads: HarbourPayloads, nowMs: number, opti
       supplyUsd: usd,
       share: grand > 0 ? usd / grand : 0,
       visitors: visitors.get(chain) ?? 0,
-      chainsTotalUsd: row && Number.isFinite(Number(row.totalUsd)) ? Number(row.totalUsd) : null,
-      healthScore: row?.healthScore ?? null,
+      chainsTotalUsd: num(row?.totalUsd),
+      healthScore: num(row?.healthScore),
       ...chainExplainers(row),
     };
   });

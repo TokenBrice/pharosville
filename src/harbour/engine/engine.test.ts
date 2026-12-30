@@ -19,8 +19,11 @@ import { QualityGovernor } from "./governor";
 import type { QualitySettings } from "./quality";
 import type { PreparedPrograms } from "./prepare";
 import { getHarbourMaterials } from "../world/materials";
+import type { FleetReadiness } from "../sim/system";
+import { resetShadowSpokes, shadowSpokeUniforms } from "../beam/spokes";
+import { createFleetMaterials } from "../fleet/fleet-material";
+import { assembleShader } from "./shader-recipes";
 import { chainedKitMaterial } from "../life/figure-kit";
-import { installShaderFailureHook } from "./shader-failure";
 
 interface EngineHarness {
   ctx: EngineContext;
@@ -42,11 +45,11 @@ interface EngineHarness {
   begun: Set<WorldSystem>;
   disposed: boolean;
   aborted: boolean;
-  preparation: { queue: { setBooting: Mock }; prepareGroup: Mock; invalidate: Mock; prepareWorld: Mock; generation: number };
+  preparation: { queue: { setBooting: Mock }; prepareGroup: Mock; invalidate: Mock; invalidateWorld: Mock; prepareWorld: Mock; generation: number };
   qualityPreparation: Map<QualitySettings["tier"], Promise<void>>;
   qualityPromotion: Map<QualitySettings["tier"], { priority: string; key: string; promote(): void }>;
   qualityPrograms: Map<QualitySettings["tier"], { key: string; batch: PreparedPrograms }>;
-  governor: { end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; setDeferredReady: Mock; dpr: number };
+  governor: { endQuery: Mock; end: Mock; pause: Mock; resume: Mock; reconcileDisplay: Mock; resetTiming: Mock; publish: Mock; setDeferredReady: Mock; dpr: number };
   booted: boolean;
   requestedRunning: boolean;
   running: boolean;
@@ -85,18 +88,18 @@ function frameEngine() {
   } as unknown as EngineContext;
   const engine = Object.assign(Object.create(Engine.prototype), {
     ctx, container: { clientWidth: 1000, clientHeight: 700 }, width: 0, height: 0, pixelRatio: 0,
-    graphics: new GraphicsValidity(), lifecycle: { state: "BOOTING", code: null }, lifecycleListeners: new Set(), failedFrames: 0,
+    graphics: new GraphicsValidity(), lifecycle: { state: "BOOTING", code: null }, lifecycleListeners: new Set(), failedFrames: 0, stage: "", loggedFrameErrors: new Set(), loggedListeners: new WeakSet(),
     lifetime: new AbortController(), stop: vi.fn(),
     firstFrameMs: null, startMs: 0, profile: null, clock: { last: 0, elapsed: 0 },
     frameState: { elapsed: 0, delta: 0, nowMs: 0 }, rendered: { revision: 0, boats: 0 },
     renderedListeners: new Set(), systems: [], ready: new Set(), later: [], begun: new Set(),
-    disposed: false, aborted: false, preparation: { queue: { setBooting: vi.fn() }, prepareGroup: vi.fn(async () => {}), invalidate: vi.fn(), prepare: vi.fn(), prepareWorld: vi.fn(), generation: 0 },
+    disposed: false, aborted: false, preparation: { queue: { setBooting: vi.fn() }, prepareGroup: vi.fn(async () => {}), invalidate: vi.fn(), invalidateWorld: vi.fn(), prepare: vi.fn(), prepareWorld: vi.fn(), generation: 0 },
     qualityPreparation: new Map(), qualityPromotion: new Map(), qualityPrograms: new Map(), qualityWarmScheduled: false, warmQuality: vi.fn(),
     backingLimits: { width: 8192, height: 8192 }, resolutionDpr: 0,
     booted: false, requestedRunning: false, running: false, raf: 0,
     stats: { backend: "webgl2", drawCalls: 0, triangles: 0, textures: 0, programs: 0, hour: 0, systems: [], firstFrameMs: null, firstFleetFrameMs: null, renderedRevision: 0, renderedBoats: 0 },
     input: { update: vi.fn() }, post: { update: vi.fn() },
-    governor: { begin: vi.fn(), end: vi.fn(), pause: vi.fn(), resume: vi.fn(), reconcileDisplay: vi.fn(() => false), resetTiming: vi.fn(), publish: vi.fn(), setDeferredReady: vi.fn(), dpr: 1, tier: "high", gpuMs: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50, gpuPendingQueries: 1, gpuDisjointSamples: 2, gpuSkippedQueries: 0 },
+    governor: { begin: vi.fn(), endQuery: vi.fn(), end: vi.fn(), pause: vi.fn(), resume: vi.fn(), reconcileDisplay: vi.fn(() => false), resetTiming: vi.fn(), publish: vi.fn(), setDeferredReady: vi.fn(), dpr: 1, tier: "high", gpuMs: 2, gpuP50Ms: 3, gpuSamples: 30, gpuCompletedSamples: 50, gpuPendingQueries: 1, gpuDisjointSamples: 2, gpuSkippedQueries: 0 },
   }) as EngineHarness;
   engine.onResize = () => engine.resize();
   return { engine, ctx, renderer, composer };
@@ -115,7 +118,7 @@ describe("engine preparation and rendered readiness", () => {
     vi.stubGlobal("location", { search: "", hash: "" });
     vi.stubGlobal("window", {});
     vi.stubGlobal("devicePixelRatio", 1);
-    vi.stubGlobal("document", { hidden: false, removeEventListener: vi.fn() });
+    vi.stubGlobal("document", { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() });
     vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
   });
@@ -391,7 +394,7 @@ describe("engine preparation and rendered readiness", () => {
     const { engine, ctx, renderer, composer } = frameEngine();
     const debug = { checkShaderErrors: false, onShaderError: null as THREE.WebGLRenderer["debug"]["onShaderError"] };
     Object.assign(renderer, { debug });
-    const uninstall = installShaderFailureHook(ctx.renderer), rendered = vi.fn();
+    const uninstall = engine.graphics.install(ctx.renderer), rendered = vi.fn();
     engine.onRendered(rendered);
     ctx.services.set("fleet-frame", { revision: 1, boats: 12 });
     composer.render.mockImplementationOnce(() => debug.onShaderError?.({} as WebGLRenderingContext, {} as Parameters<NonNullable<typeof debug.onShaderError>>[1], {} as WebGLShader, {} as WebGLShader));
@@ -455,6 +458,25 @@ describe("engine preparation and rendered readiness", () => {
     expect(ctx.assets.decorationsReady).toBe(false);
   });
 
+  it("opens decoration for a prepared revision that stays partial, never for an unprepared, mismatched or superseded one (A09)", () => {
+    const { engine, ctx } = frameEngine();
+    ctx.services.set("model", { hasFleet: true, boats: [{}, {}, {}] } as ServiceMap["model"]);
+    const readiness: FleetReadiness = { revision: 2, boats: 3, prepared: true }, posed = { revision: 2, boats: 2, drawn: 2 };
+    ctx.services.set("readiness", readiness); ctx.services.set("fleet-frame", posed);
+    const opens = () => { engine.frame(16); return ctx.assets.decorationsReady; };
+    expect(opens()).toBe(false); // still within its wait
+    readiness.partialRevision = 2; readiness.revision = 3;
+    expect(opens()).toBe(false); // superseded: the old revision's wait does not count
+    posed.revision = 3;
+    expect(opens()).toBe(false);
+    readiness.partialRevision = 3; posed.revision = 2;
+    expect(opens()).toBe(false); // not the revision on screen
+    posed.revision = 3; readiness.prepared = false;
+    expect(opens()).toBe(false);
+    readiness.prepared = true;
+    expect(opens()).toBe(true);
+  });
+
   it("publishes only composer-completed revisions, marks first fleet once, and shares the profiled path", () => {
     const { engine, ctx, composer } = frameEngine();
     const mark = vi.spyOn(performance, "mark");
@@ -492,6 +514,19 @@ describe("engine preparation and rendered readiness", () => {
     off();
     engine.profiledFrame(64);
     expect(completed).toHaveLength(4);
+  });
+
+  it.each(["frame", "profiledFrame"] as const)("flushes the sea's post-fleet draws after the last system and before the render (%s)", (path) => {
+    const { engine, ctx, composer } = frameEngine();
+    const order: string[] = [];
+    const log = (name: string) => () => { order.push(name); };
+    const systems = ["ocean", "fleet", "beam"].map((name) => worldSystem(name, { update: log(name) }));
+    Object.assign(engine, { systems, ready: new Set(systems), profile: new FrameProfile() });
+    Object.assign(engine.post, { update: log("post") });
+    ctx.services.set("ocean", { flushPostFleet: log("post-fleet") } as unknown as NonNullable<ReturnType<typeof ctx.services.get<"ocean">>>);
+    composer.render.mockImplementationOnce(log("render"));
+    engine[path](16);
+    expect(order).toEqual(["ocean", "fleet", "beam", "post", "post-fleet", "render"]);
   });
 
   it("never publishes a failed composer draw", () => {
@@ -951,40 +986,17 @@ describe("engine preparation and rendered readiness", () => {
     }
   });
 
-  it("binds post preparation instead of baking the legacy grade LUT on woodblock boot", async () => {
+  it("binds post preparation on woodblock boot", async () => {
     const { engine, ctx } = frameEngine();
-    const bindPreparation = vi.fn(), ensureLegacy = vi.fn(async () => {});
+    const bindPreparation = vi.fn();
     const batch = completeBatch();
     primeBoot(engine, {
       woodblock: { mrt: {}, composite: {}, finish: {}, main: {}, paper: {}, keyline: {}, signals: {} },
-      bindPreparation, ensureLegacy,
+      bindPreparation,
     }, { prepareWorld: vi.fn(async () => batch) });
     await engine.init();
     expect(bindPreparation).toHaveBeenCalledWith(ctx);
-    expect(ensureLegacy).not.toHaveBeenCalled(); // the v3 press never loads the legacy grade chunk
     expect(engine.booted).toBe(true);
-  });
-
-  it("installs the lazy legacy grade before sealing a v1/v2 chain, and stops quietly when aborted meanwhile", async () => {
-    const { engine, ctx } = frameEngine();
-    const order: string[] = [];
-    const ensureLegacy = vi.fn(async () => { order.push("legacy"); });
-    primeBoot(engine, { ensureLegacy, seal: vi.fn(() => order.push("seal")) });
-    await engine.init();
-    expect(ensureLegacy).toHaveBeenCalledExactlyOnceWith(ctx.signal);
-    expect(order).toEqual(["legacy", "seal"]);
-    expect(engine.booted).toBe(true);
-
-    const aborted = frameEngine().engine;
-    const gate = deferred<void>();
-    primeBoot(aborted, { ensureLegacy: vi.fn(() => gate.promise) });
-    const boot = aborted.init();
-    await flush();
-    aborted.abort();
-    gate.reject(new DOMException("aborted", "AbortError"));
-    await expect(boot).resolves.toBeUndefined();
-    expect((aborted.post as unknown as { seal: Mock }).seal).not.toHaveBeenCalled();
-    expect(aborted.booted).toBe(false);
   });
 
   it("opens the vigil frontier after decoration, settled deferred work and a calibrated ladder", () => {
@@ -1242,7 +1254,19 @@ describe("engine preparation and rendered readiness", () => {
     const vigilWake = vi.fn();
     Object.assign(engine, { vigilListening: true, vigilWake });
 
+    // F-06: the module-owned stand-ins let go of this renderer before it goes
+    resetShadowSpokes();
+    const kit = getHarbourMaterials(frameEngine().ctx), none = { value: new THREE.DataTexture(null, 1, 1) };
+    const ship = createFleetMaterials(kit, createWorldUniforms(), {
+      uFleetData: none, uFleetPaint: none, uEmblems: none, uBoards: none, uEmblemGrid: { value: new THREE.Vector4() }, uBoardGrid: { value: new THREE.Vector4() }, uWind: { value: 0 }, uFleetTime: { value: 0 },
+    });
+    const standIns = [shadowSpokeUniforms.uSpokes.value, assembleShader(ship.material).uniforms.uHullSdf!.value as THREE.Texture];
+    const freed = standIns.map(() => vi.fn(() => expect(rendererDispose).not.toHaveBeenCalled())), versions = standIns.map((t) => t.version);
+    standIns.forEach((t, i) => t.addEventListener("dispose", freed[i]!));
+
     expect(() => engine.dispose()).not.toThrow();
+    standIns.forEach((t, i) => { expect(freed[i]).toHaveBeenCalledOnce(); expect(t.version).toBeGreaterThan(versions[i]!); t.removeEventListener("dispose", freed[i]!); });
+    ship.material.dispose(); ship.depth.dispose(); kit.dispose();
     expect(warn).toHaveBeenCalledWith("[harbour] broken dispose failed", expect.any(Error));
     expect(warn).toHaveBeenCalledWith("[harbour] preparation failed during teardown", expect.any(Error));
     expect(otherDispose).toHaveBeenCalledOnce();
@@ -1279,5 +1303,133 @@ describe("engine preparation and rendered readiness", () => {
     engine.frame(32);
     expect(engine.profile.snapshot().samples[0]).toMatchObject({ frame: 1, revision: 4, tier: "high", dpr: 1, rafGapMs: 16 });
     expect(engine.profile.snapshot().samples[0].tags).toEqual(expect.arrayContaining(["revision:install", "stage:render", "stage:TOTAL"]));
+  });
+
+  it("rejects a candidate shader during live preparation without recovery, then latches an active draw", async () => {
+    const { engine, ctx, renderer, composer } = frameEngine(), states: HarbourLifecycle[] = [];
+    const debug = { checkShaderErrors: false, onShaderError: null as (() => void) | null };
+    Object.assign(renderer, { debug });
+    engine.graphics.install(ctx.renderer);
+    engine.onLifecycle((state) => states.push(state));
+    engine.frame(16);
+    expect(() => engine.graphics.checkPreparation(() => debug.onShaderError!())).toThrowError("shader");
+    expect((engine as unknown as Engine).canPublish).toBe(true);
+    const published = vi.fn(); engine.onRendered(published);
+    engine.frame(32);
+    expect(published).toHaveBeenCalledOnce(); expect(states.at(-1)).toEqual({ state: "READY", code: null });
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    composer.render.mockImplementationOnce(() => debug.onShaderError!());
+    engine.frame(48);
+    expect(states.at(-1)).toEqual({ state: "RECOVERING", code: "shader" });
+  });
+
+  it("captures only a deferred system's synchronous roots: scenery another system adds meanwhile stays visible", async () => {
+    const { engine, ctx } = frameEngine(), gate = deferred<void>();
+    const own = new THREE.Group(), foreign = new THREE.Group(), duringPreparation = new THREE.Group();
+    foreign.visible = false; // a lazy system hides its own root while it prepares it
+    engine.preparation.prepareGroup.mockImplementation(async () => { ctx.scene.add(duringPreparation); expect(duringPreparation.visible).toBe(true); });
+    engine.later.push(worldSystem("life", { init: async () => { ctx.scene.add(own); await gate.promise; } }));
+    const pending = engine.initLater();
+    expect(own.visible).toBe(false);
+    ctx.scene.add(foreign); foreign.visible = true; // its owner publishes it before life settles
+    gate.resolve(); await pending;
+    expect(engine.preparation.prepareGroup.mock.calls).toEqual([[own]]);
+    expect([own.visible, foreign.visible, duringPreparation.visible]).toEqual([true, true, true]);
+  });
+
+  it("isolates throwing lifecycle observers and rendered listeners, logging each listener once", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { engine } = frameEngine(), later = vi.fn(), rendered = vi.fn();
+    engine.lifecycleListeners.add(() => { throw new Error("observer"); }); engine.onLifecycle(later);
+    engine.onRendered(() => { throw new Error("postcard"); }); engine.onRendered(rendered);
+    for (const time of [16, 32, 48, 64]) engine.frame(time);
+    expect(later).toHaveBeenLastCalledWith({ state: "READY", code: null });
+    expect(rendered).toHaveBeenCalledTimes(4);
+    expect([engine.failedFrames, engine.aborted]).toEqual([0, false]);
+    expect(error.mock.calls.map(([label]) => label)).toEqual(["[harbour] lifecycle observer failed", "[harbour] rendered-frame listener failed"]);
+  });
+
+  it("logs each failed-frame cause once with its stage and never the shader source", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { engine, composer } = frameEngine();
+    const broken = worldSystem("sea", { update: vi.fn().mockImplementationOnce(() => { throw new TypeError("no wake"); }) });
+    engine.systems.push(broken); engine.ready.add(broken);
+    engine.frame(16); engine.frame(32);
+    for (const time of [48, 64]) {
+      composer.render.mockImplementationOnce(() => { throw new Error(`link failed\nvoid main() { secret(); }${"x".repeat(500)}`); });
+      engine.frame(time);
+    }
+    expect(error.mock.calls).toEqual([["[harbour] frame failed in sea: TypeError: no wake"], ["[harbour] frame failed in render: Error: link failed"]]);
+  });
+
+  it.each([false, true])("lets rendered readers copy the frame before the governor may resize it (profile=%s)", (profile) => {
+    const { engine, composer } = frameEngine(), order: string[] = [];
+    if (profile) { engine.firstFrameMs = 1; engine.profile = new FrameProfile(); }
+    composer.render.mockImplementation(() => order.push("draw"));
+    engine.governor.endQuery.mockImplementation(() => order.push("query"));
+    engine.governor.end.mockImplementation(() => { order.push("decide"); engine.governor.dpr = 0.5; });
+    engine.onRendered(() => order.push("copy"));
+    engine.frame(16);
+    expect(order).toEqual(["draw", "query", "copy", "decide"]);
+    if (profile) expect(engine.profile!.snapshot().samples[0].dpr).toBe(1);
+  });
+
+  it("retries a resize that failed part-way instead of caching its dimensions, and never publishes a zero resolution", () => {
+    const { engine, ctx, composer } = frameEngine();
+    composer.setSize.mockImplementationOnce(() => { throw new Error("out of memory"); });
+    expect(() => engine.resize()).toThrow("out of memory");
+    engine.governor.dpr = 0.0001;
+    engine.resize();
+    expect(composer.setSize).toHaveBeenCalledTimes(2);
+    expect(ctx.uniforms.uResolution.value.toArray()).toEqual([1, 1]);
+    engine.resize(); expect(composer.setSize).toHaveBeenCalledTimes(2);
+  });
+
+  it("loads FSR only once boot has completed", () => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    const { engine } = frameEngine(), ensureFsr = vi.fn(async () => false);
+    Object.assign(engine.post, { ensureFsr });
+    engine.resize(); expect(ensureFsr).not.toHaveBeenCalled();
+    engine.booted = true; engine.resize();
+    expect(ensureFsr).toHaveBeenCalledExactlyOnceWith(undefined, true);
+  });
+
+  it("disposes a late system whose init outlives the world and refuses new ones after teardown", async () => {
+    const { engine } = frameEngine(), gate = deferred<void>(), add = (s: WorldSystem) => (engine as unknown as Engine).add(s);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    engine.booted = true;
+    const ready = worldSystem("hook"), failed = worldSystem("bad", { init() { throw new Error("no"); } });
+    const slow = worldSystem("slow", { init: () => gate.promise });
+    add(ready); add(failed); add(slow); await flush();
+    expect(engine.ready.has(ready)).toBe(true); expect(failed.dispose).toHaveBeenCalledOnce();
+    Object.assign(engine, { worldReleased: true });
+    gate.resolve(); await flush();
+    expect(slow.dispose).toHaveBeenCalledOnce(); expect(engine.ready.has(slow)).toBe(false);
+    const refused = worldSystem("refused", { init: vi.fn() }); add(refused);
+    expect(refused.init).not.toHaveBeenCalled(); expect(engine.systems).not.toContain(refused);
+  });
+
+  it.each(["disposes", "throws"])("leaves no recovery deadline behind when a context-loss observer %s", (mode) => {
+    vi.useFakeTimers(); vi.stubGlobal("window", globalThis);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { engine } = frameEngine(), releaseWorld = vi.fn();
+    Object.assign(engine, { booted: true, releaseWorld });
+    Object.assign(engine.ctx.renderer, { domElement: { removeEventListener: vi.fn(), remove: vi.fn() } });
+    engine.lifecycleListeners.add((state) => {
+      if (state.state !== "RECOVERING") return;
+      if (mode === "disposes") engine.dispose(); else throw new Error("observer");
+    });
+    engine.onContextLost(new Event("webglcontextlost", { cancelable: true }));
+    expect(releaseWorld).toHaveBeenCalledOnce();
+    if (mode === "throws") { expect(vi.getTimerCount()).toBe(1); engine.dispose(); }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("supersedes only world batches for new scenery, and everything when it brings a light", () => {
+    const { engine } = frameEngine();
+    engine.booted = true;
+    const changed = (child: THREE.Object3D) => (engine as unknown as { onSceneAddition(root: THREE.Object3D): void }).onSceneAddition(child);
+    changed(new THREE.Group()); expect(engine.preparation.invalidate).not.toHaveBeenCalled(); expect(engine.preparation.invalidateWorld).toHaveBeenCalledOnce();
+    changed(new THREE.Group().add(new THREE.PointLight())); expect(engine.preparation.invalidate).toHaveBeenCalledOnce();
   });
 });

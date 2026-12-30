@@ -67,12 +67,18 @@ export function zonedTime(timeZone: string, ms: number): ZonedTime | null {
   return Number.isFinite(offsetMin) ? { year: p.year, month: p.month, day: p.day, hour: (p.hour % 24) + p.minute / 60 + p.second / 3600, offsetMin } : null;
 }
 
+/** The same finite clock override used by TimeOfDay and by the shell's cache policy. */
+export function pinnedHour(search: URLSearchParams): number | null {
+  const hour = Number.parseFloat(search.get("t") ?? "");
+  return Number.isFinite(hour) ? ((hour % 24) + 24) % 24 : null;
+}
+
 /** The harbour's night share for this visitor now (or at a pinned `?t=`), or null when their clock is unknown. */
 export function visitorNightShare(input: { timeZone?: unknown; nowMs: number; search: URLSearchParams }): number | null {
-  const pinned = Number.parseFloat(input.search.get("t") ?? "");
+  const pinned = pinnedHour(input.search);
   const zone = typeof input.timeZone === "string" && input.timeZone.length <= 64 ? input.timeZone : null;
   const now = zone ? zonedTime(zone, input.nowMs) : null;
-  if (!now && !Number.isFinite(pinned)) return null;
+  if (!now && pinned === null) return null;
   const local = now ?? zonedTime("UTC", input.nowMs)!;
   // the hemisphere and daylight saving as the season system reads them from the visitor's zone (season-system.ts)
   const west = (ms: number) => -(zone ? zonedTime(zone, ms)?.offsetMin ?? 0 : 0);
@@ -82,7 +88,7 @@ export function visitorNightShare(input: { timeZone?: unknown; nowMs: number; se
   const doy = forced ?? dayOfYear(local.year, local.month, local.day);
   const dst = (Math.max(jan, jul) - west(Date.UTC(local.year, 0, doy, 12))) / 60;
   const sd = solarDay(doy, southern ? -NOMINAL_LATITUDE : NOMINAL_LATITUDE, dst);
-  const clock = Number.isFinite(pinned) ? ((pinned % 24) + 24) % 24 : local.hour;
+  const clock = pinned ?? local.hour;
   return nightAtKeyHour(seasonalKeyHour(clock, sd.sunrise, sd.sunset));
 }
 

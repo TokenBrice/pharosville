@@ -1,10 +1,10 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
-  BOLT_FRAG, BOLT_FRAG_WOODBLOCK, BOLT_VERT, boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, WOODBLOCK_FISSURE,
+  BOLT_FRAG_WOODBLOCK, BOLT_VERT, boltIntensity, buildBolt, fenceBolts, Lightning, PHAROS_CLEAR_DEG, strikeTh, WOODBLOCK_BOLT_K_MAX, WOODBLOCK_FISSURE,
   type LightningFrame,
 } from "./lightning";
-import { compileGlsl, GLSLANG } from "../test-support/glslang";
+import { compileGlslBatch, GLSLANG } from "../test-support/glslang";
 import { WOODBLOCK_SKY_FRAG } from "../sky/woodblock-sky";
 import { RAIN_FLASH_LIFT } from "./precip";
 
@@ -71,17 +71,15 @@ describe("Decision #8: one synchronized strike on the woodblock press", () => {
     expect(WOODBLOCK_FISSURE.coronaK).toBeLessThan(WOODBLOCK_FISSURE.haloK);
     // the peak is the same capped uBoltK × the core's 3.4: WOODBLOCK_BOLT_K_MAX still bounds it
     expect(BOLT_FRAG_WOODBLOCK).toContain("core * 3.4");
-    expect(BOLT_FRAG).toContain("exp(-a * a * 95.0)");   // v2 untouched
-    const wb = new Lightning(true), v2 = new Lightning();
-    expect((wb.mesh.material as THREE.ShaderMaterial).fragmentShader).toBe(BOLT_FRAG_WOODBLOCK);
-    expect((v2.mesh.material as THREE.ShaderMaterial).fragmentShader).toBe(BOLT_FRAG);
-    wb.dispose(); v2.dispose();
+    const bolt = new Lightning();
+    expect((bolt.mesh.material as THREE.ShaderMaterial).fragmentShader).toBe(BOLT_FRAG_WOODBLOCK);
+    bolt.dispose();
   });
 
-  it("caps the bolt's HDR on v3 only", () => {
-    expect(boltIntensity(1.2, 1)).toBeCloseTo(1.2 * 8, 12);
-    expect(boltIntensity(1.2, 1, true)).toBe(WOODBLOCK_BOLT_K_MAX);
-    expect(boltIntensity(0.1, 0, true)).toBeCloseTo(0.5, 12);
+  it("caps the bolt's HDR while preserving the day and night ramp below the cap", () => {
+    expect(boltIntensity(1.2, 1)).toBe(WOODBLOCK_BOLT_K_MAX);
+    expect(boltIntensity(0.1, 0)).toBeCloseTo(0.5, 12);
+    expect(boltIntensity(0.1, 1)).toBeCloseTo(0.8, 12);
     expect(WOODBLOCK_BOLT_K_MAX * 3.4).toBeLessThan(6);
   });
 });
@@ -100,7 +98,7 @@ describe("P3-03 WCAG 2.3.1 Three Flashes or Below Threshold", () => {
   const maxInAnySecond = (t: number[]) => t.reduce((m, a, i) => Math.max(m, t.filter((b, j) => j >= i && b - a < 1).length), 0);
   const frame = (dt: number, o: Partial<LightningFrame> = {}): LightningFrame => ({
     dt, rate: 7.5, strikeKm: [2.5, 9], suppressed: false, camera: CAM, horizon: 1500,
-    halfFovDeg: 25, bandTopDeg: 5, fwdAz: 0, night: 1, avoidTh: -8, woodblock: true, ...o,
+    halfFovDeg: 25, bandTopDeg: 5, fwdAz: 0, night: 1, avoidTh: -8, ...o,
   });
 
   it("never flashes more than three (by design two) times in any sliding second at DANGER, at any frame rate", () => {
@@ -168,9 +166,10 @@ describe.skipIf(!GLSLANG)("the bolt compiles under glslangValidator (GLSL ES 3.0
   const VERT = "#version 300 es\n#define attribute in\n#define varying out\nprecision highp float;\nprecision highp int;\n"
     + "uniform mat4 projectionMatrix;\nuniform mat4 viewMatrix;\n";
   const FRAG = "#version 300 es\n#define varying in\nlayout(location = 0) out highp vec4 pc_fragColor;\n#define gl_FragColor pc_fragColor\nprecision highp float;\nprecision highp int;\n";
-  it("BOLT_VERT, BOLT_FRAG and BOLT_FRAG_WOODBLOCK", () => {
-    expect(compileGlsl("bolt.vert", VERT + BOLT_VERT)).toBe("");
-    expect(compileGlsl("bolt.frag", FRAG + BOLT_FRAG)).toBe("");
-    expect(compileGlsl("bolt-wb.frag", FRAG + BOLT_FRAG_WOODBLOCK)).toBe("");
+  it("BOLT_VERT and BOLT_FRAG_WOODBLOCK", () => {
+    expect(compileGlslBatch([
+      { name: "bolt.vert", src: VERT + BOLT_VERT },
+      { name: "bolt-wb.frag", src: FRAG + BOLT_FRAG_WOODBLOCK },
+    ])).toEqual(["", ""]);
   });
 });

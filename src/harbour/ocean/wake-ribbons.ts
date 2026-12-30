@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { PreparationEntry } from "../engine/types";
 import type { Bounds4 } from "./sea-sdf";
+import { uploadRange } from "./upload-range";
 import { woodblockLiveryActive } from "../fleet/livery";
 import { woodblockGlobals } from "../world/shaders/woodblock";
 
@@ -262,6 +263,10 @@ export class WakeRibbons {
   private readonly ribAAttr: THREE.BufferAttribute;
   private readonly ribBAttr: THREE.BufferAttribute;
   private readonly idxAttr: THREE.BufferAttribute;
+  private readonly posRange = { start: 0, count: 0 };
+  private readonly ribARange = { start: 0, count: 0 };
+  private readonly ribBRange = { start: 0, count: 0 };
+  private readonly idxRange = { start: 0, count: 0 };
 
   // Scratch spine arrays for current track during mesh emission
   private readonly spineX = new Float32Array(RIBBON_PTS_HIGH);
@@ -801,10 +806,10 @@ export class WakeRibbons {
 
     this.geo.setDrawRange(0, idxCount);
     if (vertCount > 0) {
-      this.posAttr.clearUpdateRanges(); this.posAttr.addUpdateRange(0, vertCount * 3); this.posAttr.needsUpdate = true;
-      this.ribAAttr.clearUpdateRanges(); this.ribAAttr.addUpdateRange(0, vertCount * 4); this.ribAAttr.needsUpdate = true;
-      this.ribBAttr.clearUpdateRanges(); this.ribBAttr.addUpdateRange(0, vertCount * 4); this.ribBAttr.needsUpdate = true;
-      this.idxAttr.clearUpdateRanges(); this.idxAttr.addUpdateRange(0, idxCount); this.idxAttr.needsUpdate = true;
+      uploadRange(this.posAttr, this.posRange, vertCount * 3);
+      uploadRange(this.ribAAttr, this.ribARange, vertCount * 4);
+      uploadRange(this.ribBAttr, this.ribBRange, vertCount * 4);
+      uploadRange(this.idxAttr, this.idxRange, idxCount);
     }
     return idxCount;
   }

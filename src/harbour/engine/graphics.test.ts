@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it, vi } from "vitest";
 import { GraphicsValidity, probeGraphics } from "./graphics";
+import { assertShaderReady } from "./shader-failure";
 
 function harness(status = 1, read = true) {
   const old = new THREE.WebGLRenderTarget(), targets: THREE.WebGLRenderTarget[] = [];
@@ -43,5 +44,23 @@ describe("required graphics validity", () => {
     graphics.onShaderError();
     expect(() => graphics.assertValid()).toThrowError("shader");
     expect(() => graphics.checkPreparation(() => {})).toThrowError("shader");
+  });
+
+  it("owns the renderer's only shader-error hook and hands it back", () => {
+    const graphics = new GraphicsValidity(), other = new GraphicsValidity();
+    const debug = { checkShaderErrors: false, onShaderError: null as (() => void) | null };
+    const renderer = { debug } as unknown as THREE.WebGLRenderer;
+    const uninstall = graphics.install(renderer);
+    expect(debug.checkShaderErrors).toBe(true);
+    // a rejected candidate reaches the owner's preparation, never its live latch
+    expect(() => graphics.checkPreparation(() => debug.onShaderError!())).toThrowError("shader");
+    expect(() => graphics.assertValid()).not.toThrow();
+    expect(() => assertShaderReady(renderer)).not.toThrow();
+    debug.onShaderError!();
+    expect(() => assertShaderReady(renderer)).toThrowError("shader");
+    expect(() => other.assertValid()).not.toThrow();
+    uninstall();
+    expect(debug.onShaderError).toBeNull();
+    expect(() => assertShaderReady(renderer)).not.toThrow();
   });
 });

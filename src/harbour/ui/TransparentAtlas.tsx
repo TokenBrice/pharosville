@@ -2,14 +2,14 @@ import { useState } from "react";
 import type { Boat } from "../model/types";
 import { money, share } from "./format";
 
-export type AtlasLayer = "holdings" | "ports" | "dwell";
-export const ATLAS_LAYERS: ReadonlyArray<[AtlasLayer, string, string]> = [
+type AtlasLayer = "holdings" | "ports" | "dwell";
+const ATLAS_LAYERS: ReadonlyArray<[AtlasLayer, string, string]> = [
   ["holdings", "1 · Raw chain holdings", "Reported supply by chain (the stablecoins reading), as a share of this coin’s chain-attributed supply."],
   ["ports", "2 · Qualifying port allocations", "Chains large enough to keep a pier become ports of call; smaller holdings fold into the Far Ports. Weights renormalised after the fold."],
   ["dwell", "3 · Simulated harbour dwell & berth", "Rounded port weights give each stop a share of simulated docked time. Sailing order is the simulator’s; it is not a bridge transfer."],
 ];
 
-export interface AtlasRow { label: string; holdings: number | null; holdingsUsd: number | null; ports: number | null; dwell: number | null }
+interface AtlasRow { label: string; holdings: number | null; holdingsUsd: number | null; ports: number | null; dwell: number | null }
 
 /** One registered row per place, so the three tracing sheets line up: chain → port of call → dwell share. */
 export function atlasRows(b: Boat): AtlasRow[] {
@@ -25,7 +25,13 @@ const INK: Record<AtlasLayer, string> = { holdings: "var(--ink-2, #45505b)", por
 /** The Transparent Atlas (lazy): three toggleable, registered tracing-paper sheets for one coin, with a table twin. */
 export default function TransparentAtlas({ b }: { b: Boat }) {
   const [shown, setShown] = useState<Record<AtlasLayer, boolean>>({ holdings: true, ports: true, dwell: true });
-  const rows = atlasRows(b).slice(0, 10);
+  const all = atlasRows(b);
+  const required = new Set(all.filter((row) => row.ports != null || row.dwell != null));
+  for (const row of all) {
+    if (required.size >= 10) break;
+    required.add(row);
+  }
+  const rows = all.filter((row) => required.has(row));
   if (!rows.length) return <p className="hb-empty">No chain holdings reported: there is nothing to project.</p>;
   const rowH = 18, w = 300, x0 = 92, barW = w - x0 - 8, h = rows.length * rowH + 8;
   const offsets: Record<AtlasLayer, number> = { holdings: 2, ports: 7, dwell: 12 };
@@ -45,10 +51,11 @@ export default function TransparentAtlas({ b }: { b: Boat }) {
         {(["holdings", "ports", "dwell"] as const).map((id) => shown[id] && r[id] != null && <rect key={id} x={x0} y={offsets[id]} height={4} width={Math.max(0.5, Math.min(1, r[id]!) * barW)} fill={INK[id]} fillOpacity={0.55} />)}
       </g>)}
     </svg>
+    {rows.length < all.length && <p className="hb-caption">Showing {rows.length} of {all.length} places above. Every figure appears in the table below.</p>}
     <table className="hb-table">
       <caption>The atlas as a table: each place across the three sheets.</caption>
       <thead><tr><th scope="col"><span className="hb-sc">Place</span></th><th scope="col" className="r"><span className="hb-sc">Holdings</span></th><th scope="col" className="r"><span className="hb-sc">Port weight</span></th><th scope="col" className="r"><span className="hb-sc">Dwell</span></th></tr></thead>
-      <tbody>{rows.map((r) => <tr key={r.label}><th scope="row">{r.label}</th>
+      <tbody>{all.map((r) => <tr key={r.label}><th scope="row">{r.label}</th>
         <td className="r">{r.holdings == null ? <em>—</em> : <>{share(r.holdings)} <em>{money(r.holdingsUsd)}</em></>}</td>
         <td className="r">{r.ports == null ? <em>folded</em> : share(r.ports)}</td>
         <td className="r">{r.dwell == null ? <em>no stop</em> : `≈${share(r.dwell)}`}</td></tr>)}</tbody>

@@ -31,8 +31,8 @@ function payloads(over: HarbourPayloads = {}): HarbourPayloads {
   return { ...base, ...over };
 }
 
-const derive = (p: HarbourPayloads, attempted = true) =>
-  deriveTargets({ model: buildHarbourModel(p, NOW), chainsChange7d: (p.chains?.data as { globalChange7dPct?: number } | undefined)?.globalChange7dPct, stablecoinsAttempted: attempted });
+const derive = (p: HarbourPayloads) =>
+  deriveTargets({ model: buildHarbourModel(p, NOW), chainsChange7d: (p.chains?.data as { globalChange7dPct?: number } | undefined)?.globalChange7dPct });
 
 describe("readings → world targets", () => {
   it("PSI: reach is monotonic and spreads the BEDROCK range", () => {
@@ -146,8 +146,7 @@ describe("readings → world targets", () => {
     expect(derive(payloads()).fog).toBe(false);
     const stale = payloads({ stablecoins: { ...payloads().stablecoins!, meta: { ...fresh, status: "stale" } } });
     expect(derive(stale).fog).toBe(true);
-    expect(derive(drop(payloads(), "stablecoins"), false).fog).toBe(false); // still syncing
-    expect(derive(drop(payloads(), "stablecoins"), true).fog).toBe(false);
+    expect(derive(drop(payloads(), "stablecoins")).fog).toBe(false);
     expect(derive(payloads({ stablecoins: { ...payloads().stablecoins!, meta: null, staleFallback: true } })).fog).toBe(false);
     expect(derive(payloads({ stablecoins: { ...payloads().stablecoins!, meta: null } })).fog).toBe(false);
     // a stale side endpoint dims its landmark, never fogs the harbour

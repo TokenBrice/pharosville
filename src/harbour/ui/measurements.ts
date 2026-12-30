@@ -84,7 +84,7 @@ export function tagPlacement(x: number, y: number, w: number, h: number, viewpor
   return { left, top, below };
 }
 
-const SURFACES = ".hb-panel, .hb-ledger, .hb-search, .hb-help, .hb-guide, .hb-watch, .hb-slip, .hb-sound-popover, .hb-back-controls, .hb-mark, dialog[open]";
+const SURFACES = ".hb-panel, .hb-ledger, .hb-compare, .hb-search, .hb-help, .hb-guide, .hb-watch, .hb-slip, .hb-sound-popover, .hb-back-controls, .hb-mark, dialog[open]";
 
 /** Layout reads are batched on changes, never repeated in the engine's frame loop. */
 export function useOverlayRects(root: RefObject<HTMLElement | null>) {
@@ -110,7 +110,7 @@ export function useOverlayRects(root: RefObject<HTMLElement | null>) {
           schedule();
         }
       }
-      const order = (el: HTMLElement) => el.matches(".hb-help") ? 5 : el.matches(".hb-guide") ? 4 : el.matches(".hb-search") ? 3 : el.matches(".hb-panel") ? 2 : el.matches(".hb-ledger") ? 1 : 0;
+      const order = (el: HTMLElement) => el.matches(".hb-help") ? 6 : el.matches(".hb-guide") ? 5 : el.matches(".hb-search") ? 4 : el.matches(".hb-compare") ? 3 : el.matches(".hb-panel") ? 2 : el.matches(".hb-ledger") ? 1 : 0;
       for (const { el, r } of boxes) {
         if (!order(el)) continue;
         el.inert = boxes.some(({ el: higher, r: b }) => order(higher) > order(el) && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top);

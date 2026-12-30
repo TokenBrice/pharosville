@@ -64,5 +64,6 @@ export default defineConfig({
     // weakens no assertion. world-renderer.test.ts keeps its own 120 s
     // override for the cold-render cases.
     testTimeout: 20_000,
+    hookTimeout: 20_000,
   },
 });
