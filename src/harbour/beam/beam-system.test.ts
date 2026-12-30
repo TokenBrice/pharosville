@@ -68,6 +68,29 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("E07 heat shimmer over the beacon", () => {
 
+  it("releases late FX without attaching a pass after disposal", async () => {
+    const fx = { refs: 0, release: vi.fn() };
+    const ctx = { services: new Map([["fx:textures", Promise.resolve(fx)]]), scene: new THREE.Scene() } as unknown as EngineContext;
+    const beam = new BeamSystem();
+    const init = beam.init(ctx);
+    beam.dispose(ctx);
+    await init;
+    expect(fx.release).toHaveBeenCalledOnce();
+    expect(ctx.scene.children).toHaveLength(0);
+    expect(ctx.services.has("beam")).toBe(false);
+  });
+
+  it("keeps the initial lighthouse bake and finite shimmer uniforms on the camera plane", async () => {
+    const { ctx, beam, look } = await beamWorld({ v3: true });
+    const spokes = beam["spokeTex"];
+    expect(spokes).not.toBeNull();
+    look(at(100));
+    expect(beam["spokeTex"]).toBe(spokes);
+    expect(look([0, 90, 0]).shimmer).toBe(0);
+    for (const u of [beam["SH"].uShC, beam["SH"].uShR]) expect(u.value.toArray().every(Number.isFinite)).toBe(true);
+    beam.dispose(ctx);
+  });
+
   it("is a close-range read: full near (<= 120 m), easing out by 290 m, gone at Heart distance (PB-09 / P0-04)", () => {
     expect(SHIMMER_RANGE_M).toEqual({ full: 120, gone: 290 });
     expect(shimmerAmount(100, true, true, 1, false)).toBe(1);

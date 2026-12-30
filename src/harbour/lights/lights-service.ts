@@ -112,6 +112,7 @@ export interface LightRecord {
   radius: number;
   on: boolean;
   alive: boolean;
+  spatialDirty: boolean;
   /** Output scale 0..1 (setIntensity). */
   k: number;
   /** Intensity last baked into the pooled lightmap (NaN until first pool upload). */
@@ -157,7 +158,7 @@ export class LightsStore implements LightsService {
       position: Array.isArray(position) ? new THREE.Vector3(...position) : new THREE.Vector3(position.x, position.y, position.z),
       color: color instanceof THREE.Color ? color.clone() : new THREE.Color(color ?? spec.color),
       radius: radius ?? spec.pool,
-      on: true, alive: true, k: 1, poolK: Number.NaN,
+      on: true, alive: true, spatialDirty: true, k: 1, poolK: Number.NaN,
     };
     const id = this.free.length ? this.free.pop()! : this.lights.length;
     this.lights[id] = rec;
@@ -209,7 +210,10 @@ export class LightsStore implements LightsService {
   setPosition(id: number, p: THREE.Vector3Like | [number, number, number]): void {
     const l = this.lights[id];
     if (!l || !l.alive) return;
-    if (Array.isArray(p)) l.position.set(p[0], p[1], p[2]); else l.position.set(p.x, p.y, p.z);
+    const x = Array.isArray(p) ? p[0] : p.x, y = Array.isArray(p) ? p[1] : p.y, z = Array.isArray(p) ? p[2] : p.z;
+    if (l.position.x === x && l.position.y === y && l.position.z === z) return;
+    l.position.set(x, y, z);
+    l.spatialDirty = true;
     if (this.isPooled(l)) this.version++; else this.moveVersion++;
   }
 }

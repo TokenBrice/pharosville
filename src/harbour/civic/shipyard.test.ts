@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AssetStore } from "../engine/assets";
 import { inScarletGuard } from "../fleet/livery";
 import type { HarbourMaterials } from "../world/materials";
@@ -70,7 +70,7 @@ function fixture(lod: string | undefined, opts: FixtureOpts = {}) {
       if (!g) throw new Error(`unexpected gltf ${url}`);
       return g;
     },
-    releaseGltf: async () => {},
+    releaseGltf: vi.fn(async () => {}),
   } as unknown as AssetStore;
   const slipY = opts.slipY ?? 0;
   const root = new THREE.Group();
@@ -100,12 +100,39 @@ function fixture(lod: string | undefined, opts: FixtureOpts = {}) {
 }
 
 describe("Shipyard rigged hulls use the eager LOD pack", () => {
+  it.each(["manifest", "lod"])("propagates a cancelled %s without painting fallback boards", async (step) => {
+    const f = fixture("lod.glb"), abort = new DOMException("cancelled", "AbortError");
+    if (step === "manifest") vi.spyOn(f.assets, "json").mockRejectedValue(abort);
+    else {
+      const load = f.assets.gltf;
+      vi.spyOn(f.assets, "gltf").mockImplementation((url) => url.endsWith("lod.glb") ? Promise.reject(abort) : load(url));
+    }
+    const alloc = vi.spyOn(f.boards, "alloc");
+    await expect(Shipyard.build(f.plot as never, f.mats, f.boards, [f.coin], f.stageSpec, f.assets, null)).rejects.toBe(abort);
+    expect(alloc).not.toHaveBeenCalled();
+    expect(f.assets.releaseGltf).toHaveBeenCalledWith("/harbour/civic/hull-stages.glb");
+    f.material.dispose();
+  });
+
+  it("removes hidden boards when the atlas upload fails", async () => {
+    const f = fixture(undefined);
+    const boards = { ctx: {}, alloc: () => ({ w: 384, h: 96 }), paint: vi.fn(), place: vi.fn(), show: vi.fn(), remove: vi.fn(),
+      stage: vi.fn().mockRejectedValue(new Error("upload failed")) };
+    await expect(Shipyard.build(f.plot as never, f.mats, boards as unknown as CivicBoards, [f.coin], f.stageSpec, f.assets, null)).rejects.toThrow("upload failed");
+    expect(boards.place).toHaveBeenCalledWith("yard:test-coin", expect.anything(), expect.anything(), false);
+    expect(boards.show).not.toHaveBeenCalled();
+    expect(boards.remove).toHaveBeenCalledWith("yard:test-coin");
+    f.material.dispose();
+  });
+
   it("constructs rigged yard hulls from the manifest LOD and never requests the deferred full hull", async () => {
     const f = fixture("lod.glb");
     const yard = await Shipyard.build(
       f.plot as never, f.mats, f.boards, [f.coin], f.stageSpec, f.assets, null,
     );
     try {
+      expect(f.assets.releaseGltf).toHaveBeenCalledWith("/harbour/civic/hull-stages.glb");
+      expect(f.assets.releaseGltf).toHaveBeenCalledWith("/harbour/kit/lod.glb");
       expect(f.requested).toContain("/harbour/kit/lod.glb");
       expect(f.requested).not.toContain("/harbour/kit/full.glb");
       expect(f.requested).not.toContain("/harbour/kit/hull_usd_fisher_skiff.glb");
@@ -213,16 +240,20 @@ describe("Shipyard grounding and ghost-sail stripping (P0-08)", () => {
     });
     const yard = await Shipyard.build(f.plot as never, f.mats, f.boards, [f.coin], f.stageSpec, f.assets, null);
     try {
-      const placed = (yard as unknown as { placed: Array<{ keel: number; hull: THREE.BufferGeometry }> }).placed[0];
+      const placed = yard["placed"][0];
+      expect(placed).not.toHaveProperty("hull");
+      expect(placed).not.toHaveProperty("extra");
       // Grounding: keel must be real -1.035 m (not stale morph-inflated -8.795 m)
       expect(placed.keel).toBeCloseTo(-1.035, 2);
-      placed.hull.computeBoundingBox();
-      const hullBox = placed.hull.boundingBox!;
+      // The retained mesh contains this hull followed by two non-indexed box posts (36 vertices each).
+      const merged = yard["mesh"]!.geometry, pos = merged.attributes.position;
+      const hullBox = new THREE.Box3();
+      for (let i = 0; i < pos.count - 72; i++) hullBox.expandByPoint(new THREE.Vector3().fromBufferAttribute(pos, i));
       // World min.y of the hull must sit within ±0.15 m of the slip node (slipY = 2.4)
       expect(Math.abs(hullBox.min.y - slipY)).toBeLessThanOrEqual(0.15);
       // Ghost-sail stripping + boot-top preservation:
       // tri 0 (hull) + tri 1 (boot-top) = 2 triangles = 6 indices; tris 2, 3, 4 (all ghost sails) stripped!
-      expect(placed.hull.index!.count).toBe(6);
+      expect(merged.index!.count - 72).toBe(6);
       // Max world y is hull top at y = 0.60 -> 2.4 + (0.60 - (-1.035)) * 1.75 = 5.26125 m (no ghost sail at 18+ m!)
       expect(hullBox.max.y).toBeCloseTo(slipY + (0.6 - -1.035) * 1.75, 2);
     } finally {

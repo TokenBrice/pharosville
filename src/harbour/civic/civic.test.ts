@@ -68,6 +68,7 @@ describe("the Mint and the Burn", () => {
       const hourly = Array.from({ length: 24 }, (_, i) => ({ ...hour(200e6, 1e6, i), valuation }));
       const c = civicFlows({ hourly, net24hUsd: 24 * 199e6, scope: [], stale: false, available: true });
       expect(c.dominance).toBe(0);
+      expect(c.net24hUsd).toBeNull();
       expect(c.mint.volume24hUsd).toBe(24 * 200e6);
     }
   });
@@ -434,7 +435,10 @@ describe("P4-08 Mediterranean staffage (petasos, himation, lanterna)", () => {
       expect(frag).toContain("uniform float uWkLamp, uWkExposure, uWkLadder;");
     }
     expect(mat.customProgramCacheKey()).toMatch(/^hb_life_civic_worker_/);
+    const disposed = vi.fn();
+    crew.mesh.addEventListener("dispose", disposed);
     crew.dispose(); mats.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
   });
 
   it("caps the visible staffage at 8 / 5 / 2 (High / Medium / Low), a still tableau with no gait or hammer", () => {

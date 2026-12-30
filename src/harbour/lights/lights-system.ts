@@ -233,6 +233,11 @@ float lhDecorGain(vec3 c, float beamK, float cap) {
 /** Peak of a pillar's ripple (across × along × shimmer) that the v3 decorative gain is measured against. */
 const PILLAR_PEAK = 1.9;
 
+// Pool projection also gates on this attribute. A dark lamp must write no MAX height.
+function spriteStrength(l: LightRecord, on: boolean): number {
+  return on && l.k * Math.max(l.color.r, l.color.g, l.color.b) > 1e-4 ? Math.max(l.spec.spriteK, 0.001) : 0;
+}
+
 function quad(): THREE.InstancedBufferGeometry {
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3));
@@ -251,9 +256,13 @@ export class LightsSystem implements WorldSystem {
   private iPos!: THREE.InstancedBufferAttribute;
   private iCol!: THREE.InstancedBufferAttribute;
   private iPar!: THREE.InstancedBufferAttribute;
-  private readonly poolGeo = quad();
-  private readonly spriteGeo = quad();
-  private readonly pillarGeo = quad();
+  private poolGeo = quad();
+  private spriteGeo = quad();
+  private pillarGeo = quad();
+  private poolMesh!: THREE.Mesh;
+  private poolBakePending = false;
+  private previousPool!: THREE.Texture;
+  private poolUniform!: THREE.IUniform<THREE.Texture>;
   private poolRT!: THREE.WebGLRenderTarget;
   /** v3: the arch lamps' own pool (sampled by the woodblock surfaces only, never the sea); null without arch lamps. */
   private archRT: THREE.WebGLRenderTarget | null = null;
@@ -271,6 +280,7 @@ export class LightsSystem implements WorldSystem {
   private pillars!: THREE.Mesh;
   private readonly points: THREE.PointLight[] = [];
   private pointCount = MAX_POINT;
+  private readonly picked: (LightRecord | undefined)[] = [];
   private readonly bestD = new Float64Array(MAX_POINT);
   private readonly bestI = new Int32Array(MAX_POINT);
   private readonly clearColor = new THREE.Color();
@@ -336,7 +346,9 @@ export class LightsSystem implements WorldSystem {
     const [minX, minZ, maxX, maxZ] = b ? [b.min[0], b.min[2], b.max[0], b.max[2]] : [-500, -500, 500, 500];
     const poolRes = ctx.services.get("quality")?.settings.tier === "low" ? 1024 : POOL_RES;
     this.poolRT = new THREE.WebGLRenderTarget(poolRes, poolRes, { type: THREE.HalfFloatType, depthBuffer: false, magFilter: THREE.LinearFilter, minFilter: THREE.LinearFilter });
-    mats.pool.uPoolTex.value = this.poolRT.texture;
+    this.poolUniform = mats.pool.uPoolTex;
+    this.previousPool = this.poolUniform.value;
+    this.poolUniform.value = this.poolRT.texture;
     mats.pool.uPoolBounds.value.set(minX, minZ, 1 / (maxX - minX), 1 / (maxZ - minZ));
     const u = ctx.uniforms;
 
@@ -375,7 +387,7 @@ export class LightsSystem implements WorldSystem {
       blendEquationAlpha: THREE.MaxEquation, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor,
       depthTest: false, depthWrite: false, transparent: true,
     });
-    const poolMesh = new THREE.Mesh(this.poolGeo, poolMat);
+    const poolMesh = this.poolMesh = new THREE.Mesh(this.poolGeo, poolMat);
     poolMesh.frustumCulled = false;
     this.poolScene.add(poolMesh);
 
@@ -568,7 +580,7 @@ export class LightsSystem implements WorldSystem {
       } catch (error) { next.dispose(); throw error; }
       finally { this.copy.material.uniforms.uSource.value = null; }
       this.poolRT = next;
-      getHarbourMaterials(ctx).pool.uPoolTex.value = next.texture;
+      this.poolUniform.value = next.texture;
       previous.dispose();
     }
     const want = Math.min(MAX_POINT, settings.pointLights);
@@ -583,6 +595,14 @@ export class LightsSystem implements WorldSystem {
 
   private ensureCapacity(n: number): void {
     if (n <= this.cap) return;
+    if (this.cap) {
+      // Three caches the instance limit and VAOs on the geometry at first bind.
+      for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.dispose();
+      this.poolMesh.geometry = this.poolGeo = quad();
+      this.sprites.geometry = this.spriteGeo = quad();
+      if (this.beads) this.beads.geometry = this.spriteGeo;
+      this.pillars.geometry = this.pillarGeo = quad();
+    }
     this.cap = Math.ceil(n * 1.5);
     this.iPos = new THREE.InstancedBufferAttribute(new Float32Array(this.cap * 3), 3).setUsage(THREE.DynamicDrawUsage);
     this.iCol = new THREE.InstancedBufferAttribute(new Float32Array(this.cap * 4), 4).setUsage(THREE.DynamicDrawUsage);
@@ -633,40 +653,57 @@ export class LightsSystem implements WorldSystem {
     const L = this.store.lights;
     this.ensureCapacity(L.length);
     const P = this.iPos.array as Float32Array, C = this.iCol.array as Float32Array, Q = this.iPar.array as Float32Array;
-    let wetActive = false;
+    let wetActive = false, wetChanged = false;
     for (let i = 0; i < L.length; i++) {
       const l = L[i];
       P[i * 3] = l.position.x; P[i * 3 + 1] = l.position.y; P[i * 3 + 2] = l.position.z;
-      if (!full) continue;
       const on = l.alive && l.on;
-      const arch = isArchLamp(this.version, l.kind);
-      (this.iArch.array as Float32Array)[i] = arch ? 1 : 0;
-      // an arch lamp throws no pillar (wbArchMirror is its one reflection on the water)
-      if (on && this.nearWater[i] === 0) this.nearWater[i] = !arch && this.isNearWater(l.position.x, l.position.z, l.position.y) ? 2 : 1;
-      if (on && this.nearWater[i] === 2) wetActive = true;
-      (this.iWet.array as Float32Array)[i] = this.nearWater[i] === 2 ? this.wetDistance(l.position.x, l.position.z) : 0;
+      if (l.spatialDirty) { this.nearWater[i] = 0; l.spatialDirty = false; }
+      const moved = on && !this.nearWater[i];
+      if (moved) {
+        // IDs are recycled. An arch lamp must never inherit a pillar from a previous occupant.
+        this.nearWater[i] = !isArchLamp(this.version, l.kind) && this.isNearWater(l.position.x, l.position.z, l.position.y) ? 2 : 1;
+      }
+      const wet = this.nearWater[i] === 2;
+      if (on && wet) wetActive = true;
+      if (!full && !moved) continue;
+      const distance = wet ? this.wetDistance(l.position.x, l.position.z) : 0;
+      const pillar = wet && l.kind !== "window";
+      wetChanged ||= this.iWet.getX(i) !== distance || (Q[i * 4 + 3] < 0) !== pillar;
+      this.iWet.setX(i, distance);
+      // Negative pool peak marks a pillar-thrower.
+      Q[i * 4 + 3] = pillar ? -Math.max(l.spec.poolK, 0.001) : l.spec.poolK;
+      if (!full) continue;
+      this.iArch.setX(i, isArchLamp(this.version, l.kind) ? 1 : 0);
       (this.iAna.array as Float32Array)[i] = beadAttr(!!l.spec.analytic, l.spec.rung);
       (this.iK.array as Float32Array)[i] = l.k;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
-      C[i * 4 + 3] = on ? Math.max(l.spec.spriteK, 0.001) : 0;
+      C[i * 4 + 3] = spriteStrength(l, on);
       Q[i * 4] = l.spec.sprite;
       // y: mounting height; negative = window (follows uWindowGlow), positive = lamp-like
       Q[i * 4 + 1] = (l.kind === "window" ? -1 : 1) * Math.max(0.5, l.spec.mount);
       Q[i * 4 + 2] = l.spec.pool > 0 ? l.radius : 0;
-      // w: pool peak (>0) ; negative marks a pillar-thrower (pool peak is re-derived in the pool pass)
-      Q[i * 4 + 3] = this.nearWater[i] === 2 && l.kind !== "window" ? -Math.max(l.spec.poolK, 0.001) : l.spec.poolK;
     }
-    if (full) this.wetActive = wetActive;
+    this.wetActive = wetActive;
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.instanceCount = L.length;
-    this.iPos.addUpdateRange(0, L.length * 3); this.iPos.needsUpdate = true;
-    if (full) {
-      this.iCol.addUpdateRange(0, L.length * 4); this.iCol.needsUpdate = true;
-      this.iPar.addUpdateRange(0, L.length * 4); this.iPar.needsUpdate = true;
-      this.iWet.addUpdateRange(0, L.length); this.iWet.needsUpdate = true;
-      this.iAna.addUpdateRange(0, L.length); this.iAna.needsUpdate = true;
-      this.iK.addUpdateRange(0, L.length); this.iK.needsUpdate = true;
-      this.iArch.addUpdateRange(0, L.length); this.iArch.needsUpdate = true;
+    this.queueUpload(this.iPos);
+    if (full || wetChanged) {
+      this.queueUpload(this.iPar);
+      this.queueUpload(this.iWet);
     }
+    if (full) {
+      this.queueUpload(this.iCol);
+      this.queueUpload(this.iAna);
+      this.queueUpload(this.iK);
+      this.queueUpload(this.iArch);
+    }
+  }
+
+  private queueUpload(attr: THREE.InstancedBufferAttribute): void {
+    // Hidden daylight meshes may go hours without Three consuming the pending range.
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(0, this.store.lights.length * attr.itemSize);
+    attr.needsUpdate = true;
   }
 
   /** Intensity-only change (hover-lantern fade): refresh the colour attribute without touching pools. */
@@ -678,17 +715,11 @@ export class LightsSystem implements WorldSystem {
       const l = L[i];
       const on = l.alive && l.on;
       C[i * 4] = l.color.r * l.k; C[i * 4 + 1] = l.color.g * l.k; C[i * 4 + 2] = l.color.b * l.k;
-      C[i * 4 + 3] = on ? Math.max(l.spec.spriteK, 0.001) : 0;
+      C[i * 4 + 3] = spriteStrength(l, on);
       K[i] = l.k;
     }
-    if (L.length > 0) {
-      this.iCol.clearUpdateRanges();
-      this.iCol.addUpdateRange(0, L.length * 4);
-      this.iCol.needsUpdate = true;
-      this.iK.clearUpdateRanges();
-      this.iK.addUpdateRange(0, L.length);
-      this.iK.needsUpdate = true;
-    }
+    this.queueUpload(this.iCol);
+    this.queueUpload(this.iK);
   }
 
   private markUploaded(): void {
@@ -709,9 +740,7 @@ export class LightsSystem implements WorldSystem {
       this.upload(true);
       this.markUploaded();
       this.wetDirty = false;
-      this.renderPools(ctx);
-      for (const l of s.lights) l.poolK = l.k;
-      s.poolStale = false;
+      this.poolBakePending = true;
     } else if (s.attrVersion !== this.seenAttr) {
       this.upload(true);
       this.markUploaded();
@@ -752,6 +781,12 @@ export class LightsSystem implements WorldSystem {
     w.fromEdge += (edge - w.fromEdge) * (1 - Math.exp(-frame.delta / 3));
     setLampWave(w);
     const g = ctx.uniforms.uWindowGlow.value;
+    if (this.poolBakePending && g !== 0) {
+      this.renderPools(ctx);
+      this.poolBakePending = false;
+      for (const l of s.lights) l.poolK = l.k;
+      s.poolStale = false;
+    }
     // the Kindling: only a live, current, lit, sweeping PSI beam kindles the lamps as it passes; else the honest round
     const model = ctx.services.get("model") ?? null;
     const psiLit = ctx.services.get("readings")?.psi?.lit === true;
@@ -785,11 +820,16 @@ export class LightsSystem implements WorldSystem {
     if (this.beads) this.beads.visible = g !== 0;
     for (let k = 0; k < MAX_POINT; k++) {
       const p = this.points[k], l = this.store.lights[this.bestI[k]];
+      if (!l || this.picked[k] !== l || !l.alive || !l.on || l.k <= 0.001) {
+        if (this.picked[k]) this.pickTimer = 0;
+        p.intensity = 0;
+        continue;
+      }
       // lhGlowAt on the CPU: an analytical light sees the clock itself (D11), a decorative one its lamp's moment
-      const glow = THREE.MathUtils.smoothstep(l?.spec.analytic ? g : lampGlow(g, this.store.rankAt(p.position), w.spread), 0.02, 0.55);
+      const glow = THREE.MathUtils.smoothstep(l.spec.analytic ? g : lampGlow(g, this.store.rankAt(p.position), w.spread), 0.02, 0.55);
       const base = (p.userData.base as number | undefined) ?? 0;
       const budget = pointBudget(k, distance);
-      p.intensity = base > 0 && budget > 0 ? base * glow * budget * (l?.k ?? 1) : 0;
+      p.intensity = base > 0 && budget > 0 ? base * glow * budget * l.k : 0;
     }
   }
 
@@ -861,7 +901,7 @@ export class LightsSystem implements WorldSystem {
     let n = 0;
     for (let i = 0; i < L.length; i++) {
       const l = L[i];
-      if (!l.alive || !l.on || l.spec.point <= 0) continue;
+      if (!l.alive || !l.on || l.k <= 0.001 || l.spec.point <= 0) continue;
       const d = l.position.distanceToSquared(focus) * 0.7 + l.position.distanceToSquared(camPos) * 0.3;
       if (n === want && d >= bestD[n - 1]) continue;
       let j = n < want ? n++ : n - 1;
@@ -870,8 +910,9 @@ export class LightsSystem implements WorldSystem {
     }
     for (let k = 0; k < MAX_POINT; k++) {
       const p = this.points[k];
-      if (k >= n) { p.userData.base = 0; continue; }
+      if (k >= n) { this.picked[k] = undefined; p.userData.base = 0; continue; }
       const l = L[bestI[k]];
+      this.picked[k] = l;
       p.position.copy(l.position);
       p.color.copy(l.color);
       p.distance = Math.max(10, l.radius * 3);
@@ -1013,7 +1054,12 @@ export class LightsSystem implements WorldSystem {
     if (this.pillars) ctx.scene.remove(this.pillars);
     if (this.points.length) ctx.scene.remove(...this.points);
     if (this.beads) { ctx.scene.remove(this.beads); (this.beads.material as THREE.Material).dispose(); this.beads = undefined; }
-    this.poolRT?.dispose();
+    this.points.length = this.picked.length = 0;
+    this.poolScene.clear();
+    if (this.poolRT) {
+      if (this.poolUniform?.value === this.poolRT.texture) this.poolUniform.value = this.previousPool;
+      this.poolRT.dispose();
+    }
     if (this.archRT) {
       if (woodblockGlobals.uWbArchPool.value === this.archRT.texture) woodblockGlobals.uWbArchPool.value = ARCH_POOL_NONE;
       woodblockGlobals.uWbArchPoolB.value.set(0, 0, 0, 0);

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   AcropolisInstruments, anchorWorld, BELL_MAX_TOLLS, BELL_TOLL_S, bellSwing, easeAngle, INSTRUMENT_COUNT, instrumentSites,
   registryTolls, scopeSubject, scopeTargets, vaneYaw, VANE_CALM, type InstrumentInputs, type InstrumentSites,
@@ -121,7 +121,10 @@ describe("AcropolisInstruments (one instanced draw)", () => {
     expect(some.mesh.visible).toBe(true);
     expect(scaleOf(some.mesh, 0)).toBe(0);
     expect(Math.abs(scaleOf(some.mesh, 2))).toBeGreaterThan(0);
+    const disposed = vi.fn();
+    some.mesh.addEventListener("dispose", disposed);
     some.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
   });
 
   it("rings on a NEW confirmed registry entry only (the first look takes its bearings), then rests", () => {

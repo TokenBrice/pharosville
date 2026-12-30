@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
 import { hexToHsl, inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import { EMISSIVE_CAPS, EMISSIVE_ROLES, WB_FINISHED_BEACON, WB_LIVED_RUNG, woodblockGlobals } from "../world/shaders/woodblock";
@@ -348,6 +348,24 @@ describe.skipIf(!GLSLANG)("the v3 civic fire programs compile under glslangValid
 });
 
 describe("burn coins on the woodblock press (Decision #5)", () => {
+  it("uploads the last retired coin once and releases its instance buffer", () => {
+    const burn = new BurnFurnace(burnPlot(), new THREE.Texture());
+    const u = createWorldUniforms(), cam = new THREE.PerspectiveCamera();
+    const coins = burn["coins"], disposed = vi.fn();
+    coins.addEventListener("dispose", disposed);
+    const step = (dt: number, banked: boolean) => burn.update(dt, 1, 0, banked, true, [1, 0], 0, u, cam, 720);
+    step(0.1, true);
+    expect(coins.instanceMatrix.version).toBe(0);
+    step(0.5, false);
+    expect(coins.instanceMatrix.version).toBe(1);
+    step(2, true);
+    expect(coins.instanceMatrix.version).toBe(2);
+    step(1, true);
+    expect(coins.instanceMatrix.version).toBe(2);
+    burn.dispose();
+    expect(disposed).toHaveBeenCalledOnce();
+  });
+
   it("prints the coins as MRT solids and keeps the fire, embers, smoke and glow as Pass-B overlays", () => {
     const burn = new BurnFurnace(burnPlot(), new THREE.Texture(), { woodblock: true });
     const mats = new HarbourMaterials(createWorldUniforms());

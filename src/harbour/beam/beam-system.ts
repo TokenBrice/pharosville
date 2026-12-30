@@ -214,12 +214,16 @@ export class BeamSystem implements WorldSystem {
   private scene: THREE.Scene | null = null;
 
   async init(ctx: EngineContext): Promise<void> {
-    this.fx = await acquireFxTextures(ctx);
+    const fx = await acquireFxTextures(ctx);
+    if (this.disposed || ctx.signal?.aborted) { fx.release(); return; }
+    this.fx = fx;
     this.bu = getBeamUniforms(ctx);
     this.lighthouse = ctx.services.get("lighthouse");
     const layout = ctx.services.get("layout");
     const pharos = layout?.landmarks?.find((l) => l.id === "pharos");
     this.lantern.set(pharos?.position[0] ?? 0, (pharos?.position[1] ?? 0) + 30, pharos?.position[2] ?? 0);
+
+    this.syncLantern();
 
     // Inserted at init (before the first composer.render) just ahead of the bloom/AgX pass, after the
     // stale-fog pass when present, so the shaft lights the fog it crosses.
@@ -332,15 +336,19 @@ export class BeamSystem implements WorldSystem {
     this.spokeU.uFanK.value = SPOKE_FAN.gain;
   }
 
+  private syncLantern(): void {
+    const lp = this.lighthouse?.lanternPosition;
+    if (Array.isArray(lp)) this.lantern.set(lp[0], lp[1], lp[2]);
+    else if (lp) this.lantern.copy(lp);
+  }
+
   update(frame: FrameState, ctx: EngineContext): void {
     const dt = frame.delta;
     const motion = ensureMotionService(ctx);
     this.clock ??= new MotionClock(motion);
     const time = this.clock.step(dt), reduced = motion.reduced;
     this.lighthouse ??= ctx.services.get("lighthouse");
-    const lp = this.lighthouse?.lanternPosition;
-    if (Array.isArray(lp)) this.lantern.set(lp[0], lp[1], lp[2]);
-    else if (lp) this.lantern.copy(lp);
+    this.syncLantern();
     if (this.woodblock) { this.bakeSpokes(); this.spokeU.uLantern.value.copy(this.lantern); }
     // internal convention: the beam points along (cos a, 0, sin a)
     const angle = this.lighthouse?.sweepAngle ? Math.PI / 2 - this.lighthouse.sweepAngle() : (time * 2 * Math.PI) / 12;
@@ -400,15 +408,17 @@ export class BeamSystem implements WorldSystem {
     U.uInvProj.value.copy(ctx.camera.projectionMatrixInverse);
     // heat shimmer: a close-range read (skipped past SHIMMER_RANGE_M.gone so daytime Heart disables the pass)
     const dCam = this.lantern.distanceTo(cam);
-    if (dCam >= SHIMMER_RANGE_M.gone || !lit || reduced) {
-      this.SH.uShAmt.value = 0;
-    } else {
-      const lp2 = this.ndc.copy(this.lantern).project(ctx.camera);
+    this.SH.uShAmt.value = 0;
+    if (dCam < SHIMMER_RANGE_M.gone && lit && !reduced && this.ndc.copy(this.lantern).applyMatrix4(ctx.camera.matrixWorldInverse).z < 0) {
+      const lp2 = this.ndc.applyMatrix4(ctx.camera.projectionMatrix);
       const pxPerM = 1 / (2 * dCam * Math.tan(THREE.MathUtils.degToRad(ctx.camera.fov) / 2));
-      this.SH.uShC.value.set(lp2.x * 0.5 + 0.5, lp2.y * 0.5 + 0.5 + 6 * pxPerM);
-      this.SH.uShR.value.set(5.5 * pxPerM / ctx.camera.aspect, 5.5 * pxPerM);
-      const onScreen = lp2.z < 1 && Math.abs(lp2.x) < 1.3 && lp2.y > -1.3 && lp2.y < 1.6;
-      this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced) * litLevel;
+      const rx = 5.5 * pxPerM / ctx.camera.aspect;
+      if (Number.isFinite(lp2.x) && Number.isFinite(lp2.y) && Number.isFinite(lp2.z) && Number.isFinite(pxPerM) && Number.isFinite(rx)) {
+        this.SH.uShC.value.set(lp2.x * 0.5 + 0.5, lp2.y * 0.5 + 0.5 + 6 * pxPerM);
+        this.SH.uShR.value.set(rx, 5.5 * pxPerM);
+        const onScreen = lp2.z < 1 && Math.abs(lp2.x) < 1.3 && lp2.y > -1.3 && lp2.y < 1.6;
+        this.SH.uShAmt.value = shimmerAmount(dCam, lit, onScreen, breath, reduced) * litLevel;
+      }
     }
     this.SH.uShT.value = time;
     this.pass.enabled = beamPassActive(U.uIntensity.value, this.SH.uShAmt.value);
@@ -458,27 +468,27 @@ export class BeamSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.prism?.dispose();
     this.prism = this.prismWant = this.scene = null;
     this.offQuality?.();
-    ctx.composer.removePass(this.pass);
-    this.pass.dispose();
-    ctx.scene.remove(this.halo);
-    this.halo.geometry.dispose();
-    this.haloMat.dispose();
+    if (this.pass) { ctx.composer.removePass(this.pass); this.pass.dispose(); }
+    if (this.halo) { ctx.scene.remove(this.halo); this.halo.geometry.dispose(); }
+    this.haloMat?.dispose();
     if (this.helio) {
       ctx.scene.remove(this.helio);
       this.helio.geometry.dispose();
-      this.helioMat?.dispose();
-      this.helio = this.helioMat = null;
+      this.helio = null;
     }
+    this.helioMat?.dispose();
+    this.helioMat = null;
     if (this.spokeTex) {
       resetShadowSpokes();
       this.spokeTex.dispose();
       this.spokeTex = null;
     }
-    this.fx.release();
+    this.fx?.release();
     ctx.services.delete("beam");
   }
 }

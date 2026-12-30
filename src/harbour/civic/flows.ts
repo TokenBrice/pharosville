@@ -82,14 +82,15 @@ export function civicFlows(f: Pick<FlowsReading, "hourly" | "net24hUsd" | "scope
   for (const h of f.hourly) { mint += h.mintUsd || 0; burn += h.burnUsd || 0; }
   const last = f.hourly[f.hourly.length - 1];
   const banked = f.stale || !hasFlowDay(f.hourly);
+  const net24hUsd = flowValued(f.hourly) ? f.net24hUsd : null;
   const side = (v: number, lastV: number): FlowSide => ({
     activity: banked ? 0 : activityFor(v, lastV), volume24hUsd: v, lastHourUsd: lastV, stale: f.stale,
   });
   return {
     mint: side(mint, last.mintUsd || 0),
     burn: side(burn, last.burnUsd || 0),
-    net24hUsd: f.net24hUsd,
-    dominance: banked || f.net24hUsd == null || !flowValued(f.hourly) ? 0 : dominanceFor(mint, burn),
+    net24hUsd,
+    dominance: banked || net24hUsd == null ? 0 : dominanceFor(mint, burn),
     banked,
     scope: f.scope,
   };

@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { dequantizeForPatterns, type HarbourMaterials } from "../world/materials";
+import type { AssetStore } from "../engine/assets";
 import { replaceStaticDepth } from "../world/depth-prepass";
 import { decodeMeshAttribute, setBounds } from "../engine/static-merge";
 
@@ -37,8 +38,29 @@ export interface LoadedPlot {
   nodes: Map<string, THREE.Object3D>;
 }
 
-export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Group }>, mats: HarbourMaterials, plot: CivicPlot, spec: ManifestKind): Promise<LoadedPlot> {
+/** Material porting and re-pivoting mutate the kit. Own only our copies, never the shared port materials. */
+export async function cloneKit(assets: AssetStore, url: string, owned: Set<THREE.BufferGeometry | THREE.Material>, signal?: AbortSignal): Promise<THREE.Group> {
+  const gltf = await assets.gltf(url);
+  try {
+    signal?.throwIfAborted();
+    const root = gltf.scene.clone(true);
+    const copy = <T extends THREE.BufferGeometry | THREE.Material>(source: T): T => {
+      const clone = source.clone() as T;
+      owned.add(clone);
+      return clone;
+    };
+    root.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      o.geometry = copy(o.geometry);
+      o.material = Array.isArray(o.material) ? o.material.map(copy) : copy(o.material);
+    });
+    return root;
+  } finally { void assets.releaseGltf?.(url); }
+}
+
+export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Group }>, mats: HarbourMaterials, plot: CivicPlot, spec: ManifestKind, signal?: AbortSignal): Promise<LoadedPlot> {
   const gltf = await load(CIVIC_BASE + spec.file);
+  signal?.throwIfAborted();
   const scene = gltf.scene;
   mats.apply(scene, { deferStatic: isStatic });
   const origin = new Map(spec.nodes.map((n) => [n.name, n.origin]));
@@ -61,7 +83,6 @@ export async function loadPlot(load: (url: string) => Promise<{ scene: THREE.Gro
   root.rotation.y = plot.rotationY;
   root.add(scene);
   root.updateMatrixWorld(true);
-  root.traverse((o) => { if (isStatic(o)) mats.staticDepth.add(o as THREE.Mesh); });
   return { plot, spec, root, nodes };
 }
 

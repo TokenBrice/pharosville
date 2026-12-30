@@ -1,12 +1,13 @@
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { runtimeLogoPath } from "../../lib/logos";
+import { isAbort } from "../engine/failure";
 import type { AssetStore } from "../engine/assets";
 import { DECK, liveryFor, scarletSafe, TOPSIDE, TRIM } from "../fleet/livery";
 import { indexVariants, pickVariant } from "../fleet/variants";
 import { hashColor, rigFor } from "../model/classify";
 import type { HarbourMaterials } from "../world/materials";
-import { CIVIC_BASE, toWorld, worldGeometry, type LoadedPlot, type ManifestKind } from "./assemble";
+import { CIVIC_BASE, cloneKit, toWorld, worldGeometry, type LoadedPlot, type ManifestKind } from "./assemble";
 import type { CivicBoards } from "./boards";
 import { Embers } from "./fx";
 import type { WorkerSlot } from "./workers";
@@ -54,16 +55,7 @@ export interface YardHull {
   launched: boolean;
 }
 
-interface Placed { place: YardPlace; frame: THREE.Matrix4; scale: number; loa: number; keel: number; hull: THREE.BufferGeometry; extra: THREE.BufferGeometry[]; board: THREE.Vector3; boardW: number }
-
-function cloneDeep(scene: THREE.Object3D): THREE.Object3D {
-  const c = scene.clone(true);
-  c.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh) { m.geometry = m.geometry.clone(); m.material = Array.isArray(m.material) ? m.material.map((x) => x.clone()) : m.material.clone(); }
-  });
-  return c;
-}
+interface Placed { place: YardPlace; frame: THREE.Matrix4; scale: number; loa: number; keel: number; hull?: THREE.BufferGeometry; extra?: THREE.BufferGeometry[]; board: THREE.Vector3; boardW: number }
 
 /** Bake a morph target (absolute or relative) at `w` into the geometry, tagging moved vertices and refreshing bounds. */
 function bakeMorph(mesh: THREE.Mesh, w: number): void {
@@ -135,11 +127,6 @@ function stripGhostSails(g: THREE.BufferGeometry): void {
     g.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
   }
   g.setIndex(nextIdx);
-}
-
-function releaseSource(assets: AssetStore, url: string): void {
-  const release = (assets as Partial<Pick<AssetStore, "releaseGltf">>).releaseGltf;
-  if (release) void release.call(assets, url);
 }
 
 /**
@@ -234,6 +221,10 @@ export class Shipyard {
   private readonly spans: Array<{ id: string; start: number; count: number }> = [];
   private readonly cranes: Array<{ node: THREE.Object3D; z: number; ph: number; wheel: { node: THREE.Object3D; z: number } | null }> = [];
   private placed: Placed[] = [];
+  private readonly boardKeys: string[] = [];
+  private readonly logos = new Set<HTMLImageElement>();
+  private disposed = false;
+  private offAbort?: () => void;
   /** Sawdust where the frames are being faired (two hulls, decorative). */
   private readonly dust: Embers[] = [];
   private launched = new Set<string>();
@@ -249,8 +240,31 @@ export class Shipyard {
   }
 
   static async build(p: LoadedPlot, mats: HarbourMaterials, boards: CivicBoards, coins: readonly PrelaunchCoin[], stageSpec: ManifestKind,
-    assets: AssetStore, launchAt: [number, number] | null): Promise<Shipyard> {
+    assets: AssetStore, launchAt: [number, number] | null, lifetime?: AbortSignal): Promise<Shipyard> {
     const y = new Shipyard(p, mats, boards);
+    const signal = lifetime && assets.signal ? AbortSignal.any([lifetime, assets.signal]) : lifetime ?? assets.signal;
+    const cancel = () => y.dispose();
+    const temporary = new Set<THREE.BufferGeometry | THREE.Material>();
+    try {
+      signal?.throwIfAborted();
+      signal?.addEventListener("abort", cancel, { once: true });
+      y.offAbort = () => signal?.removeEventListener("abort", cancel);
+      try { await y.populate(p, coins, stageSpec, assets, launchAt, temporary, signal); }
+      finally { for (const resource of temporary) resource.dispose(); }
+      signal?.throwIfAborted();
+      y.buildBoards();
+      await boards.stage();
+      signal?.throwIfAborted();
+      for (const key of y.boardKeys) boards.show(key, true);
+      return y;
+    } catch (error) {
+      y.dispose();
+      throw error;
+    }
+  }
+
+  private async populate(p: LoadedPlot, coins: readonly PrelaunchCoin[], stageSpec: ManifestKind, assets: AssetStore,
+    launchAt: [number, number] | null, temporary: Set<THREE.BufferGeometry | THREE.Material>, signal?: AbortSignal): Promise<void> {
     const spec = p.spec;
     const slips = spec.slips ?? [], berths = spec.berths ?? [];
     // the launch slip first (where the sim's Slipway voyage starts), then the nearest; berths: front row, nearest the slips
@@ -260,16 +274,19 @@ export class Shipyard {
     const plan = allocateYard(coins, slipOrder, berthOrder);
 
     // the stage hulls (keel / ribs / planked / painted) and the kit hulls the rigged ones need
-    const stagesGltf = await assets.gltf(CIVIC_BASE + stageSpec.file);
-    const stages = cloneDeep(stagesGltf.scene);
-    mats.apply(stages);
+    const stages = await cloneKit(assets, CIVIC_BASE + stageSpec.file, temporary, signal);
+    signal?.throwIfAborted();
+    this.mats.apply(stages);
     stages.updateMatrixWorld(true);
     const stageGeo = new Map<string, THREE.Mesh>();
     stages.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh) stageGeo.set(m.name, m); });
     const keelBottom = stageSpec.keel_bottom_y ?? -1.2;
 
     let kit: { hulls: KitHullManifest[] } = { hulls: [] };
-    try { kit = await assets.json<{ hulls: KitHullManifest[] }>(KIT + "manifest.json"); } catch { /* rigged hulls fall back to painted */ }
+    try { kit = await assets.json<{ hulls: KitHullManifest[] }>(KIT + "manifest.json"); } catch (error) {
+      if (isAbort(error)) throw error; // only missing kit data falls back to painted
+    }
+    signal?.throwIfAborted();
     const index = indexVariants(kit.hulls);
     const kitCache = new Map<string, Promise<{ root: THREE.Object3D; man: KitHullManifest; keel: number } | null>>();
     const kitHull = (family: string) => {
@@ -281,22 +298,24 @@ export class Shipyard {
       const url = KIT + man.lod;
       let pr = kitCache.get(id);
       if (!pr) {
-        pr = assets.gltf(url).then((g) => {
-          try {
-            const root = cloneDeep(g.scene);
-            root.traverse((o) => { if (DROP.test(o.name)) o.visible = false; });
-            mats.apply(root);
-            root.updateMatrixWorld(true);
-            root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.morphTargetInfluences) bakeMorph(m, 1); });
-            root.updateMatrixWorld(true);
-            const bb = new THREE.Box3();
-            root.traverse((o) => {
-              const m = o as THREE.Mesh;
-              if (m.isMesh && (m.name === "hull" || m.name === "lod")) bb.expandByObject(m);
-            });
-            return { root, man, keel: bb.isEmpty() ? -1.4 : bb.min.y };
-          } finally { releaseSource(assets, url); }
-        }, () => null);
+        pr = cloneKit(assets, url, temporary, signal).then((root) => {
+          signal?.throwIfAborted();
+          root.traverse((o) => { if (DROP.test(o.name)) o.visible = false; });
+          this.mats.apply(root);
+          root.updateMatrixWorld(true);
+          root.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.morphTargetInfluences) bakeMorph(m, 1); });
+          root.updateMatrixWorld(true);
+          const bb = new THREE.Box3();
+          root.traverse((o) => {
+            const m = o as THREE.Mesh;
+            if (m.isMesh && (m.name === "hull" || m.name === "lod")) bb.expandByObject(m);
+          });
+          return { root, man, keel: bb.isEmpty() ? -1.4 : bb.min.y };
+        }, (error: unknown) => {
+          signal?.throwIfAborted();
+          if (isAbort(error)) throw error;
+          return null;
+        });
         kitCache.set(id, pr);
       }
       return pr;
@@ -305,7 +324,7 @@ export class Shipyard {
     const rot = new THREE.Matrix4().makeRotationY(Math.PI / 2); // hull +x (bow) → slot −z (away from the water)
     for (const place of plan) {
       const slot = place.slot;
-      if (!slot) { y.hulls.push({ coin: place.coin, stage: place.stage, slot: null, position: null, radius: 0, launched: false }); continue; }
+      if (!slot) { this.hulls.push({ coin: place.coin, stage: place.stage, slot: null, position: null, radius: 0, launched: false }); continue; }
       const nodeName = slot.kind === "slip" ? slips[slot.index].name : berths[slot.index].name;
       const node = p.nodes.get(nodeName);
       if (!node) continue;
@@ -321,6 +340,7 @@ export class Shipyard {
 
       if (place.stage === "rigged") {
         const kh = await kitHull(family);
+        signal?.throwIfAborted();
         if (kh) {
           keel = kh.keel; loa = kh.man.loa_m;
           const frame = frameOf(keel);
@@ -337,7 +357,8 @@ export class Shipyard {
             parts.push(slim(g.applyMatrix4(frame)));
             g.dispose();
           });
-          hull = mergeGeometries(parts, false);
+          hull = parts.length ? mergeGeometries(parts, false) : null;
+          for (const part of parts) part.dispose();
           // dressed overall: bow → masthead → stern
           const at = (n: string) => { const o = kh.man.nodes.find((x) => x.name === n)?.origin; return o ? new THREE.Vector3(...o).applyMatrix4(frame) : null; };
           const head = at("masthead_light"), bow = at("bow_cleat"), stern = at("stern_cleat");
@@ -355,6 +376,7 @@ export class Shipyard {
         const g = worldGeometry(src, ["_paint", "_brand"]);
         if (stage === "painted") paintLivery(g, place.coin.id, family, brand);
         hull = slim(g.applyMatrix4(frame));
+        g.dispose();
       }
       // the name board at the head of the berth (land end), on two posts
       const back = (loa * scale) / 2 + (slot.kind === "slip" ? 3.5 : 2.2);
@@ -363,23 +385,21 @@ export class Shipyard {
       boardAt.addScaledVector(dir, back);
       boardAt.y = toWorld(p.root, [0, 0.4, 0]).y;
       const boardW = slot.kind === "slip" ? 6.2 : 4.2;
-      y.placed.push({ place, frame: frameOf(keel), scale, loa, keel, hull, extra, board: boardAt, boardW });
+      this.placed.push({ place, frame: frameOf(keel), scale, loa, keel, hull, extra, board: boardAt, boardW });
       // the keel on the blocks (the UI's pick segment runs up from here)
       const centre = new THREE.Vector3(0, 0, 0).applyMatrix4(node.matrixWorld);
-      y.hulls.push({ coin: place.coin, stage: place.stage, slot, position: [centre.x, centre.y, centre.z], radius: (loa * scale) / 2, launched: false });
+      this.hulls.push({ coin: place.coin, stage: place.stage, slot, position: [centre.x, centre.y, centre.z], radius: (loa * scale) / 2, launched: false });
     }
-    y.rebuild();
-    y.buildBoards();
+    this.rebuild();
     // sawdust: a pale drift of specks over the two front-row hulls in frame / being planked
-    for (const pl of y.placed.filter((x) => x.place.stage === "ribs" || x.place.stage === "planked").slice(0, 2)) {
+    for (const pl of this.placed.filter((x) => x.place.stage === "ribs" || x.place.stage === "planked").slice(0, 2)) {
       const at = new THREE.Vector3(0, 1.6, 0).applyMatrix4(pl.frame);
-      const e = new Embers(at, 28, 97 + y.dust.length);
+      const e = new Embers(at, 28, 97 + this.dust.length);
       e.u.uColor.value.setRGB(0.95, 0.8, 0.55);
       e.points.name = "shipyard-sawdust";
-      y.dust.push(e);
-      y.group.add(e.points);
+      this.dust.push(e);
+      this.group.add(e.points);
     }
-    return y;
   }
 
   /** Merge once; a launch changes only the retained index prefix, including its board posts. */
@@ -390,7 +410,8 @@ export class Shipyard {
       let start = 0;
       for (const pl of this.placed) {
         const first = parts.length;
-        parts.push(pl.hull, ...pl.extra);
+        if (!pl.hull) continue;
+        parts.push(pl.hull, ...(pl.extra ?? []));
         const side = new THREE.Vector3(face.z, 0, -face.x);
         for (const s of [-1, 1]) {
           const post = boxGeo(0.18, 2.6, 0.18, "#5B4632", 1);
@@ -403,7 +424,8 @@ export class Shipyard {
       if (!parts.length) return;
       const geo = mergeGeometries(parts, false);
       for (const post of posts) post.dispose();
-      if (!geo) return;
+      if (!geo) throw new Error("Could not merge shipyard hulls");
+      this.releaseParts();
       this.indices = Uint32Array.from(geo.index!.array);
       geo.index!.setUsage(THREE.DynamicDrawUsage);
       geo.computeBoundingSphere();
@@ -427,6 +449,15 @@ export class Shipyard {
     this.mesh.visible = count > 0;
   }
 
+  private releaseParts(): void {
+    for (const pl of this.placed) {
+      pl.hull?.dispose();
+      pl.extra?.forEach((g) => g.dispose());
+      delete pl.hull;
+      delete pl.extra;
+    }
+  }
+
   private buildBoards(): void {
     const face = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2), side = new THREE.Vector3(face.z, 0, -face.x), up = new THREE.Vector3(0, 1, 0);
     const ctx = this.boards.ctx;
@@ -436,7 +467,9 @@ export class Shipyard {
       this.boards.paint(slot, () => this.drawBoard(ctx, pl.place, slot.x, slot.y, slot.w, slot.h, () => this.boards.touch(slot)));
       const w = pl.boardW, h = w * (slot.h / slot.w);
       const centre = pl.board.clone().setY(pl.board.y + 2.6 + h / 2 - 0.25).addScaledVector(face, 0.12);
-      this.boards.place(`yard:${pl.place.coin.id}`, slot, { centre, right: side.clone(), up, w, h }, !this.launched.has(pl.place.coin.id));
+      const key = `yard:${pl.place.coin.id}`;
+      this.boardKeys.push(key);
+      this.boards.place(key, slot, { centre, right: side.clone(), up, w, h }, false);
     }
   }
 
@@ -481,7 +514,13 @@ export class Shipyard {
     };
     if (!c.logo) { monogram(); return; }
     const img = new Image();
+    this.logos.add(img);
+    const finish = () => {
+      img.onload = img.onerror = null;
+      return this.logos.delete(img) && !this.disposed;
+    };
     img.onload = () => {
+      if (!finish()) return;
       ctx.save();
       ctx.beginPath(); ctx.arc(cxr, cyr, r - inset, 0, Math.PI * 2); ctx.clip();
       const s = (r - inset) * 2 * 0.86;
@@ -489,7 +528,7 @@ export class Shipyard {
       ctx.restore();
       done();
     };
-    img.onerror = monogram;
+    img.onerror = () => { if (finish()) monogram(); };
     img.src = runtimeLogoPath(c.logo);
   }
 
@@ -561,8 +600,17 @@ export class Shipyard {
   }
 
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.offAbort?.();
+    for (const img of this.logos) {
+      img.onload = img.onerror = null;
+      img.removeAttribute("src");
+    }
+    this.logos.clear();
+    for (const key of this.boardKeys) this.boards.remove(key);
     this.mesh?.geometry.dispose();
-    for (const pl of this.placed) { pl.hull.dispose(); pl.extra.forEach((g) => g.dispose()); }
+    this.releaseParts();
     for (const d of this.dust) d.dispose();
   }
 }

@@ -218,12 +218,113 @@ describe("B11 pool resizing", () => {
 describe("lights dirty tracking: hover fades and yaw do not repaint the baked pool", () => {
   const frame = { elapsed: 0, delta: 0, nowMs: 0 };
 
+  it("bounds hidden uploads for 600 daylight frames and bakes the latest state once at dusk", () => {
+    const { ctx } = lightContext();
+    const lights = new LightsSystem(), pool = ctx.services.get("materials")!.pool.uPoolTex;
+    const original = pool.value;
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const signal = store.add("signal", [0, 3, 1]), hover = store.add("lamp", [1, 5, 0]);
+    for (let i = 1; i <= 600; i++) {
+      store.setPosition(signal, [i, 3, 1]);
+      store.setPosition(signal, { x: i, y: 3, z: 1 });
+      store.setIntensity(hover, i / 600);
+      if (i % 100 === 0) store.setPosition(hover, [i, 5, 0]);
+      lights.update(frame, ctx);
+    }
+    expect(store.moveVersion).toBe(600);
+    expect(ctx.renderer.render).not.toHaveBeenCalled();
+    for (const attr of ["iPos", "iCol", "iPar", "iWet", "iK", "iAna", "iArch"] as const) {
+      expect(lights[attr].updateRanges).toHaveLength(1);
+    }
+    ctx.uniforms.uWindowGlow.value = 0.001;
+    lights.update(frame, ctx);
+    lights.update(frame, ctx);
+    expect(ctx.renderer.render).toHaveBeenCalledOnce();
+    expect(lights["iPos"].getX(signal)).toBe(600);
+    expect(store.lights[hover].poolK).toBe(1);
+    lights.dispose(ctx);
+    expect(pool.value).toBe(original);
+  });
+
+  it("rechecks water after movement and recycling, including an arch lamp in a wet slot", () => {
+    const { ctx } = nightGlintContext({ version: 3 });
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const id = store.add("signal", [0, 5, 40]);
+    lights.update(frame, ctx);
+    expect(lights["iPar"].getW(id)).toBeGreaterThanOrEqual(0);
+    store.setPosition(id, [0, 5, -20]);
+    lights.update(frame, ctx);
+    expect(lights["iPar"].getW(id)).toBeLessThan(0);
+    store.remove(id);
+    expect(store.add("arch_lamp", [0, 5, -20])).toBe(id);
+    lights.update(frame, ctx);
+    expect(lights["iPar"].getW(id)).toBeGreaterThan(0);
+    lights.dispose(ctx);
+  });
+
+  it("blocks dark pool heights and drops promotions immediately on removal, reuse or switch-off", () => {
+    const { ctx } = lightContext();
+    ctx.uniforms.uWindowGlow.value = 1;
+    ctx.rig.distance = 650;
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const dark = store.add("lamp", [0, 12, 0]), lit = store.add("lamp", [1, 3, 0]);
+    store.setIntensity(dark, 0);
+    lights.update(frame, ctx);
+    expect(lights["iCol"].getW(dark)).toBe(0);
+    const [p, other] = lights["points"];
+    expect(p.intensity).toBeGreaterThan(0);
+    expect(other.userData.base).toBe(0);
+    store.remove(lit);
+    expect(store.add("lamp", [15, 5, 9])).toBe(lit);
+    lights.update(frame, ctx);
+    expect(p.intensity).toBe(0);
+    lights.update(frame, ctx);
+    expect(p.intensity).toBeGreaterThan(0);
+    expect(p.position.x).toBe(15);
+    store.setOn(lit, false);
+    lights.update(frame, ctx);
+    expect(p.intensity).toBe(0);
+    lights.dispose(ctx);
+  });
+
+  it("replaces all bound quads on growth and shares the resized sprite geometry with beads", () => {
+    const { ctx } = lightContext();
+    setLayout(ctx, 3);
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx), cap = lights["cap"];
+    const old = [lights["poolGeo"], lights["spriteGeo"], lights["pillarGeo"]];
+    const disposed = vi.fn();
+    for (const g of old) {
+      Object.assign(g, { _maxInstanceCount: cap });
+      g.addEventListener("dispose", disposed);
+    }
+    for (let i = 0; i <= cap; i++) store.add("lamp", [i, 4, 1]);
+    lights.update(frame, ctx);
+    expect(disposed).toHaveBeenCalledTimes(3);
+    for (const m of [lights["poolMesh"], lights["sprites"], lights["pillars"]]) {
+      const g = m.geometry as THREE.InstancedBufferGeometry;
+      expect(old).not.toContain(g);
+      expect(g).not.toHaveProperty("_maxInstanceCount");
+      expect(g.instanceCount).toBe(cap + 1);
+      expect(g.getAttribute("iPos").count).toBeGreaterThan(cap);
+    }
+    expect(lights["beads"]!.geometry).toBe(lights["sprites"].geometry);
+    lights.dispose(ctx);
+  });
+
   it("bumps the pool version only for pooled-light changes and updates intensity colours without a repaint", () => {
     const { ctx } = lightContext();
     const lights = new LightsSystem();
     lights.init(ctx);
     const store = getLightsStore(ctx);
     const renderer = ctx.renderer as unknown as { render: ReturnType<typeof vi.fn> };
+    ctx.uniforms.uWindowGlow.value = 1;
     lights.update(frame, ctx); // first frame bakes the empty pool once
     renderer.render.mockClear();
 
@@ -872,6 +973,7 @@ describe("Phase 1 remediation: honey lanterns, Atlas outer constellation, fog af
 
   it("dims the outer lanterns' finished bead AND baked pool under stale fog (fade after the limiter, one settled re-bake) and recovers", () => {
     const { ctx } = lightContext();
+    ctx.uniforms.uWindowGlow.value = 1;
     const readings = { fog: 0 };
     (ctx.services as Map<string, unknown>).set("readings", readings);
     setLayout(ctx, 3);

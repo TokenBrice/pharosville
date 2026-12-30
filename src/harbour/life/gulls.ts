@@ -546,7 +546,7 @@ export class Gulls {
     // motion hides the flocks at once and holds the rest
     const want = !g.visible ? 0 : g.role === "sagi" ? 1 : g.role === "kari" ? (this.geeseT >= 0 ? 1 : 0)
       : g.role === "chidori" ? (moving && !roost ? 1 : 0) : roost ? 0 : 1;
-    g.show = moving && want > 0 ? g.show + (want - g.show) * Math.min(1, dt * 1.5) : want > 0 ? g.show : 0;
+    g.show = moving && want > 0 ? g.show + (want - g.show) * Math.min(1, dt * 1.5) : want;
     if (g.show < 0.01 && want === 0) g.show = 0;
     let fade = 1;
     if (g.role === "kari") {
@@ -792,6 +792,7 @@ export class Gulls {
   }
 
   dispose(): void {
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     (this.mesh.material as THREE.Material).dispose();
   }

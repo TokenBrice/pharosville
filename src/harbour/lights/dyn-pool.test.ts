@@ -150,8 +150,8 @@ describe("DynPool (§6.3.2, High-only D-7)", () => {
     expect((svc as DynPool).bounds).toEqual(wakeBounds);
 
     // Warm up static poolRT bake once (frame 0), then check steady-state Medium tier: inactive, 0 dynPool draws
-    lights.update({ elapsed: 0, delta: 0.016, nowMs: 16 }, ctx);
     ctx.uniforms.uWindowGlow.value = 1;
+    lights.update({ elapsed: 0, delta: 0.016, nowMs: 16 }, ctx);
     svc!.light(0, 0, 4, 10, 1, 0.7, 0.3);
     r.render.mockClear();
     bindDynPool.mockClear();

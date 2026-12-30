@@ -3,7 +3,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { OfficeState } from "../readings/bind";
 import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials } from "../world/materials";
-import { CIVIC_BASE, type CivicManifest } from "./assemble";
+import { CIVIC_BASE, cloneKit, type CivicManifest } from "./assemble";
 
 /**
  * T6 chain offices read the month (readings.offices: /api/chains change30dPct, works ≥ +8 % held to +6 %, furled
@@ -51,6 +51,8 @@ export class OfficeWorksSystem implements WorldSystem {
   private readonly sites = new Map<string, Site>();
   private motion: MotionService | null = null;
   private primed = false;
+  private disposed = false;
+  private readonly owned = new Set<THREE.BufferGeometry | THREE.Material>();
 
   init(ctx: EngineContext): void { this.motion = ensureMotionService(ctx); }
 
@@ -58,10 +60,11 @@ export class OfficeWorksSystem implements WorldSystem {
     this.state = "loading";
     try {
       const spec = (await ctx.assets.json<CivicManifest>(CIVIC_BASE + "manifest.json")).kinds["office-works"];
+      if (this.disposed || ctx.signal?.aborted) return;
       const flank = (spec?.anchors?.flank ?? {}) as Record<string, { pos: [number, number, number]; rotY: number }>;
       if (!spec) { this.state = "off"; return; }
-      const src = (await ctx.assets.gltf(CIVIC_BASE + spec.file)).scene;
-      ctx.signal?.throwIfAborted();
+      const src = await cloneKit(ctx.assets, CIVIC_BASE + spec.file, this.owned, ctx.signal);
+      if (this.disposed || ctx.signal?.aborted) { this.dispose(); return; }
       getHarbourMaterials(ctx).apply(src);
       // the wheel turns about its axle and the block swings from its rope top: re-pivot both on their manifest origins
       // (the material port baked them in place)
@@ -88,8 +91,8 @@ export class OfficeWorksSystem implements WorldSystem {
       }
       this.state = "ready";
     } catch (e) {
-      if (!ctx.signal?.aborted) console.warn("[harbour] office works unavailable", e);
-      this.state = "off";
+      if (!this.disposed && !ctx.signal?.aborted) console.warn("[harbour] office works unavailable", e);
+      this.dispose();
     }
   }
 
@@ -127,6 +130,10 @@ export class OfficeWorksSystem implements WorldSystem {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.state = "off";
+    for (const resource of this.owned) resource.dispose();
+    this.owned.clear();
     for (const s of this.sites.values()) s.group.removeFromParent();
     this.sites.clear();
   }

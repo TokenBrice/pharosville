@@ -1,6 +1,8 @@
 import * as THREE from "three";
 import prelaunchBook from "virtual:pharosville-prelaunch";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
+import { isAbort } from "../engine/failure";
+import { removeStaticDepth } from "../world/depth-prepass";
 import type { HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { HarbourModel } from "../model/types";
@@ -9,7 +11,7 @@ import { ensureMotionService, type MotionService } from "../ui/services";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import type { WoodblockMaterials } from "../world/woodblock-materials";
 import { archipelagoHandoff, shoalsDisc } from "../world/archipelago-system";
-import { CIVIC_BASE, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
+import { CIVIC_BASE, isStatic, loadPlot, mergeStatic, pieceCentres, toWorld, type CivicManifest, type CivicPlot, type LoadedPlot } from "./assemble";
 import { CivicBoards, flagPlace, wallPlace, type BoardSlot } from "./boards";
 import { BurnFurnace, BURN_GLOW_WB, plumeLee } from "./burn";
 import { applyFlowOverrides, civicFlows, flowLedger, flowValued, workLevels, type CivicFlows, type FlowSide } from "./flows";
@@ -174,12 +176,13 @@ export class CivicSystem implements WorldSystem {
   private moversKey = "";
   private crests: { img: HTMLImageElement; chains: Record<string, { flag: [number, number, number, number] }> } | null = null;
   private flagWind: [number, number] = [0, 0];
-  private registryFlag: { slot: BoardSlot; hoist: THREE.Vector3; size: [number, number] } | null = null;
+  private registryFlag: { hoist: THREE.Vector3; size: [number, number] } | null = null;
   private burnLee: [number, number] | null = null;
   private wbMats: WoodblockMaterials | null = null;
   private lightIds: number[] = [];
   private readonly plotMap = new Map<string, { kind: string; root: THREE.Object3D; nodes: ReadonlyMap<string, THREE.Object3D>; anchors?: Record<string, unknown> }>();
   private disposed = false;
+  private readonly lifetime = new AbortController();
 
   async init(ctx: EngineContext): Promise<void> {
     this.group.name = "civic";
@@ -207,23 +210,35 @@ export class CivicSystem implements WorldSystem {
     // `?civic=0` leaves the quarter empty (A/B captures)
     if (!layout || !plots.length || this.q.get("civic") === "0") return;
     this.motion = ensureMotionService(ctx);
-    this.fx = await acquireFxTextures(ctx);
+    const fx = await acquireFxTextures(ctx);
+    if (this.disposed || ctx.signal?.aborted) { fx.release(); return; }
+    this.fx = fx;
     const mats = getHarbourMaterials(ctx);
 
     let manifest: CivicManifest;
     try {
       manifest = await ctx.assets.json<CivicManifest>(CIVIC_BASE + "manifest.json");
-    } catch (e) { console.warn("[harbour] civic manifest unavailable", e); return; }
+    } catch (e) {
+      if (!this.disposed && !ctx.signal?.aborted && !isAbort(e)) console.warn("[harbour] civic manifest unavailable", e);
+      return;
+    }
+    if (this.disposed || ctx.signal?.aborted || !manifest?.kinds) return;
 
+    const signal = ctx.signal ? AbortSignal.any([ctx.signal, this.lifetime.signal]) : this.lifetime.signal;
     const load = (url: string) => ctx.assets.gltf(url);
     const loaded = await Promise.all(plots.map(async (plot) => {
       const spec = manifest.kinds[plot.kind];
-      if (!spec) return null;
-      try { return await loadPlot(load, mats, plot, spec); } catch (e) { console.warn(`[harbour] civic ${plot.kind} failed`, e); return null; }
+      if (!spec?.file || !Array.isArray(spec.nodes)) return null;
+      try { return await loadPlot(load, mats, plot, spec, signal); } catch (e) {
+        if (!this.disposed && !ctx.signal?.aborted && !isAbort(e)) console.warn(`[harbour] civic ${plot.kind} failed`, e);
+        return null;
+      }
     }));
-    if (this.disposed) return;
+    if (signal.aborted) return;
     this.plots = loaded.filter((p): p is LoadedPlot => p != null);
     for (const p of this.plots) {
+      // Register only after the whole batch joins, so cancellation leaves no detached depth proxies.
+      p.root.traverse((o) => { if (isStatic(o)) mats.staticDepth.add(o as THREE.Mesh); });
       this.group.add(p.root);
       this.plotMap.set(p.plot.id, { kind: p.plot.kind, root: p.root, nodes: p.nodes, anchors: p.spec.anchors ?? {} });
     }
@@ -296,7 +311,7 @@ export class CivicSystem implements WorldSystem {
 
     // the dormant Acropolis's instruments, board painters & workers: lazy-chunked outside harbour-app
     const [instrMod, paintMod, workersMod] = await Promise.all([import("./instruments"), import("./paint"), import("./workers")]);
-    if (this.disposed) return;
+    if (this.disposed || ctx.signal?.aborted) return;
     this.scopeSubjectFn = instrMod.scopeSubject;
     this.paintMod = paintMod;
     this.workersMod = workersMod;
@@ -327,7 +342,7 @@ export class CivicSystem implements WorldSystem {
     this.group.add(this.boards.mesh);
     this.placeBoards(byKind, ctx);
     await this.boards.stage();
-    if (this.disposed) return;
+    if (this.disposed || ctx.signal?.aborted) return;
 
     const yp = byKind("shipyard"), stageSpec = manifest.kinds["hull-stages"];
     if (yp && stageSpec) {
@@ -354,18 +369,19 @@ export class CivicSystem implements WorldSystem {
       const lp = (layout.zones as { slipway?: { launchPath?: number[][] } }).slipway?.launchPath?.[0];
       if (!this.boards) return;
       const { Shipyard } = await import("./shipyard");
-      if (this.disposed) return;
-      const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null);
-      if (this.disposed) { yard.dispose(); return; }
-      try { await this.boards.stage(); } catch (error) { yard.dispose(); throw error; }
-      if (this.disposed) { yard.dispose(); return; }
-      if (this.wbMats) this.wbMats.apply(yard.group, { legacyColors: true, preserveCastShadow: true });
+      if (this.disposed || assets.signal?.aborted) return;
+      const yard = await Shipyard.build(yp, mats, this.boards, this.book, stageSpec, assets, lp ? [lp[0], lp[1]] : null, this.lifetime.signal);
+      if (this.disposed || assets.signal?.aborted) { yard.dispose(); return; }
+      try { this.wbMats?.apply(yard.group, { legacyColors: true, preserveCastShadow: true }); }
+      catch (error) { yard.dispose(); throw error; }
       this.yard = yard;
       this.group.add(yard.group);
       if (this.model) yard.setLaunched(launchedIds(this.book, this.model.boats));
       this.buildPickables();
       this.version++;
-    } catch (e) { console.warn("[harbour] shipyard failed", e); }
+    } catch (e) {
+      if (!this.disposed && !assets.signal?.aborted && !isAbort(e)) console.warn("[harbour] shipyard failed", e);
+    }
   }
 
   private shipRows: CivicService["shipyard"] = [];
@@ -436,9 +452,8 @@ export class CivicSystem implements WorldSystem {
     const windTo = life?.windTo ?? [0.84, -0.54], wind = life?.wind ?? 0.35;
     const levels = this.flowLevels;
     const banked = this.flows.banked;
-    const renderDpr = ctx.services.get("quality")?.dpr ?? ctx.renderer.getPixelRatio();
     const resY = u.uResolution?.value?.y ?? 0;
-    const vh = ctx.renderer.domElement?.clientHeight || (resY / Math.max(0.25, renderDpr));
+    const vh = resY > 1 && Number.isFinite(resY) ? resY : ctx.renderer.domElement.height;
     this.mint?.update(dt, levels.mint, banked, moving, windTo, wind, u);
     this.burn?.update(dt, levels.burn, this.flows.dominance, banked, moving, windTo, wind, u, ctx.camera, vh, this.burnLee);
     this.yard?.update(dt, moving, u.uNight.value, { to: windTo, k: wind }, ctx.camera, vh);
@@ -493,7 +508,24 @@ export class CivicSystem implements WorldSystem {
     if (!boards) return;
     type Wall = { centre: [number, number, number]; normal: [number, number, number]; size: [number, number] };
     type Hoist = { hoist: [number, number, number]; size: [number, number] };
-    const anchor = <T>(p: LoadedPlot, name: string) => (p.spec.anchors?.[name] ?? null) as T | null;
+    const vector = (v: unknown, n: number) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
+    const anchor = <T>(p: LoadedPlot, name: string): T | null => {
+      const value = p.spec.anchors?.[name];
+      if (value == null) return null;
+      let valid: boolean;
+      if (name === "clock") valid = vector(value, 3);
+      else if (name === "podium_y") valid = typeof value === "number" && Number.isFinite(value) && value > 0;
+      else {
+        const a = value as Wall | Hoist;
+        const flag = name === "register_flag" || name.startsWith("mover_");
+        valid = vector(a.size, 2) && a.size.every((v) => v > 0) && (flag
+          ? vector((a as Hoist).hoist, 3)
+          : vector((a as Wall).centre, 3) && vector((a as Wall).normal, 3));
+      }
+      if (valid) return value as T;
+      console.warn(`[harbour] invalid ${p.plot.kind} board anchor: ${name}`);
+      return null;
+    };
     const wall = (p: LoadedPlot, a: Wall, key: string, px: number, fn: (c: CanvasRenderingContext2D, s: BoardSlot) => void) => {
       const slot = boards.alloc(px, Math.round(px * a.size[1] / a.size[0]));
       if (!slot) return null;
@@ -512,7 +544,8 @@ export class CivicSystem implements WorldSystem {
       const slot = fl ? boards.alloc(256, Math.round(256 * fl.size[1] / fl.size[0])) : null;
       if (fl && slot) {
         boards.paint(slot, pm.paintRegisterFlag);
-        this.registryFlag = { slot, hoist: toWorld(reg.root, fl.hoist), size: fl.size };
+        this.registryFlag = { hoist: toWorld(reg.root, fl.hoist), size: fl.size };
+        boards.place("registry:flag", slot, flagPlace(this.registryFlag.hoist, [1, 0], ...fl.size));
       }
     }
     // the Customs House: the 24 h Mint / Burn dial on the Tower of Winds' drum (the clock anchor) and the double-entry
@@ -572,12 +605,12 @@ export class CivicSystem implements WorldSystem {
     const turned = Math.abs(windTo[0] - this.flagWind[0]) + Math.abs(windTo[1] - this.flagWind[1]) > 0.15;
     if (turned) this.flagWind = [windTo[0], windTo[1]];
     const rf = this.registryFlag;
-    if (rf && turned) boards.place("registry:flag", rf.slot, flagPlace(rf.hoist, this.flagWind, rf.size[0], rf.size[1]));
+    if (rf && turned) boards.move("registry:flag", flagPlace(rf.hoist, this.flagWind, rf.size[0], rf.size[1]));
     const mv = this.movers;
     if (!mv || !this.crests) return;
-    const feed = ctx.services.get("feed");
+    const payloads = ctx.services.get("model-payloads") ?? ctx.services.get("feed")?.payloads;
     const current = this.model?.truth.chains.state === "current";
-    const rows = current ? feed?.payloads?.chains?.data?.chains : undefined;
+    const rows = current ? payloads?.chains?.data?.chains : undefined;
     if (rows !== this.moversData || !this.moversKey.startsWith(`${this.model?.truth.chains.state}:`)) {
       this.moversData = rows;
       const m = topMovers(Array.isArray(rows) ? rows as ChainMove[] : [], Object.keys(this.crests.chains));
@@ -602,7 +635,8 @@ export class CivicSystem implements WorldSystem {
   private paintFlows(): void {
     if (!this.boards || (!this.dial && !this.ledger)) return;
     const hourly = this.model?.readings.flows.hourly ?? [];
-    const led = flowLedger(this.flows, this.dev && this.q.has("mint") ? true : flowValued(hourly.map((h) => ({ hourTs: h.hourTs, valuation: h.valuation ?? "complete" }))));
+    const override = this.dev && (this.q.has("mint") || this.q.has("burn"));
+    const led = flowLedger(this.flows, override || flowValued(hourly));
     const key = led ? `${led.mint.gross.toPrecision(3)}:${led.burn.gross.toPrecision(3)}:${led.mint.net?.toPrecision(3) ?? "-"}` : "banked";
     if (key === this.flowKey) return;
     this.flowKey = key;
@@ -635,7 +669,9 @@ export class CivicSystem implements WorldSystem {
   }
 
   dispose(ctx: EngineContext): void {
+    if (this.disposed) return;
     this.disposed = true;
+    this.lifetime.abort();
     this.yardPending = null;
     this.wbMats = null;
     this.boards?.dispose();
@@ -645,7 +681,11 @@ export class CivicSystem implements WorldSystem {
     for (const id of this.lightIds) lights?.remove(id);
     this.mint?.dispose(); this.burn?.dispose(); this.yard?.dispose(); this.workers?.dispose(); this.instruments?.dispose();
     this.unregisterWorkers?.(); this.unregisterWorkers = null;
-    this.group.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.name.startsWith("civic-merged")) m.geometry.dispose(); });
+    this.group.traverse((o) => {
+      if (!(o instanceof THREE.Mesh)) return;
+      removeStaticDepth(o);
+      if (o.name.startsWith("civic-merged")) o.geometry.dispose();
+    });
     this.fx?.release();
   }
 }

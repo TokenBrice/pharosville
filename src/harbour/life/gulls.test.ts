@@ -175,6 +175,15 @@ describe("P3-02 the archipelago's cast (chidori, sagi, tobi, kari) in the one gu
     expect(g.geeseOut).toBe(false);
   });
 
+  it("restores the stationary kite at daybreak under reduced motion", () => {
+    const g = make();
+    run(g, 1, { moving: false, night: 1 });
+    expect(scaleOf(g, 0)).toBe(0);
+    run(g, 1 / 30, { moving: false, night: 0 });
+    expect(scaleOf(g, 0)).toBeCloseTo(BIRD_ROLES.tobi.scale, 2);
+    g.dispose();
+  });
+
   it("roosts by night: the kite and the plovers gone, the egret on its stand", () => {
     const g = make();
     run(g, 180, { night: 1 });

@@ -201,7 +201,7 @@ export class LifeSystem implements WorldSystem {
     // P3-02 the birds: the kite, the egret, the plovers and the geese (<= 6 out at once, in the one gull draw)
     const perches = (layout.lights ?? []).filter((l) => l.kind === "pierhead").map((l) => new THREE.Vector3(l.position[0], l.position[1] + 0.42, l.position[2]));
     this.gulls = new Gulls({ circles: archipelagoGullCircles(layout), perches, cast: archipelagoCast(layout), maxShown: ARCHIPELAGO_GULLS.high }, mats, ARCHIPELAGO_GULLS.high);
-    this.gulls.busy = new URLSearchParams(location.search).get("gulls") === "busy";
+    this.gulls.busy = import.meta.env.DEV && new URLSearchParams(location.search).get("gulls") === "busy";
     this.group.add(this.gulls.mesh);
 
     // dolphins: now and then a pod rolls through the Red Passage's open water, clear of every coast and the bridge piers

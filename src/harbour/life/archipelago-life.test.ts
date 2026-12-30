@@ -10,6 +10,7 @@ import {
 } from "./life-system";
 import { DOLPHIN_GLINT, DOLPHIN_MIN_INTERVAL_S, dolphinForce, dolphinGlint, Dolphins } from "./dolphins";
 import type { KigoDrift } from "./kigo-drift";
+import { LazyLifeSystem } from "./lazy-system";
 import type { Gulls } from "./gulls";
 import { inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woodblock-palette";
 import { lagoonFrom } from "./koi";
@@ -45,6 +46,15 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
   beforeEach(() => { vi.stubGlobal("location", { search: "" }); });
   afterEach(() => { vi.unstubAllGlobals(); });
 
+  it("never mounts a late life chunk after direct disposal", async () => {
+    const { ctx } = context(), lazy = new LazyLifeSystem();
+    const init = lazy.init(ctx);
+    lazy.dispose(ctx);
+    await init;
+    expect(ctx.services.has("life")).toBe(false);
+    expect(ctx.scene.children).toHaveLength(0);
+  });
+
   it("never fetches walkways.json on v3 and stages gulls, Red Passage dolphins, the koi lagoon and the cove's lanterns", async () => {
     const { ctx, json, scene } = context();
     const sys = new LifeSystem();
@@ -64,7 +74,13 @@ describe("v3 Archipelago Life (no walkways.json)", () => {
     expect(almanac.dateKey).toMatch(/^\d{4}-\d{2}-\d{2}$/);
     expect(life.almanac).toBe(almanac);
     sys.update(frame(1 / 60), ctx);
+    const released = ["life-gulls", "life-dolphins", "cove-washi-strips"].map((name) => {
+      const dispose = vi.fn();
+      named(sys, name)!.addEventListener("dispose", dispose);
+      return dispose;
+    });
     sys.dispose(ctx);
+    for (const dispose of released) expect(dispose).toHaveBeenCalledOnce();
     expect(scene.children).not.toContain(sys.group);
   });
 

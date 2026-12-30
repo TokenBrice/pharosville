@@ -102,6 +102,7 @@ describe("civic board atlas budget", () => {
       }
     } finally {
       boards.dispose();
+      expect([boards.canvas.width, boards.canvas.height]).toEqual([0, 0]);
     }
   });
 
@@ -148,6 +149,22 @@ describe("weather board sign-writing", () => {
 });
 
 describe("shipyard name-board painting", () => {
+  it("cancels pending logo loads and ignores callbacks already queued at disposal", () => {
+    const img = { onload: null as (() => void) | null, onerror: null as (() => void) | null, removeAttribute: vi.fn() };
+    vi.stubGlobal("Image", class { constructor() { return img; } });
+    const yard = new (Shipyard as unknown as new (plot: unknown, mats: unknown, boards: unknown) => Shipyard)({ nodes: new Map() }, {}, {});
+    const ctx = new FakeCanvasContext(), done = vi.fn();
+    const place = { stage: "rigged", coin: { id: "test", symbol: "TEST", logo: "/logos/test.png" } } as unknown as YardPlace;
+    yard["drawBoard"](ctx as unknown as CanvasRenderingContext2D, place, 0, 0, 384, 96, done);
+    const load = img.onload!, error = img.onerror!;
+    yard.dispose();
+    expect(img.removeAttribute).toHaveBeenCalledWith("src");
+    expect(img.onload).toBeNull();
+    expect(img.onerror).toBeNull();
+    load(); error();
+    expect(done).not.toHaveBeenCalled();
+  });
+
   it("scales type and rules down with the compact 384×96 atlas slot", () => {
     const material = new THREE.MeshStandardMaterial();
     const yard = new (Shipyard as unknown as new (plot: unknown, mats: unknown, boards: unknown) => Shipyard)(
