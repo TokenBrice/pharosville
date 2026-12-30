@@ -3,7 +3,7 @@ import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { describe, expect, it } from "vitest";
 import { bakeGltf, KIND_LAMP, KIND_WINDOW } from "./hull-kit";
 import { FLEET_LIGHTING } from "./shaders/lighting";
-import { waterDraft, wreathHeight, wreckHullTop } from "./fleet-system";
+import { waterDraft, wreathHeight, wreckHullTop } from "./fleet-cove-stage";
 import { composeCove, overflowSlots, slotsClear, type CoveDead, type CoveSlot } from "./wreck-cove";
 
 /** One box mesh per material, baked as the wreck kit bakes a cove building. */

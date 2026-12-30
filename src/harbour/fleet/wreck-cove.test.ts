@@ -12,11 +12,13 @@ import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
 import { causeFamily } from "../model/cemetery-classify";
 import {
-  buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero, isWreckAnniversary,
-  PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,
-  TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
-  toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom, WREATH_RIBBON, type CoveDead, type CoveSlot,
+  buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero,
+  PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, WREATH_RIBBON, type CoveDead, type CoveSlot,
 } from "./wreck-cove";
+import {
+  isWreckAnniversary, TORO_GLOW, TORO_MAX, TORO_PER_COIN, TORO_EMISSIVE, TORO_INK_ANCHOR, TORO_INK_PAPERLESS, TORO_PIGMENTS, TORO_PREVIEW, TORO_REFLECT_CAP, TORO_REFLECT_FRAG, TORO_REFLECT_MIN_PX, TORO_REFLECT_PITCH, TORO_REFLECT_VERT,
+  toroAt, toroCount, ToroNagashi, toroReleasedAt, toroSiteFrom,
+} from "./toro-nagashi";
 
 // peak caps under the $1B hero line (the hero rule has its own tests below)
 const dead: CoveDead[] = Array.from({ length: 88 }, (_, i) => ({ id: `dead-${i}`, name: `Dead ${i}`, symbol: `D${i}`, deathDate: "2022-05", peakMcap: 10 ** (8.9 - i * 0.05) }));

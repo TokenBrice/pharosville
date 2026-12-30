@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import { TORO_MAX, TORO_PER_COIN, TORO_PREVIEW } from "../fleet/wreck-cove";
+import { TORO_MAX, TORO_PER_COIN, TORO_PREVIEW } from "../fleet/toro-nagashi";
 import { toroPlan, WASHI_MAX, washiAt, WashiStrips } from "./toro-nagashi";
 
 const today = new Date(2026, 11, 20, 12);   // 20 December 2026

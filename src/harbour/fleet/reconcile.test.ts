@@ -1,4 +1,4 @@
-import { ToroNagashi } from "./wreck-cove";
+import { ToroNagashi } from "./toro-nagashi";
 import type { HoverLantern } from "./hover-lantern";
 import type { ServiceMap, Services } from "../engine/services";
 import * as THREE from "three";
@@ -627,13 +627,14 @@ it("frees all four instance buffers, owned lights, placeholders and fleet servic
   const fenders = new Fenders(), flags = new HouseFlags(u, { texture: new THREE.Texture(), grid: new THREE.Vector4() } as unknown as EmblemAtlas, 4);
   const toro = new ToroNagashi({ x: 0, z: 0, y: 0, rx: 1, rz: 1 });
   scene.add(fenders.mesh, flags.mesh, toro.mesh, toro.reflectMesh);
-  const fleet = system as unknown as { hoverLantern: HoverLantern; uniforms: { uEmblems: THREE.IUniform<THREE.Texture>; uBoards: THREE.IUniform<THREE.Texture> } };
+  const fleet = system as unknown as { hoverLantern: HoverLantern; coveStage: object; uniforms: { uEmblems: THREE.IUniform<THREE.Texture>; uBoards: THREE.IUniform<THREE.Texture> } };
   const disposals = [fenders.mesh, flags.mesh, toro.mesh, toro.reflectMesh, fleet.uniforms.uEmblems.value, fleet.uniforms.uBoards.value].map((obj) => {
     const spy = vi.fn();
     (obj as THREE.EventDispatcher<{ dispose: object }>).addEventListener("dispose", spy);
     return spy;
   });
-  Object.assign(system, { fenders, flags, coveLights: [3, 4], coveGlow: 5 });
+  Object.assign(system, { fenders, flags });
+  Object.assign(fleet.coveStage, { lights: [3, 4], glow: 5 });
   for (const id of ["a", "b"]) fleet.hoverLantern.update(ctx, { id, cx: 0, cy: 0, cz: 0, top: 1 }, 0.1);
   toro.dispose();
   system.dispose(ctx);

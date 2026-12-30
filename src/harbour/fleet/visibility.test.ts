@@ -250,7 +250,7 @@ describe("conservative fleet visual culling", () => {
     const f = fixture(false);
     if (reason === "highlighted") f.boat.hi = 0.5;
     else if (reason === "wrecked") { f.boat.wrecked = true; f.boat.dead = true; } // dead: the coin's state, wrecked: drawn this frame (07-M6)
-    else if (reason === "debug") Object.assign(f.system, { debug: {}, updateDebug: vi.fn() });
+    else if (reason === "debug") Object.assign(f.system, { debug: { update: vi.fn() } });
     else Object.assign(f.system, { [reason]: f.boat.id });
     f.system.update(frame, f.context);
     expect(f.boat.posed).toBe(true);

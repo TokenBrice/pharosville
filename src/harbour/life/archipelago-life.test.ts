@@ -16,7 +16,7 @@ import { inWarmHueGuard, isAlarmScarlet, WB_FINISHED_BEACON } from "../world/woo
 import { lagoonFrom } from "./koi";
 import { KOI_LAGOON_LIFT, KoiLagoonSurface } from "../world/koi-lagoon";
 import type { TierPreparationScope } from "../engine/types";
-import { ToroNagashi } from "../fleet/wreck-cove";
+import { ToroNagashi } from "../fleet/toro-nagashi";
 
 const world = layout as unknown as HarbourLayout;
 const mats = { kit: () => new THREE.MeshStandardMaterial(), track: () => undefined } as unknown as HarbourMaterials;

@@ -36,7 +36,7 @@ import type { EngineContext } from "./types";
 import { SailReflectionSystem } from "../ocean/sail-reflections";
 import { Waterfalls } from "../world/waterfalls";
 import { createKoiLagoonMaterial } from "../world/koi-lagoon";
-import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/wreck-cove";
+import { TORO_REFLECT_FRAG, TORO_REFLECT_VERT } from "../fleet/toro-nagashi";
 import type { WaterfallAnchorV3 } from "../layout/types";
 import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 
