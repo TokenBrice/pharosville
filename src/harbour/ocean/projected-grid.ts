@@ -13,7 +13,7 @@ import type { QualityTier } from "../engine/quality";
  *
  * Vertices store screen-space coordinates `position.xy ∈ [0, 1]^2` (`u` left→right, `v` near→far).
  * Winding `(a, b, c), (b, d, c)` yields `+Y` upward-facing front normals for any camera yaw.
- * Projective depth interpolation (`hbProjectedGridXZ`) weights near/far edges harmonically in `1 / depth`
+ * Projective depth interpolation (`hbGridXZ`) weights near/far edges harmonically in `1 / depth`
  * (`wNear = dNear`, `wFar = dFar`) for uniform screen-space vertex density from near foreground to horizon,
  * while snapping the grid anchor along the camera XZ basis to approximately two-metre increments to
  * eliminate vertex swimming during pans.
@@ -41,21 +41,7 @@ export interface ProjectedGridUniforms {
   uGridWeights: THREE.IUniform<THREE.Vector4>;
 }
 
-/**
- * GLSL vertex-shader helper matching `evalProjectedGridXZ`: maps `uv ∈ [0, 1]^2` onto the camera's
- * perspective-uniform `Y = 0` ground quad with zero division-by-zero risk (`wNear >= 5, wFar >= 5`).
- */
-export const PROJECTED_GRID_GLSL = /* glsl */ `
-vec2 hbProjectedGridXZ(vec2 uv, vec2 bl, vec2 br, vec2 tl, vec2 tr, vec4 weights) {
-  vec2 nearP = mix(bl, br, uv.x);
-  vec2 farP = mix(tl, tr, uv.x);
-  float wN = (1.0 - uv.y) * weights.y;
-  float wF = uv.y * weights.x;
-  return (wN * nearP + wF * farP) / max(wN + wF, 1e-5);
-}
-`;
-
-/** CPU twin of `hbProjectedGridXZ` for testing perspective vertex spacing and frustum coverage. */
+/** CPU twin of `hbGridXZ` (shaders/surface-vertex.ts) for testing perspective vertex spacing and frustum coverage. */
 export function evalProjectedGridXZ(
   u: number,
   v: number,

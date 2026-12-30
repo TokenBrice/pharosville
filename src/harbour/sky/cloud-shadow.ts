@@ -48,9 +48,10 @@ float hbCloudShadow(vec2 xz, vec2 breakXZ, out vec2 deck) {
   deck = vec2(0.0, 1.0 - smoothstep(0.435, 0.546, k));
   float r = 1.0;
   vec2 uv = (xz + uCloudShadow.xy) * uCloudShadow.z;
-  if (w > 0.001) {
+  // a uniform gate: w itself varies across a front's line, and the implicit-derivative samples need uniform control flow
+  if (uCloudShadow.w > 0.001 || (uCloudShadowF.w > 0.5 && uCloudShadowG.y > 0.001)) {
     float n = texture2D(uCloudShadowTex, uv).r * 0.72 + texture2D(uCloudShadowTex, uv * 2.3 + 0.37).g * 0.38;
-    deck.x = smoothstep(k, k + uCloudShadowK.y, n);
+    deck.x = smoothstep(k, k + uCloudShadowK.y, n) * step(0.001, w);
     r = 1.0 - w * deck.x;
   }
   // W03 sunbreaks: the field inverts — most of the land and sea shadowed, a few large sunlit patches drifting

@@ -19,7 +19,7 @@ import {
   TWIN_PEAK, WASHES, WB_STORM_SKY_GLSL, WoodblockSkyDome, WOODBLOCK_SKY_FRAG, WOODBLOCK_SKY_VERT, YUKIZORA, type WoodblockSkyState,
 } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
-import { moonStationClearOfLantern, WOODBLOCK_MOON_EAST_DEG } from "./sky-system";
+import { WOODBLOCK_MOON_EAST_DEG } from "./sky-system";
 import { compileGlslProgram, GLSL3_FRAG_PREFIX, GLSLANG } from "../test-support/glslang";
 
 const TAU = 2 * Math.PI;
@@ -907,24 +907,6 @@ describe("aizuri-e storm sky, the painted moon station and the Milky Way (moved 
     expect(stormSkyCover(0)).toBe(0);
     expect(stormSkyCover(1)).toBe(1);
     expect(WOODBLOCK_MOON_EAST_DEG).toBe(18);
-  });
-
-  it("keeps the painted moon 18° east of the Pharos lantern, inside the card", () => {
-    // Passage: lantern just west of centre, the moon's station kisses it → 18° east of the lantern
-    expect(moonStationClearOfLantern(-2.8, -5.5, 30)).toBeCloseTo(12.5, 6);
-    // a station already clear of the lantern (Waterline over the channel) is kept
-    expect(moonStationClearOfLantern(-2.8, -24, 30)).toBe(-2.8);
-    expect(moonStationClearOfLantern(-2.8, 21, 30)).toBe(-2.8);
-    // lantern outside the frame → untouched
-    expect(moonStationClearOfLantern(-2.8, -40, 30)).toBe(-2.8);
-    // narrow kakemono: as far east as the card allows if it still clears half the offset…
-    const narrow = moonStationClearOfLantern(-2.8, 0, 14);
-    expect(narrow).toBeCloseTo(14 - 2.6, 6);
-    expect(narrow).toBeGreaterThanOrEqual(WOODBLOCK_MOON_EAST_DEG / 2);
-    // …else west of the lantern, still inside the card
-    const west = moonStationClearOfLantern(-2.8, 6, 14);
-    expect(west).toBeLessThanOrEqual(6 - WOODBLOCK_MOON_EAST_DEG / 2);
-    expect(west).toBeGreaterThanOrEqual(-(14 - 2.6));
   });
 
   it("lowers the first storm-sky tier and lifts the Milky Way off the Waterline masthead", () => {

@@ -493,6 +493,19 @@ describe("engine preparation and rendered readiness", () => {
     expect(completed).toHaveLength(4);
   });
 
+  it.each(["frame", "profiledFrame"] as const)("flushes the sea's post-fleet draws after the last system and before the render (%s)", (path) => {
+    const { engine, ctx, composer } = frameEngine();
+    const order: string[] = [];
+    const log = (name: string) => () => { order.push(name); };
+    const systems = ["ocean", "fleet", "beam"].map((name) => worldSystem(name, { update: log(name) }));
+    Object.assign(engine, { systems, ready: new Set(systems), profile: new FrameProfile() });
+    Object.assign(engine.post, { update: log("post") });
+    ctx.services.set("ocean", { flushPostFleet: log("post-fleet") } as unknown as NonNullable<ReturnType<typeof ctx.services.get<"ocean">>>);
+    composer.render.mockImplementationOnce(log("render"));
+    engine[path](16);
+    expect(order).toEqual(["ocean", "fleet", "beam", "post", "post-fleet", "render"]);
+  });
+
   it("never publishes a failed composer draw", () => {
     const { engine, ctx, composer } = frameEngine();
     ctx.services.set("fleet-frame", { revision: 1, boats: 12 });

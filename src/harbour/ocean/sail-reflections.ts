@@ -169,9 +169,8 @@ export function ovalCount(seed: number): number {
   return Math.min(hi, lo + Math.floor(s * (hi - lo + 1)));
 }
 
-/** 1×1 stand-ins until bindSea hands over the ocean's own textures (no sea: a flat, undamped plane). */
-const FALLBACK_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
-const FALLBACK_WAKE = Object.assign(new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1), { needsUpdate: true });
+/** A 1×1 stand-in until bindSea hands over the ocean's own texture (no sea: a flat, undamped plane). */
+const standIn = (rgba: readonly number[]) => Object.assign(new THREE.DataTexture(new Uint8Array(rgba), 1, 1), { needsUpdate: true });
 
 const toward = new THREE.Vector3(), across = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), origin = new THREE.Vector3();
 
@@ -348,6 +347,8 @@ export class SailReflectionSystem implements TierPreparationScope {
   private readonly sail: THREE.InstancedBufferAttribute;
   private readonly m = new THREE.Matrix4();
   private readonly c = new THREE.Color();
+  /** Owned per system: a module-lifetime texture would keep a dispose listener (and its renderer) for every mount. */
+  private readonly standIns = [standIn([255, 0, 0, 255]), standIn([0, 0, 0, 0])] as const;
 
   /** `seaTime`: the ocean's sea clock (the crest phase's t); a private still clock when absent. */
   constructor(max = MAX_SAIL_REFLECTIONS, seaTime: THREE.IUniform<number> = { value: 0 }) {
@@ -374,11 +375,11 @@ export class SailReflectionSystem implements TierPreparationScope {
         // the sea (bindSea: the ocean's shared uniforms); the legacy flat plane until then
         uSeaRide: { value: 0 },
         uSea: { value: new THREE.Vector4(0, 0, 0, 0) },
-        uSdf: { value: FALLBACK_SDF },
+        uSdf: { value: this.standIns[0] as THREE.Texture },
         uSdfBounds: { value: new THREE.Vector4(0, 0, 0, 0) },
         uSceneCenter: { value: new THREE.Vector2(0, 0) },
         uMainlandFade: { value: 0 },
-        uWakeLive: { value: FALLBACK_WAKE },
+        uWakeLive: { value: this.standIns[1] as THREE.Texture },
         uLiveBounds: { value: new THREE.Vector4(0, 0, 1, 1) },
         uRibbonsOn: { value: 0 },
         uWbShoals: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -508,6 +509,7 @@ export class SailReflectionSystem implements TierPreparationScope {
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.mesh.dispose();
+    for (const tex of this.standIns) tex.dispose();
   }
 }
 

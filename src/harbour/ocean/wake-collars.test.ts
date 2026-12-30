@@ -64,13 +64,13 @@ describe("WakeCollars (§6.2.2, High-only D-7)", () => {
     expect(collars.mesh.visible).toBe(false);
     expect(collars.mesh.geometry.instanceCount).toBe(0);
 
-    // Activate on High: push records hull + galley instances and flushes in onBeforeRender
+    // Activate on High: push records hull + galley instances for the post-fleet flush
     collars.setActive(true);
     collars.push(10, -20, 0.6, 0.8, 18, 4.8, 3.2, 0, 1.5);
     collars.push(30, 15, 0, 1, 22, 4.2, 2.4, 1, 4.1);
     expect(collars.instances).toBe(2);
     expect(collars.mesh.visible).toBe(true);
-    collars.mesh.onBeforeRender({} as THREE.WebGLRenderer, new THREE.Scene(), new THREE.Camera(), collars.mesh.geometry, collars.mesh.material, {} as THREE.Group);
+    collars.flush();
     expect(collars.mesh.geometry.instanceCount).toBe(2);
     const a = collars.mesh.geometry.getAttribute("aColA").array as Float32Array;
     const b = collars.mesh.geometry.getAttribute("aColB").array as Float32Array;
@@ -177,6 +177,23 @@ describe("P2-08 v3 calligraphic collars (WB_COLLAR_STROKE)", () => {
     expect(WAKE_COLLAR_FRAG).not.toMatch(/smoothstep\([^)]*oarFoam/);
     // v2 lighting kept verbatim for the unpressed path
     expect(WAKE_COLLAR_FRAG).toContain("vec3 foamLit = mix(uFoamCol, uFoamNight, uNight * 0.6)");
+  });
+
+  it("draws exactly the hulls of its own frame as the fleet grows, shrinks and grows again", () => {
+    const collars = makeCollars();
+    collars.setActive(true);
+    const attr = collars.mesh.geometry.getAttribute("aColA") as THREE.InstancedBufferAttribute;
+    for (const n of [1, 3, 1, 2, 0]) {
+      collars.beginFrame();
+      const version = attr.version;
+      for (let i = 0; i < n; i++) collars.push(n * 100 + i, 0, 0, 1, 12, 3, 1, 0, 0);
+      collars.flush();
+      expect(collars.mesh.geometry.instanceCount).toBe(n);
+      expect(collars.mesh.visible).toBe(n > 0);
+      expect(Array.from({ length: n }, (_, i) => attr.getX(i))).toEqual(Array.from({ length: n }, (_, i) => n * 100 + i));
+      if (n) { expect(attr.version).toBeGreaterThan(version); expect(attr.updateRanges).toEqual([{ start: 0, count: n * 4 }]); }
+    }
+    collars.dispose();
   });
 
   it("binds the shared exposure and ladder, and sets the press and the night ink on flush", () => {

@@ -30,7 +30,9 @@ import {
 } from "./woodblock-materials";
 import { HarbourMaterials, WB_SOLID_MRT_INK, WB_SOLID_MRT_PARS, WB_SOLID_MRT_TONE } from "./materials";
 import { CONTACT_COOL, CONTACT_FRAG, ContactShadows } from "./contact-shadows";
-import { getBeamUniforms } from "../beam/uniforms";
+import { getBeamUniforms, type BeamUniforms } from "../beam/uniforms";
+import type { EngineContext } from "../engine/types";
+import { LighthouseSystem } from "./lighthouse-system";
 import { WB_BLOOM } from "../engine/post";
 import {
   DEWS_AIZURI_SAT, hexToHsl, inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER, PEG_CLOTH_PALETTE,
@@ -53,7 +55,6 @@ import {
 import { MON_RINGS, woodblockFleetLighting } from "../fleet/shaders/woodblock-fleet";
 import { FLEET_LIGHTING } from "../fleet/shaders/lighting";
 import type { HarbourLayout } from "../layout/types";
-import type { EngineContext } from "../engine/types";
 import { smokeCap, WB_SMOKE_CAP } from "../beam/fire";
 import { runupUniforms, WB_SWASH_GLSL } from "./runup";
 import { lampGlow, lampRank, type LampWaveParams } from "../lights/lamp-wave";
@@ -1280,6 +1281,14 @@ describe("Phase 2 P2-B: one horizon, one strike, lamp-wave pools, shadow-distanc
       expect(out[2], hex).toBeCloseTo(c.b, 6);
     }
     expect(WOODBLOCK_FRAG).toContain("vec3 wbScarletGuard(vec3 c)");
+    // HDR: the guard works on the colour scaled into range, and hands the scale back (no step in value at its hue edges)
+    for (const [r, g, b] of [[2, 0.2, 0.1], [1.4, 0.3, 0.02], [6, 1, 0.5]] as const) {
+      const unit = scarletGuard([1, g / r, b / r]), hdr = scarletGuard([r, g, b]);
+      hdr.forEach((v, i) => expect(v / r).toBeCloseTo(unit[i]!, 9));
+      expect(Math.max(...hdr)).toBeGreaterThan(Math.max(...unit));
+      expect(hexToHsl(hexOf(unit)).s).toBeLessThanOrEqual(0.445);
+    }
+    expect(WOODBLOCK_FRAG).toContain("step(vec3(0.04045), capped)) * scale;");
     expect(glslCode(WOODBLOCK_FRAG)).toContain("#if defined(WB_FOLIAGE) || defined(WB_TERRAIN)\n  col = wbScarletGuard(col);");
     // P0-16: uWbDetail global (0 Low, 0.5 Medium, 1 High)
     expect(woodblockGlobals.uWbDetail.value).toBe(1);
@@ -1325,12 +1334,24 @@ attribute vec3 color;
     ["groundcover", { kind: "foliage", shared: {}, veg: {}, gc: {} }, {}],
     ["emissive", { kind: "emissive", shared: {}, emissive: { color: new THREE.Color("#ffd9a0"), role: "lantern" } }, { USE_COLOR: "" }],
   ];
-  const cases = variants.flatMap(([id, params, three]) => [false, true].map((lite) => ({ id: `${id}${lite ? " (HB_LITE)" : ""}`, params: { ...params, lite }, three })));
+  const cases: Array<{ id: string; three: Record<string, string>; build: () => THREE.ShaderMaterial }> = variants.flatMap(([id, params, three]) =>
+    [false, true].map((lite) => ({ id: `${id}${lite ? " (HB_LITE)" : ""}`, three, build: () => createWoodblockSurface({ ...params, lite }) })));
+  // the Pharos PSI lens patches the emissive program after it is built, so only its own material shows a broken patch
+  for (const lite of [false, true]) cases.push({ id: `hb_pharos_lens_wb${lite ? " (HB_LITE)" : ""}`, three: {}, build: () => {
+    const mats = new WoodblockMaterials(createWorldUniforms());
+    mats.setLite(lite);
+    const pharos = new LighthouseSystem() as unknown as {
+      bindLensGlass(mats: WoodblockMaterials, root: THREE.Object3D, beam: BeamUniforms): void; lensMat: THREE.ShaderMaterial;
+    };
+    pharos.bindLensGlass(mats, new THREE.Group(), getBeamUniforms({ services: new Map() } as unknown as EngineContext));
+    expect("HB_LITE" in pharos.lensMat.defines).toBe(lite);
+    return pharos.lensMat;
+  } });
   // every variant's vertex and fragment shader, in order, through one compiler process
   let logs: string[] = [];
   beforeAll(() => {
-    logs = compileGlslBatch(cases.flatMap(({ params, three }) => {
-      const m = createWoodblockSurface(params);
+    logs = compileGlslBatch(cases.flatMap(({ build, three }) => {
+      const m = build();
       const d = defs({ ...three, ...(m.defines as Record<string, string>) });
       m.dispose();
       return [

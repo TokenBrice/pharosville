@@ -453,6 +453,21 @@ export function snowSkyK(snow: number): number { return glslSmooth(YUKIZORA.snow
  * (One Horizon, horizonHaze) never reads them. The squall's sky cell is `squallM` across.
  */
 export const SKY_FRONT = { baseM: 1500, reachM: 20000, lineK: 1.15, featherM: 400, horizonEl: 0.012, squallM: 420 } as const;
+/** The front's line (m along its travel) at a sweep progress 0..1. */
+export function skyFrontLine(progress: number): number {
+  const reach = SKY_FRONT.lineK * SKY_FRONT.reachM;
+  return -reach + 2 * reach * Math.min(1, Math.max(0, progress));
+}
+/**
+ * CPU twin of the dome's front (WOODBLOCK_SKY_FRAG): how far a world direction, seen from `cam`, still shows the old sky
+ * (1 ahead of the line, 0 behind it, in the weather the front brings). `windX`, `windZ`: its unit travel.
+ */
+export function skyFrontAhead(dir: THREE.Vector3, cam: THREE.Vector3, windX: number, windZ: number, progress: number): number {
+  const el = Math.asin(Math.min(1, Math.max(-1, dir.y))), h = Math.max(Math.hypot(dir.x, dir.z), 1e-4);
+  const reach = Math.min(Math.max(SKY_FRONT.baseM - cam.y, 50) / Math.max(Math.tan(Math.max(el, 1e-3)), 1e-3), SKY_FRONT.reachM);
+  const px = (dir.x / h) * reach, pz = (dir.z / h) * reach, w = SKY_FRONT.featherM + 0.04 * Math.hypot(px, pz);
+  return THREE.MathUtils.smoothstep((cam.x + px) * windX + (cam.z + pz) * windZ - skyFrontLine(progress), -w, w);
+}
 /**
  * E22 the anti-solar twilight arch (M+ and the twilight extra; Low publishes none): the Earth's shadow, a Prussian
  * bokashi under its top (twilightWindow's band deg × `scale`, rising as the sun sinks), at `shadowValue` of the sky's
@@ -1259,8 +1274,8 @@ export class WoodblockSkyDome implements TierPreparationScope {
     const u = this.material.uniforms;
     const fr = s.front, fv = u.uFront.value as THREE.Vector4;
     if (fr && fr.k > 0) {
-      const n = Math.hypot(fr.dirX, fr.dirZ) || 1, reach = SKY_FRONT.lineK * SKY_FRONT.reachM;
-      fv.set(fr.dirX / n, fr.dirZ / n, -reach + 2 * reach * Math.min(1, Math.max(0, fr.progress)), Math.min(1, fr.k));
+      const n = Math.hypot(fr.dirX, fr.dirZ) || 1;
+      fv.set(fr.dirX / n, fr.dirZ / n, skyFrontLine(fr.progress), Math.min(1, fr.k));
       (u.uFrontStorm.value as THREE.Vector2).set(fr.stormFrom, fr.stormTo);
     } else fv.w = 0;
     const sq = s.squall, sv = u.uSquall.value as THREE.Vector4;

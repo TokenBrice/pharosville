@@ -19,22 +19,41 @@ void main() {
 
 export interface SharedFxTextures extends FxTextures { refs: number }
 
-/** Ref-counted: every system that acquires calls release() in its dispose(). */
+/** The claims on a shared bake, counted from the moment a caller asks for it (never from when the bake resolves). */
+const claims = new WeakMap<object, { refs: number }>();
+
+/**
+ * Ref-counted: every system that acquires calls release() in its dispose(). The claim is taken synchronously, so a
+ * sibling releasing while this caller still awaits can never free the target under it; each caller's handle releases
+ * its own claim once, however often it is called.
+ */
 export async function acquireFxTextures(ctx: EngineContext): Promise<FxTextures> {
-  let pending = ctx.services.get(KEY);
+  const { services } = ctx;
+  let pending = services.get(KEY);
   if (!pending) {
-    pending = (async () => {
-      const noiseRT = await bakeTexture(ctx, NOISE_FRAG, { width: 256, height: 256 });
-      const fx: SharedFxTextures = {
-        refs: 0, noise: noiseRT.texture,
-        release() { if (--fx.refs > 0) return; noiseRT.dispose(); ctx.services.delete(KEY); },
-      };
-      return fx;
-    })();
-    ctx.services.set(KEY, pending);
-    void pending.catch(() => { if (ctx.services.get(KEY) === pending) ctx.services.delete(KEY); });
+    const claim = { refs: 0 };
+    const bake = bakeTexture(ctx, NOISE_FRAG, { width: 256, height: 256 }).then((noiseRT): SharedFxTextures => ({
+      get refs() { return claim.refs; },
+      noise: noiseRT.texture,
+      release() {
+        if (--claim.refs > 0) return;
+        noiseRT.dispose();
+        if (services.get(KEY) === bake) services.delete(KEY);
+      },
+    }));
+    claims.set(bake, claim);
+    services.set(KEY, bake);
+    // a failed bake takes every claim on it down with it: the next caller starts a fresh one
+    void bake.catch(() => { if (services.get(KEY) === bake) services.delete(KEY); });
+    pending = bake;
   }
+  const claim = claims.get(pending);
+  if (claim) claim.refs++;
   const fx = await pending;
-  fx.refs++;
-  return fx;
+  if (!claim) fx.refs++;
+  let released = false;
+  return {
+    noise: fx.noise,
+    release() { if (released) return; released = true; fx.release(); },
+  };
 }

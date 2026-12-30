@@ -352,8 +352,6 @@ export class WakeCollars implements WakeCollarService {
     this.mesh.receiveShadow = false;
     this.mesh.visible = false;
     this.mesh.raycast = () => {};
-    // Zero-latency flush right before Three.js draws the collars (after FleetSystem.update has pushed frame N's hulls)
-    this.mesh.onBeforeRender = () => { this.flush(); };
   }
 
   get enabled(): boolean { return this.active; }
@@ -390,7 +388,10 @@ export class WakeCollars implements WakeCollarService {
     this.mesh.visible = true;
   }
 
-  /** Upload all instances pushed this frame immediately before draw. */
+  /**
+   * Upload every instance pushed this frame (OceanService.flushPostFleet: after the last system updates, before the
+   * draw). Three uploads attributes while it collects the scene, so an onBeforeRender flush would land a frame late.
+   */
   flush(): void {
     this.wbPress.value = woodblockLiveryActive() ? 1 : 0;
     if (this.wbPress.value > 0) wbWakeInkColor(this.wbInk.value, this.night.value);

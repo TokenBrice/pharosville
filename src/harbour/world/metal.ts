@@ -80,6 +80,8 @@ void hbMetalCap(inout vec3 spec, float metal) {
 }
 // sky reflection, golden low-sun sheen, sparse static hammered glints, night moonlight sheen & Pharos firelight catch
 vec3 hbMetalLight(float metal, vec3 albedo, vec3 n, vec3 v, float rough, vec3 specLit, vec3 fireLight) {
+  // the glints' footprint, hoisted: metalness varies per fragment, and derivatives need uniform control flow
+  float fine = hbFine(fwidth(vHbLocal.x) + fwidth(vHbLocal.y), 0.66);
   if (metal <= 0.0) return vec3(0.0);
   vec3 col = hbEnvSpec(n, v, rough, 0.65) * albedo * metal * mix(1.15, 0.36, uNight);
   vec3 refl = reflect(-v, n);
@@ -91,7 +93,6 @@ vec3 hbMetalLight(float metal, vec3 albedo, vec3 n, vec3 v, float rough, vec3 sp
   // sparse static specular glints hashed per object-space cell and facet
   vec3 cell = floor(vHbLocal * 3.0) + floor(vHbLocalN * 5.0) * 7.0;
   float pick = step(0.86, hbWhite(cell + 211.0));
-  float fine = hbFine(fwidth(vHbLocal.x) + fwidth(vHbLocal.y), 0.66);
   col += uHbSunColor * normalize(albedo + 0.15) * pow(rl, 140.0) * pick * fine * lit * metal * 0.28;
   // subtle silver moonlight grazing catch on metals at night
   if (uNight > 0.05 && uHbSunDir.y > 0.02) {

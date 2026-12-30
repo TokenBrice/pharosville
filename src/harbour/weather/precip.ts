@@ -105,7 +105,8 @@ uniform vec4 uSheets;         // E25 (M+): gust downwind x, z, gust clock (s), s
 attribute vec4 aSeed;
 uniform float uSnowFrac;      // share of the drawn instances that are snow
 uniform vec3 uFall;           // rain fall (m/s), snow fall (m/s), streak exposure (s)
-uniform vec2 uWindV;          // drift (m/s) on xz
+uniform vec2 uWindV;          // drift (m/s) on xz: the lean
+uniform vec2 uDrift;          // the ground the drift has covered (m, wrapped): a changing wind never moves a held print
 uniform vec2 uSize;           // rain width (px), flake radius (m)
 uniform vec2 uViewport;
 uniform vec3 uCam;
@@ -133,10 +134,10 @@ void main() {
     vel = vec3(uWindV.x * 1.1, -uFall.y * (0.65 + 0.7 * h), uWindV.y * 1.1);
     float sw = uBoxSize.y * 0.006 * (0.5 + h);
     vec3 swirl = vec3(sin(uPTime * (0.7 + h) + aSeed.x * 40.0), 0.0, cos(uPTime * (0.55 + 0.6 * h) + aSeed.z * 40.0)) * sw;
-    p = wrapBox(base + vel * uPTime + swirl);
+    p = wrapBox(base + vec3(uDrift.x * 1.1, vel.y * uPTime, uDrift.y * 1.1) + swirl);
   } else {
     vel = vec3(uWindV.x, -uFall.x * (0.8 + 0.4 * h), uWindV.y);
-    p = wrapBox(base + vel * uPTime);
+    p = wrapBox(base + vec3(uDrift.x, vel.y * uPTime, uDrift.y));
   }
   float fade = faceFade(p);
   float depth = dot(p - uCam, normalize(-vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2])));
@@ -329,7 +330,7 @@ void main() {
     float exposure = smoothstep(-0.35, 0.85, dot(outN, -SPRAY_SWELL_DIR));
     float impScale = mix(0.55, 1.25, exposure);
     // Lock plume eruptions to arriving 62 m swell crests (hbSwellPhase) + staggered steep-chop harmonic
-    float swCyc = (-hbSwellPhase(aAnchor.xy, uPTime) + 1.5707963) / 6.2831853;
+    float swCyc = (-hbSwellPhase(aAnchor.xy, uOceanOn > 0.5 ? uTime : uPTime) + 1.5707963) / 6.2831853;
     float cyc = swCyc * (1.0 + step(0.52, aSeed.y)) + (aSeed.x - 0.5) * 0.18;
     float rawLife = fract(cyc);
     float waveId = floor(cyc);
@@ -611,7 +612,7 @@ export class Precipitation {
       uniforms: {
         ...this.common,
         ...(this.needleWind ? { uWindV: this.needleWind, uNeedleCol: { value: new THREE.Color(RAIN_NEEDLE_HEX) } } : {}),
-        uSnowFrac: { value: 0 }, uFall: { value: new THREE.Vector3(60, 6, 0.036) }, uSize: { value: new THREE.Vector2(0.7, 0.6) },
+        uDrift: { value: new THREE.Vector2() }, uSnowFrac: { value: 0 }, uFall: { value: new THREE.Vector3(60, 6, 0.036) }, uSize: { value: new THREE.Vector2(0.7, 0.6) },
         uViewport: { value: new THREE.Vector2(800, 500) }, uNearFade: { value: 100 },
         uRainAlpha: { value: 0.16 }, uSnowDrive: { value: 0 },
         uDepthK: { value: new THREE.Vector4(1e9, 2e9, 1, 1) }, uSheets: { value: new THREE.Vector4() },
@@ -753,6 +754,7 @@ export class Precipitation {
     const size = this.common.uBoxSize.value.set(S * 1.25, rainBoxHeight(cam.y), S * 1.25);
     this.common.uBoxMin.value.set(cx - size.x / 2, 0, cz - size.z / 2);
     // reduced motion: hold the print phase (a static density print); on release, continue from it
+    const printed = this.printTime;
     if (f.reduced) this.held = true;
     else {
       if (this.held) { this.held = false; this.printOffset = f.time - this.printTime; }
@@ -778,6 +780,9 @@ export class Precipitation {
     if (this.needleWind) {
       woodblockNeedleDrift(f.wind, fu.uFall.value.x, this.needleWind.value).lerp(this.common.uWindV.value as THREE.Vector2, fu.uSnowFrac.value);
     }
+    // wrapped at a whole number of boxes for the rain (10) and the snow (11, its drift × 1.1)
+    const wind = fu.uWindV.value as THREE.Vector2, drift = fu.uDrift.value as THREE.Vector2, dPrint = this.printTime - printed;
+    drift.set((drift.x + wind.x * dPrint) % (10 * size.x), (drift.y + wind.y * dPrint) % (10 * size.z));
     fu.uSize.value.set(0.56 + 0.44 * rain01, 0.0006 * S);
     fu.uSnowDrive.value = Math.min(1, Math.max(0, (f.wind.length() - 0.5) / 0.5));
     fu.uViewport.value.set(f.viewport.x / 2, f.viewport.y / 2);

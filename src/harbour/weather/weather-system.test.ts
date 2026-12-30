@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { RAIN_WB_STORM_VALUE, rainAmbientGrade } from "./weather-system";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EngineContext, FrameState } from "../engine/types";
+import { createWorldUniforms } from "../engine/uniforms";
+import * as oceanTextures from "../ocean/textures";
+import { dewUniforms } from "./dew";
+import { Precipitation } from "./precip";
+import { RAIN_WB_STORM_VALUE, rainAmbientGrade, WeatherSystem } from "./weather-system";
 import { WB_STORM_VALUE } from "../world/woodblock-materials";
 
 describe("S41 rain / splash ambient follows the sky's storm grade and gloom", () => {
@@ -141,4 +146,100 @@ describe("P3-03 the bow (and its rainbowApex) is gone one frame after the readin
       bow.dispose();
     });
   }
+});
+
+describe("WeatherSystem lifecycle", () => {
+  const LUNATION_MS = 29.530588853 * 86_400_000;
+  /** The dome's own calendar: a new moon, and the full moon half a lunation on. */
+  const NEW_MOON = Date.UTC(2000, 0, 6, 18, 14);
+  const square = (r: number): Array<[number, number]> => [[-r, -r], [r, -r], [r, r], [-r, r]];
+
+  async function mount(over: { level?: number; island?: unknown; coastAt?: (x: number, z: number) => number } = {}) {
+    vi.stubGlobal("location", { search: "", hash: "" });
+    const noise = new THREE.Texture(), release = vi.fn();
+    vi.spyOn(oceanTextures, "acquireFxTextures").mockResolvedValue({ noise, release });
+    const level = over.level ?? 0;
+    const services = new Map<string, unknown>([
+      ["layout", { version: 3, bounds: { min: [-300, 0, -300], max: [300, 50, 300] }, landmarks: [], island: over.island }],
+      ["ocean", {
+        coastAt: over.coastAt ?? (() => 200),
+        shared: {
+          uTime: { value: 0 }, uSea: { value: new THREE.Vector4() }, uSdf: { value: noise }, uSdfBounds: { value: new THREE.Vector4() },
+          uSceneCenter: { value: new THREE.Vector2() }, uMainlandFade: { value: 0 },
+        },
+      }],
+      ["readings", { weather: { level, band: null, coverageKey: "a" }, fog: 0 }],
+    ]);
+    const camera = new THREE.PerspectiveCamera(30, 1.6, 1, 5000);
+    camera.position.set(0, 120, 400); camera.lookAt(0, 0, 0); camera.updateMatrixWorld();
+    const ctx = {
+      scene: new THREE.Scene(), camera, services, rig: { distance: 650, target: new THREE.Vector3() },
+      renderer: { domElement: { width: 1600, height: 1000 } }, uniforms: createWorldUniforms(),
+      timeOfDay: { hour: 12, exposure: 0, grade: { gain: [1, 1, 1], lift: [0, 0, 0], warmSat: 1 } },
+    } as unknown as EngineContext;
+    const weather = new WeatherSystem();
+    await weather.init(ctx);
+    let elapsed = 0;
+    const step = (nowMs = NEW_MOON) => { elapsed += 0.05; weather.update({ elapsed, delta: 0.05, nowMs } as FrameState, ctx); };
+    return { ctx, weather, step, camera, release };
+  }
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("mounts its five draws and hands everything back, the shared dew included", async () => {
+    const { ctx, weather, step, release } = await mount({ level: 3 });
+    expect(ctx.scene.children).toHaveLength(5);
+    step(); step();
+    expect(ctx.services.get("weather")!.state.level).toBeCloseTo(3, 6);
+    dewUniforms.uHbDew.value.set(0.6, 0.3);
+    weather.dispose(ctx);
+    expect(ctx.scene.children).toHaveLength(0);
+    expect(ctx.services.has("weather")).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(dewUniforms.uHbDew.value.toArray()).toEqual([0, 0]);
+    expect(() => { weather.dispose(ctx); step(); }).not.toThrow();
+  });
+
+  it("reads the moon off the frame's clock, never the wall clock", async () => {
+    vi.spyOn(Date, "now").mockReturnValue(NEW_MOON + LUNATION_MS / 2);
+    const lit = async (nowMs: number) => {
+      const { ctx, weather, step } = await mount();
+      step(nowMs);
+      const k = (weather as unknown as { moonIllum: number }).moonIllum;
+      weather.dispose(ctx);
+      return k;
+    };
+    expect(await lit(NEW_MOON)).toBeLessThan(0.02);
+    expect(await lit(NEW_MOON + LUNATION_MS / 2)).toBeGreaterThan(0.98);
+  });
+
+  it("leaves the flash at the strike's world bearing while the camera turns away", async () => {
+    const { ctx, weather, step, camera } = await mount({ level: 4 });
+    const bolt = (weather as unknown as { lightning: { strikeNow(): void } }).lightning, svc = ctx.services.get("weather")!;
+    bolt.strikeNow();
+    step();
+    const struck = svc.flash.azimuth;
+    expect(svc.lightning).toBeGreaterThan(0);
+    camera.rotateY(0.7); camera.updateMatrixWorld();
+    step();
+    expect(svc.lightning).toBeGreaterThan(0);
+    expect(svc.flash.azimuth).toBe(struck);
+    weather.dispose(ctx);
+  });
+
+  it("anchors surf on every side of a closed coast, and never joins a breakwater's two ends", async () => {
+    const inside = (x: number, z: number) => Math.max(Math.abs(x), Math.abs(z)) < 100;
+    const breakwater: Array<[number, number]> = [[-300, 300], [0, 200], [300, 300]];
+    const { ctx, weather, step } = await mount({
+      island: { coast: square(100), breakwater }, coastAt: (x, z) => (inside(x, z) ? -20 : 60),
+    });
+    const spy = vi.spyOn(Precipitation.prototype, "setSprayAnchors");
+    step();
+    const anchors = spy.mock.calls[0]![0];
+    for (const [ax, i] of [[-102, 0], [102, 0], [-102, 1], [102, 1]] as const) {
+      expect(anchors.some((p) => Math.abs(p[i] - ax) < 0.01), `side ${ax}/${i}`).toBe(true);
+    }
+    // the chord between the breakwater's tips (z = 300, x ≈ 0) stays open water
+    expect(anchors.some((p) => Math.abs(p[0]) < 200 && p[1] > 290)).toBe(false);
+    weather.dispose(ctx);
+  });
 });

@@ -243,6 +243,8 @@ export class Lightning {
   /** Flash position on the band (deg, relative to the view at the strike). */
   flashTh = 0;
   flashE = 2;
+  /** World azimuth of the flash (rad), fixed at the strike: the camera may turn while it fades. */
+  flashAz = 0;
   forced = false;
   /** The last strike back-lit the Pharos (v3 DEWS DANGER). */
   backlit = false;
@@ -289,6 +291,7 @@ export class Lightning {
     const top = Math.min(Math.max(1.6, f.bandTopDeg * (0.55 + 0.4 * near)), 9);
     // v3 back-light: the deck flashes right behind the tower (low in the band, where its silhouette stands)
     this.flashTh = this.backlit ? behind! : this.th; this.flashE = this.backlit ? top * 0.6 : top * 0.82;
+    this.flashAz = f.fwdAz + THREE.MathUtils.degToRad(this.flashTh);
     this.mat.uniforms.uTopE.value = top;
     this.restrike = R() < 0.65 ? 0.08 + R() * 0.07 : -1;
     const bolts = buildBolt(0, this.th, top, R);

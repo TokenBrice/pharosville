@@ -467,7 +467,7 @@ void main() {
   if (uWbDetail > 0.75) {
     float padY = wp.y / ${f(WB_PINE_TIERS.padM)} + 0.3 * sin(wp.x * 0.55 + 1.3 * sin(wp.z * 0.43));
     float under = (1.0 - smoothstep(0.0, 0.28, fract(padY))) * wbCarveFade(fwidth(padY)) * evg;
-    float rimK = pow(1.0 - abs(dot(n, V)), 3.0) * smoothstep(0.1, 0.6, dot(-V, L)) * smoothstep(-0.1, 0.4, n.y)
+    float rimK = pow(max(1.0 - abs(dot(n, V)), 0.0), 3.0) * smoothstep(0.1, 0.6, dot(-V, L)) * smoothstep(-0.1, 0.4, n.y)
       * smoothstep(0.02, 0.15, L.y) * (1.0 - uNight) * smoothstep(0.5, 0.92, uAizuriSat) * shadowWash * evg;
     light = clamp(light - ${f(WB_PINE_TIERS.shade)} * under + ${f(WB_PINE_TIERS.rim)} * rimK, 0.0, fCap);
     albedo *= mix(vec3(1.0), wbHue(uWbSunTint, 0.6) * 1.04, rimK * ${f(WB_PINE_TIERS.rimTint)});

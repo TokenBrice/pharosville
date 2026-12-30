@@ -191,13 +191,13 @@ export class WeatherSystem implements WorldSystem {
     const ocean = ctx.services.get("ocean");
     if (!layout || !ocean) return;
     this.anchorsBuilt = true;
-    const lines: Array<Array<[number, number]>> = [];
+    const lines: Array<{ pts: Array<[number, number]>; closed: boolean }> = [];
     const isl = layout.island;
-    if (isl?.coast) lines.push(isl.coast as Array<[number, number]>);
-    for (const l of [isl?.breakwater, isl?.mole]) if (l?.length) lines.push(l as Array<[number, number]>);
-    for (const p of isl?.islets ?? []) lines.push(p as Array<[number, number]>);
+    if (isl?.coast) lines.push({ pts: isl.coast as Array<[number, number]>, closed: true });
+    for (const l of [isl?.breakwater, isl?.mole]) if (l?.length) lines.push({ pts: l as Array<[number, number]>, closed: false });
+    for (const p of isl?.islets ?? []) lines.push({ pts: p as Array<[number, number]>, closed: true });
     const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
-    if (shoals?.length) lines.push(shoals);
+    if (shoals?.length) lines.push({ pts: shoals, closed: true });
     // the sheltered bay (the harbours' water) gets no surf
     const bay = (isl?.bay ?? []) as Array<[number, number]>;
     const inBay = (x: number, z: number) => {
@@ -210,9 +210,9 @@ export class WeatherSystem implements WorldSystem {
     };
     const out: Array<[number, number, number, number]> = [];
     const STEP = 9;
-    for (const line of lines) {
-      for (let i = 1; i < line.length; i++) {
-        const [ax, az] = line[i - 1], [bx, bz] = line[i];
+    for (const { pts, closed } of lines) {
+      for (let i = 1; i < pts.length + (closed ? 1 : 0); i++) {
+        const [ax, az] = pts[i - 1], [bx, bz] = pts[i % pts.length];
         const len = Math.hypot(bx - ax, bz - az);
         if (len < 1e-3) continue;
         const nx = -(bz - az) / len, nz = (bx - ax) / len;
@@ -253,7 +253,7 @@ export class WeatherSystem implements WorldSystem {
     // W07: tonight's moon (decorative calendar, ?moon= in dev) can hang the recovery as a moonbow
     if (this.elapsed - this.moonAt > 60 || this.moonAt < 0) {
       this.moonAt = this.elapsed;
-      this.moonIllum = moonIllumination(parseMoonOverride((k) => this.q.get(k)) ?? moonAge(Date.now()));
+      this.moonIllum = moonIllumination(parseMoonOverride((k) => this.q.get(k)) ?? moonAge(frame.nowMs));
     }
     const moonUp = moonbowLight(this.moonIllum, U.uNight.value);
     // dev ?front=<band>[&frontAt=0..1]: load on the current weather, then 2.5 s later a reading at <band> arrives
@@ -353,7 +353,7 @@ export class WeatherSystem implements WorldSystem {
       ...(this.woodblock ? { backlightTh: backlightBearing(true, s.band, pharosTh, halfH) } : {}),
     });
     U.uLightning.value = this.lightning.flash;
-    this.flash.azimuth = fwdAz + THREE.MathUtils.degToRad(this.lightning.flashTh);
+    this.flash.azimuth = this.lightning.flashAz;
     this.flash.elevation = this.lightning.flashE;
 
     // ---- precipitation + splashes + storm spray
@@ -430,6 +430,7 @@ export class WeatherSystem implements WorldSystem {
     this.rainbow = null;
     this.fx?.release();
     this.fx = null;
+    dewUniforms.uHbDew.value.set(0, 0);
     ctx.services.delete("weather");
   }
 }

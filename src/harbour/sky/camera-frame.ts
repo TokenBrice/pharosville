@@ -13,7 +13,7 @@ export class SkyCameraFrame {
     resolution: new THREE.Vector2(), fov: 0, aspect: 0,
   };
   /** bandInFrame: the pretend horizon band's top edge shows in the frame (the legacy card would be visible on v1/v2). */
-  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, rightX: 1, rightZ: 0, lateralDeg: 0, bandInFrame: false };
+  readonly geometry = { fwdAz: 0, vfov: 0, halfH: 0, pitch: 0, R: 1500, depr: 0, lateralDeg: 0, bandInFrame: false };
   private readonly tmp = new THREE.Vector3();
 
   syncLayout(layout: HarbourLayout | undefined): void {
@@ -67,7 +67,7 @@ export class SkyCameraFrame {
     const lateral = rig.target.x * rightX + rig.target.z * rightZ;
     const geometry = this.geometry;
     geometry.fwdAz = fwdAz; geometry.vfov = vfov; geometry.halfH = halfH; geometry.pitch = pitch;
-    geometry.R = R; geometry.depr = depr; geometry.rightX = rightX; geometry.rightZ = rightZ;
+    geometry.R = R; geometry.depr = depr;
     geometry.lateralDeg = (lateral / 1) * (180 / Math.PI);
     geometry.bandInFrame = yTop > 0;
     return true;

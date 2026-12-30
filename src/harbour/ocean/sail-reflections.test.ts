@@ -139,3 +139,39 @@ describe("calligraphic sail reflections (moved from the woodblock renderer suite
     expect(reflectionOpacity(1, 0)).toBe(0);
   });
 });
+
+describe("the stand-in sea textures", () => {
+  /** Three's WebGLTextures holds one dispose listener per renderer on every texture it has staged. */
+  const stage = (sys: SailReflectionSystem) => {
+    const live = new Set<THREE.Texture>();
+    for (const u of Object.values(sys.material.uniforms)) {
+      const tex = u.value as unknown;
+      if (!(tex instanceof THREE.Texture)) continue;
+      const onDispose = () => { tex.removeEventListener("dispose", onDispose); live.delete(tex); };
+      tex.addEventListener("dispose", onDispose);
+      live.add(tex);
+    }
+    return live;
+  };
+
+  it("belong to one system, so no mount leaves its renderer listening", () => {
+    const seen = new Set<THREE.Texture>();
+    for (let mount = 0; mount < 3; mount++) {
+      const sys = new SailReflectionSystem(2), live = stage(sys);
+      expect(live.size).toBe(2);
+      for (const tex of live) { expect(seen.has(tex)).toBe(false); seen.add(tex); }
+      sys.dispose();
+      expect(live.size).toBe(0);
+    }
+  });
+
+  it("are freed after the ocean's own textures take over, which stay the ocean's to dispose", () => {
+    const sys = new SailReflectionSystem(2), standIns = stage(sys), shared = sea();
+    sys.bindSea(shared);
+    const ocean = stage(sys);
+    expect(ocean.size).toBe(2);
+    sys.dispose();
+    expect(standIns.size).toBe(0);
+    expect(ocean).toEqual(new Set([shared.uSdf.value, shared.uWakeLive.value]));
+  });
+});

@@ -335,9 +335,13 @@ export class WeatherDirector {
           // DEWS observed membership changed: rebaseline peak so losing a stressed coin never celebrates recovery
           this.observedPeak = observed >= 0 ? observed : 0;
           this.peakBandLevel = observed >= 2 ? observed : 0;
-          this.lastBandLevel = observed >= 0 ? observed : null;
+          // the shown band re-seeds the latch below: a storm only just reported over calm weather is no crossing
+          this.lastBandLevel = null;
           this.rainbowLeft = 0;
           s.recovery = null;
+          // the bow and the recovery's sunbreaks drop with the words, as on a stale reading (never a 25 s fade)
+          s.rainbow = 0;
+          s.breaks = Math.min(s.breaks, this.stormBreaks);
         }
         this.lastCoverageKey = input.coverageKey;
       }
@@ -359,7 +363,7 @@ export class WeatherDirector {
       // clearing line when easing); the local weather turns as it passes overhead. Smaller moves, and reduced
       // motion, ease in place: the shown level moves slowly, so every channel crosses the bands in order.
       const f = this.front;
-      if (f && Math.abs(input.level - f.to) > 0.1) this.front = null;
+      if (f && (Math.abs(input.level - f.to) > 0.1 || (input.still && input.frontPin == null))) this.front = null;
       if (!this.front && !input.still && Math.abs(input.level - current) >= FRONT_MIN) {
         this.front = { from: current, to: input.level, progress: 0 };
       }

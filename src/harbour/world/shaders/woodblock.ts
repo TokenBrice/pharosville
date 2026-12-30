@@ -417,7 +417,8 @@ const srgbToLinCh = (v: number) => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.0
 
 /**
  * CPU twin of `wbScarletGuard` (linear RGB): clamps sRGB HSL saturation to `WB_SCARLET_GUARD.maxSaturation` in `[335°, 36°)`
- * (`maxSaturation` lowers the ceiling for a CPU blend that must clear the rule after 8-bit rounding).
+ * (`maxSaturation` lowers the ceiling for a CPU blend that must clear the rule after 8-bit rounding). HDR colours keep
+ * their scale, so a highlight is as bright just inside the guarded hues as just outside them.
  */
 export function scarletGuard(rgb: readonly [number, number, number], maxSaturation: number = WB_SCARLET_GUARD.maxSaturation): [number, number, number] {
   const scale = Math.max(rgb[0], rgb[1], rgb[2], 1);
@@ -432,7 +433,7 @@ export function scarletGuard(rgb: readonly [number, number, number], maxSaturati
   const hDeg = (h * 60 + 360) % 360;
   if (hDeg < WB_SCARLET_GUARD.minHueDeg && hDeg >= WB_SCARLET_GUARD.maxHueDeg) return [rgb[0], rgb[1], rgb[2]];
   const k = maxSaturation / s;
-  return g.map((v) => srgbToLinCh(l + (v - l) * k)) as [number, number, number];
+  return g.map((v) => srgbToLinCh(l + (v - l) * k) * scale) as [number, number, number];
 }
 
 /** CPU twin of wbPastelCap at full strength: HSL saturation of a red-led display colour capped in gamma space. */
@@ -873,7 +874,7 @@ vec3 wbScarletGuard(vec3 c) {
   float hDeg = h * 60.0;
   if (hDeg < ${f(WB_SCARLET_GUARD.minHueDeg)} && hDeg >= ${f(WB_SCARLET_GUARD.maxHueDeg)}) return c;
   vec3 capped = vec3(l) + (g - vec3(l)) * (${f(WB_SCARLET_GUARD.maxSaturation)} / s);
-  return mix(capped / 12.92, pow((capped + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), capped));
+  return mix(capped / 12.92, pow((capped + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), capped)) * scale;
 }
 `;
 

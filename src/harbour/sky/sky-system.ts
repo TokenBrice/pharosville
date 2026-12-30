@@ -17,7 +17,7 @@ import {
 } from "../season/calendar";
 import { sunElevationDeg, twilightWindow, type TwilightWindow } from "./twilight";
 import { getBeamUniforms } from "../beam/uniforms";
-import type { WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
+import type { skyFrontAhead, WoodblockSkyDome, WoodblockSkyState } from "./woodblock-sky";
 import { seasonSkyUniform } from "./season-sky";
 import type { LinearMood } from "../world/woodblock-materials";
 import type { HarbourLayout } from "../layout/types";
@@ -27,11 +27,15 @@ import type { HarbourLayout } from "../layout/types";
  * grade of its last update, at this camera pitch) into woodblockGlobals.uWbHorizonHaze — every woodblock surface's
  * aerial haze — and the same colour ÷ uWbExposure into the scene-linear world haze (`worldHaze`, uHaze), which the v3
  * sea's storm mist, the kit's aerial tint and the flags read before the composite multiplies by that exposure. Stone,
- * sea and sky therefore print one horizon colour, day and night, calm and DANGER.
+ * sea and sky therefore print one horizon colour, day and night, calm and DANGER. `exposure`: this frame's own; the
+ * shared uniform only takes it later in the frame (PostChain.update), so mid-frame it still holds the last one.
  */
-export function publishHorizonHaze(dome: Pick<WoodblockSkyDome, "horizonHaze">, pitchRad: number, worldHaze: THREE.Color): THREE.Color {
+export function publishHorizonHaze(
+  dome: Pick<WoodblockSkyDome, "horizonHaze">, pitchRad: number, worldHaze: THREE.Color,
+  exposure = woodblockGlobals.uWbExposure.value,
+): THREE.Color {
   const haze = dome.horizonHaze(woodblockGlobals.uWbHorizonHaze.value, pitchRad);
-  return worldHaze.copy(haze).multiplyScalar(1 / Math.max(woodblockGlobals.uWbExposure.value, 1e-3));
+  return worldHaze.copy(haze).multiplyScalar(1 / Math.max(exposure, 1e-3));
 }
 
 /**
@@ -135,24 +139,6 @@ export function domeSunPaintedDir(hour: number, sunY: number, out = new THREE.Ve
 /** The painted sun's day: it rises and sets with the dawn / dusk split's own hours. */
 export const DOME_SUN_DAY = { rise: DAWN_DUSK_SUN_SPLIT.rise, set: DAWN_DUSK_SUN_SPLIT.set } as const;
 
-/** Narrow (kakemono) frames: the moon stays this far (deg) inside the card's edge, yet never nearer the lantern than half the offset. */
-const MOON_EDGE_DEG = 2.6;
-
-/**
- * The painted moon's station (deg from the forward azimuth, + = east/right) clear of the Pharos lantern's (v3).
- * A station already WOODBLOCK_MOON_EAST_DEG clear (or a lantern outside the frame) is kept; otherwise the moon moves
- * that far east of the lantern, or — on a frame too narrow for it — to the card's east edge if that still clears
- * half the offset, else as far west of the lantern.
- */
-export function moonStationClearOfLantern(moonDeg: number, lanternDeg: number, halfWidthDeg: number): number {
-  const clear = WOODBLOCK_MOON_EAST_DEG;
-  if (Math.abs(moonDeg - lanternDeg) >= clear || Math.abs(lanternDeg) > halfWidthDeg) return moonDeg;
-  const edge = halfWidthDeg - MOON_EDGE_DEG;
-  if (lanternDeg + clear <= edge) return lanternDeg + clear;
-  if (lanternDeg + clear / 2 <= edge) return edge;
-  return Math.max(-edge, Math.min(moonDeg, lanternDeg - clear / 2));
-}
-
 export class SkySystem implements WorldSystem {
   readonly name = "sky";
   private fx: FxTextures | undefined;
@@ -180,13 +166,11 @@ export class SkySystem implements WorldSystem {
   };
   private front: SkyFront | null = null;
   /** +1: the front travels toward +th (it comes from the left of the view); fixed when it starts */
-  private frontSide = 1;
   private readonly moonDir = new THREE.Vector3();
   /** v3: the painted sun's world direction (domeSunPaintedDir), shared by the dome disc, the glint and the god-ray anchor */
   private readonly paintedSun = new THREE.Vector3();
   private readonly strikeDir = new THREE.Vector3();
   private readonly sunProj = new THREE.Vector3();
-  private readonly lanternDir = new THREE.Vector3();
   private readonly tmpC = new THREE.Color();
   private shadowDrift = (Date.now() / 1000) % 5000;
   /** W04: tonight's moon (age days, illuminated fraction); recomputed once a minute */
@@ -203,8 +187,9 @@ export class SkySystem implements WorldSystem {
   private domeCloudDrift = 0;
   /** v3: the dome moon's world azimuth station (rad), east of the lantern (domeMoonStationAz) */
   private moonStationAz: number | null = null;
-  /** v3: the Pharos lantern's ground point (x, z), which the painted moon keeps clear of. */
-  private lantern: THREE.Vector2 | null = null;
+  /** The dome's own front test (woodblock-sky.ts stays a lazy chunk). */
+  private frontAhead: typeof skyFrontAhead | null = null;
+  private readonly moonPainted = new THREE.Vector3();
 
   async init(ctx: EngineContext): Promise<void> {
     this.camera.syncLayout(ctx.services.get("layout"));
@@ -222,7 +207,7 @@ export class SkySystem implements WorldSystem {
     const svc: SkyService = {
       setCloudCover: (v, now) => { this.cover = THREE.MathUtils.clamp(v, 0, 1); if (now) this.coverS = this.cover; },
       setWind: (v, now) => { this.wind = THREE.MathUtils.clamp(v, 0, 1); if (now) this.windS = this.wind; },
-      setFront: (f) => { if (f && !this.front) this.frontSide = 0; this.front = f; },
+      setFront: (f) => { this.front = f; },
       shared: this.shared,
       horizonDistance: () => Math.max(this.camera.geometry.R, 3600),
     };
@@ -243,15 +228,14 @@ export class SkySystem implements WorldSystem {
    * v3: the world-azimuth woodblock dome is the whole sky. The legacy card is never constructed or attached.
    */
   private async initWoodblockDome(ctx: EngineContext): Promise<void> {
-    const [{ WoodblockSkyDome }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
+    const [{ WoodblockSkyDome, skyFrontAhead: frontAhead }, mood] = await Promise.all([import("./woodblock-sky"), import("../world/woodblock-materials")]);
     this.moodOf = mood;
+    this.frontAhead = frontAhead;
     this.dome = new WoodblockSkyDome(0);
     this.dome.setLite(ctx.services.get("quality")?.tier === "low");
     // the PSI beam lights the storm deck's underside on Alert+ nights: the dome reads the beam's own uniforms
     this.dome.bindBeam(getBeamUniforms(ctx));
     ctx.scene.add(this.dome.mesh);
-    const pharos = ctx.services.get("layout")?.landmarks?.find((l) => l.id === "pharos")?.position;
-    this.lantern = pharos ? new THREE.Vector2(pharos[0], pharos[2]) : null;
     this.moonStationAz = domeMoonStationAz(ctx.services.get("layout"));
     this.domeMood = mood.blendMood({ noon: 1 });
     this.domeState = {
@@ -391,7 +375,7 @@ export class SkySystem implements WorldSystem {
 
     // Only the horizon geometry is cached; all hour/weather/glint/cloud work below stays live.
     this.camera.update(ctx);
-    const { fwdAz, halfH, pitch, R, depr, rightX, rightZ } = this.camera.geometry;
+    const { fwdAz, pitch, R, depr } = this.camera.geometry;
 
     // ---- clouds: wind drifts the dome's clouds eastward round the whole circle in world azimuth (rad)
     this.clock ??= new MotionClock(ensureMotionService(ctx));
@@ -400,15 +384,13 @@ export class SkySystem implements WorldSystem {
     // W08 one wind: the wind direction (uWindVec, the way the hulls lie) with a slow wobble
     const wv0 = W.uWindVec.value;
     const wdA = (wv0.lengthSq() > 1e-6 ? Math.atan2(wv0.y, wv0.x) : -0.6) + 0.15 * Math.sin(driftT * 0.01);
-    const across = Math.cos(wdA) * rightX + Math.sin(wdA) * rightZ;
-    this.domeCloudDrift = (this.domeCloudDrift + (0.0006 + 0.0028 * this.windS) * dt * live) % (2 * Math.PI);
-    // ---- W01 the front: it comes from the upwind side of the view and sweeps across the band
-    const fr = this.front;
-    if (fr && this.frontSide === 0) this.frontSide = across >= 0 ? 1 : -1;
-    const fL = halfH / D2R + 14;
-    const lineTh = fr ? this.frontSide * (-fL + 2 * fL * fr.progress) : 0;
-    const coverAt = (th: number) => !fr ? this.coverS
-      : THREE.MathUtils.lerp(fr.coverFrom, fr.coverTo, 1 - THREE.MathUtils.smoothstep(this.frontSide * (th - lineTh), -3, 3));
+    const windX = Math.cos(wdA), windZ = Math.sin(wdA);
+    // wrapped at a whole number of turns for every bank: the high scrolls drift at 0.55 (20 turns are 11 of theirs)
+    this.domeCloudDrift = (this.domeCloudDrift + (0.0006 + 0.0028 * this.windS) * dt * live) % (20 * 2 * Math.PI);
+    // ---- W01 the front, where the dome paints it: the cover over a painted disc is the sky on its side of the line
+    const fr = this.front, camPos = ctx.camera.position;
+    const coverAt = (dir: THREE.Vector3) => !fr || !this.frontAhead ? this.coverS
+      : THREE.MathUtils.lerp(fr.coverTo, fr.coverFrom, this.frontAhead(dir, camPos, windX, windZ, fr.progress));
 
     // ---- sun & moon. The key light (uSunDir) is the sun by day and the moon by night (TimeOfDay);
     //      the painted discs are art-directed: the moon keeps style C's station (az 50, el 26), drifting slowly.
@@ -416,23 +398,13 @@ export class SkySystem implements WorldSystem {
     const night = W.uNight.value;
     const sunDir = W.uSunDir.value;
     styleCDirection(50 + (((hour + 12) % 24) - 10) * 4, 26 + Math.sin(((hour + 12) % 24) * 0.26) * 4, this.moonDir);
-    const relAz = (d: THREE.Vector3) => {
-      let a = Math.atan2(d.x, -d.z) - fwdAz;
-      a = Math.atan2(Math.sin(a), Math.cos(a));
-      return a / D2R;
-    };
     const elev = (d: THREE.Vector3) => Math.asin(THREE.MathUtils.clamp(d.y, -1, 1));
     const sunEl = elev(sunDir);
     domeSunPaintedDir(hour, sunDir.y, this.paintedSun);
-    // Keep the painted discs clear of the lantern and in the open saddle; the local seasonal clock still steers the real light.
-    const sunTh = Math.min(4.4 + 3.45 * Math.cos((hour - 12) * 0.31), Math.max(0, halfH / D2R - 2.1));
-    const moonTh0 = -2.8 + 1.1 * Math.sin(hour * Math.PI / 12);
-    const moonTh = this.lantern
-      ? moonStationClearOfLantern(moonTh0, relAz(this.lanternDir.set(this.lantern.x - ctx.camera.position.x, 0, this.lantern.y - ctx.camera.position.z)), halfH / D2R)
-      : moonTh0;
+    const moonPainted = this.domeMoonDir(this.moonPainted, hour).normalize();
     const sunVis = THREE.MathUtils.smoothstep(sunEl, -0.06, 0.04) * (1 - THREE.MathUtils.smoothstep(night, 0.35, 0.7));
     // the night overcast (skyNightDeck in the band shader): broken at WATCH, shut from ALERT up — the moon goes behind it
-    const moonCover = coverAt(moonTh);
+    const moonCover = coverAt(moonPainted);
     const nightClosed = THREE.MathUtils.smoothstep(moonCover, 0.2, 0.36) * THREE.MathUtils.smoothstep(night, 0.25, 0.75);
     const nightGaps = 1 - THREE.MathUtils.smoothstep(moonCover, 0.42, 0.58);
     const moonVis = THREE.MathUtils.smoothstep(night, 0.45, 0.9) * (1 - nightClosed * (1 - nightGaps));
@@ -443,10 +415,10 @@ export class SkySystem implements WorldSystem {
     const moonW = moonShown * this.u.uDiscK.value.y;
     const keyLum = Math.max(0.05, W.uSunColor.value.r * 0.3 + W.uSunColor.value.g * 0.59 + W.uSunColor.value.b * 0.11);
     // the storm deck hides the moon and the sun: their glitter on the sea goes with them
-    const deck = 1 - THREE.MathUtils.smoothstep(coverAt(sunTh), 0.38, 0.72);
+    const deck = 1 - THREE.MathUtils.smoothstep(coverAt(this.paintedSun), 0.38, 0.72);
     // v3: the glint lies under the dome's own painted sun / moon (world directions), never under a retired card station:
     // the liquid-gold ribbons run straight down the Passage beneath the low painted sun
-    if (moonW > sunW) this.domeMoonDir(this.shared.uGlintDir.value, hour).normalize();
+    if (moonW > sunW) this.shared.uGlintDir.value.copy(moonPainted);
     else this.shared.uGlintDir.value.copy(this.paintedSun).normalize();
     if (moonW > sunW) {
       // through a broken night deck the moon's path on the sea comes and goes: keep a little of it
@@ -458,7 +430,6 @@ export class SkySystem implements WorldSystem {
     this.shared.uHorizonDist.value = Math.max(R, ctx.rig.distance * 3.0, 3600);
     this.shared.uHorizonDepr.value = depr;
     // Project the dome's world-direction sun onto screen UV for ¼-res dawn/dusk effects and the beam anchor.
-    const camPos = ctx.camera.position;
     ctx.camera.updateMatrixWorld();
     this.sunProj.copy(this.paintedSun).normalize().multiplyScalar(R).add(camPos).project(ctx.camera);
     const sunScreenVis = this.sunProj.z < 1 && Number.isFinite(this.sunProj.x) && Number.isFinite(this.sunProj.y) ? sunW * deck : 0;
@@ -467,7 +438,7 @@ export class SkySystem implements WorldSystem {
     const twilightK = this.twilightK(ctx);
     this.updateNightSky(ctx);
     // one wind field: the weather director's direction with a slow wobble
-    this.shared.uWeatherSea.value.set(this.coverS, this.windS, Math.cos(wdA), Math.sin(wdA));
+    this.shared.uWeatherSea.value.set(this.coverS, this.windS, windX, windZ);
 
     // ---- storm grade (ALERT and above): slate sky, dimmer duller key light, greyer world, flatter grade.
     //      Runs after TimeOfDay and the readings binder wrote the uniforms, before the island copies them.
@@ -520,7 +491,7 @@ export class SkySystem implements WorldSystem {
     }
     // D3-04 one horizon (v3): after every storm / gloom grade above, the dome's own horizon pigment becomes the air the
     // woodblock surfaces fade into, and (÷ exposure: world uHaze is scene-linear) the sea's storm mist
-    if (this.dome) publishHorizonHaze(this.dome, pitch, W.uHaze.value);
+    if (this.dome) publishHorizonHaze(this.dome, pitch, W.uHaze.value, Math.pow(2, ctx.timeOfDay.exposure));
 
     // ---- drifting cloud shadows on land and sea (projected along the key light from ~600 m)
     const cs = cloudShadowUniforms;
@@ -561,6 +532,11 @@ export class SkySystem implements WorldSystem {
 
   dispose(ctx: EngineContext): void {
     if (this.dome) { ctx.scene.remove(this.dome.mesh); this.dome.dispose(); this.dome = null; }
+    // the shared cloud shadows outlive the sky: hand back its noise and clear every shadow it was casting
+    const cs = cloudShadowUniforms;
+    if (this.fx && cs.uCloudShadowTex.value === this.fx.noise) cs.uCloudShadowTex.value = null;
+    cs.uCloudShadow.value.w = cs.uCloudShadowF.value.w = cs.uCloudShadowS.value.w = 0;
+    cs.uCloudShadowG.value.y = cs.uCloudShadowG.value.z = 0;
     this.fx?.release();
     this.fx = undefined;
     ctx.services.delete("sky");

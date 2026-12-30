@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { assembleShader } from "../engine/shader-recipes";
 import { createWorldUniforms } from "../engine/uniforms";
+import { woodblockSoftclipRgb } from "../engine/woodblock-post";
 import { HarbourMaterials } from "../world/materials";
 import { scarletGuard, WB_INK_LUT, woodblockObjectId } from "../world/shaders/woodblock";
 import type { EmblemAtlas } from "./emblems";
@@ -147,7 +148,7 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(main.lastIndexOf("hbFlagGuard(c)")).toBeGreaterThan(main.lastIndexOf("hbAerial(c, vWorldP"));
     expect(main.indexOf("hbFlagGuard(c)")).toBeGreaterThan(main.indexOf("hbAerial(c, vWorldP"));
     expect(v3).toContain("vec3 d = c * e;");
-    expect(v3).toContain("return wbScarletGuard(d / k) / e;");
+    expect(v3).toContain("return wbScarletGuard(d / k) * k / e;");
     expect(main).toContain("isDistress ? c : hbFlagGuard(c)");
     // CPU twin: an orange house flag (H ~28°, legal pigment) under the golden dusk sun's warm wash lands in the alarm
     // band unguarded; guarded (at the press's exposures) it keeps its hue at HSL S <= 0.44, outside One Scarlet
@@ -157,17 +158,24 @@ describe("P2-07 the v3 house flags join Pass A (woodblock MRT)", () => {
     expect(isAlarmScarlet(hex(lit))).toBe(true);
     for (const e of [1, 1.4, 0.8]) {
       const d = lit.map((v) => v * e), k = Math.max(...d, 1);
-      const out = scarletGuard(d.map((v) => v / k) as [number, number, number]).map((v) => v / e);
+      const out = scarletGuard(d.map((v) => v / k) as [number, number, number]).map((v) => (v * k) / e);
       const shown = hex(out.map((v) => v * e));
       expect(isAlarmScarlet(shown), `${e}`).toBe(false);
       expect(hexToHsl(shown).s).toBeLessThanOrEqual(0.45);
     }
-    // HDR case (P3-v2 19c (1019,282)): linear d above 1.0 must not restore k and undo the saturation clamp
+    // HDR case (P3-v2 19c (1019,282)): the highlight keeps its scale (k comes back) for the press's hue-preserving
+    // softclip, as on the hulls. The clamp holds on the normalised colour; restored, this pixel prints a pale tan
+    // (#e4a874) whose HSL saturation climbs with its lightness, so bound its chroma: half the unguarded orange's
     {
       const d = [1.4414, 0.3658, 0.026] as const, k = Math.max(...d, 1);
-      const shown = hex(scarletGuard(d.map((v) => v / k) as [number, number, number]));
-      expect(isAlarmScarlet(shown)).toBe(false);
-      expect(hexToHsl(shown).s).toBeLessThanOrEqual(0.45);
+      const unit = scarletGuard(d.map((v) => v / k) as [number, number, number]), out = unit.map((v) => v * k);
+      expect(k).toBeGreaterThan(1);
+      expect(hexToHsl(hex(unit)).s).toBeLessThanOrEqual(0.45);
+      expect(isAlarmScarlet(hex(unit))).toBe(false);
+      const printed = woodblockSoftclipRgb(out as [number, number, number]);
+      expect(hex(printed)).toBe("#e4a874");
+      expect(hexToHsl(hex(printed)).chroma).toBeLessThan(0.6 * hexToHsl(hex(woodblockSoftclipRgb([...d]))).chroma);
+      out.forEach((v, i) => expect(v / unit[i]!).toBeCloseTo(k, 6));
     }
     // a distress flag of the reserved scarlet is untouched by construction, and still reads as One Scarlet
     expect(isAlarmScarlet(ALARM_SCARLET_BAND.distressFlagHex)).toBe(true);

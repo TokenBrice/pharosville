@@ -14,6 +14,7 @@ import { shoalCoordsCpu } from "./shaders/ocean-disp";
 import { OCEAN_FRAG } from "./ocean-material";
 import { hullSwellCache, pointSwellCache, SEA_STATES, waveHeight } from "./waves";
 import { lampWaveUniforms } from "../lights/lamp-wave";
+import { runupUniforms } from "../world/runup";
 import { FullscreenPass } from "./gpu-bake";
 
 vi.mock("./textures", () => ({ acquireFxTextures: async () => ({ noise: new THREE.Texture(), release() {} }) }));
@@ -130,6 +131,46 @@ describe("ocean feature preparation", () => {
       expect(material.uniforms.uRibbonsOn.value).toBe(targetTier === "low" ? 0 : 1);
     }
     system.dispose(ctx);
+  });
+
+  it("never leaves uWakeLive on the ribbon target a High / Medium crossing freed", async () => {
+    vi.spyOn(FullscreenPass.prototype, "render").mockImplementation(() => {});
+    const { quality, setTier } = makeQuality("high");
+    const ctx = makeCtx({ sea: [-1000, -1000, 1000, 1000], quality, renderer: {} as THREE.WebGLRenderer });
+    const system = new OceanSystem(); await system.init(ctx);
+    const material = (ctx.scene.getObjectByName("ocean") as THREE.Mesh).material as THREE.ShaderMaterial;
+    const ribbons = (system as unknown as { wakeRibbons: WakeRibbons }).wakeRibbons;
+    for (const tier of ["medium", "high", "medium"] as const) {
+      setTier(tier);
+      expect(material.uniforms.uWakeLive.value, tier).toBe(ribbons.texture);
+    }
+    system.dispose(ctx);
+  });
+});
+
+describe("the sea SDF fallback and the shared sea singletons", () => {
+  it("rejects a map that is not square, says so once, and re-bakes from the ground into one buffer", async () => {
+    sdfImageMock.mockImplementation(async () => ({ width: 2, height: 1, data: new Uint8Array(8), coast: new Uint8Array(2) }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const coast = [[-20, -20], [20, -20], [20, 20], [-20, 20]];
+    const ctx = makeCtx({ layout: { ...defaultLayout([-60, -60, 60, 60]), island: { coast, bay: [] } } });
+    const system = new OceanSystem(); await system.init(ctx);
+    expect(warn.mock.calls.filter(([m]) => String(m).includes("sea SDF unavailable"))).toHaveLength(1);
+    const internals = system as unknown as { sdfTex: THREE.DataTexture; sdfData: Uint8Array; rebuildFromGround(g: unknown): void };
+    const first = internals.sdfData;
+    internals.rebuildFromGround({ heights: new Float32Array([5, -5, -5, -5]), size: 2, bounds: [-60, -60, 60, 60] });
+    expect(internals.sdfData).not.toBe(first);
+    expect(internals.sdfTex.image.data).toBe(internals.sdfData);
+    expect((internals.sdfTex.mipmaps![0] as unknown as { data: Uint8Array }).data).toBe(internals.sdfData);
+    system.dispose(ctx);
+  });
+
+  it("stills the shared run-up when the sea unmounts", async () => {
+    const ctx = makeCtx();
+    const system = new OceanSystem(); await system.init(ctx);
+    runupUniforms.uRunup.value.set(1.5, 42);
+    system.dispose(ctx);
+    expect(runupUniforms.uRunup.value.toArray()).toEqual([0, 0]);
   });
 });
 

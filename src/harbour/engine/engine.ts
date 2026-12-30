@@ -665,6 +665,7 @@ export class Engine {
         this.stage = "post";
         this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
         ctx.services.get("spray")?.flush?.();
+        ctx.services.get("ocean")?.flushPostFleet?.();
         const tr = prof ? performance.now() : 0;
         this.stage = "render";
         ctx.composer.render(delta);
@@ -722,6 +723,7 @@ export class Engine {
         this.post.update(delta, ctx.timeOfDay, ctx.rig, ctx.services.get("sky"), ctx.uniforms, ctx.services.get("motion")?.reduced ?? false);
         t = this.lap("post.update", t);
         ctx.services.get("spray")?.flush?.();
+        ctx.services.get("ocean")?.flushPostFleet?.();
         t = this.lap("spray", t);
         this.stage = "render";
         ctx.composer.render(delta);

@@ -401,6 +401,46 @@ describe("P3-03 honest recovery: stale-gated, and never sound-only at night", ()
     expect(e.state.rainbow).toBe(0);
   });
 
+  it("drops the bow, its line and its share of the sunbreaks on the frame the observed membership changes", () => {
+    const d = storm();
+    run(d, 180, input(1, "WATCH", { still: true, coverageKey: "a,b" }));
+    expect(d.state.recovery).not.toBeNull();
+    expect(d.state.rainbow).toBeGreaterThan(0.5);
+    const breaks = d.state.breaks;
+    d.step(0.1, input(1, "WATCH", { still: true, coverageKey: "a", time: 241 }));
+    expect(d.state.recovery).toBeNull();
+    expect(d.state.rainbow).toBe(0);
+    expect(d.state.breaks).toBeLessThan(breaks - 0.5);
+  });
+
+  it("never reads a storm first reported by a new membership over calm weather as a recovery", () => {
+    const d = new WeatherDirector();
+    run(d, 5, input(0, "CALM", { still: true, coverageKey: "a" }));
+    d.step(0.1, input(3, "WARNING", { still: true, coverageKey: "a,b", time: 5 }));
+    expect(d.state.band).toBe("CALM");
+    expect(d.state.recovery).toBeNull();
+    expect(d.rainbowRemaining).toBe(0);
+  });
+
+  it("retires a front already crossing when motion is reduced, and eases on from the weather shown", () => {
+    const d = new WeatherDirector();
+    d.step(0.1, input(0, "CALM"));
+    run(d, 35, input(4, "DANGER", { time: 100 }));
+    expect(d.state.front!.progress).toBeCloseTo(0.5, 1);
+    const shown = d.state.level!;
+    d.step(0.1, input(4, "DANGER", { still: true, time: 135 }));
+    expect(d.state.front).toBeNull();
+    expect(Math.abs(d.state.level! - shown)).toBeLessThan(0.05);
+    run(d, 120, input(4, "DANGER", { still: true, time: 136 }));
+    expect(d.state.level).toBeCloseTo(4, 1);
+    // a dev-pinned front still holds for captures
+    const pinned = new WeatherDirector();
+    pinned.step(0.1, input(0, "CALM"));
+    pinned.step(0.1, input(4, "DANGER"));
+    pinned.step(0.1, input(4, "DANGER", { still: true, frontPin: 0.5 }));
+    expect(pinned.state.front!.progress).toBe(0.5);
+  });
+
   it("keeps the storm's own sunbreaks when the readings go stale (only the recovery's share is cut)", () => {
     const d = new WeatherDirector();
     run(d, 120, input(4, "DANGER", { still: true }));
