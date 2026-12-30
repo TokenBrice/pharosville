@@ -5,19 +5,22 @@
  * search, and the same answer for every viewer. Dock time at each stop = its supply share (D10).
  */
 import { bySupply } from "../model/supply";
-import { u01 } from "../model/classify";
+import { CLASS_ORDER, u01 } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel, type HullClass } from "../model/types";
-import { addRaftSlot, blockedHops, CLASS_ORDER, profileFor, routeNodesAvoiding, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
-import { ACCEL, cruiseSpeed, legTiming, newLegTiming, type LegTiming, type PathRec } from "./path";
+import { addRaftSlot, blockedHops, profileFor, routeNodesAvoiding, slotConflictsFor, slotsOverlap, type HullFootprint, type SimLayout } from "./layout-graph";
+import { ACCEL, legTiming, newLegTiming, type PathRec } from "./path";
 import { OFFSHORE_VARIANTS, outingMetres, outingTrack, outingVariants, scenicExtraMetres, trackClearOf } from "./outings";
 import { buildLegPath } from "./routes";
 import { hypot } from "./math";
 import { footprint, isTitanBoat, slotFootprint } from "./footprint";
 import { hullClearance } from "./obstacles";
 import { inZone, pathZoneRanges, polylineInZones, polylineUnderBridges } from "./bridges";
+import {
+  CYCLE_S, forwardClock, MANOEUVRE_S, RAFT_CLEAR, SEG_DOCK, SEG_LEG, SPEED, ZONE_PAD_S,
+  type BoatPlan, type Plan, type PlanData, type PlanStats, type RepLeg, type ZoneReservation,
+} from "./plan-core";
 import { buildPlanLegPath, pathKey, ROUTE_AVOID_ZONES } from "./plan-paths";
 
-export const CYCLE_S = 6 * 3600;
 /** Divisors of the cycle, minutes. */
 const ALLOWED_PERIODS_MIN = [18, 20, 24, 30, 36, 40, 45, 60, 72, 90, 120, 180, 360];
 /** Calm tuning, not data: big ships move rarely, the mid-fleet carries the motion. */
@@ -35,8 +38,6 @@ const OUTING_BERTH_FACTOR = 2.5;
 export const OUTING_MAX_FRAC = 0.75;
 /** Share of single-chain hulls that ever go out (hash-picked by id): the rest lie still all day. */
 export const OUTING_SHARE = 0.95;
-/** Harbour cruising speed by class (m/s; ×OPEN_WATER_MAX offshore): ~3 m/s for a 13 m hull, ∝ √LOA. */
-export const SPEED: Record<HullClass, number> = { flagship: cruiseSpeed(26), large: cruiseSpeed(18), medium: cruiseSpeed(13), small: cruiseSpeed(10), boat: cruiseSpeed(7.5), skiff: cruiseSpeed(5) };
 /** A hull spends at most this share of its circuit under way; long circuits stretch the period. */
 export const MAX_SAIL_FRAC = 0.56;
 /**
@@ -50,8 +51,6 @@ export const SCENIC_SAIL_FRAC = 0.8;
 const SCENIC_CLASSES: ReadonlySet<HullClass> = new Set<HullClass>(["medium", "small", "boat", "skiff"]);
 /** Offshore a hull makes up to OPEN_WATER_MAX × her harbour speed: a scenic loop's metres count at this pace. */
 const SCENIC_PACE = 1.35;
-/** Unberthing (astern + pivot) and berthing, on top of the lane distance. */
-export const MANOEUVRE_S = 55;
 /** A berth is reserved this long before arrival and after departure (approach/exit fairway). */
 export const RESERVE_IN_S = 30;
 export const RESERVE_OUT_S = 50;
@@ -65,8 +64,6 @@ const OUTING_SOFT_CAP = 120;
 const OUTING_OFFSET_TRIES = 48;
 /** An outing hull at a busy gate tries this many periods (each the next longer divisor of the cycle). */
 const OUTING_PERIOD_TRIES = 4;
-/** An outing track's loops keep this far (m) from the plan's rafts (a large hull rafted, plus water). */
-export const RAFT_CLEAR = 16;
 /** Outings spread along a track: at most one hull out per this many metres of the water it covers. */
 const TRACK_SPACING = 80;
 /** Share of an outing hull's casts-off and berthings that may contest her gate (else a longer period, or she stays in). */
@@ -78,79 +75,13 @@ const OUTING_CONTEST = 0.6;
  * casting off early, in ZONE_STEP_S steps while both docks keep MIN_ZONE_DOCK_S; failing that the leg
  * routes round the zones. No hull ever waits inside a zone, so no wait-while-holding cycle can form.
  */
-export const ZONE_PAD_S = 8;
 const ZONE_STEP_S = 20;
 /** The furthest a zone-crossing leg is retimed (either way) before it routes round the zones instead. */
 const ZONE_SHIFT_MAX_S = 900;
 const MIN_ZONE_DOCK_S = RESERVE_IN_S + RESERVE_OUT_S + 60;
 
-export const SEG_DOCK = 0, SEG_LEG = 1;
-
-const REP_LEGS = new WeakMap<SimLayout, Map<string, { travel: number; manoeuvre: number } | null>>();
+const REP_LEGS = new WeakMap<SimLayout, Map<string, RepLeg>>();
 const TIMING = newLegTiming();
-
-export interface BoatPlan {
-  id: string;
-  cls: HullClass;
-  loa: number;
-  beam: number;
-  /** "circuit" sails; "static" holds one slot for the whole cycle; "none" (wrecked) is not planned. */
-  kind: "circuit" | "static" | "none";
-  /** Circuit period (s) and phase offset (s); boat-local time u = (t + offset) mod CYCLE. */
-  period: number;
-  offset: number;
-  /** Segments tiling [0, CYCLE) in boat-local time. */
-  segStart: Float64Array;
-  segEnd: Float64Array;
-  segKind: Uint8Array;
-  /** Dock: the slot. Leg: destination slot. */
-  segSlot: Int32Array;
-  /** Leg: departure slot (dock: same as segSlot). */
-  segFrom: Int32Array;
-  /** Leg: 0, or 1 + the loop variant it sails (an outing's loop; a scenic leg's offshore loop out of her departure gate). */
-  segLoop: Uint8Array;
-  staticSlot: number;
-  /** A static hull with harbour outings: her legs run from staticSlot round a loop back to it (decorative). */
-  outing: boolean;
-  /** Dock seconds per where over one period (for the dwell ∝ share check). */
-  dwell: Map<string, number>;
-  legSeconds: number;
-}
-
-export interface PlanStats {
-  /** v3 conflict zones: legs retimed (held at the berth / cast off early), routed round, and left clashing. */
-  zoneHolds?: number;
-  zoneAvoided?: number;
-  zoneConflicts?: number;
-  circuitBoats: number;
-  staticBoats: number;
-  /** Static hulls that take harbour outings (decorative), and the share of the time they are out. */
-  outingBoats: number;
-  expectedOutings: number;
-  expectedUnderWay: number;
-  expectedDockingsPerMin: number;
-  overflow: number;
-  periodsMin: Record<string, number>;
-}
-
-/** v3: one atomic conflict-zone reservation (cycle seconds, UTC-aligned; b may pass the cycle end). */
-export interface ZoneReservation { zone: string; boat: string; seg: number; a: number; b: number }
-
-export interface Plan {
-  key: string;
-  boats: BoatPlan[];
-  byId: Map<string, BoatPlan>;
-  stats: PlanStats;
-  /** v3: every conflict-zone reservation the plan made (diagnostics and tests; not transferred). */
-  zones?: ZoneReservation[];
-  /** Nominal leg seconds where → where for a class (used by voyages). */
-  legSeconds(from: string, to: string, cls: HullClass): number;
-  /** Lane metres where → where, at harbour speed (open-water stretches count less). */
-  laneMetres(from: string, to: string): number;
-}
-
-/** Cloneable plan data; methods are reconstructed against the receiving realm's identical layout. */
-export type PlanData = Pick<Plan, "key" | "boats" | "stats">;
 
 export function hydratePlan(data: PlanData, L: SimLayout): Plan {
   return { ...data, byId: new Map(data.boats.map((b) => [b.id, b])), ...planTiming(L) };
@@ -230,27 +161,10 @@ class Timeline {
     if (b0 > CYCLE_S) { this.s.push(a0, 0); this.e.push(CYCLE_S, b0 - CYCLE_S); }
     else { this.s.push(a0); this.e.push(b0); }
   }
-  get empty(): boolean { return !this.full && this.s.length === 0; }
   private freeRaw(a: number, b: number): boolean {
     for (let i = 0; i < this.s.length; i++) if (a < this.e[i] && this.s[i] < b) return false;
     return true;
   }
-}
-
-/**
- * Seconds into a leg's forward part (legTiming's trapezoid in effort units q, as evalLeg runs it) at
- * which the hull reaches effort coordinate q.
- */
-export function forwardClock(tm: LegTiming, q: number): number {
-  q = Math.min(tm.lf, Math.max(0, q));
-  if (q <= tm.aD) {
-    // s = v0 t + (v - v0) t² / (2 t1)
-    const A = tm.t1 > 0 ? (tm.v - tm.v0) / (2 * tm.t1) : 0, B = tm.v0;
-    if (Math.abs(A) < 1e-12) return B > 0 ? q / B : 0;
-    return (-B + Math.sqrt(Math.max(0, B * B + 4 * A * q))) / (2 * A);
-  }
-  if (q <= tm.lf - tm.dD) return tm.t1 + (q - tm.aD) / Math.max(1e-9, tm.v);
-  return tm.tf - tm.t3 * Math.sqrt(Math.max(0, (tm.lf - q) / Math.max(1e-9, tm.dD)));
 }
 
 function permutations<T>(xs: T[]): T[][] {
@@ -862,13 +776,13 @@ function repSlot(L: SimLayout, where: string): number {
  * Leg time from a real representative path (median-approach slot each end), so the plan's legs
  * already include detours, slow turns and the faster open-water stretches. Cached per layout.
  */
-function representativeLeg(L: SimLayout, from: string, to: string): { travel: number; manoeuvre: number } | null {
+function representativeLeg(L: SimLayout, from: string, to: string): RepLeg {
   let reps = REP_LEGS.get(L);
   if (!reps) REP_LEGS.set(L, (reps = new Map()));
   const key = from + ">" + to;
   if (reps.has(key)) return reps.get(key)!;
   const a = repSlot(L, from), b = repSlot(L, to);
-  let v: { travel: number; manoeuvre: number } | null = null;
+  let v: RepLeg = null;
   if (a >= 0 && b >= 0) {
     const path = buildLegPath(L, a, b, "medium");
     const tm = legTiming(path, 1e9, L.loa.medium, TIMING, L.slots[a].heading, L.slots[b].heading);
@@ -877,11 +791,6 @@ function representativeLeg(L: SimLayout, from: string, to: string): { travel: nu
   reps.set(key, v);
   return v;
 }
-
-/** Build every harbour-to-harbour representative leg now, on this thread (boot uses sim/warm-legs instead). */
-export function warmLegTimes(L: SimLayout): void { legTimes(L); }
-
-export type RepLeg = { travel: number; manoeuvre: number } | null;
 
 /**
  * The harbour-to-harbour representative legs as plain data, built now: share w of n (round-robin), so n
@@ -899,19 +808,4 @@ export function seedLegTimes(L: SimLayout, entries: ReadonlyArray<[string, RepLe
   let reps = REP_LEGS.get(L);
   if (!reps) REP_LEGS.set(L, (reps = new Map()));
   for (const [k, v] of entries) if (!reps.has(k)) reps.set(k, v);
-}
-
-/** Segment index containing boat-local time u (binary search). */
-export function findSegment(p: BoatPlan, u: number): number {
-  let lo = 0, hi = p.segStart.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi + 1) >> 1;
-    if (p.segStart[mid] <= u) lo = mid; else hi = mid - 1;
-  }
-  return lo;
-}
-
-export function boatLocalTime(p: BoatPlan, tSec: number): number {
-  const g = ((tSec % CYCLE_S) + CYCLE_S) % CYCLE_S;
-  return (g + p.offset) % CYCLE_S;
 }

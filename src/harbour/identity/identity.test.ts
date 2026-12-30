@@ -11,7 +11,8 @@ import { ChartLettering, FRAG_SHIRO, SHIRO_NUKI } from "./lettering";
 import layout from "../data/layout.json";
 import crests from "../../../public/harbour/crests.json";
 import { furlAwning, FURL_DEPTH, nearestChain, OfficeDresser, officePlots } from "./offices";
-import { chainSlug, FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
+import { chainSlug } from "../model/classify";
+import { FINGER_BOLLARD_STEP, markSites, PierMarks, PIERHEAD_LAMP_Y, PILING_PIGMENTS, wharfPilings, type MarkPier } from "./pier-marks";
 import { inWarmHueGuard, isAlarmScarlet } from "../world/woodblock-palette";
 import type { ChartFont, CivicPlot, CrestAtlas, SeaZone } from "./types";
 

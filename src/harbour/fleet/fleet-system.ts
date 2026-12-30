@@ -6,6 +6,7 @@ import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { PreparedPrograms } from "../engine/prepare";
 import type { HarbourLayout, HullClass, Pier } from "../layout/types";
+import { chainSlug } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import type { OceanService } from "../ocean/ocean-system";
 import { hullSwellCache, pointSwellCache, WAVES } from "../ocean/waves";
@@ -32,7 +33,6 @@ import { bridgeDistance, cortegeDip, courtesyFlying, distressFlying, HALF_MAST, 
 import { bridgeGeoms } from "../sim/bridges";
 import { custodyItinerary, RouteLine, type Itinerary } from "./route-line";
 import { createSelectionRingMaterial, nightCapped, ringAlarm, ringWarning, SELECTION_RING_BRASS, SELECTION_RING_WARNING } from "./selection-marks";
-import { chainSlug } from "../identity/pier-marks";
 import { MastSignals } from "./storm-cones-mast";
 import { Bunting } from "./bunting";
 import { coastDistance } from "../sim/obstacles";

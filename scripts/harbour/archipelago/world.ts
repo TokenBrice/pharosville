@@ -6,7 +6,7 @@ import type { CivicPlot, SeaZone } from "../../../src/harbour/identity/types";
 import { slotFootprint } from "../../../src/harbour/sim/footprint";
 import fleet from "../../../src/harbour/sim/hull-footprints.json";
 import civicKit from "../../../public/harbour/civic/manifest.json";
-import requirements from "../blender/island/capacity.json";
+import requirements from "./capacity.json";
 import { composeCove, COVE_LABEL, COVE_STACKS, CoveGround, coveGrid, coveOutline, coveStackOutline, coveZone } from "./cove";
 
 export type World = HarbourLayout & Required<Pick<HarbourLayout,

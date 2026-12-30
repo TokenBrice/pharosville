@@ -3,7 +3,7 @@
  * `node --import tsx scripts/harbour/sync-schema.mjs <dead.json> [--frozen <frozen-ids.json>] [--slim <runtime-slim.json>]`
  * so it can load the TypeScript contract itself: the candidate dead-stablecoins.json must pass shared/'s strict zod
  * schema (parseDeadStablecoinAssets), carry unique ids, and collide with none of the frozen registry coins
- * (shared/lib/cemetery-runtime.ts throws at runtime on such a collision). Prints each violation; exits 1 on any.
+ * (src/harbour/model/static-data.ts fails the build on such a collision). Prints each violation; exits 1 on any.
  */
 import { parseArgs } from "node:util";
 import { readFileSync } from "node:fs";

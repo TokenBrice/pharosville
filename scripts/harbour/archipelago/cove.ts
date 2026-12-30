@@ -3,8 +3,8 @@ import { buildOcclusionBVH, raycastOcclusionBVH, type OcclusionBVH } from "../..
 import {
   CAUSE_FAMILIES, formsPlan, HERO_SPREAD, ITEM_LOA, KIT_PLAN, planCorners, slotForms, TIER_SPREAD,
 } from "../../../src/harbour/fleet/wreck-forms";
-import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
-import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../../src/harbour/ui/static-data";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
+import { mergeCemeteryEntries, type RuntimeSlimRow } from "../../../src/harbour/model/static-data";
 import deadStablecoinAsset from "../../../shared/data/dead-stablecoins.json";
 import runtimeSlimAsset from "../../../shared/data/stablecoins/runtime-slim.json";
 import type { DeadStablecoin } from "../../../shared/types/market";

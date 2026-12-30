@@ -5,7 +5,8 @@ import { makeArchipelagoLayout, makeArchipelagoPayloads, T0_MS } from "./archipe
 import { pathZoneRanges } from "./bridges";
 import { buildSimLayout, slotsOverlap } from "./layout-graph";
 import { newLegTiming } from "./path";
-import { buildPlan, CYCLE_S, forwardClock, SEG_DOCK, ZONE_PAD_S, type BoatPlan, type ZoneReservation } from "./plan";
+import { buildPlan } from "./plan";
+import { CYCLE_S, forwardClock, SEG_DOCK, ZONE_PAD_S, type BoatPlan, type ZoneReservation } from "./plan-core";
 import { pathKey, type buildPlanLegPath } from "./plan-paths";
 import { HarbourSim } from "./sim";
 

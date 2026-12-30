@@ -10,7 +10,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-/** Paths the sync reads (the workflow's sparse checkout lists the same). */
+/** Paths the sync reads: the only list (sync-pharos-watch.mjs and the workflow's sparse checkout take it from here). */
 export const SOURCE_PATHS = [
   "data/logos.json",
   "public/logos",

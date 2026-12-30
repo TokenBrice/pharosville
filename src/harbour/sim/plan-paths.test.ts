@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
 import { buildSimLayout } from "./layout-graph";
-import { buildPlan, CYCLE_S } from "./plan";
+import { buildPlan } from "./plan";
+import { CYCLE_S } from "./plan-core";
 import { clearance } from "./obstacles";
 import { buildPath } from "./path";
 import { makeArchipelagoLayout } from "./archipelago-fixture";

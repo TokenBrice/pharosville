@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import type { DeadStablecoin } from "../../shared/types/market";
-import { bornOf, causeFamily } from "../../src/harbour/ui/cemetery-classify";
-import { mergeCemeteryEntries, type CemeteryEntry, type RuntimeSlimRow } from "../../src/harbour/ui/static-data";
+import { bornOf, causeFamily } from "../../src/harbour/model/cemetery-classify";
+import { mergeCemeteryEntries, type CemeteryEntry, type RuntimeSlimRow } from "../../src/harbour/model/static-data";
 
 const DEAD_ALIAS = "@shared/data/dead-stablecoins.json";
 const CEMETERY_NARRATIVES_ID = "virtual:pharosville-cemetery-narratives";

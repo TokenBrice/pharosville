@@ -362,12 +362,13 @@ npm run world:publish -- --stage outputs/archipelago-preview
 npm run world:rollback -- --stage outputs/archipelago-preview
 ```
 
-The 15 targets are switched, and rolled back, together:
+The 15 targets are switched, and rolled back, together, in the order of
+`COMPILER_OUTPUTS` in `closure.mjs` (the only list):
 
 | Directory | Targets |
 | --- | --- |
 | `public/harbour/` | `archipelago-west.glb`, `archipelago-east.glb`, `archipelago-outer.glb`, their three `.glb.gz` siblings, `occlusion.bvh`, `archipelago-flora.bin`, `archipelago-groundcover.bin`, `sea-sdf.webp`, `fairways.png` |
-| `assets/harbour/` | `sea-sdf.png`, `archipelago-manifest.json` (hashes the other 14; last) |
+| `assets/harbour/` | `sea-sdf.png`, `archipelago-manifest.json` (last; hashes the others except the `.glb.gz` and `.webp` encodings) |
 | `src/harbour/data/` | `sim-seeds.json`, `layout.json` |
 
 Publication revalidates the build, verifies the original installed hashes,
@@ -377,21 +378,18 @@ refuses to replace intervening edits. Use a fresh preview after rollback.
 ## Recover an interrupted publish
 
 A publish that throws restores the installed files and removes its lock itself.
-One that is killed (SIGKILL, power loss) can leave the
-`.archipelago-publish.lock` directory in the repository root, `*.<uuid>.tmp`
-siblings beside the targets, and a mix of old and new targets. Later publishes
-then fail on the lock, and rollback refuses the mixed files. There is no
-`--recover` command yet; recover by hand:
+One that is killed (SIGKILL, power loss) leaves the
+`.archipelago-publish.lock` directory in the repository root (`owner.json`
+names the process, its stage and mode), `*.<uuid>.tmp` siblings beside the
+targets, and a mix of old and new targets. Later publishes refuse to run until
+the same stage is rolled back:
 
-1. Confirm no publisher is still running (`pgrep -af archipelago`). The lock
-   records no PID.
-2. Remove the lock: `rmdir .archipelago-publish.lock`.
-3. List leftovers with `git status --short` and delete only the `*.<uuid>.tmp`
-   siblings of the 15 targets.
-4. Restore the 15 targets. If the installed world was committed, use
-   `git restore -- <the 15 targets>`; if it held uncommitted work, copy them from
-   the preview's `previous/`, which is complete before the first target switches.
-5. Run `npm run world:check -- --stage .`, then publish from a fresh preview.
+1. Run the `npm run world:rollback -- --stage <directory>` command the refusal
+   prints. It takes over the dead process's lock, puts every target back to its
+   content from before that publish, and deletes the leftover copies and the lock.
+2. If it refuses because installed files changed since, someone edited a target:
+   settle those files first, then run it again.
+3. Run `npm run world:check -- --stage .`, then publish from a fresh preview.
 
 A publish that fails before switching anything can leave `previous/` in the
-preview, which blocks a retry from it. Build a fresh preview.
+preview; a retry rewrites it.

@@ -33,7 +33,7 @@ import {
   BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,
   propFootprint, restY, SHELF_FLOOR, slotEnvelope, slotFootprint, slotPostMargin, TAIL_RANK, type CoveProp, type CoveSlotSpec,
 } from "./cove";
-import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
 import { formFor, heroForm, heroSpread, isHero, KIT_PLAN, TIER_SPREAD } from "../../../src/harbour/fleet/wreck-forms";
 
 const { validateBytes } = createRequire(import.meta.url)("gltf-validator") as {

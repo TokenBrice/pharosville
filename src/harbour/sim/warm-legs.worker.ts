@@ -4,7 +4,8 @@ import seedsUrl from "../data/sim-seeds.json?url";
 import { buildSimLayout, type SimLayout } from "./layout-graph";
 import type { CoastGrid } from "./obstacles";
 import { outingSeed, seedOutings } from "./outings";
-import { buildPlan, legTimes, seedLegTimes, type BoatPlan } from "./plan";
+import { buildPlan, legTimes, seedLegTimes } from "./plan";
+import type { BoatPlan } from "./plan-core";
 import { buildPlanLegPath, pathBuffers, pathKey, planPathRequests, reservePlanHolds, type PreparedPlan, type PathRequest } from "./plan-paths";
 import { matchingSeeds, type SimSeeds } from "./seeds";
 

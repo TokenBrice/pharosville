@@ -15,6 +15,8 @@ import { crc32, deflateSync } from "node:zlib";
 import { hardwareGpuLaunchArgs } from "../tests/helpers/gpu-launch-args.mjs";
 import { checkHttpDelivery, isImmutableCachePolicy } from "./harbour/check-asset-delivery.mjs";
 import { CHROME_PATH } from "./harbour/chrome-path.mjs";
+import { LISTING_POLICY_PATH, SOCIAL_CARDS_PATH } from "./harbour/sync-listing-policy.mjs";
+import { RUNTIME_ACTIVE_IDS, RUNTIME_SLIM } from "./harbour/sync-runtime.mjs";
 import { SOURCE_PATHS } from "./harbour/sync-source.mjs";
 import {
   findSecretFindingsInText,
@@ -1375,7 +1377,13 @@ test("sync workflow", () => {
   for (const path of env("EMBLEM_INPUTS")) assert.ok(syncPaths.includes(path), `${path} is synced`);
   assert.equal(syncRuns.match(/read -ra paths <<< "\$SYNC_PATHS"/g)?.length, 2);
   assert.doesNotMatch(syncRuns, /paths=\(/);
-  assert.match(syncRuns, /import \{ targets \} from "\.\/scripts\/harbour\/archipelago\/stage\.ts"/);
+  // the workflow stages exactly what the sync script writes, and names those files once
+  const syncScript = readFileSync("scripts/harbour/sync-pharos-watch.mjs", "utf8");
+  const written = [...`${syncScript.match(/^const STAMP = .*$/m)[0]}${syncScript.match(/^const FILES = \{[^}]*\}/m)[0]}`.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(
+    [...written, LISTING_POLICY_PATH, SOCIAL_CARDS_PATH, RUNTIME_SLIM, RUNTIME_ACTIVE_IDS, "public/logos"].sort(), [...syncPaths].sort(), "SYNC_PATHS");
+  for (const path of syncPaths) assert.ok(!syncRuns.includes(path), `${path} is listed only in SYNC_PATHS`);
+  assert.match(syncRuns, /import \{ COMPILER_OUTPUTS \} from "\.\/scripts\/harbour\/archipelago\/closure\.mjs"/);
   assert.doesNotMatch(syncRuns, /[^"]\$world_changed/);
   assert.equal(step("Rebuild the sail-emblem atlas").if, "steps.changes.outputs.emblems == 'true'");
   assert.equal(yamlAt(step("Rebuild, check and publish the archipelago world").source, "continue-on-error"), "true");
@@ -1387,7 +1395,13 @@ test("sync workflow", () => {
   assert.match(steps.at(-1).run, /^exit 1$/m);
 
   const sparse = syncWorkflow.jobs.sync.steps.map((step) => yamlAt(step.source, "with", "sparse-checkout")).find(Boolean);
-  assert.deepEqual(sparse.split("\n").slice(1).sort(), [...SOURCE_PATHS].sort(), "the sparse checkout lists what the sync reads");
+  assert.equal(sparse, "${{ steps.source.outputs.paths }}", "the sparse checkout takes SOURCE_PATHS, never its own list");
+  const source = step("List the pharos-watch paths the sync reads");
+  assert.equal(yamlAt(source.source, "id"), "source");
+  assert.ok(steps.indexOf(source) < steps.indexOf(step("Check out pharos-watch (read-only token)")));
+  const output = join(mkdtempSync(join(tmpdir(), "sync-source-")), "output");
+  execFileSync("bash", ["-c", source.run.replace(/^\|\n/, "")], { env: { ...process.env, GITHUB_OUTPUT: output } });
+  assert.equal(readFileSync(output, "utf8"), `paths<<SOURCE_PATHS_END\n${SOURCE_PATHS.join("\n")}\nSOURCE_PATHS_END\n`);
 });
 
 test("release workflow publishes only from a green main deploy", async () => {

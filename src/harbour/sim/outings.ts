@@ -11,8 +11,8 @@
  * viewer sees the same loops.
  */
 import type { HullClass, Vec2 } from "../layout/types";
-import { u01 } from "../model/classify";
-import { CLASS_ORDER, routeNodes, type SimLayout } from "./layout-graph";
+import { CLASS_ORDER, u01 } from "../model/classify";
+import { routeNodes, type SimLayout } from "./layout-graph";
 import { clearance, hullClearance, openWaterFactor } from "./obstacles";
 import { buildPath, type PathRec } from "./path";
 import { legControlPoints } from "./routes";

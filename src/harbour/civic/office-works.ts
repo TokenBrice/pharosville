@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
+import { chainSlug } from "../model/classify";
 import type { OfficeState } from "../readings/bind";
 import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
@@ -25,7 +26,6 @@ const WHEEL_RATE = 0.3;
 export const BLOCK_SWAY = { amp: 0.035, ampCross: 0.02, rate: 2.1, rateCross: 1.3 } as const;
 /** REVIEW #7: the kit stands a quarter larger than built (scaffold ~11 m, up past the eaves), so works read at heart. */
 const KIT_SCALE = 1.25;
-const slugOf = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
 interface CivicPlots { readonly plots?: ReadonlyMap<string, { kind: string; root: THREE.Object3D }> }
 
@@ -111,7 +111,7 @@ export class OfficeWorksSystem implements WorldSystem {
     if (readings.version !== this.wantVersion) {
       this.wantVersion = readings.version;
       this.want.clear();
-      for (const [name, st] of Object.entries(readings.offices)) this.want.set(slugOf(name), st);
+      for (const [name, st] of Object.entries(readings.offices)) this.want.set(chainSlug(name), st);
     }
     const reduced = this.motion?.reduced ?? false;
     const instant = reduced || !this.primed;

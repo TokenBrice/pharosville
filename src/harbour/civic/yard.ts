@@ -11,6 +11,7 @@
  * furthest along nearest the slips. When a pre-launch id turns up live in /api/stablecoins its hull is
  * gone from the yard (the sim's Slipway voyage sails the new boat out). No renderer: civic.test.ts.
  */
+import { chainSlug } from "../model/classify";
 
 export type LaunchPhase = "announced" | "testnet" | "auditing" | "beta" | "launching-soon" | "launched";
 export type HullStage = "keel" | "ribs" | "planked" | "painted" | "rigged";
@@ -157,7 +158,7 @@ export function officeGrades(boats: ReadonlyArray<GradedBoat>, slugs: readonly s
     const p = pointsOf(b);
     if (p == null) continue;
     for (const c of b.chainShares ?? []) {
-      const a = acc.get(c.chain.trim().toLowerCase().replace(/\s+/g, "-"));
+      const a = acc.get(chainSlug(c.chain));
       if (!a || !(c.usd > 0)) continue;
       a.w += c.usd; a.sum += p * c.usd;
     }
@@ -177,7 +178,7 @@ export function topMovers(rows: readonly ChainMove[], slugs: readonly string[]):
   const known = new Set(slugs);
   let up: { slug: string; pct: number } | null = null, down: { slug: string; pct: number } | null = null;
   for (const r of rows) {
-    const slug = String(r?.name ?? "").trim().toLowerCase().replace(/\s+/g, "-"), pct = r?.change24hPct;
+    const slug = chainSlug(String(r?.name ?? "")), pct = r?.change24hPct;
     if (!known.has(slug) || typeof pct !== "number" || !Number.isFinite(pct)) continue;
     if (pct > 0 && (!up || pct > up.pct)) up = { slug, pct };
     if (pct < 0 && (!down || pct < down.pct)) down = { slug, pct };

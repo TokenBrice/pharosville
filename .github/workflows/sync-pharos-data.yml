@@ -77,6 +77,13 @@ jobs:
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader" GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth"
           lease=$(git ls-remote --heads "https://github.com/${GITHUB_REPOSITORY}.git" "refs/heads/$BRANCH" | cut -f1)
           echo "BRANCH_LEASE=$lease" >> "$GITHUB_ENV"
+      - name: List the pharos-watch paths the sync reads
+        id: source
+        run: |
+          set -euo pipefail
+          # SOURCE_PATHS is the only list: authored files, since the generated registry files are not tracked upstream
+          paths=$(node --input-type=module -e 'import { SOURCE_PATHS } from "./scripts/harbour/sync-source.mjs"; console.log(SOURCE_PATHS.join("\n"));')
+          { echo "paths<<SOURCE_PATHS_END"; printf '%s\n' "$paths"; echo "SOURCE_PATHS_END"; } >> "$GITHUB_OUTPUT"
       - name: Check out pharos-watch (read-only token)
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -86,17 +93,7 @@ jobs:
           path: .pharos-watch-source
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          # the authored files scripts/harbour/sync-source.mjs reads (SOURCE_PATHS); generated registry files are not tracked upstream
-          sparse-checkout: |
-            data/logos.json
-            public/logos
-            public/_redirects
-            shared/data/dead-stablecoins.json
-            shared/data/stablecoins/canonical-order.json
-            shared/data/stablecoins/coins
-            shared/data/stablecoins/domains/reserves
-            shared/data/stablecoins/legacy-route-redirects.json
-            shared/data/stablecoins/listing-decisions.json
+          sparse-checkout: ${{ steps.source.outputs.paths }}
       - name: Sync
         run: |
           set -o pipefail
@@ -179,7 +176,7 @@ jobs:
           world_changed=""
           if [ "$WORLD_REBUILT" = "true" ]; then
             # exactly what `world:publish` installs
-            world_list=$(npx tsx -e 'import { targets } from "./scripts/harbour/archipelago/stage.ts"; console.log(targets.join("\n"));')
+            world_list=$(node --input-type=module -e 'import { COMPILER_OUTPUTS } from "./scripts/harbour/archipelago/closure.mjs"; console.log(COMPILER_OUTPUTS.join("\n"));')
             mapfile -t world_paths <<< "$world_list"
             git add -A -- "${world_paths[@]}"
             world_changed=$(git diff --cached --name-only -- "${world_paths[@]}")

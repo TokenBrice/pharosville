@@ -6,8 +6,7 @@ import {
 /**
  * The archipelago's ground cover (HBGC v1, `archipelago-groundcover.bin`): the offline scatter of the runtime's
  * instanced grass tufts, understory ferns, karikomi / maquis mounds, pastel wildflowers, scree, coastal reeds and urban
- * planters over the v3 islands. Byte-compatible with `decodeGroundCover` (src/harbour/world/hbgc-codec.ts) and
- * with the reference encoder `encode_hbgc_v1` (scripts/harbour/blender/island/hb_groundcover.py).
+ * planters over the v3 islands. Byte-compatible with `decodeGroundCover` (src/harbour/world/hbgc-codec.ts).
  *
  * The scatter reads the compiled ground itself: a 0.5 m top-surface grid stamped from every cell's terrain and relief
  * triangles (height, smooth normal, the vertex COLOR_0 and its baked AO), with the carved and built buckets stamped

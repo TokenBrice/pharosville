@@ -6,7 +6,7 @@ import { isCoreBoat, isTokenizedFund, type Boat, type DewsBand, type HarbourMode
 import { mastForBand, type OfficeState } from "../readings/bind";
 import { deadSummaries, FAMILIES } from "../model/obituary";
 import { HERO_CAP, isHero } from "../fleet/wreck-forms";
-import type { CauseFamily } from "./cemetery-classify";
+import type { CauseFamily } from "../model/cemetery-classify";
 import { bps, money, monthYear, pctChange, share, supplyFigure, titleCase } from "./format";
 import { flowValued, flowWindow, grossFlow, NET_UNAVAILABLE, VALUATION_UNKNOWN } from "./flow-copy";
 import { isAlertBand, hasObservations, observedEmpty, readingCoverage, readingSentence, sourceTruth } from "./source-state";

@@ -7,7 +7,8 @@ import { bridgeClearanceAt, hullProfile, inZone, pathUnderBridges, requiredClear
 import { footprint } from "./footprint";
 import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, type SimLayout } from "./layout-graph";
 import { clearance, hullClearance } from "./obstacles";
-import { buildPlan, CYCLE_S, type Plan } from "./plan";
+import { buildPlan } from "./plan";
+import { CYCLE_S, type Plan } from "./plan-core";
 import { buildPlanLegPath, pathClear, pathKey, planPathRequests, reservePlanHolds } from "./plan-paths";
 import { buildLegPath } from "./routes";
 import { HarbourSim, PH_APPROACHING, PH_CASTING_OFF, PH_SAILING } from "./sim";

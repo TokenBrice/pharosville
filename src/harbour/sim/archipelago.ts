@@ -12,7 +12,6 @@
  * v1/v2 layouts never reach this module's hot paths: `isArchipelagoV3` gates every caller.
  */
 import type { HarbourLayout, IslandV3, PolygonV3, Vec2 } from "../layout/types";
-import { hypot } from "./math";
 
 /** True for a v3 multi-island layout (the only kind the archipelago paths run for). */
 export function isArchipelagoV3(layout: Pick<HarbourLayout, "version" | "islands"> | null | undefined): boolean {
@@ -275,13 +274,6 @@ export function hardEdgeDistance(idx: HardEdgeIndex, x: number, z: number): numb
   return outside <= idx.range ? outside : Infinity;
 }
 
-/** Exact distance (m) from (x, z) to a closed polyline set (used by tests and diagnostics). */
-export function ringDistance(ring: readonly Vec2[], x: number, z: number): number {
-  let best = Infinity;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) best = Math.min(best, segDistSq(x, z, ring[j][0], ring[j][1], ring[i][0], ring[i][1]));
-  return Math.sqrt(best);
-}
-
 /** Centroid of a ring (area-weighted; the vertex mean for a degenerate ring). */
 export function ringCentroid(ring: readonly Vec2[]): Vec2 {
   let a = 0, cx = 0, cz = 0;
@@ -296,5 +288,3 @@ export function ringCentroid(ring: readonly Vec2[]): Vec2 {
   }
   return [cx / (3 * a), cz / (3 * a)];
 }
-
-export const dist2 = (a: Vec2, b: Vec2): number => hypot(a[0] - b[0], a[1] - b[1]);

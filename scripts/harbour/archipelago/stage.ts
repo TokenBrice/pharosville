@@ -5,21 +5,21 @@ import { lstat, mkdir, open, readFile, readdir, realpath, rename, rm, writeFile 
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { simSeedKey } from "../../../src/harbour/sim/seeds";
-import { compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
+import { COMPILER_OUTPUTS, compilerClosure, compilerToolchainFingerprint } from "./closure.mjs";
 import { generateMeshes } from "./mesh-gen";
 import { bakeMaps, readCoast } from "./sdf-gen";
 import { checkAssets } from "./validate";
-import { buildWorld, cells, type World } from "./world";
+import { buildWorld, type World } from "./world";
 
 export const root = fileURLToPath(new URL("../../../", import.meta.url));
 const data = "src/harbour/data", pub = "public/harbour", assets = "assets/harbour";
 export const layout = data + "/layout.json", manifest = assets + "/archipelago-manifest.json";
 const seeds = data + "/sim-seeds.json";
 const png = assets + "/sea-sdf.png";
-const payload = [
-  ...cells.flatMap(id => [id + ".glb", id + ".glb.gz"]),
-  "occlusion.bvh", "archipelago-flora.bin", "archipelago-groundcover.bin", "sea-sdf.webp", "fairways.png",
-].map(p => pub + "/" + p).concat(png);
+/** Everything a publish installs, in order; the manifest is last. */
+export const targets = COMPILER_OUTPUTS;
+assert.deepEqual(targets.slice(-3), [seeds, layout, manifest], "The seeds, the layout and the manifest install last");
+const payload = targets.slice(0, -3);
 /**
  * Encodings whose bytes depend on the runtime's zlib or libwebp (Node 26's zlib 1.4 deflates the same GLB differently):
  * installed and backed up like the rest, but never hashed into the world digest or the manifest. checkAssets() proves
@@ -28,8 +28,6 @@ const payload = [
 const derived = new Set(payload.filter(p => p.endsWith(".glb.gz") || p.endsWith(".webp")));
 const canonical = payload.filter(p => !derived.has(p));
 const files = [...canonical, seeds, layout];
-/** Everything a publish installs (closure.mjs COMPILER_OUTPUTS); the manifest is last. */
-export const targets = [...payload, seeds, layout, manifest];
 const hash = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 const encode = (data: unknown) => JSON.stringify(data) + "\n";
 const json = async (file: string) => JSON.parse(await readFile(file, "utf8"));

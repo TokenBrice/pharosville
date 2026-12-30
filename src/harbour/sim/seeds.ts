@@ -3,7 +3,7 @@ import airDrafts from "./hull-air-drafts.json";
 import type { HarbourLayout } from "../layout/types";
 import type { CoastGrid } from "./obstacles";
 import type { OutingSeed } from "./outings";
-import type { RepLeg } from "./plan";
+import type { RepLeg } from "./plan-core";
 
 /** Bump when geometry/timing/outing semantics change, then run build-sim-seeds.mjs. 6: overflow searches always preserve hull clearance. */
 export const SIM_SEED_VERSION = 6;

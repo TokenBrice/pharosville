@@ -10,7 +10,7 @@ import { COVE_REGISTER, COVE_SLOTS_MIN } from "../../../scripts/harbour/archipel
 import register from "virtual:pharosville-cemetery-narratives";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import layout from "../data/layout.json";
-import { causeFamily } from "../ui/cemetery-classify";
+import { causeFamily } from "../model/cemetery-classify";
 import {
   buildWreath, composeCove, CoveService, drawEpitaph, FAMILY_KIT, drawSigil, EpitaphBoards, formatPeakMcap, formFor, freshDeath, HERO_CAP, heroCauseForm, heroFit, heroForm, heroSpread, isHero, isWreckAnniversary,
   PATINA_DAYS, PATINA_FRESH, PATINA_SEPIA, PATINA_VERDIGRIS, SIGIL_FAMILIES, WRECK_TINT, wreckPatina, MEMORIAL_N, MEMORIAL_SCALE, tierPlan, TORO_GLOW, TORO_MAX, TORO_PER_COIN,

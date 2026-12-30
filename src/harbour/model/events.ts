@@ -27,6 +27,7 @@
  *   grade       safetyGrades the grade's letter changes (A-/A/A+ are one letter; NR is no grade)
  */
 import { money, titleCase } from "../ui/format";
+import { CLASS_ORDER } from "./classify";
 import { isTokenizedFund, type EndpointKey, type HarbourModel, type HarbourPayloads, type HullClass } from "./types";
 
 export type EventKind = "depeg" | "recovery" | "launch" | "death" | "psi-band" | "dews-band" | "flow-hour" | "hull-class" | "grade";
@@ -357,7 +358,7 @@ function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: numbe
     case "wreck":
       return o.value === "1" ? mk("death", "stablecoins", "register", "live", "dead", `${sym} was towed to Wreck Cove`) : null;
     case "class": {
-      const grew = HULL_ORDER.indexOf(o.value) < HULL_ORDER.indexOf(v.confirmed);
+      const grew = CLASS_ORDER.indexOf(o.value as HullClass) < CLASS_ORDER.indexOf(v.confirmed as HullClass);
       return mk("hull-class", "stablecoins", "hull class", hullName(v.confirmed), `${hullName(o.value)} · ${money(o.aux)}`,
         `${sym} ${grew ? "grew" : "shrank"} to a ${hullName(o.value)}`);
     }
@@ -372,7 +373,6 @@ function eventFor(k: string, v: VarState, o: Obs, s: EventSnapshot, since: numbe
   }
 }
 
-const HULL_ORDER = ["flagship", "large", "medium", "small", "boat", "skiff"];
 /** Hull class in words: "flagship", "medium hull" (the class ladder, not the silhouette name: two classes share one). */
 const hullName = (c: string) => (c === "flagship" ? "flagship" : `${c} hull`);
 

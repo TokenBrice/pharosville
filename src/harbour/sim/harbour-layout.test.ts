@@ -301,7 +301,7 @@ describe("the sim in the real harbour", () => {
   //    mooring fields, whose outings ran twice as often). A gate takes one event per 20 s bucket, so most of the
   //    hub's single-chain hulls stay in;
   //  - this fixture homes ~10% of 625 hulls (~62 each) at Tron, Solana and Base, whose v3 harbours are sized for
-  //    the real fleet (8, 39 and 48 berths, scripts/harbour/blender/island/capacity.json): ~95 overflow rafts lie
+  //    the real fleet (8, 39 and 48 berths, scripts/harbour/archipelago/capacity.json): ~95 overflow rafts lie
   //    in the roadstead water every gate's offshore loops sail, and outings keep RAFT_CLEAR off them (25 outing
   //    hulls; 147 and 16.2% under way were the veto lifted).
   // So the band's floor sits with the one-lane-node-per-pier ring harbour's (sim.test.ts, 8-18%), and the test

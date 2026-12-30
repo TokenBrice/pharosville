@@ -17,6 +17,7 @@ import airDrafts from "./hull-air-drafts.json";
 import hulls from "./hull-footprints.json";
 import { indexVariants, pickVariant } from "../fleet/variants";
 import type { BridgeSpanV3, BridgeV3, HarbourLayout, HullClass, Vec2 } from "../layout/types";
+import { CLASS_ORDER } from "../model/classify";
 import { hypot } from "./math";
 
 export const MAX_SWELL_M = 2.0;
@@ -46,11 +47,6 @@ const MEASURED = airDrafts as MeasuredHull[];
 const TITANS = MEASURED.filter((h) => h.id.startsWith("titan_"));
 const ORDINARY = MEASURED.filter((h) => !h.id.startsWith("titan_"));
 
-/** The kit hull's measured masthead above the waterline (m) at its authored size, or null. */
-export function measuredMasthead(id: string): number | null {
-  return MEASURED.find((h) => h.id === id)?.masthead_m ?? null;
-}
-
 export interface ProfileSource {
   loa: Record<HullClass, number>;
   /** Deck height (layout.deckY). */
@@ -59,8 +55,6 @@ export interface ProfileSource {
   mast: Record<HullClass, number>;
 }
 
-const CLASSES: readonly HullClass[] = ["flagship", "large", "medium", "small", "boat", "skiff"];
-
 /**
  * Every ordinary rig the fleet can draw for a class. A family without a hull of that class flies its nearest one
  * scaled up or down (fleet/variants pickVariant), so the class's own hulls are not always the tallest: the 10 m sprit
@@ -68,7 +62,7 @@ const CLASSES: readonly HullClass[] = ["flagship", "large", "medium", "small", "
  */
 const DRAWN = (() => {
   const index = indexVariants(hulls), byId = new Map(hulls.map((h) => [h.id, h])), measured = new Map(MEASURED.map((h) => [h.id, h]));
-  return Object.fromEntries(CLASSES.map((cls) => [cls, ["usd", "eur", "gold", "fiat", "other"].flatMap((family) => {
+  return Object.fromEntries(CLASS_ORDER.map((cls) => [cls, ["usd", "eur", "gold", "fiat", "other"].flatMap((family) => {
     // (the whole bucket pickVariant falls back to: a coin picks one of it by its id)
     const h = byId.get(pickVariant(index, family, cls) ?? "");
     return ((h && index[h.family]?.[h.class as HullClass]) ?? []).flatMap((id) => measured.get(id) ?? []);
@@ -76,10 +70,10 @@ const DRAWN = (() => {
 })();
 
 function classFor(L: ProfileSource, loa: number): HullClass {
-  for (const c of CLASSES) if (Math.abs(L.loa[c] - loa) < 1e-6) return c;
+  for (const c of CLASS_ORDER) if (Math.abs(L.loa[c] - loa) < 1e-6) return c;
   // the smallest class at least this long (a scaled hull), else the biggest
   let best: HullClass = "flagship";
-  for (const c of CLASSES) if (L.loa[c] >= loa - 1e-6 && L.loa[c] <= L.loa[best]) best = c;
+  for (const c of CLASS_ORDER) if (L.loa[c] >= loa - 1e-6 && L.loa[c] <= L.loa[best]) best = c;
   return best;
 }
 

@@ -6,7 +6,8 @@ import { expect } from "vitest";
 import type { HarbourModel } from "../model/types";
 import type { SimLayout, Slot } from "./layout-graph";
 import type { PathRec } from "./path";
-import { buildPlan, hydratePlan, type Plan, type PlanData } from "./plan";
+import { buildPlan, hydratePlan } from "./plan";
+import type { Plan, PlanData } from "./plan-core";
 import { pathKey, planPathRequests, type PreparedPlan } from "./plan-paths";
 import type { HarbourSim } from "./sim";
 

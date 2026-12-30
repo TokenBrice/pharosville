@@ -27,7 +27,7 @@ const TEST_ENTRIES = [
 /** Non-import inputs read by the compiler/validator or pinning its toolchain (never compiler outputs). */
 export const COMPILER_EXTRA_INPUTS = [
   SIM_SEED_SCRIPT,
-  "scripts/harbour/blender/island/capacity.json",
+  "scripts/harbour/archipelago/capacity.json",
   "public/harbour/civic/manifest.json",
   "public/harbour/kit/manifest.json",
   "public/harbour/flora/vegetation.glb",
@@ -39,7 +39,6 @@ export const COMPILER_EXTRA_INPUTS = [
 
 const WORLD_EXACT_INPUTS = new Set([
   "scripts/harbour/build-sim-seeds.mjs",
-  "scripts/harbour/blender/island/capacity.json",
   "package.json",
   "package-lock.json",
   ".node-version",
@@ -58,8 +57,12 @@ const WORLD_DIR_PREFIXES = [
 
 const TSCONFIG_RE = /^tsconfig[^/]*\.json$/;
 
-/** Staged compiler outputs (never hashed into compiler `sourceHash` even if a runtime file imports `?url`). */
-const COMPILER_OUTPUTS = new Set([
+/**
+ * Everything a publish installs, in install order: the layout, then the manifest that vouches for it, come last
+ * (stage.ts and the sync workflow read this list). Never hashed into the compiler `sourceHash`, even if a runtime
+ * file imports one with `?url`.
+ */
+export const COMPILER_OUTPUTS = Object.freeze([
   "public/harbour/archipelago-west.glb",
   "public/harbour/archipelago-west.glb.gz",
   "public/harbour/archipelago-east.glb",

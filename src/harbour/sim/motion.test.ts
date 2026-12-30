@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
-import { buildPlan, CYCLE_S } from "./plan";
+import { buildPlan } from "./plan";
+import { CYCLE_S } from "./plan-core";
 import { DEAD_STABLECOINS } from "@shared/lib/dead-stablecoins";
 import { EV_LAUNCH, EV_REJOIN, EV_TO_SHOALS, EV_TOW, HarbourSim, PH_SAILING, windVeer, type SimEvent } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { chainSlug } from "../model/classify";
 import type { CrestAtlas } from "./types";
 import { woodblockSolid } from "../world/materials";
 
@@ -37,8 +38,6 @@ export const PIERHEAD_LAMP_Y = 3.6;
 export const FINGER_BOLLARD_STEP = 9;
 /** Cedar pilings this far apart (m) down each side of a finger. */
 export const PILING_STEP = 4.5;
-
-export function chainSlug(name: string): string { return name.toLowerCase().trim().replace(/\s+/g, "-"); }
 
 /** Where the posts stand (pure; heights are read later from the ground). */
 export function markSites(piers: readonly MarkPier[], atWater?: (x: number, z: number) => boolean): Array<MarkSite & { chain: string }> {

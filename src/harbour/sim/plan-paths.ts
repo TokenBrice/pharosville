@@ -5,7 +5,7 @@ import { domainDistance } from "./archipelago";
 import { clearance, hullClearance } from "./obstacles";
 import { buildOutingPath, buildScenicPath, scenicClearOf } from "./outings";
 import type { PathRec } from "./path";
-import { boatLocalTime, findSegment, CYCLE_S, RAFT_CLEAR, SEG_DOCK, type BoatPlan, type PlanData } from "./plan";
+import { boatLocalTime, findSegment, CYCLE_S, RAFT_CLEAR, SEG_DOCK, type BoatPlan, type PlanData } from "./plan-core";
 import { buildLegPath } from "./routes";
 
 export const PREFETCH_S = 240;

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import sharp, { type OutputInfo } from "sharp";
@@ -10,7 +11,7 @@ import { requiredClearance } from "../../../src/harbour/sim/bridges";
 import civicKit from "../../../public/harbour/civic/manifest.json";
 import {
   ARCH_RIBS, axis, BANNER_CLOTH, bannerMasts, RETIRED_MASTS, capacity, cells, GARDEN_TIERS, heptaDeck, kitFootprint, LANTERN_STATIONS, MAST_HEIGHT,
-  box, buildWorld, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
+  box, buildWorld, marinas, PHAROS_BASE, PHAROS_LANTERN, PHAROS_PLATEAU, PHAROS_Y, pointIn, PORT_STYLE, ports, REEF_STACKS, TERRACE, type World,
 } from "./world";
 import { ALARM_SCARLET_BAND, hexToHsl, inWarmHueGuard, isAlarmScarlet, WOODBLOCK_TOKENS } from "../../../src/harbour/world/woodblock-palette";
 import { fairways, raster, readCoast, SIZE } from "./sdf-gen";
@@ -28,8 +29,8 @@ import {
   checkForecourt, checkRuntimeUrls, navigation, near, polygonGap, readCell, REEF_CLEARANCE, reefStacks, WATERLINE_ASPECT, WATERLINE_HEADROOM, witness,
 } from "./validate";
 import { fitPresetToAspect, heroPoints } from "../../../src/harbour/layout/framing";
-import { checkStage, layout, root, targets } from "./stage";
-import { compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected } from "./closure.mjs";
+import { checkStage, layout, manifest, root, targets } from "./stage";
+import { COMPILER_OUTPUTS, compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected } from "./closure.mjs";
 import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
@@ -38,7 +39,7 @@ import kitManifest from "../../../public/harbour/kit/manifest.json";
 import { getBounds, NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptDecoder } from "meshoptimizer";
-import { causeFamily } from "../../../src/harbour/ui/cemetery-classify";
+import { causeFamily } from "../../../src/harbour/model/cemetery-classify";
 import { isHero, KIT_PLAN } from "../../../src/harbour/fleet/wreck-forms";
 import {
   BOARD_CLEAR, COVE, COVE_BOULDERS, COVE_GAP, COVE_LEAN, COVE_PINE_POCKETS, COVE_POCKET_Y, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_SLOTS, COVE_SLOTS_MIN, COVE_STACKS, CoveGround, coveAt, coveBoulders,
@@ -478,7 +479,7 @@ describe("Archipelago v3 offline compiler", () => {
     let offIsland: string | null = null, scarletFlower: string | null = null;
     for (const a of decoded.archetypes) for (let i = 0; i < a.instanceCount; i++) {
       const x = a.aInstPos[4 * i], z = a.aInstPos[4 * i + 2];
-      const hit = islandPolys.find(([, polys]) => polys.some(r => pointInZone(r, [x, z])));
+      const hit = islandPolys.find(([, polys]) => polys.some(r => pointIn(r, [x, z])));
       if (!hit) { offIsland ??= `${a.archetype} at ${x.toFixed(1)},${z.toFixed(1)} off every island`; continue; }
       per[hit[0]] = (per[hit[0]] ?? 0) + 1;
       // the Rule of One Scarlet: no flower cup in the runtime's poppy band (instVar < 0.28)
@@ -768,14 +769,6 @@ describe("Archipelago v3 offline compiler", () => {
       return [dx * u[0] + dz * u[1], dx * n[0] + dz * n[1]];
     }));
   };
-  const inPoly = (poly: Array<[number, number]>, x: number, z: number) => {
-    let c = false;
-    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-      const [xi, zi] = poly[i], [xj, zj] = poly[j];
-      if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-    }
-    return c;
-  };
   /** 64-px grayscale Atlas silhouette (4x4 supersampled, square bbox) and shape descriptors of an island. */
   const silhouette = (chain: string) => {
     const polys = coveLand(chain), pts = polys.flat(), xs = pts.map(p => p[0]), zs = pts.map(p => p[1]);
@@ -783,7 +776,7 @@ describe("Archipelago v3 offline compiler", () => {
     const gray = new Float32Array(N * N), filled: Array<[number, number]> = [];
     for (let j = 0; j < N * SS; j++) for (let i = 0; i < N * SS; i++) {
       const x = x0 + (i + 0.5) / (N * SS) * span, z = z0 + (j + 0.5) / (N * SS) * span;
-      if (!polys.some(p => inPoly(p, x, z))) continue;
+      if (!polys.some(p => pointIn(p, [x, z]))) continue;
       gray[Math.floor(j / SS) * N + Math.floor(i / SS)] += 1 / (SS * SS);
       filled.push([x, z]);
     }
@@ -896,7 +889,7 @@ describe("Archipelago v3 offline compiler", () => {
     const lacquer = ["#8c4a36", "#a65e46", "#6e3b2d"];
     let checked = 0, badBengara: string | null = null;
     for (const kind of ["archipelago-west_arch", "archipelago-west_ornament"]) for (const { p, hex } of await cellColours("archipelago-west", kind)) {
-      if (!onCauseway(p.x, p.z) && !garden.some(r => pointInZone(r, [p.x, p.z]))) continue;
+      if (!onCauseway(p.x, p.z) && !garden.some(r => pointIn(r, [p.x, p.z]))) continue;
       checked++;
       if (lacquer.some(l => near255(hex, l))) badBengara ??= `Bengara ${hex} at ${p.x.toFixed(1)},${p.y.toFixed(1)},${p.z.toFixed(1)}`;
     }
@@ -1172,15 +1165,6 @@ describe("Archipelago v3 offline compiler", () => {
   });
 });
 
-function pointInZone(poly: Array<[number, number]>, [x, z]: [number, number]) {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
-  }
-  return c;
-}
-
 /**
  * First open-land terrace edge (outside civic footprints and plazas) on a coarse scan: [x, z, a face height its centre
  * ground sample misses by >= FLORA_SEAT, the upper face height].
@@ -1248,10 +1232,14 @@ describe("Wreck Cove as the register grows", () => {
 });
 
 describe("compiler contracts", () => {
-  it("publishes exactly the outputs the closure excludes from its own hash", async () => {
-    const source = await readFile(join(root, "scripts/harbour/archipelago/closure.mjs"), "utf8");
-    const listed = source.match(/COMPILER_OUTPUTS = new Set\(\[([^\]]+)\]\)/)![1].match(/"[^"]+"/g)!.map(s => s.slice(1, -1));
-    expect([...targets].sort()).toEqual(listed.sort());
+  it("publishes exactly the outputs the closure excludes from its own hash, the manifest last", () => {
+    expect(targets).toBe(COMPILER_OUTPUTS);
+    expect(new Set(targets).size).toBe(targets.length);
+    expect(targets.slice(-2)).toEqual([layout, manifest]);
+    expect(targets.filter(p => /\.glb(\.gz)?$/.test(p)))
+      .toEqual(cells.flatMap(id => [`public/harbour/${id}.glb`, `public/harbour/${id}.glb.gz`]));
+    const { files } = JSON.parse(readFileSync(join(root, manifest), "utf8"));
+    expect(Object.keys(files)).toEqual(targets.filter(p => !/\.(glb\.gz|webp)$/.test(p) && p !== manifest));
   });
 
   it("refuses a layout whose runtime URLs are not the installed files", () => {
@@ -1412,11 +1400,11 @@ describe("Wreck Cove (Wave 2)", () => {
       // a sideways camera sweep at half height meets the rock
       const side = raycastOcclusionBVH(bvh, x - 40, COVE_STACKS[k][3] / 2, z, 1, 0, 0, 80);
       expect(side && side.distance < 40).toBe(true);
-      expect(pointInZone(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
+      expect(pointIn(cove.polygon, [x, z]), `zone at ${x},${z}`).toBe(true);
     }
     for (let k = 0; k < COVE_STACKS.length; k++) {
       const { toe, crest, apex } = coveStackRings(k);
-      for (const p of [...toe, ...crest, apex]) expect(pointInZone(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
+      for (const p of [...toe, ...crest, apex]) expect(pointIn(cove.polygon, [p[0], p[2]]), `stack ${k}`).toBe(true);
       expect(Math.min(...toe.map((p) => p[1]))).toBeGreaterThanOrEqual(-0.05); // the toe at the waterline
     }
     // the drowned skirts stay relief: nothing solid under the sea
@@ -1494,7 +1482,8 @@ describe("compiler closure and toolchain fingerprint", () => {
   it("keeps the renderer out of the compiler closure: only the pure codecs cross from the runtime", async () => {
     const closure = await compilerClosure(), pkgs = await compilerPackages();
     expect(closure).toEqual(expect.arrayContaining(["src/harbour/world/hbvg-codec.ts", "src/harbour/world/hbgc-codec.ts"]));
-    expect(closure.length).toBeLessThanOrEqual(55);
+    expect(closure.length).toBeLessThanOrEqual(51);
+    expect(closure.filter(p => p.startsWith("src/harbour/ui/"))).toEqual([]);
     expect(closure.filter(p => /^src\/harbour\/(sky|ocean\/shaders|weather|beam)\/|-system\.ts$|^data\/logos\.json$/.test(p))).toEqual([]);
     // the fleet's pure tables (wreck forms and the hull variants they read) are real compiler inputs; its renderer is not
     expect(closure.filter(p => p.startsWith("src/harbour/fleet/")))

@@ -10,14 +10,15 @@
  */
 import { HullStations, HULL_STATION_OFFSETS as SEP_K } from "./hull-clearance";
 import type { HarbourLayout, HullClass } from "../layout/types";
-import { u01 } from "../model/classify";
+import { CLASS_ORDER, u01 } from "../model/classify";
 import { isTokenizedFund, type BoatState, type HarbourModel } from "../model/types";
-import { buildSimLayout, nearestNode, slotsOverlap, CLASS_ORDER, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
+import { buildSimLayout, nearestNode, slotsOverlap, PREVAILING_WIND_FROM, type SimLayout, type Slot } from "./layout-graph";
 import { clearance, hullClearance, type CoastGrid, type PrecomputedObstacleFields } from "./obstacles";
 import { seedOutings, type OutingSeed } from "./outings";
 import { legControlPoints } from "./routes";
 import { ACCEL, buildPath, evalLeg, hullMargin, IO_LANE, IO_LOA, IO_S, IO_SEP, IO_T, legTiming, samplePath, LEG_APPROACH, LEG_CAST_OFF, LEG_HOLD, LEG_HOLD_END, LEG_TURN, newLegTiming, type LegTiming, type PathRec } from "./path";
-import { boatLocalTime, emptyPlan, hydratePlan, seedLegTimes, CYCLE_S, findSegment, MANOEUVRE_S, SEG_DOCK, SPEED, forwardClock, ZONE_PAD_S, type BoatPlan, type Plan, type RepLeg, type ZoneReservation } from "./plan";
+import { emptyPlan, hydratePlan, seedLegTimes } from "./plan";
+import { boatLocalTime, CYCLE_S, findSegment, MANOEUVRE_S, SEG_DOCK, SPEED, forwardClock, ZONE_PAD_S, type BoatPlan, type Plan, type RepLeg, type ZoneReservation } from "./plan-core";
 import { hypot } from "./math";
 import { snapshotStill, writeStill, type StillPose } from "./still-pose";
 import { slotFootprint, isTitanBoat } from "./footprint";

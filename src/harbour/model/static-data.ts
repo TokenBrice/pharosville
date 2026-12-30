@@ -1,4 +1,4 @@
-import type { DeadStablecoin } from "@shared/types/market";
+import type { DeadStablecoin } from "../../../shared/types/market";
 import type { CauseFamily } from "./cemetery-classify";
 
 /** Exact scenery/hover projection; full prose and citations belong to the deferred detail boundary. */
@@ -31,7 +31,7 @@ export interface RuntimeSlimRow {
 }
 
 /**
- * Map one frozen `runtime-slim.json` row onto the dead-stablecoin shape (mirrors shared/lib/cemetery-runtime.ts).
+ * Map one frozen `runtime-slim.json` row onto the dead-stablecoin shape.
  * Build-time only: never imports the full registry or zod.
  */
 export function frozenToDeadShape(coin: RuntimeSlimRow): CemeteryEntry {

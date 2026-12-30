@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { buildHarbourModel } from "../model/build";
-import { CYCLE_S, SEG_DOCK, SPEED } from "./plan";
+import { CYCLE_S, SEG_DOCK, SPEED } from "./plan-core";
 import { HarbourSim, PH_ANCHORED, PH_APPROACHING, PH_CASTING_OFF, PH_DOCKED, PH_MOORED, PH_SAILING, type PoseBuffer } from "./sim";
 import { makeLayout, makePayloads, PIERED, T0_MS } from "./test-fixtures";
 import { memoPlanner } from "./test-planner";

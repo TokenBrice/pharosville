@@ -1,10 +1,11 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import {
-  chainSlug, HELIO_BRONZE, HELIO_CYCLE_S, HELIO_FLASH_S, HELIO_GAP_S, HELIO_HONEY, HELIO_RUNG, heliographChainAt,
+  HELIO_BRONZE, HELIO_CYCLE_S, HELIO_FLASH_S, HELIO_GAP_S, HELIO_HONEY, HELIO_RUNG, heliographChainAt,
   heliographFlashes, heliographFrom, heliographNightGain, heliographPlots, heliographPulse, heliographSignal, type HeliographStore,
 } from "./heliograph";
 import { inWarmHueGuard, isAlarmScarlet, NIGHT_LUMINANCE_LADDER } from "../world/woodblock-palette";
+import { chainSlug } from "../model/classify";
 import type { HarbourModel } from "../model/types";
 
 describe("the Heliograph of the Eight Ports", () => {

@@ -8,16 +8,13 @@
  * and the navigable domain; bridge decks are keep-off water except under a span; routing is per hull
  * profile (measured air draft, profile mask) and may avoid the conflict zones.
  */
-import { pierIdFor, u01 } from "../model/classify";
+import { CLASS_ORDER, LOA, pierIdFor, u01 } from "../model/classify";
 import type { HarbourLayout, HullClass, LaneEdgeV3, Vec2 } from "../layout/types";
 import { buildKeepOffField, buildObstacleField, clearance, coastDistance, hullClearance, openWaterFactor, restoreKeepOffField, restoreObstacleField, type CoastGrid, type ObstacleField, type PrecomputedObstacleFields } from "./obstacles";
 import { domainDistance, hardEdgeDistance, isArchipelagoV3 } from "./archipelago";
 import { axisCrossing, bridgeClearanceAt, bridgeGeoms, corridorHalf, deckPolygon, hullProfile, inZone, makeZone, MAX_HEEL_RAD, LATERAL_DRIFT_M, polylineUnderBridges, PROFILE_ALL, type BridgeGeom, type ConflictZone, type HullProfile } from "./bridges";
 import { hypot } from "./math";
 import { slotFootprint } from "./footprint";
-
-export const CLASS_ORDER: readonly HullClass[] = ["flagship", "large", "medium", "small", "boat", "skiff"];
-export const DEFAULT_LOA: Record<HullClass, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
 export type SlotKind = "berth" | "mooring" | "far" | "raft" | "shoals" | "wreck" | "reserve";
 
@@ -603,7 +600,7 @@ const BONEYARD_R = 95;
 export const SHOALS_MAX = 40;
 
 export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = null, precomputed?: PrecomputedObstacleFields | null): SimLayout {
-  const loa0 = { ...DEFAULT_LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
+  const loa0 = { ...LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
   const beam0 = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, layout.hull?.beam?.[cls] ?? loa0[cls] * 0.32])) as Record<HullClass, number>;
   const physicalLoa = Object.fromEntries(CLASS_ORDER.map((cls) => [cls, slotFootprint(cls, { loa: loa0, beam: beam0 }).loa])) as Record<HullClass, number>;
   let field: ObstacleField | null, keepOff: ObstacleField | null;
@@ -617,7 +614,7 @@ export function buildSimLayout(layout: HarbourLayout, coast: CoastGrid | null = 
     keepOff = field ? buildKeepOffField(field, stillHullDisks(layout, physicalLoa), noGoZones(layout)) : null;
   }
   const graph = buildLaneGraph(layout, field, keepOff);
-  const loa = { ...DEFAULT_LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
+  const loa = { ...LOA, ...(layout.hull?.loa ?? {}) } as Record<HullClass, number>;
   const beam = Object.fromEntries(CLASS_ORDER.map((k) => [k, layout.hull?.beam?.[k] ?? loa[k] * 0.32])) as Record<HullClass, number>;
   const slots: Slot[] = [];
   const pools = new Map<string, Map<HullClass, number[]>>();

@@ -6,7 +6,7 @@ import dead from "@shared/data/dead-stablecoins.json"; // the app's alias projec
 import narratives from "virtual:pharosville-cemetery-narratives";
 import type { DeadStablecoin } from "@shared/types/market";
 import scenery from "virtual:pharosville-cemetery";
-import { frozenToDeadShape, mergeCemeteryEntries, type RuntimeSlimRow } from "../ui/static-data";
+import { frozenToDeadShape, mergeCemeteryEntries, type RuntimeSlimRow } from "./static-data";
 import { wrecks } from "./readings";
 
 describe("the dead, as Wreck Cove tells them", () => {

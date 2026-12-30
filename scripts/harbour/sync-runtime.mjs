@@ -33,7 +33,7 @@ export function buildRuntimeActiveIds(coins, order, listingDecisions = null) {
   return `${JSON.stringify(ids, null, 1)}\n`;
 }
 
-/** The fields the browser reads from a pre-launch coin (src/harbour/ui/yard.ts) or a frozen one (src/harbour/ui/static-data.ts). */
+/** The fields the browser reads from a pre-launch coin (src/harbour/ui/yard.ts) or a frozen one (src/harbour/model/static-data.ts). */
 const SLIM_KEYS = ["id", "name", "symbol", "status", "llamaId", "flags", "launchPhase", "launchPhaseDetail", "expectedLaunchDate", "milestones", "obituary", "contracts"];
 
 /**
