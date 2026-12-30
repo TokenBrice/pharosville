@@ -3,7 +3,7 @@ import { PSI_SWEEP_DURATION } from "@shared/lib/psi-colors";
 import { hourlyObservations, validObservationDate } from "@shared/lib/dated-observations";
 import type { DeadStablecoin } from "@shared/types/market";
 import type { CemeteryScenery } from "./static-data";
-import { causeFamily } from "./obituary";
+import { causeFamily } from "./cemetery-classify";
 import {
   isTokenizedFund,
   type Boat,

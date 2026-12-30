@@ -1,6 +1,7 @@
 import { Fragment, Suspense } from "react";
 import { hasFlowDay } from "../../civic/flows";
 import { gradeTally, topMovers } from "../../civic/yard";
+import { chainSlug } from "../../model/classify";
 import { isCoreBoat, isTokenizedFund, type EndpointKey, type HarbourModel } from "../../model/types";
 import { stormTrend } from "../../weather/director";
 import { chainLogo, Crest, DEWS_INK, FleetStrip, FlowBars, Freshness, Logo, PSI_INK, Sparkline, TideBars } from "../bits";
@@ -217,7 +218,7 @@ export function HarbourmasterPanel({ titleRef }: { titleRef: P["titleRef"] }) {
   const store = useStore();
   const model = useUISlice((s) => s.model);
   const s = store.ctx.services.get("sim");
-  const piered = new Map(model?.harbours.filter((h) => h.piered).map((h) => [h.chain.toLowerCase().replace(/\s+/g, "-"), h.chain]));
+  const piered = new Map(model?.harbours.filter((h) => h.piered).map((h) => [chainSlug(h.chain), h.chain]));
   const rows = model?.truth.chains.state === "current" ? installedData(store, model, "chains")?.chains : [];
   const { up, down } = topMovers(rows ?? [], [...piered.keys()]);
   return (
@@ -250,8 +251,8 @@ const FLEET_TOP = 5, OTHER_HOLDINGS_END = 12;
 export function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) {
   const store = useStore();
   const h = model?.harbours.find((x) => x.chain === chain);
-  const { visitors, index } = chainConcentration(model?.boats ?? [], chain);
-  visitors.sort((a, b) => b.usd - a.usd);
+  const { live, index } = chainConcentration(model?.boats ?? [], chain);
+  live.sort((a, b) => b.usd - a.usd);
   const chainRow = installedData(store, model, "chains")?.chains.find((c) => c.name === chain);
   const week = model?.readings.chainRows?.find((row) => row.name === chain)?.change7dPct;
   const officeState = store.ctx.services.get("readings")?.offices?.[chain];
@@ -283,20 +284,20 @@ export function HarbourPanel({ chain, model, titleRef }: { chain: string } & P) 
             {/* the health score is a chain comparison too: it reads the foot above the 24 h · 7 d · 30 d, printed once */}
             <Sec title="Concentration">
               {index != null ? <dl className="hb-dl">
-                {h.supplyUsd > 0 && <><dt>Largest coin</dt><dd>{visitors[0].b.symbol} {share(visitors[0].usd / h.supplyUsd)}</dd></>}
+                {h.supplyUsd > 0 && <><dt>Largest coin</dt><dd>{live[0].b.symbol} {share(live[0].usd / h.supplyUsd)}</dd></>}
                 <dt>Herfindahl index</dt><dd>{index}<em> / 10,000</em></dd>
               </dl> : <p className="hb-caption">Concentration unavailable.</p>}
-              <p className="hb-caption">Shares of the chain’s tracked supply: the sum of core stablecoins reported on {chain}, not its whole economy.</p>
+              <p className="hb-caption">Concentration covers only live core stablecoins reported on {chain}.</p>
             </Sec>
             <Sec title="Chain health">{h.healthScore != null ? <dl className="hb-dl"><dt>Health score</dt><dd>{Math.round(h.healthScore)}</dd></dl> : <p className="hb-caption">Chain health unavailable.</p>}<Ex k="chain" id={chain} /></Sec>
             {/* the ribbon and its legend name the five largest holders; the list below carries on from the sixth, never
                 repeating them */}
             <Sec title="Fleet composition">
-              <FleetStrip rows={visitors.map(({ b, usd }) => ({ id: b.id, symbol: b.symbol, usd }))} total={h.supplyUsd} onBoat={(id) => store.select({ kind: "boat", id })} />
+              <FleetStrip rows={live.map(({ b, usd }) => ({ id: b.id, symbol: b.symbol, usd }))} total={h.supplyUsd} onBoat={(id) => store.select({ kind: "boat", id })} />
             </Sec>
-            {visitors.length > FLEET_TOP && <Sec title="Other holdings">
-              <BoatList rows={visitors.slice(FLEET_TOP, OTHER_HOLDINGS_END).map(({ b, usd }) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{share(usd / h.supplyUsd)}</em></>, value: money(usd) }))} />
-              {visitors.length > OTHER_HOLDINGS_END && <p className="hb-caption">and {visitors.length - OTHER_HOLDINGS_END} more.</p>}
+            {live.length > FLEET_TOP && <Sec title="Other holdings">
+              <BoatList rows={live.slice(FLEET_TOP, OTHER_HOLDINGS_END).map(({ b, usd }) => ({ id: b.id, label: <><b>{b.symbol}</b> <em>{share(usd / h.supplyUsd)}</em></>, value: money(usd) }))} />
+              {live.length > OTHER_HOLDINGS_END && <p className="hb-caption">and {live.length - OTHER_HOLDINGS_END} more.</p>}
             </Sec>}
             <button type="button" className="hb-textbtn" onClick={() => store.coinsOnChain(chain)}>All coins on this chain</button>
           </>

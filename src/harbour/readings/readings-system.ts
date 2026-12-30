@@ -237,7 +237,6 @@ export class ReadingsSystem implements WorldSystem {
     let t = deriveTargets({
       model,
       chainsChange7d: model.readings.tide.change7d,
-      stablecoinsAttempted: payloads?.stablecoins !== undefined,
       chainRows: payloads?.chains?.data?.chains,
       prevOffices: this.targets?.offices,
     });

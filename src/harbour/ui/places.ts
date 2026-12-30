@@ -5,17 +5,19 @@
  * (customs → "customs-house", the storm station → "storm-mast", the shipyard → "slipway"), so search,
  * the ledger and the readings keep one id per place.
  */
+import type { CivicPlot } from "../identity/types";
 import { inPoly, isVec, seaZones, type SeaZone } from "../layout/geometry";
-import type { HarbourLayout, IslandV3, Vec2, Vec3 } from "../layout/types";
+import type { HarbourLayout, IslandV3, Vec2 } from "../layout/types";
+import { chainSlug } from "../model/classify";
 
-export interface CivicPlot { id: string; kind: string; position: Vec3; rotationY: number; footprint: [number, number] }
+export type { CivicPlot };
 
 const plotCache = new WeakMap<object, CivicPlot[]>();
 export function civicPlots(L: HarbourLayout | null): CivicPlot[] {
   if (!L) return [];
   let out = plotCache.get(L);
   if (out) return out;
-  const raw = (L as { civic?: unknown }).civic;
+  const raw: unknown = L.civic;
   out = Array.isArray(raw) ? raw.filter((c): c is CivicPlot => !!c && typeof c === "object" && typeof (c as CivicPlot).id === "string"
     && typeof (c as CivicPlot).kind === "string" && isVec((c as CivicPlot).position, 3) && isVec((c as CivicPlot).footprint, 2))
     .map((c) => ({ ...c, rotationY: Number.isFinite(c.rotationY) ? c.rotationY : 0 })) : [];
@@ -79,10 +81,9 @@ export function bridgeAt(L: HarbourLayout | null, x: number, z: number, margin =
 export function officeChain(L: HarbourLayout | null, kind: string): string | null {
   if (!kind.startsWith("harbour-office:")) return null;
   const slug = kind.slice("harbour-office:".length);
-  const slugOf = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
-  return L?.piers.find((p) => slugOf(p.chain) === slug || p.id === `pier-${slug}`)?.chain
-    ?? seaZones(L).find((z) => z.chain && slugOf(z.chain) === slug)?.chain
-    ?? chainIslands(L).find((i) => slugOf(i.chain!) === slug || i.id === slug || i.id === `island-${slug}`)?.chain ?? null;
+  return L?.piers.find((p) => chainSlug(p.chain) === slug || p.id === `pier-${slug}`)?.chain
+    ?? seaZones(L).find((z) => z.chain && chainSlug(z.chain) === slug)?.chain
+    ?? chainIslands(L).find((i) => chainSlug(i.chain!) === slug || i.id === slug || i.id === `island-${slug}`)?.chain ?? null;
 }
 
 // ------------------------------------------------------------------ v3 archipelago islands

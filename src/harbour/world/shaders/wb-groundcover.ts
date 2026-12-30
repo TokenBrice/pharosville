@@ -1,4 +1,5 @@
 import { STRAW } from "../ground-year";
+import { GROUNDCOVER_ARCHETYPES as GC_ORDER } from "../hbgc-codec";
 import { f, linearOf, lumaOf, smoothstep } from "./wb-ink";
 
 /**
@@ -53,7 +54,6 @@ export const WB_GC_ROOT_AO = 0.68;
 export const WB_GC_NIGHT_Y = 0.15;
 export const WB_GC_PROGRAM = "hb_wb_groundcover";
 
-const GC_ORDER = ["grass", "understory", "maquis", "flowers", "rocks", "coastal", "urban"] as const;
 const mix3 = (a: readonly number[], b: readonly number[], t: number): [number, number, number] => [0, 1, 2].map((i) => a[i] + (b[i] - a[i]) * t) as [number, number, number];
 const atLuma = (hex: string, y: number) => { const c = linearOf(hex), k = Math.max(y, 0.02) / lumaOf(c); return c.map((v) => v * k); };
 

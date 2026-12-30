@@ -44,7 +44,7 @@ describe("shared projected scenario seam", () => {
   });
   it("replays valid empty, storm and unknown analytical states", async () => {
     const a = await world(empty); expect(a.model().hasFleet).toBe(true); expect(a.model().boats).toHaveLength(0); a.feed.stop();
-    const b = await world(storm); expect(deriveTargets({ model: b.model(), chainsChange7d: 0, stablecoinsAttempted: true }).weather?.band).toBe('DANGER'); b.feed.stop();
+    const b = await world(storm); expect(deriveTargets({ model: b.model(), chainsChange7d: 0 }).weather?.band).toBe('DANGER'); b.feed.stop();
     const c = await world(outage); expect(c.model().readings.psi).toMatchObject({ lit: false, score: null, band: null }); c.feed.stop();
   });
   it("confirms depeg and recovery only on two distinct projected polls", async () => {
@@ -65,7 +65,7 @@ describe("shared projected scenario seam", () => {
       replay.advanceTo(step.atMs);
       await Promise.all(Object.values(PHAROSVILLE_ENDPOINT_REGISTRY).map((e) => feed.refresh(e.key)));
       expect(model().truth.stablecoins.state).toBe(step.atMs < 900000 ? 'stale' : 'current');
-      expect(deriveTargets({ model: model(), chainsChange7d: 0, stablecoinsAttempted: true }).fog).toBe(step.atMs < 900000);
+      expect(deriveTargets({ model: model(), chainsChange7d: 0 }).fog).toBe(step.atMs < 900000);
     }
     feed.stop();
   });

@@ -132,7 +132,7 @@ it.each([[false, false], [false, true], [true, false], [true, true]])("ages inst
   expect(aged.truth.stablecoins.state).toBe("stale");
   expect(sim.model).toBe(aged);
   expect(system.readiness.revision).toBe(revision);
-  expect(deriveTargets({ model: aged, stablecoinsAttempted: true, chainsChange7d: payloads.chains?.data?.globalChange7dPct })).toMatchObject({
+  expect(deriveTargets({ model: aged, chainsChange7d: payloads.chains?.data?.globalChange7dPct })).toMatchObject({
     fog: true, psi: { lit: false }, sea: null, weather: null, cones: null, stormFlags: [], tide: { pct: null }, flows: { available: false },
   });
   expect(aged.readings.psi.lit).toBe(false);

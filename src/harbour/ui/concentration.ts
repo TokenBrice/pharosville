@@ -10,10 +10,8 @@ export function hhi(values: readonly number[]): number | null {
 
 /** One population for the chain folio and comparison, even when the harbour total differs. */
 export function chainConcentration(boats: readonly Boat[], chain: string) {
-  const visitors = boats.filter(isCoreBoat)
+  const live = boats.filter((b) => isCoreBoat(b) && b.state !== "wrecked")
     .map((b) => ({ b, usd: b.chainShares.find((c) => c.chain === chain)?.usd ?? 0 }))
     .filter(({ usd }) => Number.isFinite(usd) && usd > 0);
-  // The fleet composition strip also lists wrecked hulls. Only live coins contribute to concentration.
-  const live = visitors.filter(({ b }) => b.state !== "wrecked");
-  return { visitors, count: live.length, index: hhi(live.map(({ usd }) => usd)) };
+  return { live, count: live.length, index: hhi(live.map(({ usd }) => usd)) };
 }

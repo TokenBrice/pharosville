@@ -106,8 +106,8 @@ describe("T6 chain office (change30dPct, a fraction)", () => {
     const rows = [{ name: "Ethereum", change30dPct: 0.12 }, { name: "Tron", change30dPct: -0.09 }, { name: "Base", change30dPct: 0.07 }];
     expect(officeStates(rows, true, { Base: "works" })).toEqual({ Ethereum: "works", Tron: "furled", Base: "works" });
     const m = (status: "fresh" | "stale") => buildHarbourModel({ chains: snap({ chains: [] }, status) } as unknown as HarbourPayloads, NOW, { dead: [] });
-    expect(deriveTargets({ model: m("fresh"), chainsChange7d: 0, stablecoinsAttempted: true, chainRows: rows }).offices).toEqual({ Ethereum: "works", Tron: "furled", Base: "neutral" });
-    expect(Object.values(deriveTargets({ model: m("stale"), chainsChange7d: 0, stablecoinsAttempted: true, chainRows: rows }).offices)).toEqual(["neutral", "neutral", "neutral"]);
+    expect(deriveTargets({ model: m("fresh"), chainsChange7d: 0, chainRows: rows }).offices).toEqual({ Ethereum: "works", Tron: "furled", Base: "neutral" });
+    expect(Object.values(deriveTargets({ model: m("stale"), chainsChange7d: 0, chainRows: rows }).offices)).toEqual(["neutral", "neutral", "neutral"]);
   });
   it("panel lines", () => {
     expect(officeLine("works", 0.12)).toBe("Office under works: supply +12.0% over 30 d");
@@ -122,7 +122,7 @@ describe("T6 chain office (change30dPct, a fraction)", () => {
 describe("dev cue overrides", () => {
   it("?stormflags=3 ?maiden=2 ?office=Tron:furled", () => {
     const model = buildHarbourModel({ stablecoins: snap({ peggedAssets: [coin("a", 3e9, 1, 1), coin("b", 2e9, 1, 1), coin("c", 1e9, 1, 1)] }) } as HarbourPayloads, NOW, { dead: [] });
-    const t = deriveTargets({ model, chainsChange7d: 0, stablecoinsAttempted: true });
+    const t = deriveTargets({ model, chainsChange7d: 0 });
     const o = applyDevCueOverrides(t, new URLSearchParams("stormflags=3&maiden=2&office=Tron:furled"), model);
     expect(o.stormFlags.map((f) => f.shape)).toEqual(["cone+drum", "drum", "cone"]);
     expect(o.maidens).toEqual(["a", "b"]);

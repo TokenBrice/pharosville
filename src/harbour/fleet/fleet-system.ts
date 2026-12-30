@@ -5,8 +5,8 @@ import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
 import type { PreparedPrograms } from "../engine/prepare";
-import type { HarbourLayout, HullClass, Pier } from "../layout/types";
-import { chainSlug } from "../model/classify";
+import type { HarbourLayout, Pier } from "../layout/types";
+import { chainSlug, LOA as CLASS_LOA_FALLBACK } from "../model/classify";
 import { isTokenizedFund, type Boat, type HarbourModel } from "../model/types";
 import type { OceanService } from "../ocean/ocean-system";
 import { hullSwellCache, pointSwellCache, WAVES } from "../ocean/waves";
@@ -179,7 +179,6 @@ const BREAKOUT_SEC = 2.5;
 const SALUTES = 8, SALUTE_RADIUS_M = 45;
 /** P2-A easing rates (1/s): canvas reefs slowly, yards brace with the heel, the draft settles over seconds, flags dip calmly. */
 const REEF_RATE = 0.8, DRAFT_RATE = 0.5, DIP_RATE = 1.2;
-const CLASS_LOA_FALLBACK: Record<HullClass, number> = { flagship: 26, large: 18, medium: 13, small: 10, boat: 7.5, skiff: 5 };
 
 interface FleetStaging { commits: Array<() => void>; allocated: number[]; livePaintChanged: boolean }
 

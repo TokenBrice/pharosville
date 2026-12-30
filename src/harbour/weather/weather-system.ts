@@ -4,6 +4,7 @@ import { getBeamUniforms } from "../beam/uniforms";
 import { abortable } from "../engine/transport";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { extraEnabled } from "../engine/extras";
+import { inPoly } from "../layout/geometry";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
 import { ensureMotionService, MotionClock } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
@@ -190,15 +191,8 @@ export class WeatherSystem implements WorldSystem {
     const shoals = layout.zones?.shoals?.polygon as Array<[number, number]> | undefined;
     if (shoals?.length) lines.push({ pts: shoals, closed: true });
     // the sheltered bay (the harbours' water) gets no surf
-    const bay = (isl?.bay ?? []) as Array<[number, number]>;
-    const inBay = (x: number, z: number) => {
-      let inside = false;
-      for (let i = 0, j = bay.length - 1; i < bay.length; j = i++) {
-        const [xi, zi] = bay[i], [xj, zj] = bay[j];
-        if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-      }
-      return inside;
-    };
+    const bay = isl?.bay ?? [];
+    const inBay = (x: number, z: number) => inPoly(x, z, bay);
     const out: Array<[number, number, number, number]> = [];
     const STEP = 9;
     for (const { pts, closed } of lines) {

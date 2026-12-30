@@ -168,10 +168,6 @@ export interface LayoutSea {
 export type LayoutLabelKind =
   | "landmark" | "pier" | "harbour" | "shoals" | "farPorts" | "wreckCove" | "reserveAnchorage" | "roads" | "open" | "island" | "district";
 
-export const LAYOUT_LABEL_KINDS: readonly LayoutLabelKind[] = [
-  "landmark", "pier", "harbour", "shoals", "farPorts", "wreckCove", "reserveAnchorage", "roads", "open", "island", "district",
-];
-
 export interface LayoutLabel {
   id: string;
   text: string;
@@ -315,6 +311,3 @@ export interface HarbourLayout extends IdentityLayout {
   waterfalls?: WaterfallAnchorV3[];
   archipelago?: ArchipelagoAssetsV3;
 }
-
-/** The 'layout' service value (ctx.services.get("layout")). */
-export type LayoutService = HarbourLayout;

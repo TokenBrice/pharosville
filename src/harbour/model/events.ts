@@ -81,8 +81,6 @@ export interface CoinObs {
   peg: { depeg: boolean; bps: number; method: string | null } | null;
   /** Grade letter (A…F), null when unrated / NR. */
   grade: string | null;
-  /** DEWS row methodology (per coin), for silent re-baselining. */
-  dewsMethod: string | null;
 }
 
 export interface EndpointObs {
@@ -125,7 +123,6 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
     endpoints[key] = { poll: snap?.fetchedAtMs ?? null, current: model.truth[key].state === "current" && snap?.data != null, method: methodOf(snap?.data, key) };
   }
   const pegRows = new Map(((payloads.pegSummary?.data?.coins ?? []) as unknown as Loose[]).map((c) => [String(c.id), c]));
-  const stressRows = (payloads.stress?.data?.signals ?? {}) as unknown as Record<string, Loose>;
   const coins = new Map<string, CoinObs>();
   for (const b of model.boats) {
     if (isTokenizedFund(b)) continue;
@@ -137,7 +134,6 @@ export function eventSnapshot(model: HarbourModel, payloads: HarbourPayloads, at
       wrecked: b.state === "wrecked",
       peg: b.nullPeg || b.pegDeviationBps == null ? null : { depeg: b.activeDepeg, bps: b.pegDeviationBps, method: str(pr?.methodologyVersion) },
       grade: gradeLetter(b.grade),
-      dewsMethod: str(stressRows[b.id]?.methodologyVersion),
     });
   }
   const r = model.readings;

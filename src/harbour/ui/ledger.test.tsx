@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HoverTag } from "./HoverTag";
 import { Ledger } from "./Ledger";
 import { compareTable } from "./panel-actions/compare";
+import { officeChain } from "./places";
 import { SidePanel } from "./Panel";
 import { StoreContext } from "./hooks";
 import { panelFixture } from "./__fixtures__/store";
@@ -209,15 +210,31 @@ describe("two-way dependence and the Mortality Atlas (P1-D)", () => {
 });
 
 describe("coin ↔ chain dependence in the folio (P1-D)", () => {
-  it("matches the comparison HHI for mixed holdings, ignoring funds and wrecks", () => {
+  it("matches padded pier names to the movers board and harbour office by slug", () => {
+    const chain = "  Hyperliquid L1 ";
+    f.model.harbours[0].chain = chain;
+    const rows = f.ctx.services.get("feed")!.payloads.chains!.data!.chains;
+    rows[0] = { ...rows[0], id: "hyperliquid-l1", name: chain.trim(), change24hPct: 0.2 };
+    const layout = f.ctx.services.get("layout")!;
+    const pier = { ...layout.piers[0], id: "unrelated-id", chain };
+    expect(officeChain({ ...layout, piers: [pier] }, "harbour-office:hyperliquid-l1")).toBe(chain);
+    render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
+    act(() => f.store.select({ kind: "landmark", id: "harbourmaster" }));
+    expect(screen.getByText("Largest 24 h gain · Hyperliquid L1 +20.0%")).toBeTruthy();
+  });
+
+  it("uses only live core coins for the leader, composition and comparison HHI", () => {
     const b = f.model.boats[0];
+    f.model.harbours[0].supplyUsd = 4e9;
     f.model.boats.push(
-      { ...b, id: "another", chainShares: [{ chain: "Ethereum", usd: 3e9, share: 1 }] },
-      { ...b, id: "wreck", state: "wrecked" },
+      { ...b, id: "another", symbol: "LIVE", supply: 3e9, chainShares: [{ chain: "Ethereum", usd: 3e9, share: 1 }] },
+      { ...b, id: "wreck", symbol: "DEAD", state: "wrecked", supply: 10e9, chainShares: [{ chain: "Ethereum", usd: 10e9, share: 1 }] },
       { ...b, id: "fund", listingClass: "tokenized-fund" },
     );
     render(<StoreContext.Provider value={f.store}><SidePanel onClose={() => f.store.select(null)} /></StoreContext.Provider>);
     act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
+    expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe("LIVE 75%");
+    expect(screen.getByRole("img", { name: "Fleet composition: LIVE 75%, USDC 25%" })).toBeTruthy();
     const index = screen.getByText("Herfindahl index").nextSibling?.textContent;
     expect(index).toBe("6250 / 10,000");
     const [chain] = compareTable(f.model, [{ kind: "chain", id: "ethereum" }], TRUTH_NOW).columns;
@@ -234,7 +251,7 @@ describe("coin ↔ chain dependence in the folio (P1-D)", () => {
     act(() => f.store.select({ kind: "harbour", id: "Ethereum" }));
     expect(screen.getByText("Largest coin").nextSibling?.textContent).toBe(`${b.symbol} 25%`);
     expect(screen.getByText("Herfindahl index").nextSibling?.textContent).toBe("10000 / 10,000");
-    expect(screen.getByText(/the sum of core stablecoins reported on Ethereum, not its whole economy/)).toBeTruthy();
+    expect(screen.getByText("Concentration covers only live core stablecoins reported on Ethereum.")).toBeTruthy();
     const peek = screen.getByRole("button", { name: "Peek harbour" });
     expect(peek.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(peek);

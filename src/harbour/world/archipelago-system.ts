@@ -29,6 +29,7 @@ import type { Waterfalls } from "./waterfalls";
 import type { PortMonumentLive, PortMonuments } from "./port-monuments";
 import { setWoodblockCivicFire } from "../civic/fx";
 import { lagoonFrom } from "../life/koi";
+import { stormOf } from "../weather/director";
 
 type ArchipelagoModules = [
   typeof import("../engine/woodblock-post"),
@@ -240,7 +241,7 @@ export class ArchipelagoSystem implements WorldSystem {
     const time = this.clock.step(frame.delta);
     // the storm grade the woodblock surfaces print with (the sky deck's DEWS cover, eased)
     const cover = ctx.services.get("sky")?.shared.uWeatherSea.value.x ?? 0;
-    this.waterfalls.update(time, ctx.uniforms.uNight.value, THREE.MathUtils.smoothstep(cover, 0.38, 0.75));
+    this.waterfalls.update(time, ctx.uniforms.uNight.value, stormOf(cover));
   }
 
   dispose(ctx: EngineContext): void {

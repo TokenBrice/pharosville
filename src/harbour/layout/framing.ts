@@ -40,7 +40,7 @@ export function heroPoints(layout: HarbourLayout): Vec3[] {
     return Object.assign(pts, { archipelago: layout });
   }
   const lm = (id: string) => layout.landmarks.find((l) => l.id === id)?.position;
-  const civic = (layout as { civic?: Array<{ kind: string; position: Vec3 }> }).civic ?? [];
+  const civic = layout.civic ?? [];
   const pts: Vec3[] = [];
   const pharos = lm("pharos"), mouth = lm("breakwater"), customs = lm("customs-house");
   const mint = civic.find((c) => c.kind === "mint")?.position;
