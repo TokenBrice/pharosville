@@ -17,6 +17,11 @@ export function assetUrl(url: string): string { return registry.urls[url] ?? url
 export class AssetStore {
   /** Engine opens this frontier after a complete fleet render or a bounded boatless wait. */
   decorationsReady = false;
+  /**
+   * Frontier 2, after decorationsReady: opened by the engine once the deferred life/identity systems settled and the
+   * governor's quality ladder calibrated, so late optional work queues behind a harbour that already runs steadily.
+   */
+  vigilReady = false;
   private readonly gltfLoader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   private readonly textureLoader = new THREE.TextureLoader();
   /** Reference-counted so one consumer's release can never dispose resources another caller still uses. */

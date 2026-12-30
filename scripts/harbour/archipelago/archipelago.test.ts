@@ -21,7 +21,7 @@ import {
   SUMMIT_OUTCROP, VOUSSOIR_STEP, type AOBucket,
 } from "./mesh-gen";
 import { classify, encodeHBGC, FLOWER_VARIANTS, flowerVariantsOf, GC_ARCHETYPES, GC_CAPS, GROUNDCOVER_FILE, type GcAnchor } from "./groundcover";
-import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
+import { decodeGroundCover } from "../../../src/harbour/world/hbgc-codec";
 import {
   BVH_BUDGET, BVH_HEADROOM, CANOPY_MIN, cellTriangles, checkBVH, checkCivic, checkColor, checkFarPorts, checkFlora, checkForum, visibleBVH, checkLinearColor,
   checkMonuments, checkPortPigments, checkReefStacks, checkWaterline, FAR_OPEN_MIN, floraLeaves, hullProfiles, MONUMENT_CONTRACT, readFlora,
@@ -33,7 +33,7 @@ import { compilerClosure, compilerPackages, fingerprintLockfile, isWorldAffected
 import {
   BOTANY_PIGMENTS, encodeFlora, FLORA_ASPECT, FLORA_MIN_SCALE_Y, floraScales, FLORA_PROTOTYPE_DIMS, FLORA_PROTOTYPES, FLORA_SPECIES, floraInstance, hbvg, type FloraInstance,
 } from "./botany";
-import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/vegetation-system";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES } from "../../../src/harbour/world/hbvg-codec";
 import kitManifest from "../../../public/harbour/kit/manifest.json";
 import { getBounds, NodeIO, type Document } from "@gltf-transform/core";
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
@@ -1404,6 +1404,19 @@ describe("compiler closure and toolchain fingerprint", () => {
     expect(closure).not.toContain("package-lock.json");
   });
 
+  it("keeps the renderer out of the compiler closure: only the pure codecs cross from the runtime", async () => {
+    const closure = await compilerClosure(), pkgs = await compilerPackages();
+    expect(closure).toEqual(expect.arrayContaining(["src/harbour/world/hbvg-codec.ts", "src/harbour/world/hbgc-codec.ts"]));
+    expect(closure.length).toBeLessThanOrEqual(55);
+    expect(closure.filter(p => /^src\/harbour\/(sky|ocean\/shaders|weather|beam)\/|-system\.ts$|^data\/logos\.json$/.test(p))).toEqual([]);
+    // the fleet's pure tables (wreck forms and the hull variants they read) are real compiler inputs; its renderer is not
+    expect(closure.filter(p => p.startsWith("src/harbour/fleet/")))
+      .toEqual(["titans.ts", "variants.ts", "wreck-forms.ts"].map(f => "src/harbour/fleet/" + f));
+    expect(pkgs.filter(p => p === "postprocessing" || p.startsWith("virtual:"))).toEqual([]);
+    // loaded through createRequire, so no import trace finds it
+    expect(pkgs).toContain("gltf-validator");
+  });
+
   it("fingerprints only the compiler's locked dependency graph", async () => {
     const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
     const pkgs = await compilerPackages();
@@ -1418,7 +1431,7 @@ describe("compiler closure and toolchain fingerprint", () => {
       return fingerprintLockfile(doc, pkgs);
     };
     expect(bump("node_modules/eslint")).toBe(base);
-    for (const key of ["node_modules/three", "node_modules/sharp", "node_modules/esbuild"]) expect(bump(key), key).not.toBe(base);
+    for (const key of ["node_modules/three", "node_modules/sharp", "node_modules/esbuild", "node_modules/gltf-validator"]) expect(bump(key), key).not.toBe(base);
     // a transitive dependency of a compiler package counts too
     const sharpDep = Object.keys(lock.packages["node_modules/sharp"].dependencies)[0];
     expect(bump("node_modules/" + sharpDep)).not.toBe(base);

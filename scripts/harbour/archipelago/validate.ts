@@ -19,7 +19,7 @@ import { blockedHops, buildSimLayout, profileFor, routeNodesAvoiding, spanAdmits
 import { coastDistance, type CoastGrid } from "../../../src/harbour/sim/obstacles";
 import { isAlarmScarlet } from "../../../src/harbour/world/woodblock-palette";
 import { pinePrototypes } from "../../../src/harbour/world/garden/trees";
-import { parseVegetationInstances, VEG_PROTOTYPE_NAMES, type ParsedVegetationInstances } from "../../../src/harbour/world/vegetation-system";
+import { parseVegetationInstances, VEG_PROTOTYPE_NAMES, type ParsedVegetationInstances } from "../../../src/harbour/world/hbvg-codec";
 import {
   axis, BANNER_CLOTH, bannerMasts, box, capacity, cells, envelope, FAR_COVES, farRadius, gateId, kitFootprint, local, PHAROS_BASE, PHAROS_LANTERN,
   PHAROS_PLATEAU, PHAROS_TOP, plazaCourse, ports, REEF_STACKS, reefStackOutline, strip, WAREHOUSE, type World,
@@ -27,7 +27,7 @@ import {
 import { FAIR, fairways, readCoast, SIZE } from "./sdf-gen";
 import { FLORA_FILE, FORUM, GLB_BUDGET, GLB_HEADROOM, KINDS, PORT_PALETTE, SLIP_NOTCH } from "./mesh-gen";
 import { GC_ARCHETYPES, GROUNDCOVER_FILE } from "./groundcover";
-import { decodeGroundCover } from "../../../src/harbour/world/groundcover-system";
+import { decodeGroundCover } from "../../../src/harbour/world/hbgc-codec";
 import { FLORA_ASPECT, FLORA_PROTOTYPES } from "./botany";
 import {
   BOARD_CLEAR, COVE_GAP, COVE_POSTS, COVE_RANKED, COVE_REGISTER, COVE_STACKS, CoveGround, DECREE_RANKS, familiesFor, HERO_SLOTS, LAMP_CLEAR, pieceY, postClearance,

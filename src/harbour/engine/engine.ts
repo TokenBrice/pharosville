@@ -36,17 +36,6 @@ const DEFERRED_INIT_FALLBACK_MS = 8_000;
 const VIGIL_WAKE_EVENTS = ["pointerdown", "pointermove", "wheel", "keydown"] as const;
 const VIGIL_FLASH = 0.01;
 
-declare module "./assets" {
-  interface AssetStore {
-    /**
-     * Frontier 2, after decorationsReady: opened by the engine once the deferred life/identity systems settled and the
-     * governor's quality ladder calibrated, so late optional work queues behind a harbour that already runs steadily.
-     * Declared here, not in assets.ts: that module is inside the archipelago compiler's source closure, whose digest
-     * every published world pins (assets/harbour/archipelago-manifest.json).
-     */
-    vigilReady?: boolean;
-  }
-}
 /** `?prof=1` stage tags, built once per stage name (a profiled frame laps ~25 stages). */
 const STAGE_TAGS = new Map<string, string>();
 

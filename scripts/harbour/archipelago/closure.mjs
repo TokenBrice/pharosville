@@ -16,8 +16,8 @@ export {simSeedVersion,simSeedKey} from './src/harbour/sim/seeds.ts';`;
 
 const COMPILER_ENTRIES = ["scripts/harbour/archipelago/cli.ts"];
 const SIM_SEED_SCRIPT = "scripts/harbour/build-sim-seeds.mjs";
-/** Packages that execute or bundle the compiler without being imported by it. */
-const TOOLCHAIN_PACKAGES = ["tsx", "esbuild"];
+/** Packages that run, bundle or (through `createRequire`) validate for the compiler without a traceable import. */
+const TOOLCHAIN_PACKAGES = ["tsx", "esbuild", "gltf-validator"];
 const TEST_ENTRIES = [
   "scripts/harbour/archipelago/archipelago.test.ts",
   "scripts/harbour/archipelago/botany.test.ts",

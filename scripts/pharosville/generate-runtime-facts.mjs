@@ -165,9 +165,9 @@ function parseHarbourFacts(repoRoot) {
   }
   const glbs = [
     matchRequired(
-      readText(repoRoot, "src/harbour/world/lighthouse-system.ts"),
+      readText(repoRoot, "src/harbour/engine/prefetch.ts"),
       /"(\/harbour\/[a-z0-9-]+\.glb)"/,
-      "src/harbour/world/lighthouse-system.ts GLB URL",
+      "src/harbour/engine/prefetch.ts GLB URL",
     )[1],
   ];
   // Layout v3 (Archipelago): the compiled cell GLBs + occlusion BVH replace the v2 island as the world ground.

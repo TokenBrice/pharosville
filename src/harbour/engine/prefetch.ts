@@ -1,6 +1,5 @@
 import { CIVIC_BASE, type CivicManifest } from "../civic/assemble";
 import { KIT_BASE, type KitManifest } from "../fleet/hull-kit";
-import { LIGHTHOUSE_URL } from "../world/lighthouse-system";
 import layoutUrl from "../data/layout.json?url";
 import type { HarbourLayout } from "../layout/types";
 import { assetUrl, type AssetStore } from "./assets";
@@ -9,6 +8,8 @@ import { isAbort } from "./failure";
 import type { QualityTier } from "./quality";
 import { transport } from "./transport";
 
+/** Owned here, not in lighthouse-system.ts, so prefetch never imports a world system (runtime import cycle). */
+export const LIGHTHOUSE_URL = "/harbour/lighthouse.glb";
 export const VEGETATION_URL = "/harbour/flora/vegetation.glb";
 /**
  * v3 archipelago lattice trees (HBVG v1 over vegetation.glb's 18 prototypes, compiled by scripts/harbour/archipelago).

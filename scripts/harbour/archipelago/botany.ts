@@ -1,4 +1,7 @@
 import type { Vec3 } from "../../../src/harbour/layout/types";
+import {
+  decodeScaleByte, decodeSwayGainByte, decodeYawU16, HBVG_HEADER_BYTES, HBVG_MAGIC, HBVG_RECORD_BYTES, HBVG_VERSION, VEG_PROTOTYPE_NAMES,
+} from "../../../src/harbour/world/hbvg-codec";
 import { noise } from "./world";
 
 /**
@@ -523,14 +526,10 @@ export function selectFukinseiGrove<T extends GroveCandidate>(candidates: readon
 // ------------------------------------------------------------------ instanced flora (archipelago-flora.bin)
 
 /**
- * The 18 sculpted prototypes of `public/harbour/flora/vegetation.glb`, in HBVG `protoId` order (mirrors
- * `VEG_PROTOTYPE_NAMES` in src/harbour/world/vegetation-system.ts; the offline suite proves the two agree).
+ * The 18 sculpted prototypes of `public/harbour/flora/vegetation.glb`, in HBVG `protoId` order (the
+ * runtime's own table, src/harbour/world/hbvg-codec.ts).
  */
-export const FLORA_PROTOTYPES = [
-  "pine_broad", "pine_tiered", "pine_sheared", "pine_young", "cypress_tall", "cypress_column", "cypress_sanctuary",
-  "olive_ancient", "olive_terrace", "olive_young", "plane_tall", "plane_broad", "almond_spread", "almond_young",
-  "fig_broad", "pomegranate_multi", "vine_row_short", "vine_row_long",
-] as const;
+export const FLORA_PROTOTYPES = VEG_PROTOTYPE_NAMES;
 export type FloraPrototype = (typeof FLORA_PROTOTYPES)[number];
 
 /**
@@ -588,16 +587,16 @@ export interface FloraInstance {
 
 const NULL_MESHER: BotanyMesher = { as: () => NULL_MESHER, tri: () => {} };
 const byte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-/** HBVG v1 field codecs (inverse of decodeScaleByte / decodeYawU16 / decodeLumaByte / decodeSwayGainByte). */
+/** HBVG v1 field codecs: the encoders beside the decoders of src/harbour/world/hbvg-codec.ts. */
 export const hbvg = {
   scale: (s: number) => byte((s - 0.35) / 1.45 * 255),
-  unscale: (b: number) => 0.35 + (b / 255) * 1.45,
+  unscale: decodeScaleByte,
   yaw: (r: number) => Math.round(((r % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI) / (2 * Math.PI) * 65536) & 0xffff,
-  unyaw: (v: number) => (v / 65536) * Math.PI * 2,
+  unyaw: decodeYawU16,
   /** ground AO 0.55..1 → luma 0.86..1.14 (AO below 0.55 clamps to the darkest luma) */
   luma: (a: number) => byte((a - 0.55) / 0.45 * 255),
   sway: (g: number) => byte((g - 0.5) * 255),
-  unsway: (b: number) => 0.5 + b / 255,
+  unsway: decodeSwayGainByte,
 };
 
 /**
@@ -646,14 +645,14 @@ export function floraScales(kind: FloraKind, sxz: number, sy: number): { scaleXZ
 
 /** HBVG v1: "HBVG", u16 version 1, u16 protoCount 18, u32 count, u32 flags, then 20-byte little-endian records. */
 export function encodeFlora(list: readonly FloraInstance[]): Uint8Array {
-  const out = new Uint8Array(16 + list.length * 20), view = new DataView(out.buffer);
-  out.set([0x48, 0x42, 0x56, 0x47]);
-  view.setUint16(4, 1, true);
+  const out = new Uint8Array(HBVG_HEADER_BYTES + list.length * HBVG_RECORD_BYTES), view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode(HBVG_MAGIC));
+  view.setUint16(4, HBVG_VERSION, true);
   view.setUint16(6, FLORA_PROTOTYPES.length, true);
   view.setUint32(8, list.length, true);
   view.setUint32(12, 0, true);
   for (const [i, f] of list.entries()) {
-    const o = 16 + i * 20;
+    const o = HBVG_HEADER_BYTES + i * HBVG_RECORD_BYTES;
     view.setFloat32(o, f.x, true);
     view.setFloat32(o + 4, f.y, true);
     view.setFloat32(o + 8, f.z, true);
