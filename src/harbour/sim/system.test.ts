@@ -677,3 +677,110 @@ it("rejects superseded fleet candidates and resyncs a throwing commit without pu
   expect(system.readiness.revision).toBe(1);
   expect(ctx.services.get("model")).toBe(state.sims[0].model);
 });
+
+/** A renderer that will not take the fleet while `fails` says so. */
+function commitWith(fails: () => boolean) {
+  const bridge = new FleetPreparation(), commit = vi.fn(() => { if (fails()) throw new Error("no fleet program"); });
+  ctx.services.set("fleet-preparation", bridge);
+  bridge.register(async (_model, _plan, revision) => ({ revision, commit, dispose() {} }));
+  return commit;
+}
+
+describe("bounded adoption retries (A08)", () => {
+  beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => {}); });
+
+  it("retries a commit that always throws after 1, 5 and 15 s, then waits for newer inputs or a manual retry", async () => {
+    const commit = commitWith(() => true);
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    expect(commit).toHaveBeenCalledTimes(1);
+    for (const [i, delay] of [1000, 5000, 15000].entries()) {
+      expect(system.status).toMatchObject({ phase: "recovering", reason: null, attempt: i, nextRetryAtMs: Date.now() + delay, unavailable: true, message: "Fleet planning unavailable. Trying again." });
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      for (let k = 0; k < 5; k++) system.update({ ...frame, nowMs: Date.now() }, ctx); // frames ask for no extra tries
+      expect(commit).toHaveBeenCalledTimes(i + 1);
+      await vi.advanceTimersByTimeAsync(1); await flush();
+      expect(commit).toHaveBeenCalledTimes(i + 2);
+    }
+    expect(system.status).toMatchObject({ phase: "unavailable", attempt: 3, nextRetryAtMs: null, message: "Fleet updates paused. Retry fleet updates." });
+    await vi.advanceTimersByTimeAsync(600_000);
+    system.update({ ...frame, nowMs: Date.now() }, ctx);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(commit).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(system.readiness).toEqual({ revision: 0, boats: 0, prepared: false });
+    // newer inputs are tried at once, with their own retries
+    state.feed!.publish("stablecoins", 3);
+    expect(system.status).toMatchObject({ phase: "recovering", attempt: 0, nextRetryAtMs: null });
+    await vi.advanceTimersByTimeAsync(0); await flush();
+    expect(commit).toHaveBeenCalledTimes(5);
+    expect(system.status).toMatchObject({ phase: "recovering", attempt: 0, nextRetryAtMs: Date.now() + 1000 });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commit).toHaveBeenCalledTimes(8);
+    expect(system.status.phase).toBe("unavailable");
+    // and by hand, without another worker
+    const owner = state.warm!;
+    system.status.retry();
+    expect(system.status).toMatchObject({ phase: "recovering", attempt: 0 });
+    await vi.advanceTimersByTimeAsync(0); await flush();
+    expect(commit).toHaveBeenCalledTimes(9);
+    expect(owner.stop).not.toHaveBeenCalled();
+  });
+
+  it("keeps the installed revision while a newer one fails, and is ready again once it installs", async () => {
+    let broken = false;
+    const commit = commitWith(() => broken);
+    await ready();
+    const model = ctx.services.get("model"), payloads = ctx.services.get("model-payloads");
+    expect(system.readiness.revision).toBe(1);
+    broken = true;
+    state.feed!.publish("stablecoins", 3);
+    await vi.advanceTimersByTimeAsync(0); await flush();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(system.status).toMatchObject({ phase: "recovering", unavailable: false, message: "Fleet updates paused. Showing saved readings." });
+    expect(ctx.services.get("model")).toBe(model);
+    expect(ctx.services.get("model-payloads")).toBe(payloads);
+    expect(state.sims[0].model).toBe(model);
+    expect(system.readiness).toEqual({ revision: 1, boats: 2, prepared: true });
+    broken = false;
+    await vi.advanceTimersByTimeAsync(1000); await flush();
+    expect(system.readiness).toEqual({ revision: 2, boats: 3, prepared: true });
+    expect(system.status).toMatchObject({ phase: "ready", attempt: 0, nextRetryAtMs: null, message: "" });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commit).toHaveBeenCalledTimes(3);
+  });
+
+  it("holds the retry while hidden, and drops it on disposal", async () => {
+    const commit = commitWith(() => true);
+    await begin(); await startPreparation(); paths.resolve({}); await flush();
+    setHidden(true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commit).toHaveBeenCalledTimes(1);
+    setHidden(false);
+    await vi.advanceTimersByTimeAsync(1000); await flush();
+    expect(commit).toHaveBeenCalledTimes(2);
+    system.dispose(ctx);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(commit).toHaveBeenCalledTimes(2);
+  });
+});
+
+it("names the revision that stays partial for 3 s, and forgets it when a newer one is installed (A09)", async () => {
+  Object.assign(ctx, { assets: { decorationsReady: false } });
+  await ready();
+  const posed = { revision: 0, boats: 1, drawn: 1 };
+  ctx.services.set("fleet-frame", posed);
+  const at = (nowMs: number) => { system.update({ ...frame, nowMs }, ctx); return system.readiness.partialRevision; };
+  expect(at(0)).toBeUndefined(); expect(at(5_000)).toBeUndefined(); // another revision's frames never count
+  posed.revision = 1;
+  expect(at(6_000)).toBeUndefined(); expect(at(9_000)).toBeUndefined();
+  expect(at(9_001)).toBe(1);
+  state.feed!.publish("stablecoins", 3);
+  await vi.advanceTimersByTimeAsync(0); await flush();
+  expect(system.readiness.revision).toBe(2);
+  expect(system.readiness.partialRevision).toBeUndefined();
+  expect(at(9_017)).toBeUndefined();
+  posed.revision = 2;
+  expect(at(10_000)).toBeUndefined(); expect(at(13_001)).toBe(2); // each revision waits its own 3 s
+  posed.drawn = 3;
+  expect(at(13_017)).toBeUndefined();
+});

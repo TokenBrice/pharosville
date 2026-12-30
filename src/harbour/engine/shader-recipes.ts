@@ -7,6 +7,7 @@ import { seasonWeights } from "../season/calendar";
 import { createFleetMaterials, disableWoodblockFleet, enableWoodblockFleet, type FleetUniforms } from "../fleet/fleet-material";
 import { createSelectionRingMaterial } from "../fleet/fleet-system";
 import { HouseFlags } from "../fleet/house-flags";
+import { CrestFlags } from "../identity/crest-flags";
 import { OCEAN_VERT, OCEAN_FRAG, OCEAN_FRAG_WOODBLOCK } from "../ocean/ocean-material";
 import { WAKE_DECAY_RGBA_FRAG, WAKE_STATIONARY_VERT, WAKE_STATIONARY_FRAG } from "../ocean/wake";
 import { WAKE_COLLAR_VERT, WAKE_COLLAR_FRAG } from "../ocean/wake-collars";
@@ -266,11 +267,13 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
     // Last, so the press's MRT state it needs never leaks into an earlier recipe.
     const wbFlags = new HouseFlags(u, { texture, grid: fleet.uEmblemGrid.value } as unknown as ConstructorParameters<typeof HouseFlags>[1], 1,
       undefined, { distress: ALARM_SCARLET_BAND.distressFlagHex });
+    const crests = new CrestFlags(texture, u);
     mats.setWoodblockMrt(true);
     try {
       for (const lite of [false, true]) {
         mats.setLite(lite);
         emit(`woodblock/house-flags/${lite ? "low" : "full"}`, wbFlags.mesh.material as THREE.Material, "instanced");
+        emit(`woodblock/crest-flags/${lite ? "low" : "full"}`, (crests.group.getObjectByName("identity-crest-flags") as THREE.InstancedMesh).material as THREE.Material, "instanced");
       }
       // Decision #5: the programs v3 ships for every lit solid. The kit, the fleet and the figures write Pass A
       enableWoodblockFleet(mats, { shoals: [0, 0, 60] });
@@ -287,6 +290,6 @@ export function visitShaderRecipes(visit: (recipe: ShaderRecipe) => void): void 
           emit(`woodblock/fleet/${signature}`, wbShip.material, "batched");
         }
       } finally { wbShip.material.dispose(); wbShip.depth.dispose(); wbLife.dispose(); }
-    } finally { disableWoodblockFleet(mats); mats.setWoodblockMrt(false); wbFlags.dispose(); }
+    } finally { disableWoodblockFleet(mats); mats.setWoodblockMrt(false); wbFlags.dispose(); crests.dispose(); }
   } finally { ship.material.dispose(); ship.depth.dispose(); mats.dispose(); texture.dispose(); }
 }

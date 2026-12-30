@@ -2237,9 +2237,21 @@
     "defines": "11d7e91ea2881b2311869ffeefc841d15f44916f5ff70c6d42cd3a6018f1f58d",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt1"
   },
+  "woodblock/crest-flags/full": {
+    "vertex": "b6cffdd463c713b63f64026627da1727cad3e6ba0b1cbf60fe6465c3b4ae088d",
+    "fragment": "89bb7c4a155acc6f8ae4780dbc446a8aa1f51233995578f6894df50d9e044e22",
+    "defines": "11d7e91ea2881b2311869ffeefc841d15f44916f5ff70c6d42cd3a6018f1f58d",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt1"
+  },
   "woodblock/house-flags/low": {
     "vertex": "3ef4bd15bf5a6775078d3ee7591babb433ddc4de77e85da4264e69d83e4fcb9e",
     "fragment": "fb94f74c72f92a12beeb6038591dff30c9c638057f1bd5ebb35cb21091ce3e3c",
+    "defines": "3ac2a2639683613793b0d54872fec9b9833706e18626c71e98efe93f1eff1abd",
+    "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt0"
+  },
+  "woodblock/crest-flags/low": {
+    "vertex": "b6cffdd463c713b63f64026627da1727cad3e6ba0b1cbf60fe6465c3b4ae088d",
+    "fragment": "89bb7c4a155acc6f8ae4780dbc446a8aa1f51233995578f6894df50d9e044e22",
     "defines": "3ac2a2639683613793b0d54872fec9b9833706e18626c71e98efe93f1eff1abd",
     "cacheKey": "onBeforeCompile( /* shaderobject, renderer */ ) {}_wbmrt0"
   },

@@ -24,6 +24,8 @@ import { slotFootprint, isTitanBoat } from "./footprint";
 import { inZone, pathZoneRanges, polylineUnderBridges } from "./bridges";
 import { pathClear, buildPlanLegPath, pathKey, PREFETCH_S, reservePlanHolds, sailSetAt, type PathRequest, type PreparedPlan } from "./plan-paths";
 
+const { min, max, sin, cos, PI, sqrt, abs, round, atan2 } = Math;
+
 export const PHASES = ["docked", "casting-off", "sailing", "approaching", "moored", "anchored"] as const;
 export type Phase = (typeof PHASES)[number];
 export const PH_DOCKED = 0, PH_CASTING_OFF = 1, PH_SAILING = 2, PH_APPROACHING = 3, PH_MOORED = 4, PH_ANCHORED = 5;
@@ -114,7 +116,7 @@ const SETTLE_S = 25;
 /** Lines: thrown and made fast over this many seconds after arrival; let go over this many before casting off. */
 const LINES_IN_S = 7, LINES_OUT_S = 4;
 /** The fender bump: she carries a little way into the fenders, rebounds, settles (s, rad/s, m). */
-const BUMP_T0 = 0.8, BUMP_W = (2 * Math.PI) / 4, BUMP_DECAY = 1.6, BUMP_END = 7, BUMP_A = 0.2;
+const BUMP_T0 = 0.8, BUMP_W = (2 * PI) / 4, BUMP_DECAY = 1.6, BUMP_END = 7, BUMP_A = 0.2;
 const SHOALS_RING = 14;
 /** Hulls under way spread across a lane this wide (± metres): by the speed they make, slow to starboard. */
 const LANE_HALF = 7;
@@ -122,14 +124,40 @@ const LANE_HALF = 7;
 const LANE_V_MID = 3.0, LANE_V_SPAN = 1.6;
 /** Own lane jitter (± m, by id), so hulls making the same speed do not stack exactly. */
 const LANE_JITTER = 1.2;
-/** Give-way passes per frame (the second settles shoves the first one caused). */
+/** Give-way passes per second solved (the second settles shoves the first one caused). */
 const SEP_PASSES = 2;
+/** Then the centres: how far off an encounter counts (m), the water kept past touching beams (m), passes, neighbours. */
+const ENCOUNTER_M = 34, CENTRE_GAP = 1, SETTLE_PASSES = 3, PART_PASSES = 3, MAX_PAIRS = 48;
+/** The most those pushes may move her in all, past half her beam (m): what a blended second can ask of one frame. */
+const SETTLE_MOST = 16;
+/** Within this many seconds of a berth she holds her own line, and bigger hulls keep off her instead. */
+const FIRM_S = 6;
+/** Shore kept by a settled push beyond a path's own margin (m), for the frames between two seconds. */
+const SETTLE_SHORE = 0.3;
+/** The last parting of the shown centres: water kept past touching beams, and the least shore it leaves (m). */
+const SHOWN_GAP = 0.15, SHOWN_SHORE = 0.2;
+/**
+ * The shove and the mooring sheer are solved at whole seconds of UTC and blended between them (quadratic B-spline:
+ * three seconds of support, C1, inside the hull of its samples). Whatever a crowded instant asks for, no hull is
+ * moved faster than her solution changes in a second, and a cold seek reads the very same seconds.
+ */
+const KNOT_S = 1;
+/**
+ * A Titan's way round hulls at rest and bigger Titans: how near counts and the five-station gap she keeps (m), the
+ * easing in and out and the longest leg planned either way (s), the seconds between nodes, the sweeps that pull the
+ * line taut and those that finish it, and how dear a turn is beside a move (her length times this, per radian).
+ */
+const DETOUR_NEAR = 1.2, DETOUR_GAP = 0.5, DETOUR_EASE = 26, DETOUR_MAX = 900, DETOUR_STEP = 4, DETOUR_SWEEPS = 24, DETOUR_FINISH = 6, DETOUR_LEVER = 0.3;
+/** Seconds looked ahead and behind for the closest point of an encounter: it settles which side she passes on. */
+const LOOK_S = 12;
 const CELL = 48, G = 34, O = CELL * G / 2;
 const DOCK_HORIZON = SETTLE_S + LINES_IN_S;
 /** A voyage begun under way (re-plan, depeg, recovery) eases her give-way shove in over this long (s). */
 const PUSH_FADE_S = 12;
 /** The most a moored hull sheers round her buoy away from a hull passing close (rad). */
 const MOORED_SHEER = 0.45;
+/** She sheers in full while at least this much water (m) is left to a still neighbour, checked in this many steps. */
+const SHEER_ROOM = 1, SHEER_STEPS = 8;
 /** Water kept between hulls by the separation pass (m), and the most it may shove a hull sideways. */
 const SEP_GAP = 1.2;
 /** The shove eases in over this many metres before the gap is reached (no sudden sidesteps). */
@@ -146,8 +174,8 @@ const YAW_PERIODS = [40, 45, 48, 50, 54, 60, 72, 75, 80, 90, 96, 100, 108, 120, 
  * the layout wind. Decorative only: never data.
  */
 export function windVeer(t: number): number {
-  const TAU = 2 * Math.PI;
-  return 0.17 * Math.sin((TAU * t) / 1350 + 0.7) + 0.06 * Math.sin((TAU * t) / 540 + 2.1);
+  const TAU = 2 * PI;
+  return 0.17 * sin((TAU * t) / 1350 + 0.7) + 0.06 * sin((TAU * t) / 540 + 2.1);
 }
 
 interface Voyage {
@@ -165,6 +193,25 @@ interface Voyage {
   /** 07-M12 a launch: the ways she slides down first, stern first, over SLIDE_S (top x, z → foot x, z, heading down). */
   launch?: [number, number, number, number, number];
 }
+
+/** A whole second worked out ahead of the clock: what it was worked out from, so a changed plan or a late path redoes it. */
+interface Solved { k: number; version: number; paths: number; pending: boolean; wind: number }
+/** The fleet at that second: places, headings, the first give-way offset (lane and shove, m) and the sheer round the buoy (rad). */
+interface Second extends Solved {
+  x: Float32Array; z: Float32Array; h: Float32Array; lx: Float32Array; lz: Float32Array; ox: Float32Array; oz: Float32Array;
+  /** Swing round the buoy of a moored hull; extra heading of a Titan on a detour (rad). */
+  sheer: Float32Array;
+  /** As this.under and this.free (under 0 too while her route is still on its way); moving = 1 under way this second. */
+  under: Float32Array; free: Float32Array; moving: Uint8Array;
+  /** How far (0..1) a Titan's planned detour replaces the give-way rules. */
+  detour: Float32Array;
+}
+/** One Titan's way round the others over the whole seconds a..b: her offset (m) and extra heading (rad) at each. */
+interface Detour { a: number; b: number; x: Float64Array; z: Float64Array; turn: Float64Array; pending: boolean; paths: number;
+  /** She lies at a berth at that end, and the Titans under way she rounds. */
+  atA: boolean; atB: boolean; others: number[] }
+/** The shove finally taken at that second (m), off the lane. */
+interface Knot extends Solved { x: Float32Array; z: Float32Array; sheer: Float32Array; detour: Float32Array }
 
 interface BoatRt {
   id: string;
@@ -186,6 +233,8 @@ interface BoatRt {
   prefetchSeg: number;
   /** The current path failed clearance: outings stay berthed; circuit boats hold their last safe pose. */
   legStay: boolean;
+  /** That leg was timed while solving a second ahead of the clock. */
+  legAhead: boolean;
   voyage: Voyage | null;
   holdSlot: number;
   holdPhase: number;
@@ -215,8 +264,17 @@ interface BoatRt {
   safePose: { x: number; z: number; h: number; still?: StillPose; slot?: number; speed?: number } | undefined;
 }
 
+const f32 = (n = 0): Float32Array<ArrayBuffer> => new Float32Array(n);
+const f64 = (n: number): Float64Array<ArrayBuffer> => new Float64Array(n);
 const newTiming = (): LegTiming => newLegTiming();
+const newPose = (): PoseBuffer => ({ count: 0, ids: [], position: f32(), heading: f32(), heel: f32(), sailState: f32(), speed: f32(), phase: new Uint8Array(0), slot: new Int32Array(0), event: new Uint8Array(0), lines: f32(), outing: new Uint8Array(0), drift: f32(), pitch: f32() });
+const cellOf = (v: number): number => min(G - 1, max(0, Math.floor((v + O) / CELL)));
+const clamp01 = (u: number): number => min(1, max(0, u));
+const smooth01 = (u: number): number => { const v = clamp01(u); return v * v * (3 - 2 * v); };
+const underWay = (ph: number): boolean => ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING;
 
+/** Where hull i lies in that pose. */
+const lyingAt = (p: PoseBuffer, i: number) => ({ x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i] });
 
 /** Leg-local time at which the hull comes to rest at the far end (before any spare time spent there). */
 function arrivalT(tm: LegTiming, path: PathRec): number {
@@ -248,7 +306,7 @@ export class HarbourSim {
   /** Wind the hulls lie to: bow heading into the wind (radians) and 0..1 strength (DEWS weather). */
   readonly wind = { fromRad: PREVAILING_WIND_FROM, strength: 0.35, /** decorative veer now (07-M5, rad): render wind only */ veer: 0, get displayFromRad() { return this.fromRad + this.veer; } };
   /** 07-M6 harbour tugs this frame (decorative). */
-  readonly tugs: TugBuffer = { count: 0, x: new Float32Array(MAX_TUGS), z: new Float32Array(MAX_TUGS), heading: new Float32Array(MAX_TUGS), of: new Int32Array(MAX_TUGS) };
+  readonly tugs: TugBuffer = { count: 0, x: f32(MAX_TUGS), z: f32(MAX_TUGS), heading: f32(MAX_TUGS), of: new Int32Array(MAX_TUGS) };
   private listeners = new Set<(e: SimEvent) => void>();
   /** A launch is being routed (its rejoin voyage is a launch). */
   private launching = false;
@@ -281,28 +339,28 @@ export class HarbourSim {
   private hasPose = new Uint8Array(0);
   private displayWind = PREVAILING_WIND_FROM;
   private readonly legKeys = new WeakMap<BoatPlan, string[]>();
-  private readonly tmp = new Float64Array(16);
+  private readonly tmp = f64(16);
   private readonly hullStations = new HullStations();
   /** Per hull, this frame: lane weight (0..1) of the leg being sailed, and the separation scratch. */
-  private laneW = new Float32Array(0);
-  private sepW = new Float32Array(0);
-  private sepX = new Float32Array(0);
-  private sepZ = new Float32Array(0);
+  private laneW = f32();
+  private sepW = f32();
+  private sepX = f32();
+  private sepZ = f32();
   /** The give-way shove alone (excluding lane offsets), so re-plans start voyages from the unshoved pose. */
-  private pushX = new Float32Array(0);
-  private pushZ = new Float32Array(0);
+  private pushX = f32();
+  private pushZ = f32();
   /** Lane offset alone (before any give-way shove), and the cruise speed of the leg being sailed. */
-  private laneX = new Float32Array(0);
-  private laneZ = new Float32Array(0);
-  private legV = new Float32Array(0);
+  private laneX = f32();
+  private laneZ = f32();
+  private legV = f32();
   /** Give-way weight 0..1: a voyage begun from where she was shown eases its shove in (no jump). */
-  private pushF = new Float32Array(0);
+  private pushF = f32();
   /** After a model install: the offset (lane + shove) each hull was shown with, eased out over PUSH_FADE_S. */
-  private carryX = new Float32Array(0);
-  private carryZ = new Float32Array(0);
+  private carryX = f32();
+  private carryZ = f32();
   private carryT0 = -1e9;
   /** How far a hull at rest has settled on her mooring (restPose blend): her sheer from passers scales by it. */
-  private settled = new Float32Array(0);
+  private settled = f32();
   private cellHead = new Int32Array(G * G);
   /** Rejected plan-path keys: these routes are never sailed, including across plain-path cache reuse. */
   private badOuting = new Set<string>();
@@ -311,8 +369,9 @@ export class HarbourSim {
   /** Last frame's phase per hull (255 = not yet posed): arrivals are counted from it. */
   private prevPhase = new Uint8Array(0);
   private cellNext = new Int32Array(0);
+  private close = new Int32Array(0);
   private movingIndices = new Int32Array(0);
-  private pendingPose = new Float32Array(0);
+  private readonly pairs = f64(MAX_PAIRS * 6);
   private pendingBoat = new Uint8Array(0);
   /** Hot-path doubles live in fields, not arguments: a double passed to a non-inlined call is boxed. */
   private t = 0;
@@ -322,9 +381,30 @@ export class HarbourSim {
   /** Seconds since she arrived at the slot she lies at / until she casts off from it (1e9: long ago / not soon). */
   private dockT = 1e9;
   private castT = 1e9;
+  /** Seconds since her stay at the slot began by the plan (0: no stay to refer to, she has always lain there). */
+  private stayT = 0;
   /** The voyage being written (EV_*, 0 = a plan leg) and whether she began it aground on the Shoals. */
   private vKind = 0;
   private vFromShoals = false;
+  /** The buffer evalBoat writes: the shown pose, or the scratch one while a whole second is being solved. */
+  private out!: PoseBuffer;
+  private probe!: PoseBuffer;
+  private probing = false;
+  private seconds: Second[] = [];
+  private knots: Knot[] = [];
+  /** The seconds round the one being settled (2 LOOK_S + 1), and the fleet's order of right of way (bigger first). */
+  private readonly around: Second[] = [];
+  /** The Titans in order of right of way, and what writes their detours at a whole second (titanWays). */
+  private titans: number[] = [];
+  private ways: (k: number, at: Second) => void = () => {};
+  private readonly worst = f64(2);
+  private order: number[] = [];
+  /** 0 = lying still (settled), 1 = under way: how far the give-way rules still treat her as a sailing hull. */
+  private under = f32();
+  /** 0 = at her berth or as good as, 1 = free to be moved off her line. */
+  private free = f32();
+  /** Slot arrivals by path: a second solved while a path was missing is solved again once it lands. */
+  private pathVersion = 0;
   private poseVersion = 0;
   private posedVersion = -1;
   private posedAt = NaN;
@@ -337,10 +417,10 @@ export class HarbourSim {
    */
   constructor(model: HarbourModel, layout: HarbourLayout | SimLayout, nowMs = Date.now(), coast: CoastGrid | null = null, private readonly planner?: (model: HarbourModel, layout: SimLayout) => Plan, fields?: PrecomputedObstacleFields | null) {
     this.layout = "graph" in layout ? layout : buildSimLayout(layout, coast, fields);
-    this.slotSet = new Float64Array(this.layout.slots.length).fill(NaN);
+    this.slotSet = f64(this.layout.slots.length).fill(NaN);
     this.baseSlots = this.layout.slots.length;
     this.wind.fromRad = this.layout.windFrom;
-    this.pose = { count: 0, ids: [], position: new Float32Array(0), heading: new Float32Array(0), heel: new Float32Array(0), sailState: new Float32Array(0), speed: new Float32Array(0), phase: new Uint8Array(0), slot: new Int32Array(0), event: new Uint8Array(0), lines: new Float32Array(0), outing: new Uint8Array(0), drift: new Float32Array(0), pitch: new Float32Array(0) };
+    this.pose = this.out = newPose(); this.probe = newPose();
     this.install(model, nowMs, true);
   }
 
@@ -447,7 +527,12 @@ export class HarbourSim {
       const until = (plan.segStart[next] - u + CYCLE_S) % CYCLE_S;
       if (!docked) request(plan, c, true);
       else if (u - plan.segStart[c] < cap + DOCK_HORIZON) request(plan, (c + n - 1) % n, true);
-      request(plan, next, docked && until < cap + DOCK_HORIZON, until < cap + Math.max(PREFETCH_S, DOCK_HORIZON));
+      request(plan, next, docked && until < cap + DOCK_HORIZON, until < cap + max(PREFETCH_S, DOCK_HORIZON));
+    }
+    // the Titans plan their way round each other a whole leg ahead
+    for (const i of this.titans) {
+      const r = this.rt[i];
+      if (r.mode === MODE_PLAN) for (let seg = 0; seg < r.plan.segKind.length; seg++) if (r.plan.segKind[seg] !== SEG_DOCK) request(r.plan, seg, false);
     }
     for (const [key, leg] of this.itineraryRequests) {
       this.pathPins.add(key);
@@ -510,7 +595,7 @@ export class HarbourSim {
         for (const key of this.pathCache.keys()) if (!this.pathPins.has(key)) { this.pathCache.delete(key); this.badOuting.delete(key); break; }
       }
       this.pathCache.set(k, p);
-      this.poseVersion++;
+      this.poseVersion++; this.pathVersion++;
     }
   }
 
@@ -596,7 +681,7 @@ export class HarbourSim {
       (model.truth.stablecoins.state !== "current" && model.hasFleet) === this.frozen) {
       this.model = model;
       this.wind.strength = model.readings.weather.wind ?? 0.35;
-      for (let i = 0; i < this.rt.length; i++) this.rt[i].heelBase = Math.min(0.27, 0.13 + 0.035 * Math.log(1 + Math.abs(model.boats[i].pegDeviationBps ?? 0) / 50));
+      for (let i = 0; i < this.rt.length; i++) this.rt[i].heelBase = min(0.27, 0.13 + 0.035 * Math.log(1 + abs(model.boats[i].pegDeviationBps ?? 0) / 50));
       this.poseVersion++;
       return;
     }
@@ -655,14 +740,14 @@ export class HarbourSim {
       return {
         id: b.id, cls: b.hullClass, loa: plan.loa, plan,
         mode: keepVoyage ? MODE_VOYAGE : o && !replan ? o.mode : MODE_PLAN, cursor: !replan && o ? o.cursor : 0, legSeg: reduced && !replan && o ? o.legSeg : -1, legPath: null, legTm: newTiming(), legEarly: 0.5, legLate: 0.5, legLocal: 0.5, legD: 0.5, // doubles from the start: keeps the fields unboxed
-        prefetchSeg: -1, legStay: false,
+        prefetchSeg: -1, legStay: false, legAhead: false,
         voyage: keepVoyage, holdSlot: o && !replan ? o.holdSlot : -1, holdPhase: o && !replan ? o.holdPhase : PH_DOCKED, holdSince: o && !replan ? o.holdSince : -1e9,
         // on the Shoals: 8-15° of list, more the further off peg
-        heelBase: Math.min(0.27, 0.13 + 0.035 * Math.log(1 + Math.abs(b.pegDeviationBps ?? 0) / 50)), lag: u01(b.id + "#lag") * 40, phi: u01(b.id + "#phi") * Math.PI * 2,
+        heelBase: min(0.27, 0.13 + 0.035 * Math.log(1 + abs(b.pegDeviationBps ?? 0) / 50)), lag: u01(b.id + "#lag") * 40, phi: u01(b.id + "#phi") * PI * 2,
         yawA: 0.24 + 0.18 * u01(b.id + "#yaw"), yawP: YAW_PERIODS[Math.floor(u01(b.id + "#yp") * YAW_PERIODS.length)], yawP2: YAW_PERIODS[Math.floor(u01(b.id + "#yp2") * YAW_PERIODS.length)],
         laneOff: (u01(b.id + "#lane") * 2 - 1) * LANE_JITTER, beam: plan.beam,
         shoals: b.state === "shoals", wrecked: b.state === "wrecked", reserve: isTokenizedFund(b),
-        side: u01(b.id + "#side") < 0.5 ? 1 : -1, list: u01(b.id + "#list"), surge: 0.16 + 0.004 * plan.loa, bumpK: BUMP_A * Math.sqrt(plan.loa / 13),
+        side: u01(b.id + "#side") < 0.5 ? 1 : -1, list: u01(b.id + "#list"), surge: 0.16 + 0.004 * plan.loa, bumpK: BUMP_A * sqrt(plan.loa / 13),
         tow: isTokenizedFund(b) ? null : (o?.tow ?? null), safePose: o?.safePose, reducedPlan: reduced && !replan && (o?.reducedPlan || o?.mode === MODE_PLAN) || false, reducedStill: false,
       };
     });
@@ -798,31 +883,33 @@ export class HarbourSim {
     const slot = wanted >= 0 ? this.freeSlotNear(wanted, r) : -1;
     const s = this.layout.slots[slot];
     r.voyage = null; r.reducedPlan = false; r.reducedStill = false; r.mode = MODE_HOLD; r.holdPhase = PH_DOCKED;
-    if (s && hullClearance(this.layout.hard, s.x - Math.sin(s.heading) * s.swing, s.z - Math.cos(s.heading) * s.swing, s.heading, r.loa, r.beam) >= -0.15) {
+    if (s && this.afloat(i, s.x - sin(s.heading) * s.swing, s.z - cos(s.heading) * s.swing, s.heading) >= -0.15) {
       r.holdSlot = slot; this.routeUnavailable.delete(r.id);
     } else {
       r.holdSlot = -1; this.routeUnavailable.add(r.id);
-      r.safePose ??= { x: this.pose.position[i * 3], z: this.pose.position[i * 3 + 2], h: this.pose.heading[i] };
+      r.safePose ??= lyingAt(this.pose, i);
     }
   }
 
   private resizePose(n: number): void {
-    const p = this.pose;
-    p.count = n;
-    p.ids = this.model.boats.map((b) => b.id);
-    if (p.heading.length !== n) {
-      p.position = new Float32Array(n * 3); p.heading = new Float32Array(n); p.heel = new Float32Array(n);
-      p.sailState = new Float32Array(n); p.speed = new Float32Array(n); p.phase = new Uint8Array(n);
-      p.slot = new Int32Array(n).fill(-1); p.event = new Uint8Array(n); p.lines = new Float32Array(n); p.outing = new Uint8Array(n); p.drift = new Float32Array(n * 2); p.pitch = new Float32Array(n);
+    const ids = this.model.boats.map((b) => b.id);
+    for (const p of [this.pose, this.probe]) {
+      p.count = n;
+      p.ids = ids;
+      if (p.heading.length === n) continue;
+      p.position = f32(n * 3); p.heading = f32(n); p.heel = f32(n);
+      p.sailState = f32(n); p.speed = f32(n); p.phase = new Uint8Array(n);
+      p.slot = new Int32Array(n).fill(-1); p.event = new Uint8Array(n); p.lines = f32(n); p.outing = new Uint8Array(n); p.drift = f32(n * 2); p.pitch = f32(n);
     }
     if (this.laneW.length !== n) {
-      this.pendingPose = new Float32Array(n * 5); this.pendingBoat = new Uint8Array(n);
-      this.laneW = new Float32Array(n); this.sepW = new Float32Array(n); this.sepX = new Float32Array(n); this.sepZ = new Float32Array(n); this.cellNext = new Int32Array(n);
-      this.movingIndices = new Int32Array(n);
-      this.pushX = new Float32Array(n); this.pushZ = new Float32Array(n);
-      this.laneX = new Float32Array(n); this.laneZ = new Float32Array(n); this.legV = new Float32Array(n); this.pushF = new Float32Array(n);
-      this.carryX = new Float32Array(n); this.carryZ = new Float32Array(n); this.settled = new Float32Array(n);
+      this.pendingBoat = new Uint8Array(n);
+      this.cellNext = new Int32Array(n); this.close = new Int32Array(n); this.movingIndices = new Int32Array(n);
+      for (const v of ["laneW", "sepW", "sepX", "sepZ", "pushX", "pushZ", "laneX", "laneZ", "legV", "pushF", "carryX", "carryZ", "settled", "under", "free"] as const) this[v] = f32(n);
     }
+    this.knots.length = 0; this.seconds.length = 0;
+    this.order = this.rt.map((_, i) => i).sort((a, b) => this.rt[b].loa - this.rt[a].loa || a - b);
+    this.titans = this.order.filter((i) => !this.rt[i].reserve && isTitanBoat(this.rt[i].id) && this.rt[i].loa >= 26);
+    this.ways = this.titanWays();
   }
 
   /** Where every hull is shown now (x, z include lane and give-way offsets px, pz: a voyage starts from there). */
@@ -835,7 +922,7 @@ export class HarbourSim {
       const r = this.rt[i], v = r.voyage;
       const tm = v?.tm ?? r.legTm, path = v?.path ?? r.legPath, local = v ? this.t - v.t0 : r.legLocal;
       const astern = !!path?.rev && local >= tm.tHold + tm.tW0 + tm.tTurn && local < tm.tHold + tm.tW0 + tm.tTurn + tm.tAstern;
-      m.set(p.ids[i], { x: p.position[i * 3], z: p.position[i * 3 + 2], px: p.drift[i * 2], pz: p.drift[i * 2 + 1], h: p.heading[i], speed: r.reducedStill ? r.safePose?.speed ?? p.speed[i] : p.speed[i] * (astern ? -1 : 1), ...(still ? { still: snapshotStill(p, i) } : {}), slot: p.slot[i], phase: ph, moving: ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING });
+      m.set(p.ids[i], { ...lyingAt(p, i), px: p.drift[i * 2], pz: p.drift[i * 2 + 1], speed: r.reducedStill ? r.safePose?.speed ?? p.speed[i] : p.speed[i] * (astern ? -1 : 1), ...(still ? { still: snapshotStill(p, i) } : {}), slot: p.slot[i], phase: ph, moving: underWay(ph) });
     }
     return m;
   }
@@ -974,7 +1061,7 @@ export class HarbourSim {
           for (let j = 0; j < g.n; j++) {
             if (i === j || g.next[i * g.n + j] !== j || !Number.isFinite(g.dist[i * g.n + j])) continue;
             const dx = g.x[j] - ax, dz = g.z[j] - az, l2 = dx * dx + dz * dz;
-            const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+            const u = l2 > 0 ? max(0, min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
             if (hypot(px - (ax + dx * u), pz - (az + dz * u)) < 25) return false;
           }
         }
@@ -984,8 +1071,8 @@ export class HarbourSim {
         if (v && (px < v[0] + 15 || px > v[2] - 15 || pz < v[1] + 15 || pz > v[3] - 15)) return false;
         if (L.hard(px, pz) < 14) return false;
         for (let d = 0; d < 8; d++) {
-          const h = L.windFrom + d * (Math.PI / 4);
-          if (hullClearance(L.hard, px - Math.sin(h) * 2.5, pz - Math.cos(h) * 2.5, h, foot.loa, foot.beam) <= 1.5) return false;
+          const h = L.windFrom + d * (PI / 4);
+          if (hullClearance(L.hard, px - sin(h) * 2.5, pz - cos(h) * 2.5, h, foot.loa, foot.beam) <= 1.5) return false;
         }
         for (const s of L.slots) {
           if (this.spareExtras.has(s.index)) continue;
@@ -996,21 +1083,21 @@ export class HarbourSim {
       };
       let found = false;
       for (let rad = 28; rad <= 380 && !found; rad += 14) {
-        const steps = Math.max(16, Math.round(rad * 0.6));
+        const steps = max(16, round(rad * 0.6));
         for (let s = 0; s < steps; s++) {
           const off = s === 0 ? 0 : (s % 2 === 1 ? 1 : -1) * Math.ceil(s / 2);
-          const ang = -Math.PI / 4 + (off / steps) * Math.PI * 2;
-          const px = cx + Math.cos(ang) * rad, pz = cz + Math.sin(ang) * rad;
+          const ang = -PI / 4 + (off / steps) * PI * 2;
+          const px = cx + cos(ang) * rad, pz = cz + sin(ang) * rad;
           if (ok(px, pz)) { x = px; z = pz; found = true; break; }
         }
       }
       if (!found) {
-        const a = k * 2.399963, r = 90 + 12 * Math.sqrt(k + 1);
-        x = cx + Math.cos(a) * r; z = cz + Math.sin(a) * r;
+        const a = k * 2.399963, r = 90 + 12 * sqrt(k + 1);
+        x = cx + cos(a) * r; z = cz + sin(a) * r;
       }
     } else {
-      const a = k * 2.399963, r = SHOALS_RING + 6 * Math.sqrt(k + 1);
-      x = cx + Math.cos(a) * r; z = cz + Math.sin(a) * r;
+      const a = k * 2.399963, r = SHOALS_RING + 6 * sqrt(k + 1);
+      x = cx + cos(a) * r; z = cz + sin(a) * r;
     }
     const node = nearestNode(L.graph, x, z);
     const slot: Slot = {
@@ -1032,7 +1119,7 @@ export class HarbourSim {
   private openWaterSlot(zone: "shoals" | "wreck" | "reserve", k: number, cx: number, cz: number, hull?: { loa: number; beam: number }): number {
     const L = this.layout, g = L.graph, v = L.view;
     const base = slotFootprint(zone === "reserve" ? "large" : "medium", L);
-    const loa = Math.max(base.loa, hull?.loa ?? 0), beam = Math.max(base.beam, hull?.beam ?? 0);
+    const loa = max(base.loa, hull?.loa ?? 0), beam = max(base.beam, hull?.beam ?? 0);
     const swing = zone === "shoals" ? 3 : zone === "reserve" ? 2.5 : 0;
     const reach = loa * 0.5 + swing;
     const lanes: number[] = [];
@@ -1040,11 +1127,11 @@ export class HarbourSim {
       if (i === j || g.next[i * g.n + j] !== j || !Number.isFinite(g.dist[i * g.n + j])) continue;
       lanes.push(g.x[i], g.z[i], g.x[j], g.z[j]);
     }
-    const laneGap = Math.max(25, reach + 8);
+    const laneGap = max(25, reach + 8);
     const laneClear = (px: number, pz: number): boolean => {
       for (let i = 0; i < lanes.length; i += 4) {
         const ax = lanes[i], az = lanes[i + 1], dx = lanes[i + 2] - ax, dz = lanes[i + 3] - az, l2 = dx * dx + dz * dz;
-        const u = l2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
+        const u = l2 > 0 ? max(0, min(1, ((px - ax) * dx + (pz - az) * dz) / l2)) : 0;
         if (hypot(px - (ax + dx * u), pz - (az + dz * u)) < laneGap) return false;
       }
       return true;
@@ -1054,8 +1141,8 @@ export class HarbourSim {
       if (L.hard(px, pz) < reach + 4) return false;
       const turns = swing > 0 ? 8 : 1;
       for (let d = 0; d < turns; d++) {
-        const h = L.windFrom + d * (Math.PI / 4);
-        if (hullClearance(L.hard, px - Math.sin(h) * swing, pz - Math.cos(h) * swing, h, loa, beam) <= 1.5) return false;
+        const h = L.windFrom + d * (PI / 4);
+        if (hullClearance(L.hard, px - sin(h) * swing, pz - cos(h) * swing, h, loa, beam) <= 1.5) return false;
       }
       for (const s of L.slots) {
         if (this.spareExtras.has(s.index)) continue;
@@ -1069,13 +1156,13 @@ export class HarbourSim {
     let x = NaN, z = NaN;
     search: for (const strict of [true, false]) {
       for (let rad = 20; rad <= 760; rad += 12) {
-        const steps = Math.max(16, Math.round(rad * 0.6));
+        const steps = max(16, round(rad * 0.6));
         // start the turn at a per-k golden angle so consecutive extras fan out round the zone
-        const a0 = -Math.PI / 4 + k * 2.399963;
+        const a0 = -PI / 4 + k * 2.399963;
         for (let s = 0; s < steps; s++) {
           const off = s === 0 ? 0 : (s % 2 === 1 ? 1 : -1) * Math.ceil(s / 2);
-          const ang = a0 + (off / steps) * Math.PI * 2;
-          const px = cx + Math.cos(ang) * rad, pz = cz + Math.sin(ang) * rad;
+          const ang = a0 + (off / steps) * PI * 2;
+          const px = cx + cos(ang) * rad, pz = cz + sin(ang) * rad;
           if (ok(px, pz, strict)) { x = px; z = pz; break search; }
         }
       }
@@ -1129,7 +1216,7 @@ export class HarbourSim {
     }
     const speed = at.moving ? at.speed ?? 0 : 0;
     const run = speed < 0 ? speed * speed / (2 * ACCEL) : 0;
-    const cusp = run ? { ...at, x: at.x - Math.sin(at.h) * run, z: at.z - Math.cos(at.h) * run } : at;
+    const cusp = run ? { ...at, x: at.x - sin(at.h) * run, z: at.z - cos(at.h) * run } : at;
     const c = legControlPoints(L, from, cusp, L.slots[toSlot], r.loa, r.beam);
     if (run) c.extras.rev = [[at.x, at.z], [cusp.x, cusp.z]];
     if (from && from.swing > 0) c.pts[0] = [at.x, at.z];
@@ -1149,10 +1236,10 @@ export class HarbourSim {
     const nom = legTiming(path, 1e9, r.loa, newTiming(), startH, L.slots[toSlot].heading, false, speed);
     // under tow, slow; adrift to the Shoals (07-M7), at ~0.6 of her pace
     let D = kind === EV_TOW ? nom.tNom * 1.8 : kind === EV_TO_SHOALS ? nom.tNom / ADRIFT_PACE : nom.tNom;
-    if (arriveAt != null) D = Math.max(nom.minD, arriveAt - t);
+    if (arriveAt != null) D = max(nom.minD, arriveAt - t);
     const tm = legTiming(path, D, r.loa, newTiming(), startH, L.slots[toSlot].heading, false, speed);
     if (this.launching) kind = EV_LAUNCH;
-    D = Math.max(D, arrivalT(tm, path));
+    D = max(D, arrivalT(tm, path));
     r.voyage = { path, tm, t0: t, D, endSlot: toSlot, endMode, endPhase, kind, startHeading: at.h, fromShoals: from?.kind === "shoals" };
     r.mode = MODE_VOYAGE;
     if (kind === EV_TOW) r.tow = this.makeTow(r, path, tm, t);
@@ -1162,21 +1249,21 @@ export class HarbourSim {
 
   /** 07-M12: on the ways, u 0..1 of the slide: stern first, gathering speed, canvas not yet bent on. */
   private slide(i: number, w: [number, number, number, number, number], u: number, dest: number): void {
-    const p = this.pose, e = Math.max(0, Math.min(1, u)) ** 2;
+    const p = this.out, e = max(0, min(1, u)) ** 2;
     p.position[i * 3] = w[0] + (w[2] - w[0]) * e; p.position[i * 3 + 1] = 1; p.position[i * 3 + 2] = w[1] + (w[3] - w[1]) * e;
-    p.heading[i] = w[4] + Math.PI; p.speed[i] = (2 * Math.max(0, u) * Math.hypot(w[2] - w[0], w[3] - w[1])) / SLIDE_S;
+    p.heading[i] = w[4] + PI; p.speed[i] = (2 * max(0, u) * Math.hypot(w[2] - w[0], w[3] - w[1])) / SLIDE_S;
     p.sailState[i] = 0; p.heel[i] = 0; p.lines[i] = 0; p.phase[i] = PH_CASTING_OFF; p.slot[i] = dest;
-    this.laneW[i] = 0; this.sepW[i] = 0;
+    this.laneW[i] = 0; this.sepW[i] = 0; this.under[i] = 1;
   }
 
   /** 07-M6: the tug's schedule for a tow: when she casts off (the hull's bow a hull length short of the end). */
   private makeTow(r: BoatRt, path: PathRec, tm: LegTiming, t0: number): Tow {
     const ahead = 1.5 * r.loa + TUG_LINE;
-    const sRel = Math.max(0, path.length - r.loa - ahead);
+    const sRel = max(0, path.length - r.loa - ahead);
     let lo = 0, hi = tm.tHold + tm.tW0 + tm.tTurn + (path.rev ? tm.tAstern : 0) + tm.tf;
     for (let k = 0; k < 32; k++) { const m = (lo + hi) / 2; if (this.towS(path, tm, r.loa, m) < sRel) lo = m; else hi = m; }
     const tRel = t0 + hi, sEnd = sRel + ahead;
-    return { path, tm, t0, loa: r.loa, ahead, tRel, sEnd, tEnd: tRel + (Math.PI * TUG_R) / TUG_V + sEnd / TUG_V };
+    return { path, tm, t0, loa: r.loa, ahead, tRel, sEnd, tEnd: tRel + (PI * TUG_R) / TUG_V + sEnd / TUG_V };
   }
 
   /** Arc length along the tow path's main run of the towed hull at leg time lt (0 before it starts). */
@@ -1198,23 +1285,23 @@ export class HarbourSim {
       const k = T.count++;
       const p = tw.path;
       if (t < tw.tRel) {
-        o[IO_S] = Math.min(tw.sEnd, this.towS(p, tw.tm, tw.loa, t - tw.t0) + tw.ahead); samplePath(p, o);
+        o[IO_S] = min(tw.sEnd, this.towS(p, tw.tm, tw.loa, t - tw.t0) + tw.ahead); samplePath(p, o);
         T.x[k] = o[0]; T.z[k] = o[1]; T.heading[k] = o[2]; T.of[k] = i;
         continue;
       }
       T.of[k] = -1;
       // cast off: a U-turn to starboard, then home along the tow's path, standing off to her starboard
-      const u = t - tw.tRel, tTurn = (Math.PI * TUG_R) / TUG_V;
-      o[IO_S] = u < tTurn ? tw.sEnd : Math.max(0, tw.sEnd - TUG_V * (u - tTurn)); samplePath(p, o);
-      const h = o[2], fx = Math.sin(h), fz = Math.cos(h), sx = -fz, sz = fx;
+      const u = t - tw.tRel, tTurn = (PI * TUG_R) / TUG_V;
+      o[IO_S] = u < tTurn ? tw.sEnd : max(0, tw.sEnd - TUG_V * (u - tTurn)); samplePath(p, o);
+      const h = o[2], fx = sin(h), fz = cos(h), sx = -fz, sz = fx;
       if (u < tTurn) {
-        const a = (Math.PI * u) / tTurn, cx = o[0] + sx * TUG_R, cz = o[1] + sz * TUG_R;
-        T.x[k] = cx - sx * TUG_R * Math.cos(a) + fx * TUG_R * Math.sin(a); T.z[k] = cz - sz * TUG_R * Math.cos(a) + fz * TUG_R * Math.sin(a);
+        const a = (PI * u) / tTurn, cx = o[0] + sx * TUG_R, cz = o[1] + sz * TUG_R;
+        T.x[k] = cx - sx * TUG_R * cos(a) + fx * TUG_R * sin(a); T.z[k] = cz - sz * TUG_R * cos(a) + fz * TUG_R * sin(a);
         T.heading[k] = h - a;
       } else {
         // (closer in where the water is narrow)
-        const room = L.field ? Math.min(1, Math.max(0.3, (clearance(L.field, o[0], o[1]) - 4) / 10)) : 1;
-        T.x[k] = o[0] + sx * 2 * TUG_R * room; T.z[k] = o[1] + sz * 2 * TUG_R * room; T.heading[k] = h + Math.PI;
+        const room = L.field ? min(1, max(0.3, (clearance(L.field, o[0], o[1]) - 4) / 10)) : 1;
+        T.x[k] = o[0] + sx * 2 * TUG_R * room; T.z[k] = o[1] + sz * 2 * TUG_R * room; T.heading[k] = h + PI;
       }
     }
   }
@@ -1240,7 +1327,7 @@ export class HarbourSim {
       const dist = hypot(slot.x - at.x, slot.z - at.z) * 1.4 + 60;
       const minD = dist / SPEED[r.cls] + MANOEUVRE_S;
       if (end - 45 < t + minD) continue;
-      this.voyageTo(i, t, at, p.segSlot[k], EV_REJOIN, END_PLAN, PH_DOCKED, Math.max(start, t + minD));
+      this.voyageTo(i, t, at, p.segSlot[k], EV_REJOIN, END_PLAN, PH_DOCKED, max(start, t + minD));
       return;
     }
     // No reachable window in this cycle. Keep the shown pose instead of snapping to UTC.
@@ -1250,10 +1337,10 @@ export class HarbourSim {
   private launch(i: number, t: number): void {
     const lp = this.layout.launchPath!;
     const a = lp[0], b = lp[1];
-    const h = Math.atan2(b[0] - a[0], b[1] - a[1]);
+    const h = atan2(b[0] - a[0], b[1] - a[1]);
     // 07-M12: she slides stern first down the ways (lp[0] → lp[1]), then swings round in the water and sails
     this.launching = true;
-    this.rejoin(i, t, { x: b[0], z: b[1], h: h + Math.PI, slot: -1, moving: true });
+    this.rejoin(i, t, { x: b[0], z: b[1], h: h + PI, slot: -1, moving: true });
     this.launching = false;
     const v = this.rt[i].voyage;
     if (v && v.kind === EV_LAUNCH) { v.t0 += SLIDE_S; v.launch = [a[0], a[1], b[0], b[1], h]; }
@@ -1293,7 +1380,7 @@ export class HarbourSim {
         const at = other.mode === MODE_HOLD ? other.holdSlot : other.voyage?.endSlot ?? -1;
         if (at >= 0 && held.has(at) && slotsOverlap(s, r, L.slots[at], other)) return false;
       }
-      return hullClearance(L.hard, s.x - Math.sin(h) * s.swing, s.z - Math.cos(h) * s.swing, h, r.loa, beam) >= -0.15;
+      return hullClearance(L.hard, s.x - sin(h) * s.swing, s.z - cos(h) * s.swing, h, r.loa, beam) >= -0.15;
     };
     if (free(slotIdx)) return slotIdx;
     const pool = L.pools.get(want.where);
@@ -1345,7 +1432,7 @@ export class HarbourSim {
       }
       const target = this.freeSlotNear(dest >= 0 ? dest : (r.plan.staticSlot >= 0 ? r.plan.staticSlot : r.plan.segSlot[0] ?? 0), r, held);
       held.add(target);
-      this.voyageTo(i, t, { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i], speed: at.get(r.id)?.speed ?? 0, slot: -1, moving: true }, target, EV_STALE, END_HOLD, PH_ANCHORED, null);
+      this.voyageTo(i, t, { ...lyingAt(p, i), speed: at.get(r.id)?.speed ?? 0, slot: -1, moving: true }, target, EV_STALE, END_HOLD, PH_ANCHORED, null);
     }
   }
 
@@ -1369,19 +1456,19 @@ export class HarbourSim {
    * yaw (±14-24°, its own periods). Neighbours lie alike but never in lockstep.
    */
   private swingHeading(r: BoatRt, s: Slot): void {
-    const t = this.t, TAU = 2 * Math.PI;
+    const t = this.t, TAU = 2 * PI;
     // the set's fixed part across the bay (per authored slot: replans re-use the indices past them) and the bay-wide
     // sweep (per instant) are taken once, not per hull
     const authored = s.index < this.slotSet.length;
     let set = authored ? this.slotSet[s.index] : NaN;
     if (set !== set) {
-      set = 0.22 * Math.sin(s.x / 95 + 0.4) + 0.16 * Math.cos(s.z / 70 - s.x / 160);
+      set = 0.22 * sin(s.x / 95 + 0.4) + 0.16 * cos(s.z / 70 - s.x / 160);
       if (authored) this.slotSet[s.index] = set;
     }
-    if (t !== this.sweepT) { this.sweepT = t; this.sweep = 0.1 * Math.sin((TAU * t) / 432); }
-    const tide = set + 0.24 * Math.sin((TAU * t) / 1800 + s.x / 130 + s.z / 170);
+    if (t !== this.sweepT) { this.sweepT = t; this.sweep = 0.1 * sin((TAU * t) / 432); }
+    const tide = set + 0.24 * sin((TAU * t) / 1800 + s.x / 130 + s.z / 170);
     this.tmp[10] = this.wind.fromRad + windVeer(t - r.lag) + tide + this.sweep
-      + r.yawA * Math.sin((TAU * t) / r.yawP + r.phi) + 0.07 * Math.sin((TAU * t) / r.yawP2 + r.phi * 2.3);
+      + r.yawA * sin((TAU * t) / r.yawP + r.phi) + 0.07 * sin((TAU * t) / r.yawP2 + r.phi * 2.3);
   }
   /** swingHeading's fixed set per authored slot (NaN: not yet taken) and its per-instant sweep. */
   private readonly slotSet: Float64Array;
@@ -1400,8 +1487,8 @@ export class HarbourSim {
     const u = tau + BUMP_T0;
     if (s.swing > 0 || !(u > 0 && u < BUMP_END)) return;
     const win = 1 - (u / BUMP_END) ** 4;
-    const b = r.bumpK * Math.sin(BUMP_W * u) * Math.exp(-u / BUMP_DECAY) * win;
-    let dx = Math.sin(s.heading), dz = Math.cos(s.heading);
+    const b = r.bumpK * sin(BUMP_W * u) * Math.exp(-u / BUMP_DECAY) * win;
+    let dx = sin(s.heading), dz = cos(s.heading);
     if (s.mode === "alongside" && s.warp) {
       const wl = hypot(s.warp[0], s.warp[1]) || 1;
       dx = -s.warp[0] / wl; dz = -s.warp[1] / wl;
@@ -1412,40 +1499,45 @@ export class HarbourSim {
 
   /** Rest pose; this.blend (0..1) blends from the nominal (path end) pose to the living one. */
   private restPose(i: number, r: BoatRt, s: Slot, phase: number): void {
-    const p = this.pose, t = this.t, w = this.blend, TAU = 2 * Math.PI;
+    const p = this.out, t = this.t, w = this.blend, TAU = 2 * PI;
     let x = s.x, z = s.z, h = s.heading;
     if (s.swing > 0) {
+      // Which way she turns from her slot's heading to the wind is chosen once, by the wind when she picked the
+      // mooring up. The wind angle itself never wraps, so she follows it on that branch through the antipode.
+      this.t = t - this.stayT;
       this.swingHeading(r, s);
-      let d = (this.tmp[10] - s.heading + Math.PI) % TAU; // wrapAngle, inlined
-      if (d < 0) d += TAU;
-      const hh = s.heading + (d - Math.PI) * w;
+      const turns = round((this.tmp[10] - s.heading) / TAU);
+      this.t = t;
+      this.swingHeading(r, s);
+      const hh = s.heading + (this.tmp[10] - s.heading - turns * TAU) * w;
       // the bow surges on its buoy / snubs at its anchor
-      const sw = s.swing + w * 0.3 * Math.sin((TAU * t) / r.yawP2 + r.phi * 1.7);
-      x = s.x - Math.sin(hh) * sw; z = s.z - Math.cos(hh) * sw; h = hh;
+      const sw = s.swing + w * 0.3 * sin((TAU * t) / r.yawP2 + r.phi * 1.7);
+      x = s.x - sin(hh) * sw; z = s.z - cos(hh) * sw; h = hh;
     } else if (s.kind !== "wreck") {
       // alongside / in a slip: a little surge and yaw, held by the lines (they take up once made fast)
-      const held = 0.35 + 0.65 * Math.min(1, Math.max(0, this.dockT / LINES_IN_S));
-      const su = w * held * r.surge * Math.sin((TAU * t) / 24 + r.phi);
-      x += Math.sin(h) * su; z += Math.cos(h) * su;
-      h += w * (s.mode === "pontoon" ? 0.04 : 0.012) * Math.sin((TAU * t) / r.yawP + r.phi * 0.7);
+      const held = 0.35 + 0.65 * clamp01(this.dockT / LINES_IN_S);
+      const su = w * held * r.surge * sin((TAU * t) / 24 + r.phi);
+      x += sin(h) * su; z += cos(h) * su;
+      h += w * (s.mode === "pontoon" ? 0.04 : 0.012) * sin((TAU * t) / r.yawP + r.phi * 0.7);
       this.bumpAt(s, r, this.dockT);
       x += this.tmp[13]; z += this.tmp[14];
     }
     p.position[i * 3] = x; p.position[i * 3 + 1] = 0; p.position[i * 3 + 2] = z;
     p.heading[i] = h; p.speed[i] = 0; p.sailState[i] = sailSetAt(s) ? 1 : 0;
     this.settled[i] = w;
+    this.under[i] = 1 - smooth01(min(this.dockT, this.castT) / SETTLE_S);
     p.phase[i] = phase === PH_DOCKED && s.swing > 0 ? (s.kind === "shoals" || s.kind === "reserve" ? PH_ANCHORED : PH_MOORED) : phase;
     p.slot[i] = s.index;
     // lines: made fast after arrival, let go before casting off (anchor rodes and wrecks: none to throw)
-    const inL = Math.min(1, Math.max(0, this.dockT / LINES_IN_S)), outL = Math.min(1, Math.max(0, (this.castT - 0.5) / LINES_OUT_S));
-    p.lines[i] = s.kind === "wreck" ? 0 : Math.min(inL, outL);
+    const inL = clamp01(this.dockT / LINES_IN_S), outL = clamp01((this.castT - 0.5) / LINES_OUT_S);
+    p.lines[i] = s.kind === "wreck" ? 0 : min(inL, outL);
     let heel = 0;
     if (r.shoals && s.kind === "shoals") {
       // aground and pounding: an irregular roll on top of the list, the loose sail flogging
       const side = -r.side;
-      heel = side * (r.heelBase + 0.045 * Math.sin((TAU * t) / 7.2 + r.phi) + 0.025 * Math.sin((TAU * t) / 3.6 + r.phi * 2) + 0.015 * Math.sin((TAU * t) / 2.4 + r.phi * 3));
-      p.sailState[i] = 0.22 + 0.08 * Math.sin((TAU * t) / 2.4 + r.phi);
-    } else if (r.wrecked) heel = -r.side * (0.36 + 0.24 * r.list) + 0.012 * Math.sin((TAU * t) / 12 + r.phi);
+      heel = side * (r.heelBase + 0.045 * sin((TAU * t) / 7.2 + r.phi) + 0.025 * sin((TAU * t) / 3.6 + r.phi * 2) + 0.015 * sin((TAU * t) / 2.4 + r.phi * 3));
+      p.sailState[i] = 0.22 + 0.08 * sin((TAU * t) / 2.4 + r.phi);
+    } else if (r.wrecked) heel = -r.side * (0.36 + 0.24 * r.list) + 0.012 * sin((TAU * t) / 12 + r.phi);
     else if (s.mode === "alongside") heel = this.tmp[15]; // the fender touch rolls her off the quay a little
     p.heel[i] = heel;
     this.laneW[i] = 0;
@@ -1456,7 +1548,7 @@ export class HarbourSim {
     const o = this.tmp;
     o[IO_T] = this.legT; o[IO_LOA] = r.loa;
     evalLeg(path, tm, o);
-    const p = this.pose;
+    const p = this.out;
     const code = o[5];
     const tau = this.legT - arrivalT(tm, path);
     if ((code === LEG_HOLD && from >= 0) || code === LEG_HOLD_END) {
@@ -1469,8 +1561,7 @@ export class HarbourSim {
     // During the first and last seconds on a planned leg the berth still
     // constrains the hull. Bring in separation smoothly after the lines slip.
     if (from >= 0) {
-      const u = Math.min(1, Math.max(0, Math.min(this.legT - tm.tHold, -tau) / 2));
-      this.pushF[i] = u * u * (3 - 2 * u);
+      this.pushF[i] = smooth01(min(this.legT - tm.tHold, -tau) / 2);
     }
     p.lines[i] = 0;
     if (tau > -BUMP_T0 && dest >= 0) {
@@ -1480,32 +1571,33 @@ export class HarbourSim {
     }
     p.position[i * 3] = o[0]; p.position[i * 3 + 1] = 0; p.position[i * 3 + 2] = o[1];
     p.heading[i] = o[2]; p.speed[i] = o[3]; p.sailState[i] = o[4];
-    this.laneW[i] = o[IO_LANE]; this.sepW[i] = o[IO_SEP]; this.legV[i] = tm.v;
+    this.laneW[i] = o[IO_LANE]; this.sepW[i] = o[IO_SEP]; this.legV[i] = tm.v; this.under[i] = 1;
+    this.free[i] = smooth01(min(from >= 0 ? this.legT - tm.tHold : this.legT, -tau) / FIRM_S);
     p.phase[i] = code === LEG_CAST_OFF || code === LEG_TURN || code === LEG_HOLD ? PH_CASTING_OFF : code === LEG_APPROACH ? PH_APPROACHING : PH_SAILING;
     p.slot[i] = dest;
     // heel to leeward with the sail drawing (decorative; wind strength follows DEWS weather), by the point of
     // sail (07-M1): ∝ sin²θ, most on a beam reach, upright head to wind and on a dead run (and so continuous
     // through a tack or a gybe: no snap from one side to the other)
-    const sa = Math.sin(this.displayWind - o[2]);
-    p.heel[i] = sa * Math.abs(sa) * o[4] * (0.05 + 0.1 * this.wind.strength);
+    const sa = sin(this.displayWind - o[2]);
+    p.heel[i] = sa * abs(sa) * o[4] * (0.05 + 0.1 * this.wind.strength);
     if (this.vKind === EV_TO_SHOALS) {
       // adrift (07-M7): sail half loose and flogging, her head wandering, the list of the Shoals coming on
-      const TAU = 2 * Math.PI, t = this.t, rem = o[6];
-      const prog = Math.min(1, Math.max(0, this.legT / Math.max(1, arrivalT(tm, path))));
-      const wander = Math.min(1, this.legT / 20) * Math.min(1, Math.max(0, rem / (r.loa * 2)));
-      p.heading[i] += ADRIFT_YAW * wander * (0.7 * Math.sin((TAU * t) / 23 + r.phi) + 0.3 * Math.sin((TAU * t) / 9.5 + r.phi * 1.7));
-      p.sailState[i] = Math.min(p.sailState[i], 0.25 + 0.08 * Math.sin((TAU * t) / 2.4 + r.phi));
-      p.heel[i] = -r.side * r.heelBase * prog * prog * (3 - 2 * prog) + 0.03 * Math.sin((TAU * t) / 6.5 + r.phi);
+      const TAU = 2 * PI, t = this.t, rem = o[6];
+      const prog = clamp01(this.legT / max(1, arrivalT(tm, path)));
+      const wander = min(1, this.legT / 20) * clamp01(rem / (r.loa * 2));
+      p.heading[i] += ADRIFT_YAW * wander * (0.7 * sin((TAU * t) / 23 + r.phi) + 0.3 * sin((TAU * t) / 9.5 + r.phi * 1.7));
+      p.sailState[i] = min(p.sailState[i], 0.25 + 0.08 * sin((TAU * t) / 2.4 + r.phi));
+      p.heel[i] = -r.side * r.heelBase * prog * prog * (3 - 2 * prog) + 0.03 * sin((TAU * t) / 6.5 + r.phi);
     } else if (this.vFromShoals) {
       // recovered (07-M7): her canvas sheeted home, she comes upright
-      const k0 = Math.min(1, this.legT / SHEET_HOME_S), k = k0 * k0 * (3 - 2 * k0);
-      p.sailState[i] = Math.min(p.sailState[i], 0.25 + 0.75 * k);
+      const k = smooth01(this.legT / SHEET_HOME_S);
+      p.sailState[i] = min(p.sailState[i], 0.25 + 0.75 * k);
       p.heel[i] = p.heel[i] * k - r.side * r.heelBase * (1 - k);
     }
     if (r.wrecked) {
       // her last voyage (07-M6): canvas struck, under tow, a list growing as she goes
       p.sailState[i] = 0;
-      const prog = Math.min(1, Math.max(0, this.legT / Math.max(1, arrivalT(tm, path))));
+      const prog = clamp01(this.legT / max(1, arrivalT(tm, path)));
       p.heel[i] = -r.side * (0.03 + 0.12 * prog * prog);
     }
   }
@@ -1518,7 +1610,7 @@ export class HarbourSim {
   private evalBoat(i: number): boolean {
     const t = this.t;
     const r = this.rt[i];
-    const p = this.pose;
+    const p = this.out;
     const L = this.layout;
     if (r.mode === MODE_HOLD && r.reducedStill && r.safePose?.still) {
       writeStill(p, i, r.safePose.still);
@@ -1529,22 +1621,22 @@ export class HarbourSim {
     p.event[i] = EV_NONE;
     p.outing[i] = 0;
     this.laneW[i] = 0;
-    this.dockT = 1e9; this.castT = 1e9; this.pushF[i] = 1;
+    this.dockT = 1e9; this.castT = 1e9; this.stayT = 0; this.pushF[i] = 1;
     p.pitch[i] = 0; p.position[i * 3 + 1] = 0;
     if (r.mode === MODE_VOYAGE && r.voyage) {
       const v = r.voyage;
-      const tl = Math.max(v.launch ? -SLIDE_S : 0, t - v.t0);
+      // (a second solved ahead of the clock never ends the voyage: it only reads her last pose)
+      const tl = min(this.probing ? v.D - 1e-6 : Infinity, max(v.launch ? -SLIDE_S : 0, t - v.t0));
       if (tl < 0 && v.launch) { this.slide(i, v.launch, 1 + tl / SLIDE_S, v.endSlot); p.event[i] = EV_LAUNCH; return true; }
       if (tl < v.D) {
         this.legT = tl; this.vKind = v.kind; this.vFromShoals = !!v.fromShoals;
         this.writeLeg(i, r, v.path, v.tm, v.endSlot); p.event[i] = v.kind;
         this.vKind = 0; this.vFromShoals = false;
         // the splash: stern first into the water, her bow pitching up and settling (07-M12)
-        if (v.launch && tl < 5 * SPLASH_DECAY) p.pitch[i] = SPLASH_PITCH * Math.exp(-tl / SPLASH_DECAY) * Math.cos((2 * Math.PI * tl) / SPLASH_T);
+        if (v.launch && tl < 5 * SPLASH_DECAY) p.pitch[i] = SPLASH_PITCH * Math.exp(-tl / SPLASH_DECAY) * cos((2 * PI * tl) / SPLASH_T);
         // and her canvas is bent on and hoisted only once she has swung round, afloat
-        if (v.launch) { const k = Math.min(1, Math.max(0, (tl - 10) / 20)); p.sailState[i] = Math.min(p.sailState[i], k * k * (3 - 2 * k)); }
-        const f = Math.min(1, tl / PUSH_FADE_S);
-        this.pushF[i] = f * f * (3 - 2 * f);
+        if (v.launch) p.sailState[i] = min(p.sailState[i], smooth01((tl - 10) / 20));
+        this.pushF[i] = smooth01(tl / PUSH_FADE_S);
         return true;
       }
       r.voyage = null;
@@ -1557,7 +1649,7 @@ export class HarbourSim {
           r.mode = MODE_HOLD; r.holdSlot = v.endSlot; r.holdPhase = PH_DOCKED;
           this.blend = 0;
           this.restPose(i, r, s, PH_DOCKED);
-          this.rejoin(i, t, { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i], slot: v.endSlot, moving: false });
+          this.rejoin(i, t, { ...lyingAt(p, i), slot: v.endSlot, moving: false });
           // that berth is someone else's now: she is already leaving it, not lying in it
           const nv = r.voyage as Voyage | null;
           if (r.mode === MODE_VOYAGE && nv) { this.legT = 0; this.writeLeg(i, r, nv.path, nv.tm, nv.endSlot); p.event[i] = nv.kind; }
@@ -1567,15 +1659,15 @@ export class HarbourSim {
     }
     if (r.mode === MODE_HOLD) {
       if (r.holdSlot < 0) { if (r.safePose) { p.position[i * 3] = r.safePose.x; p.position[i * 3 + 2] = r.safePose.z; p.heading[i] = r.safePose.h; } p.slot[i] = -1; p.speed[i] = 0; p.heel[i] = 0; p.sailState[i] = 1; p.phase[i] = PH_ANCHORED; p.lines[i] = 0; return true; }
-      this.blend = 1;
-      this.dockT = t - r.holdSince;
+      this.dockT = this.stayT = max(0, t - r.holdSince);
+      this.blend = smooth01(this.dockT / SETTLE_S);
       this.restPose(i, r, L.slots[r.holdSlot], r.holdPhase);
       return true;
     }
     // MODE_PLAN
     const held = this.zoneHolds.get(r.id);
     if (held !== undefined) {
-      this.routeUnavailable.add(r.id);
+      if (!this.probing) this.routeUnavailable.add(r.id);
       this.blend = 1;
       this.restPose(i, r, L.slots[held], PH_ANCHORED);
       return true;
@@ -1604,7 +1696,7 @@ export class HarbourSim {
           else if (!r.legStay) {
             lateOff = r.legLate;
             if (into < lateOff) { this.legT = plan.segEnd[prv] - plan.segStart[prv] + r.legEarly + into; this.planLeg(i, r, prv); return true; }
-            this.dockT = into - lateOff + r.legTm.tHoldEnd;
+            this.dockT = into - lateOff + r.legTm.tHoldEnd; this.legV[i] = r.legTm.v;
           }
         }
         if (toEnd < cap + DOCK_HORIZON) {
@@ -1612,28 +1704,27 @@ export class HarbourSim {
           else if (!r.legStay) {
             earlyOff = r.legEarly;
             if (toEnd < earlyOff) { this.legT = earlyOff - toEnd; this.planLeg(i, r, nxt); return true; }
-            this.castT = toEnd - earlyOff + r.legTm.tHold;
+            this.castT = toEnd - earlyOff + r.legTm.tHold; if (toEnd < into) this.legV[i] = r.legTm.v;
           }
         }
       }
-      if (this.planner && toEnd < PREFETCH_S && nSeg > 1 && r.prefetchSeg !== (c + 1) % nSeg) {
+      if (this.planner && !this.probing && toEnd < PREFETCH_S && nSeg > 1 && r.prefetchSeg !== (c + 1) % nSeg) {
         const nxt = (c + 1) % nSeg, sc = plan.segLoop[nxt], key = pathKey(plan.segFrom[nxt], plan.segSlot[nxt], r.cls, sc, r.loa, r.beam);
         r.prefetchSeg = nxt;
         if (!this.pathCache.has(key) && !this.prefetchKeys.has(key)) { this.prefetchKeys.add(key); this.prefetch.push([i, plan.segFrom[nxt], plan.segSlot[nxt], sc]); }
       }
-      const w = s.swing > 0 ? Math.min(1, Math.max(0, Math.min(into - lateOff, toEnd - earlyOff)) / SETTLE_S) : 1;
-      this.blend = w * w * (3 - 2 * w);
+      this.blend = s.swing > 0 ? smooth01(min(into - lateOff, toEnd - earlyOff) / SETTLE_S) : 1; this.stayT = nSeg > 1 ? into : 0;
       this.restPose(i, r, s, PH_DOCKED);
       return true;
     }
     if (!this.ensureLeg(r, c)) return false;
     if (r.legStay) {
-      if (!plan.outing) {
-        const from = L.slots[plan.segFrom[c]];
-        r.safePose = this.hasPose[i] ? { x: p.position[i * 3], z: p.position[i * 3 + 2], h: p.heading[i] } : { x: from.x, z: from.z, h: from.heading };
+      const from = L.slots[plan.segFrom[c]];
+      if (!this.probing && !plan.outing) {
+        r.safePose = this.hasPose[i] ? lyingAt(p, i) : { x: from.x, z: from.z, h: from.heading };
         r.mode = MODE_HOLD; r.holdSlot = this.holdSlots.get(r.id) ?? -1; r.holdPhase = PH_ANCHORED;
         this.evalBoat(i);
-      } else { this.blend = 1; this.restPose(i, r, L.slots[plan.segFrom[c]], PH_DOCKED); }
+      } else { this.blend = 1; this.restPose(i, r, from, PH_DOCKED); }
       return true;
     }
     this.legT = u - plan.segStart[c] + r.legEarly;
@@ -1647,18 +1738,27 @@ export class HarbourSim {
    * berths stay reserved, dwell barely moves, and nobody races.
    */
   private ensureLeg(r: BoatRt, seg: number): boolean {
-    if (r.legSeg === seg && r.legPath) return true;
+    if (r.legSeg === seg && r.legPath) {
+      if (!this.probing && r.legAhead) this.routeLeg(r);
+      return true;
+    }
     const plan = r.plan;
     const key = this.legKey(plan, seg);
     if (this.missingPaths.has(key)) return false;
-    const path = this.legPathFor(plan.segFrom[seg], plan.segSlot[seg], r, plan.segLoop[seg], key);
+    const path = this.probing && !this.planner ? this.pathCache.get(key) : this.legPathFor(plan.segFrom[seg], plan.segSlot[seg], r, plan.segLoop[seg], key);
     if (!path) return false;
     this.timeLeg(r, seg, path);
     r.legPath = path; r.legSeg = seg;
     r.legStay = this.badOuting.has(key);
-    if (r.legStay && !plan.outing) this.routeUnavailable.add(r.id);
-    else this.routeUnavailable.delete(r.id);
+    if (this.probing) r.legAhead = true; else this.routeLeg(r);
     return true;
+  }
+
+  /** The leg she is shown on settles whether her route is available; one only looked ahead at does not. */
+  private routeLeg(r: BoatRt): void {
+    r.legAhead = false;
+    if (r.legStay && !r.plan.outing) this.routeUnavailable.add(r.id);
+    else this.routeUnavailable.delete(r.id);
   }
 
   private timeLeg(r: BoatRt, seg: number, path: PathRec): void {
@@ -1667,12 +1767,12 @@ export class HarbourSim {
     const D = plan.segEnd[seg] - plan.segStart[seg];
     const tm = legTiming(path, 1e9, r.loa, r.legTm, from.heading, to.heading);
     // shortcut: representative budgets distort effective dock shares; restore exact retiming once it meets the cold preparation budget.
-    const extra = Math.max(0, tm.minD - D);
+    const extra = max(0, tm.minD - D);
     const pd = (seg - 1 + nSeg) % nSeg, nd = (seg + 1) % nSeg;
     const capE = 0.25 * (plan.segEnd[pd] - plan.segStart[pd]), capL = 0.25 * (plan.segEnd[nd] - plan.segStart[nd]);
-    const late = Math.min(capL, extra / 2);
-    const early = Math.min(capE, extra - late);
-    r.legEarly = early; r.legLate = Math.min(capL, extra - early);
+    const late = min(capL, extra / 2);
+    const early = min(capE, extra - late);
+    r.legEarly = early; r.legLate = min(capL, extra - early);
     r.legD = D + r.legEarly + r.legLate;
     legTiming(path, r.legD, r.loa, r.legTm, from.heading, to.heading);
   }
@@ -1680,57 +1780,565 @@ export class HarbourSim {
   private planLeg(i: number, r: BoatRt, seg: number): void {
     r.legLocal = this.legT;
     this.writeLeg(i, r, r.legPath!, r.legTm, r.plan.segSlot[seg], r.plan.segFrom[seg]);
-    const ph = this.pose.phase[i];
-    this.pose.outing[i] = r.plan.outing && (ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING) ? 1 : 0;
+    const ph = this.out.phase[i];
+    this.out.outing[i] = r.plan.outing && underWay(ph) ? 1 : 0;
   }
 
   /**
-   * Hulls under way keep to their lane and give way: a pure function of this instant's poses
-   * (deterministic, history-free). Lane discipline first: across the lane by the speed she is making
+   * Hulls under way keep to their lane and give way: a pure function of UTC (deterministic, history-free).
+   * The give-way itself is solved at whole seconds (solveSeconds) and blended between them here, over her own
+   * lane offset at this very instant.
+   */
+  private separate(knots: readonly Knot[]): void {
+    const { pose: p, sepX: sx, sepZ: sz, laneX: lx, laneZ: lz, pushX, pushZ, carryX, carryZ } = this, n = p.count, drift = p.drift;
+    const u = this.t / KNOT_S - knots[1].k, a = 0.5 * (0.5 - u) ** 2, b = 0.75 - u * u, c = 0.5 * (0.5 + u) ** 2;
+    const [ka, kb, kc] = knots, slots = this.layout.slots;
+    const mix = (v: "x" | "z" | "sheer" | "detour", i: number): number => ka[v][i] * a + kb[v][i] * b + kc[v][i] * c;
+    const cw = smooth01((this.t - this.carryT0) / PUSH_FADE_S), carry = 1 - cw;
+    for (let i = 0; i < n; i++) {
+      sx[i] = 0; sz[i] = 0; lx[i] = 0; lz[i] = 0; pushX[i] = 0; pushZ[i] = 0;
+      // (a hull whose route is still on its way stays exactly as she was last shown)
+      if (this.pendingBoat[i]) continue;
+      drift[i * 2] = 0; drift[i * 2 + 1] = 0;
+      if (underWay(p.phase[i])) {
+        this.laneOffset(i);
+        const f = this.pushF[i];
+        pushX[i] = mix("x", i) * f; pushZ[i] = mix("z", i) * f;
+        sx[i] = lx[i] + pushX[i]; sz[i] = lz[i] + pushZ[i];
+        p.heading[i] += mix("sheer", i) * f;
+        if (carry > 0 && (carryX[i] !== 0 || carryZ[i] !== 0)) {
+          sx[i] += (carryX[i] - sx[i]) * carry; sz[i] += (carryZ[i] - sz[i]) * carry;
+        }
+        this.sepW[i] = mix("detour", i);
+      } else if (p.phase[i] === PH_MOORED) {
+        const da = mix("sheer", i) * this.settled[i];
+        if (da !== 0) this.sheerBy(i, slots[p.slot[i]], da);
+      }
+    }
+    this.partShown();
+  }
+
+  /**
+   * Between two solved seconds a crossing can still graze: the shown centres are parted the short way, by less the
+   * nearer they are to meeting (so the way out never flips). Bigger hulls first.
+   */
+  private partShown(): void {
+    const { pose: p, rt, sepX: sx, sepZ: sz, close, pushX, pushZ, free } = this, pos = p.position, drift = p.drift;
+    this.cellHead.fill(-1);
+    for (let i = 0; i < p.count; i++) this.file(i, pos[i * 3], pos[i * 3 + 2]);
+    for (const i of this.order) {
+      if (this.pendingBoat[i] || !underWay(p.phase[i])) continue;
+      const r = rt[i], own = (1 - this.sepW[i]) * this.pushF[i] * free[i], X = pos[i * 3], Z = pos[i * 3 + 2];
+      let px = 0, pz = 0;
+      for (let m = this.near(X, Z); m-- > 0;) {
+        const j = close[m];
+        if (j === i) continue;
+        const other = rt[j], want = (r.beam + other.beam) / 2 + SHOWN_GAP, dx = X + sx[i] - pos[j * 3], dz = Z + sz[i] - pos[j * 3 + 2], d2 = dx * dx + dz * dz;
+        if (d2 >= want * want) continue;
+        const yields = r.loa > other.loa || r.loa === other.loa && i < j ? 1 - this.under[j] * free[j] : 1;
+        const d = sqrt(d2) || 1, k = ((want - d) / d) * smooth01((2 * d) / want) * yields * own;
+        px += dx * k; pz += dz * k;
+      }
+      if (px !== 0 || pz !== 0) {
+        // only as far as there is water: the solved seconds keep the full margin already
+        const f = smooth01((this.afloat(i, X + sx[i] + px, Z + sz[i] + pz, p.heading[i]) - SHOWN_SHORE) / 0.6);
+        sx[i] += px * f; sz[i] += pz * f;
+        pushX[i] += px * f; pushZ[i] += pz * f;
+      }
+      pos[i * 3] += sx[i]; pos[i * 3 + 2] += sz[i];
+      drift[i * 2] = sx[i]; drift[i * 2 + 1] = sz[i];
+    }
+  }
+
+  /** Hull i's own clearance (m) from land and decks, lying at (x, z, h). */
+  private afloat(i: number, x: number, z: number, h: number): number {
+    const r = this.rt[i];
+    return hullClearance(this.layout.hard, x, z, h, r.loa, r.beam);
+  }
+
+  /** File hull i in the neighbour grid at (x, z). */
+  private file(i: number, x: number, z: number): void {
+    const c = cellOf(x) * G + cellOf(z);
+    this.cellNext[i] = this.cellHead[c]; this.cellHead[c] = i;
+  }
+
+  /** How many hulls are filed in the nine cells round (x, z): they are listed in this.close. */
+  private near(x: number, z: number): number {
+    const ci = cellOf(x), cj = cellOf(z);
+    let count = 0;
+    for (let a = max(0, ci - 1); a <= min(G - 1, ci + 1); a++) for (let b = max(0, cj - 1); b <= min(G - 1, cj + 1); b++) {
+      for (let j = this.cellHead[a * G + b]; j >= 0; j = this.cellNext[j]) this.close[count++] = j;
+    }
+    return count;
+  }
+
+  /** Swing a moored hull by `da` round her buoy, on the same rode. */
+  private sheerBy(i: number, s: Slot, da: number): void {
+    const p = this.out, pos = p.position, rx = pos[i * 3] - s.x, rz = pos[i * 3 + 2] - s.z, c = cos(da), sn = sin(da);
+    pos[i * 3] = s.x + rx * c - rz * sn; pos[i * 3 + 2] = s.z + rx * sn + rz * c;
+    p.heading[i] -= da;
+  }
+
+  /** The solved second k from `list`, or the arrays of the one furthest from `mid` (outside `keep`) to work it out in. */
+  private recall<T extends Solved>(list: T[], k: number, mid: number, cap: number, fresh: () => Omit<T, keyof Solved>): { at: T; ready: boolean } {
+    const version = this.poseVersion - this.pathVersion, wind = this.wind.fromRad;
+    let worst = -1;
+    for (let j = 0; j < list.length; j++) {
+      const q = list[j];
+      if (q.k === k) {
+        if (q.version === version && q.wind === wind && (!q.pending || q.paths === this.pathVersion)) return { at: q, ready: true };
+        worst = j; break;
+      }
+      if (list.length >= cap && (worst < 0 || abs(q.k - mid) > abs(list[worst].k - mid))) worst = j;
+    }
+    let at: T;
+    if (worst >= 0) at = list[worst]; else list.push(at = fresh() as T);
+    at.k = k; at.version = version; at.wind = wind; at.paths = 0; at.pending = false;
+    return { at, ready: false };
+  }
+
+  /** The three whole seconds round this.t, solved now if they are not to hand. Runs before the shown pose is written. */
+  private solveSeconds(): [Knot, Knot, Knot] {
+    const t = this.t, mid = round(t / KNOT_S), n = this.pose.count, out: Knot[] = [];
+    for (let k = mid - 1; k <= mid + 1; k++) {
+      const { at, ready } = this.recall(this.knots, k, mid, 3, () => ({ x: f32(n), z: f32(n), sheer: f32(n), detour: f32(n) }));
+      if (!ready) {
+        for (let q = -LOOK_S; q <= LOOK_S; q++) {
+          const second = this.around[q + LOOK_S] = this.secondAt(k + q, k);
+          at.pending ||= second.pending;
+        }
+        this.settleSecond(at);
+        at.paths = this.pathVersion;
+      }
+      out.push(at);
+    }
+    this.setPoseTime(t);
+    return out as [Knot, Knot, Knot];
+  }
+
+  private secondAt(k: number, mid: number): Second {
+    const n = this.pose.count, f = () => f32(n);
+    const { at, ready } = this.recall(this.seconds, k, mid, 2 * LOOK_S + 2, () => ({ x: f(), z: f(), h: f(), lx: f(), lz: f(), ox: f(), oz: f(), sheer: f(), under: f(), free: f(), moving: new Uint8Array(n), detour: f() }));
+    if (ready) return at;
+    const p = this.probe, shown = this.pose;
+    this.probing = true; this.out = p;
+    at.detour.fill(0);
+    this.ways(k, at);
+    this.setPoseTime(k * KNOT_S);
+    this.pendingBoat.fill(0);
+    // a hull whose route is still on its way lies where she is shown
+    p.position.set(shown.position); p.heading.set(shown.heading); p.phase.set(shown.phase); p.slot.set(shown.slot);
+    for (let i = 0; i < n; i++) if (!this.evalBoat(i)) {
+      at.pending = true; this.pendingBoat[i] = 1; this.under[i] = 0;
+      if (!this.hasPose[i]) this.restUnrouted(i);
+    }
+    this.shoveSecond(at);
+    for (let i = 0; i < n; i++) {
+      at.x[i] = p.position[i * 3]; at.z[i] = p.position[i * 3 + 2]; at.h[i] = p.heading[i];
+      at.under[i] = this.pendingBoat[i] ? 0 : this.under[i]; at.free[i] = this.free[i];
+    }
+    at.lx.set(this.laneX); at.lz.set(this.laneZ); at.ox.set(this.sepX); at.oz.set(this.sepZ);
+    at.paths = this.pathVersion;
+    this.probing = false; this.out = shown;
+    return at;
+  }
+
+  /**
+   * Summed give-way forces can squeeze a smaller hull between larger neighbours, or stack her on one. Bigger hulls
+   * first, each then clears the centres of every still hull and bigger one, by a push square to their relative
+   * course: one direction and one side for the whole encounter, taken at its closest point (LOOK_S either way), so
+   * she never changes her mind as the centres cross, and the push rises and falls with the distance still to run.
+   */
+  private settleSecond(at: Knot): void {
+    const { rt, sepX: sx, sepZ: sz, close, pairs } = this, S = this.around[LOOK_S], n = this.pose.count;
+    sx.set(S.ox); sz.set(S.oz); at.sheer.set(S.sheer); at.detour.set(S.detour); at.x.fill(0); at.z.fill(0);
+    this.cellHead.fill(-1);
+    for (let i = 0; i < n; i++) this.file(i, S.x[i], S.z[i]);
+    for (const i of this.order) {
+      if (!S.moving[i]) continue;
+      const own = (1 - S.detour[i]) * S.free[i];
+      const r = rt[i];
+      let count = 0;
+      for (let m = this.near(S.x[i], S.z[i]); m-- > 0;) {
+        const j = close[m];
+        if (j === i) continue;
+        const other = rt[j], yields = r.loa > other.loa || r.loa === other.loa && i < j ? 1 - S.under[j] * S.free[j] : 1;
+        if (yields * own <= 0) continue;
+        const dx = S.x[i] + S.ox[i] - S.x[j] - sx[j], dz = S.z[i] + S.oz[i] - S.z[j] - sz[j];
+        if (dx * dx + dz * dz > ENCOUNTER_M * ENCOUNTER_M) continue;
+        this.encounter(i, j, pairs, count * 6);
+        pairs[count * 6 + 4] = j; pairs[count * 6 + 5] = yields * own;
+        if (++count === MAX_PAIRS) break;
+      }
+      if (count) {
+        for (let pass = 0; pass < SETTLE_PASSES; pass++) for (let c = 0; c < count; c++) {
+          const o = c * 6, nx = pairs[o], nz = pairs[o + 1], v = pairs[o + 2], j = pairs[o + 4];
+          const dx = S.x[i] + sx[i] - S.x[j] - sx[j], dz = S.z[i] + sz[i] - S.z[j] - sz[j];
+          const want = (r.beam + rt[j].beam) / 2 + CENTRE_GAP, short = want - dx * nx - dz * nz;
+          if (short <= 0) continue;
+          // in full while the centres can still touch within a second, gone a few seconds' run further off
+          const along = abs(dx * nz - dz * nx), full = want + v * 0.75, ease = max(5, v * 2);
+          const push = short * (1 - smooth01((along - full) / ease)) * pairs[o + 5];
+          sx[i] += nx * push; sz[i] += nz * push;
+        }
+        // In a crowd those sides can contradict each other: whatever still touches is parted the short way.
+        for (let pass = 0; pass < PART_PASSES; pass++) for (let c = 0; c < count; c++) {
+          const o = c * 6, j = pairs[o + 4];
+          let dx = S.x[i] + sx[i] - S.x[j] - sx[j], dz = S.z[i] + sz[i] - S.z[j] - sz[j];
+          const want = (r.beam + rt[j].beam) / 2 + CENTRE_GAP * 0.75, d2 = dx * dx + dz * dz;
+          if (d2 >= want * want) continue;
+          // (lean to her settled side where the centres all but meet)
+          dx += pairs[o] * 0.5; dz += pairs[o + 1] * 0.5;
+          const d = sqrt(dx * dx + dz * dz) || 1, push = ((want - sqrt(d2)) / d) * pairs[o + 5];
+          sx[i] += dx * push; sz[i] += dz * push;
+        }
+        const ex = sx[i] - S.ox[i], ez = sz[i] - S.oz[i], most = r.beam / 2 + SETTLE_MOST, far = hypot(ex, ez);
+        if (far > most) { sx[i] = S.ox[i] + ex * most / far; sz[i] = S.oz[i] + ez * most / far; }
+        this.keepOffHard(i, S.x[i], S.z[i], S.h[i], S.detour[i], SETTLE_SHORE);
+      }
+      at.x[i] = sx[i] - S.lx[i]; at.z[i] = sz[i] - S.lz[i];
+    }
+  }
+
+  /** The side hull i passes hull j on, to out[o..o+2]: the unit push direction and their relative speed (m/s). */
+  private encounter(i: number, j: number, out: Float64Array, o: number): void {
+    const A = this.around, r = this.rt[i], other = this.rt[j];
+    let best = Infinity, q = LOOK_S, dx = 0, dz = 0;
+    for (let k = 0; k < A.length; k++) {
+      const s = A[k], ex = s.x[i] + s.ox[i] - s.x[j] - s.ox[j], ez = s.z[i] + s.oz[i] - s.z[j] - s.oz[j], d2 = ex * ex + ez * ez;
+      if (d2 < best) { best = d2; q = k; dx = ex; dz = ez; }
+    }
+    const s = A[q], a = A[max(0, q - 1)], b = A[min(A.length - 1, q + 1)];
+    const run = (b.k - a.k) * KNOT_S, vx = (b.x[i] - b.x[j] - a.x[i] + a.x[j]) / run, vz = (b.z[i] - b.z[j] - a.z[i] + a.z[j]) / run;
+    const v = hypot(vx, vz);
+    let nx: number, nz: number;
+    if (v > 0.2) { nx = -vz / v; nz = vx / v; } else { nx = -cos(s.h[i]); nz = sin(s.h[i]); }
+    let c = dx * nx + dz * nz;
+    if (c < 0) { nx = -nx; nz = -nz; c = -c; }
+    // the other side when only that one has water for her
+    const L = this.layout, want = (r.beam + other.beam) / 2 + CENTRE_GAP, x = s.x[i] + s.ox[i], z = s.z[i] + s.oz[i];
+    if (c < want && !(L.field && clearance(L.field, x, z) > r.loa / 2 + 2 * want + 3)) {
+      const need = min(this.afloat(i, s.x[i], s.z[i], s.h[i]), hullMargin(r.loa) * 0.8);
+      const near = min(need, this.afloat(i, x + nx * (want - c), z + nz * (want - c), s.h[i]));
+      if (near < need && min(need, this.afloat(i, x - nx * (want + c), z - nz * (want + c), s.h[i])) > near + 0.2) { nx = -nx; nz = -nz; }
+    }
+    out[o] = nx; out[o + 1] = nz; out[o + 2] = v;
+  }
+
+  // ------------------------------------------------------------------ the Titans' way round
+
+  /**
+   * The Titans' way round each other: ways(k, at) writes each one's detour offset and heading at second k, and how
+   * far it replaces the give-way rules. (One closure, so that its many small steps share plain locals.)
+   */
+  private titanWays(): (k: number, at: Second) => void {
+    const { rt, layout: L, titans, wind, laneX, laneZ, worst } = this, contact = f64(4);
+    // where each lies second by second (x, z, heading, state), her detours, and what both were worked out from
+    const seconds = new Map<number, number[][]>();
+    let ways: Detour[][] = [], key0 = "";
+
+    /** Each Titan's detour offset at second k, to at.x/at.z, and how far it replaces the give-way rules. */
+    const planDetours = (k: number, at: Second): void => {
+      at.x.fill(0); at.z.fill(0); at.sheer.fill(0);
+      if (titans.length < 2) return;
+      const key = `${this.poseVersion - this.pathVersion}|${wind.fromRad}`;
+      if (key !== key0) { key0 = key; seconds.clear(); ways = titans.map(() => []); }
+      for (let q = 0; q < titans.length; q++) {
+        const way = detourAt(q, k);
+        if (!way) continue;
+        const i = titans[q], share = smooth01((2 * min(way.atA ? 1e9 : k - way.a, way.atB ? 1e9 : way.b - k)) / DETOUR_EASE);
+        at.x[i] = way.x[k - way.a]; at.z[i] = way.z[k - way.a]; at.sheer[i] = way.turn[k - way.a];
+        // the one she rounds holds her own course meanwhile
+        for (const o of [q, ...way.others]) at.detour[titans[o]] = max(at.detour[titans[o]], share);
+        if (way.pending) at.pending = true;
+      }
+    };
+
+    /** Titan q's detour covering second k, if she needs one: solved once for the whole run of close seconds round it, whoever asks. */
+    const detourAt = (q: number, k: number): Detour | null => {
+      const list = ways[q], known = list.findIndex((d) => d.a <= k && k <= d.b);
+      if (known >= 0) {
+        if (!list[known].pending || list[known].paths === this.pathVersion) return list[known];
+        list.splice(known, 1);
+      }
+      if (titanState(q, k) !== 1) return null;
+      let seed = NaN;
+      for (const dir of [1, -1]) for (let e = 0; e <= DETOUR_EASE && titanState(q, k + dir * e) === 1; e++) if (titanClose(q, k + dir * e)) { seed = k + dir * e; break; }
+      if (Number.isNaN(seed)) return null;
+      /** The run's end that way: every close second up to two easings on belongs to it, but never past a stay at a berth. */
+      const reach = (dir: number): number => {
+        let end = seed;
+        for (let at = end + dir; abs(at - end) <= 2 * DETOUR_EASE && abs(at - k) < DETOUR_MAX && titanState(q, at) === 1; at += dir) if (titanClose(q, at)) end = at;
+        for (let e = 0; e < DETOUR_EASE && titanState(q, end) === 1; e++) end += dir;
+        return end;
+      };
+      const a = reach(-1), b = reach(1);
+      const way = solveDetour(q, a, b);
+      way.atA = titanState(q, a) !== 1; way.atB = titanState(q, b) !== 1;
+      list.push(way);
+      if (list.length > 3) list.shift();
+      return way;
+    };
+
+    /**
+     * The five-station gap of a hull `loa` long at (x, z, h) to an obstacle, with the way out and her own arm
+     * there in `contact`; 2 when it is further off than that.
+     */
+    const gapTo = (loa: number, x: number, z: number, h: number, [ox, oz, gx, gz, touch]: readonly number[]): number => {
+      const dx = x - ox, dz = z - oz;
+      if (hypot(dx, dz) > (loa + hypot(gx, gz)) * SEP_K[4] + touch + 2) return 2;
+      const fx = sin(h) * loa, fz = cos(h) * loa;
+      let m2 = Infinity;
+      for (const u of SEP_K) for (const v of SEP_K) {
+        const X = dx + fx * u - gx * v, Z = dz + fz * u - gz * v, d2 = X * X + Z * Z;
+        if (d2 < m2) { m2 = d2; contact[0] = X; contact[1] = Z; contact[2] = fx * u; contact[3] = fz * u; }
+      }
+      const d = sqrt(m2) || 1e-6;
+      contact[0] /= d; contact[1] /= d;
+      return d - touch;
+    };
+
+    /**
+     * The Titans that Titan q keeps off at second k (any at rest, any bigger), appended to `out`, each as x, z,
+     * bow vector times length, the distance that touches, and 1 + her rank. `detoured`: each on her own detour.
+     */
+    const rivals = (q: number, k: number, out: number[][], detoured: boolean): number[][] => {
+      const at = titansAt(k);
+      for (let o = 0; o < titans.length; o++) {
+        const [x, z, own, state] = at[o], { loa, beam } = rt[titans[o]];
+        if (o === q || state === 2 || (state === 1 && o > q)) continue;
+        const way = detoured && state === 1 && detourAt(o, k), j = way ? k - way.a : 0, h = own + (way ? way.turn[j] : 0);
+        out.push([x + (way ? way.x[j] : 0), z + (way ? way.z[j] : 0), sin(h) * loa, cos(h) * loa, (rt[titans[q]].beam + beam) / 2, o + 1]);
+      }
+      return out;
+    };
+
+    /** Does Titan q's own course at second k nearly touch one of them? */
+    const titanClose = (q: number, k: number): boolean => {
+      const [x, z, h] = titansAt(k)[q];
+      return rivals(q, k, [], false).some((o) => gapTo(rt[titans[q]].loa, x, z, h, o) < DETOUR_NEAR);
+    };
+
+    /**
+     * Each Titan at second k: x, z (lane offset included), heading, state (0 at rest or barely off, 1 under way, 2 not
+     * known); last, the paths known when one was missing (or -1), so that it is read again once more have landed.
+     */
+    const titansAt = (k: number): number[][] => {
+      let at = seconds.get(k);
+      const read = at?.[titans.length][0] ?? NaN;
+      if (at && (read < 0 || read === this.pathVersion)) return at;
+      if (seconds.size > 4 * DETOUR_MAX) seconds.clear();
+      let missing = -1;
+      this.setPoseTime(k * KNOT_S);
+      const p = this.out;
+      at = titans.map((i) => {
+        const ok = this.evalBoat(i), moving = ok && underWay(p.phase[i]);
+        laneX[i] = 0; laneZ[i] = 0;
+        if (moving) this.laneOffset(i);
+        if (!ok) missing = this.pathVersion;
+        return [p.position[i * 3] + laneX[i], p.position[i * 3 + 2] + laneZ[i], p.heading[i], !ok ? 2 : moving && this.pushF[i] >= 1 ? 1 : 0];
+      });
+      at.push([missing]);
+      seconds.set(k, at);
+      return at;
+    };
+    const titanState = (q: number, k: number): number => titansAt(k)[q][3];
+
+    /**
+     * All that Titan q must keep off at second k: her rivals, and any other hull at rest (rank 0). Those lie where the
+     * plan alone says, so a path still on its way changes nothing.
+     */
+    const obstaclesFor = (q: number, k: number, boats: readonly number[]): number[][] => {
+      const out: number[][] = [], [X, Z] = titansAt(k)[q], me = rt[titans[q]], near = me.loa * SEP_K[4] + 24;
+      const p = this.out;
+      this.setPoseTime(k * KNOT_S);
+      for (const j of boats) {
+        const r = rt[j], plan = r.plan, reach = near + r.loa * SEP_K[4] + 8;
+        let slot = r.mode === MODE_HOLD ? r.holdSlot : plan.staticSlot, into = 1e9, left = 1e9;
+        if (r.mode === MODE_PLAN && (plan.kind !== "static" || plan.outing) && plan.segStart.length) {
+          const u = boatLocalTime(plan, this.t), c = findSegment(plan, u);
+          if (plan.segKind[c] !== SEG_DOCK) continue;
+          slot = plan.segSlot[c]; into = u - plan.segStart[c]; left = plan.segEnd[c] - u;
+        }
+        const s = L.slots[slot];
+        if (!s || abs(s.x - X) > reach || abs(s.z - Z) > reach) continue;
+        this.dockT = into; this.castT = left; this.stayT = into < 1e9 ? into : 0;
+        this.blend = s.swing > 0 ? smooth01(min(into, left) / SETTLE_S) : 1;
+        this.restPose(j, r, s, PH_DOCKED);
+        out.push([p.position[j * 3], p.position[j * 3 + 2], sin(p.heading[j]) * r.loa, cos(p.heading[j]) * r.loa, (me.beam + r.beam) / 2, 0]);
+      }
+      return rivals(q, k, out, true);
+    };
+
+    /**
+     * Her offsets (place and heading) over the seconds a..b: a taut line in time from her own course back to it, that
+     * keeps her stations off the Titans she gives way to, keeps her in the water and, where there is room, off the
+     * other hulls at rest. A docked Titan can fill the whole fairway for a hull lying across it, so the line may turn
+     * her too: she holds her heading down the fairway, or swings to it early, and rounds the other end on. For each
+     * run through a Titan both sides and those ways to turn are tried and the best kept; hanging back until the way
+     * is clear is the same line. Solved on every DETOUR_STEP'th second, then finished second by second. Pure in
+     * (plan, a, b), so a cold seek into the middle finds the same detour.
+     */
+    const solveDetour = (q: number, a: number, b: number): Detour => {
+      const n = b - a + 1, r = rt[titans[q]], hard = L.hard;
+      const lever = r.loa * DETOUR_LEVER, twist = 1 / (lever * lever);
+      const way: Detour = { a, b, x: f64(n), z: f64(n), turn: f64(n), pending: false, paths: this.pathVersion, atA: false, atB: false, others: [] };
+      for (let o = 0; o < q; o++) if (titanState(o, a + (n >> 1)) === 1) way.others.push(o);
+      const boats = rt.map((_, j) => j).filter((j) => !titans.includes(j) && rt[j].mode !== MODE_VOYAGE), obstacles: number[][][] = [], need = f64(n);
+      // her own course, second by second: x, z, heading
+      const own: number[][] = [];
+      for (let j = 0; j < n; j++) {
+        const at = titansAt(a + j), [x, z, h] = own[j] = at[q];
+        if (at[titans.length][0] >= 0) way.pending = true;
+        obstacles.push(obstaclesFor(q, a + j, boats));
+        need[j] = min(this.afloat(titans[q], x, z, h), hullMargin(r.loa) * 0.8) + 0.1;
+      }
+      const wrap = (d: number) => atan2(sin(d), cos(d));
+      interface Run { from: number; to: number; x: number; z: number; far: number; b0: number; turn: number }
+      const runs: Run[] = [];
+      titans.forEach((_, rank) => {
+        let run: Run | null = null;
+        own.forEach(([x, z, h], j) => {
+          const o = obstacles[j].find((v) => v[5] === rank + 1);
+          if (!o || gapTo(r.loa, x, z, h, o) >= DETOUR_GAP) { run = null; return; }
+          const bearing = atan2(x - o[0], z - o[1]);
+          if (!run) runs.push(run = { from: j, to: j, x: 0, z: 0, far: 0, b0: bearing, turn: 0 });
+          run.to = j; run.x = o[0]; run.z = o[1]; run.far = (r.loa / 2 + hypot(o[2], o[3])) * SEP_K[4] + o[4];
+          run.turn = wrap(bearing - run.b0);
+        });
+      });
+      if (!runs.length) return way;
+      let short = 0;
+      /** Push the line at index c (second j) clear, sharing each push between moving her and turning her. */
+      const clear = (j: number, c: number, x: Float64Array, z: Float64Array, t: Float64Array, room: number): void => {
+        const [X, Z, H] = own[j];
+        const shove = (by: number, nx: number, nz: number, ax: number, az: number) => {
+          // (heading 0 is +z, growing toward +x: turning by d moves the arm (ax, az) by d·(az, −ax))
+          const lean = az * nx - ax * nz, k = by / (1 + lean * lean * twist);
+          x[c] += nx * k; z[c] += nz * k; t[c] += lean * twist * k;
+        };
+        const off = (titans: boolean) => {
+          for (const o of obstacles[j]) {
+            if (o[5] > 0 !== titans) continue;
+            const want = titans ? DETOUR_GAP + room : DETOUR_GAP / 2, gap = gapTo(r.loa, X + x[c], Z + z[c], H + t[c], o);
+            if (gap < want) { shove(want - gap, contact[0], contact[1], contact[2], contact[3]); short += (want - gap) * (titans ? 4 : 0.5); }
+          }
+        };
+        off(false);
+        if (!(L.field && clearance(L.field, X + x[c], Z + z[c]) > r.loa / 2 + 4)) {
+          const h = H + t[c], w = hullClearance(hard, X + x[c], Z + z[c], h, r.loa, r.beam, worst);
+          if (w < need[j]) {
+            const wx = worst[0], wz = worst[1], e = 0.5, gx = hard(wx + e, wz) - hard(wx - e, wz), gz = hard(wx, wz + e) - hard(wx, wz - e), g = hypot(gx, gz);
+            if (g > 1e-3) shove(min(2, need[j] - w), gx / g, gz / g, wx - X - x[c], wz - Z - z[c]);
+            short += (need[j] - w) * 3;
+          }
+        }
+        off(true);
+      };
+      /** Pull the line's inner points taut and push each clear again, to and fro; the last sweep only pushes. */
+      const relax = (sweeps: number, count: number, line: Float64Array[], room: number, second: (c: number) => number): void => {
+        for (let sweep = 0; sweep <= sweeps; sweep++) {
+          short = 0;
+          for (let m = 1; m < count - 1; m++) {
+            const c = sweep % 2 ? count - 1 - m : m;
+            if (sweep < sweeps) for (const v of line) v[c] = (v[c - 1] + v[c + 1]) / 2;
+            clear(second(c), c, line[0], line[1], line[2], room);
+          }
+        }
+      };
+      const nodes: number[] = [];
+      for (let j = 0; j < n - 1; j += DETOUR_STEP) nodes.push(j);
+      nodes.push(n - 1);
+      const N = nodes.length, x = f64(N), z = f64(N), t = f64(N), line = [x, z, t];
+      let bestCost = Infinity, best = line.map((v) => v.slice());
+      const attempt = (way1: ReadonlyArray<readonly [number, number]>): boolean => {
+        for (const v of line) v.fill(0);
+        runs.forEach((run, e) => {
+          const [side, swing] = way1[e], turn = side > 0 ? run.turn : run.turn - Math.sign(run.turn || 1) * 2 * PI, span = max(1, run.to - run.from);
+          const held = own[max(0, run.from - DETOUR_EASE / 2)][2], coming = own[min(n - 1, run.to + DETOUR_EASE / 2)][2];
+          for (let c = 0; c < N; c++) {
+            const j = nodes[c];
+            if (j < run.from || j > run.to) continue;
+            const u = (j - run.from) / span, w = run.b0 + turn * u, [X, Z, H] = own[j];
+            x[c] = run.x + sin(w) * run.far - X; z[c] = run.z + cos(w) * run.far - Z;
+            // hold the heading she came with till she is nearly round, or swing at once to the one she leaves with
+            t[c] = swing > 0 ? wrap(held - H) * (1 - smooth01((u - 0.4) / 0.4)) : swing < 0 ? wrap(coming - H) * smooth01((u - 0.2) / 0.4) : 0;
+          }
+        });
+        relax(DETOUR_SWEEPS, N, line, 0.2, (c) => nodes[c]);
+        let cost = short * 20;
+        for (let c = 1; c < N; c++) {
+          const v2 = ((x[c] - x[c - 1]) ** 2 + (z[c] - z[c - 1]) ** 2 + (lever * (t[c] - t[c - 1])) ** 2) / DETOUR_STEP ** 2;
+          cost += v2 * DETOUR_STEP + 4 * max(0, v2 - 4);
+        }
+        if (cost >= bestCost) return false;
+        bestCost = cost; best = line.map((v) => v.slice());
+        return true;
+      };
+      let kept: Array<readonly [number, number]> = runs.map(() => [1, 0] as const);
+      attempt(kept);
+      for (let e = 0; e < runs.length && e < 3 && bestCost > 20; e++) for (const pick of [[1, 1], [1, -1], [-1, 0], [-1, 1], [-1, -1]] as const) {
+        const next = kept.map((v, m) => (m === e ? pick : v));
+        if (attempt(next)) kept = next;
+      }
+      // finish: every second between the nodes, smoothed and pushed clear once more
+      const fine = [way.x, way.z, way.turn];
+      for (let c = 1; c < N; c++) for (let j = nodes[c - 1]; j <= nodes[c]; j++) {
+        const u = (j - nodes[c - 1]) / (nodes[c] - nodes[c - 1] || 1);
+        fine.forEach((v, f) => { v[j] = best[f][c - 1] + (best[f][c] - best[f][c - 1]) * u; });
+      }
+      relax(DETOUR_FINISH, n, fine, 0.1, (c) => c);
+      return way;
+    };
+    return planDetours;
+  }
+
+  /** Her lane offset at the pose just written, to laneX/laneZ. */
+  private laneOffset(i: number): void {
+    const lw = this.laneW[i];
+    this.laneX[i] = 0; this.laneZ[i] = 0;
+    if (!(lw > 0)) return;
+    const L = this.layout, p = this.out, pos = p.position, r = this.rt[i], fx = sin(p.heading[i]), fz = cos(p.heading[i]);
+    // starboard (+) for the slow, port (-) for the fast, plus a little of her own
+    const k = min(1, max(-1, (LANE_V_MID - this.legV[i]) / LANE_V_SPAN));
+    let o = (k * LANE_HALF + r.laneOff) * lw;
+    // the lane is narrower past moorings and the reef, and where it runs near a quay or the shore
+    const ko = L.keepOff;
+    if (ko && o !== 0) {
+      const ox = pos[i * 3] - fz * o, oz = pos[i * 3 + 2] + fx * o;
+      let c = clearance(ko, ox, oz) / 14;
+      if (L.field) c = min(c, (clearance(L.field, ox, oz) - r.beam / 2) / 8);
+      o *= smooth01(c - r.beam / 28);
+    }
+    this.laneX[i] = -fz * o; this.laneZ[i] = fx * o;
+  }
+
+  /**
+   * One whole second of give-way. Lane discipline first: across the lane by the speed she is making
    * (slow hulls keep to starboard, fast ones overtake to port), so a faster hull passes beside a slower
    * one rather than through it. Then a give-way pass shoves each hull under way sideways out of any
    * other hull's water: still hulls never move, an overtaking hull keeps clear, and the smaller hull
    * yields to the bigger one. Which side to give is chosen from the lane positions alone (never from
-   * this frame's shoves), so it cannot flip-flop from one frame to the next.
+   * this second's shoves), so it cannot flip-flop from one second to the next.
    */
-  private separate(): void {
-    const p = this.pose, n = p.count, rt = this.rt, L = this.layout;
-    const pos = p.position, sx = this.sepX, sz = this.sepZ, lx = this.laneX, lz = this.laneZ;
-    const head = this.cellHead, next = this.cellNext;
-    head.fill(-1);
-    p.drift.fill(0);
+  private shoveSecond(at: Second): void {
+    const { out: p, rt, layout: L, sepX: sx, sepZ: sz, laneX: lx, laneZ: lz, under, close } = this, n = p.count, pos = p.position;
+    this.cellHead.fill(-1);
+    at.moving.fill(0);
     // Keep fleet order for both separation passes. Still and pending hulls remain in the neighbour grid.
     const movingIndices = this.movingIndices;
     let movers = 0;
     for (let i = 0; i < n; i++) {
+      const under = !this.pendingBoat[i] && underWay(p.phase[i]);
+      if (under) this.laneOffset(i);
+      // (at.x, at.z and at.sheer hold a Titan's detour until this second is written)
+      p.heading[i] += under ? at.sheer[i] : 0;
       this.hullStations.update(i, p.heading[i], rt[i].loa, n);
-      const c = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))) * G + Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
-      next[i] = head[c]; head[c] = i;
-      const ph = p.phase[i];
-      sx[i] = 0; sz[i] = 0; lx[i] = 0; lz[i] = 0; this.pushX[i] = 0; this.pushZ[i] = 0;
-      if (this.pendingBoat[i]) continue;
-      if (ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING) {
-        movingIndices[movers++] = i;
-        const lw = this.laneW[i];
-        if (lw > 0) {
-          const oStation = i * HullStations.stride, stations = this.hullStations.data;
-          const fx = stations[oStation + 10], fz = stations[oStation + 11];
-          // starboard (+) for the slow, port (-) for the fast, plus a little of her own
-          const k = Math.min(1, Math.max(-1, (LANE_V_MID - this.legV[i]) / LANE_V_SPAN));
-          let o = (k * LANE_HALF + rt[i].laneOff) * lw;
-          // the lane is narrower past moorings and the reef, and where it runs near a quay or the shore
-          const ko = L.keepOff;
-          if (ko && o !== 0) {
-            const ox = pos[i * 3] - fz * o, oz = pos[i * 3 + 2] + fx * o;
-            let c = clearance(ko, ox, oz) / 14;
-            if (L.field) c = Math.min(c, (clearance(L.field, ox, oz) - rt[i].beam / 2) / 8);
-            const f = Math.min(1, Math.max(0, c - rt[i].beam / 28));
-            o *= f * f * (3 - 2 * f);
-          }
-          lx[i] = -fz * o; lz[i] = fx * o;
-          sx[i] = lx[i]; sz[i] = lz[i];
-        }
-      }
+      this.file(i, pos[i * 3], pos[i * 3 + 2]);
+      sx[i] = 0; sz[i] = 0;
+      if (!under) { lx[i] = 0; lz[i] = 0; at.sheer[i] = 0; continue; }
+      movingIndices[movers++] = i; at.moving[i] = 1;
+      sx[i] = lx[i] + at.x[i]; sz[i] = lz[i] + at.z[i];
     }
     if (!movers) return;
     const stations = this.hullStations.data;
@@ -1742,192 +2350,117 @@ export class HarbourSim {
         const ramp = 1 + (SEP_RAMP - 1) * sw, gap = 0.4 + (SEP_GAP - 0.4) * sw;
         const oi = i * HullStations.stride, fx = stations[oi + 10], fz = stations[oi + 11], stx = -fz, stz = fx;
         // each pass shoves her afresh from her lane position, against the others' latest
-        const x0 = pos[i * 3] + lx[i], z0 = pos[i * 3 + 2] + lz[i], xi = x0, zi = z0;
-        const ci = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
+        const x0 = pos[i * 3] + lx[i], z0 = pos[i * 3 + 2] + lz[i];
         let push = 0;
-        for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-          for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-            if (j === i) continue;
-            const rj = rt[j];
-            const xj = pos[j * 3] + sx[j], zj = pos[j * 3 + 2] + sz[j];
-            const dx = xi - xj, dz = zi - zj;
-            const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + gap + ramp;
-            if (dx * dx + dz * dz > reach * reach) continue;
-            const oj = j * HullStations.stride, gx = stations[oj + 10], gz = stations[oj + 11];
-            // deepest overlap of the stations: the nearest pair (one square root, not 25: the same value)
-            let m2 = Infinity;
-            for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
-              const ex = dx + stations[oi + u] - stations[oj + v], ez = dz + stations[oi + u + 5] - stations[oj + v + 5];
-              const d2 = ex * ex + ez * ez;
-              if (d2 < m2) m2 = d2;
-            }
-            let pen = (r.beam + rj.beam) / 2 + gap + ramp - Math.sqrt(m2);
-            if (pen <= 0) continue;
-            pen = pen < ramp ? (pen * pen) / (2 * ramp) : pen - ramp / 2;
-            const phj = p.phase[j];
-            const mj = phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING;
-            // the side, from the lane positions only (stable): she keeps to the side of the other she is
-            // already on; dead level, the lower index goes to starboard
-            const lat0 = (x0 - pos[j * 3] - lx[j]) * stx + (z0 - pos[j * 3 + 2] - lz[j]) * stz;
-            // (a still hull: decisively off the side she is on, never half a shove)
-            let sgn = Math.tanh(lat0 / 1.5 + (i < j ? 0.3 : -0.3));
-            // running together, the faster hull passes to port of the slower (a side that holds while the
-            // paths converge or cross at a shallow angle; the lane order only breaks a tie). Twins (off one
-            // plan: the same lane line at the same pace) break it decisively, or they run on stacked.
-            // Instantaneous speed steps at path samples. Cruise speed is fixed for the leg.
-            const dv = this.legV[j] - this.legV[i];
-            const tie = 0.2 + TWIN_TIE * Math.max(0, 1 - Math.abs(lat0) / 1.5) * Math.max(0, 1 - Math.abs(dv) / 0.3);
-            const sPar = Math.tanh(dv / 0.35 + lat0 / 3 + (i < j ? tie : -tie));
-            const cosd = fx * gx + fz * gz;
-            // bigger hull, right of way: the yield share by size (squared, so a skiff gives nearly all of it)
-            const li = r.loa * r.loa, lj = rj.loa * rj.loa;
-            const sizeW = lj / (li + lj);
-            let w = 1;
-            if (mj) {
-              const wPar = Math.min(1, Math.max(0, (cosd - 0.45) / 0.4)), wHead = Math.min(1, Math.max(0, (-cosd - 0.15) / 0.8));
-              // head-on, both to starboard; crossing, aim astern of the other (stable through the crossing)
-              const sCross = Math.tanh(-4 * (stx * gx + stz * gz));
-              sgn = wPar * sPar + wHead + (1 - wPar - wHead) * sCross;
-              // the overtaking hull (the other ahead) keeps clear; a big one overtaking a small one, the small also steps aside
-              const ahead = 0.5 + 0.5 * Math.tanh(-(dx * fx + dz * fz) / 4);
-              w = wPar * Math.max(0.15 + 0.85 * ahead, sizeW) + (1 - wPar) * sizeW;
-              // both give way, so each shoves against the other's shove and the pair settles short of clear
-              // water (two equal hulls: ~2/3 of the way): share the whole of it instead
-              const wj = wPar * Math.max(0.15 + 0.85 * (1 - ahead), 1 - sizeW) + (1 - wPar) * (1 - sizeW);
-              w /= Math.min(1, w + wj - w * wj);
-            }
-            push += sgn * pen * w;
+        for (let m = this.near(pos[i * 3], pos[i * 3 + 2]); m-- > 0;) {
+          const j = close[m];
+          if (j === i) continue;
+          const rj = rt[j];
+          const xj = pos[j * 3] + sx[j], zj = pos[j * 3 + 2] + sz[j];
+          const dx = x0 - xj, dz = z0 - zj;
+          const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + gap + ramp;
+          if (dx * dx + dz * dz > reach * reach) continue;
+          const oj = j * HullStations.stride, gx = stations[oj + 10], gz = stations[oj + 11];
+          // deepest overlap of the stations: the nearest pair (one square root, not 25: the same value)
+          let m2 = Infinity;
+          for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
+            const ex = dx + stations[oi + u] - stations[oj + v], ez = dz + stations[oi + u + 5] - stations[oj + v + 5];
+            const d2 = ex * ex + ez * ez;
+            if (d2 < m2) m2 = d2;
           }
+          let pen = (r.beam + rj.beam) / 2 + gap + ramp - sqrt(m2);
+          if (pen <= 0) continue;
+          pen = pen < ramp ? (pen * pen) / (2 * ramp) : pen - ramp / 2;
+          // (a hull that has just made fast, or is about to slip, still counts partly as sailing)
+          const uj = under[j];
+          // the side, from the lane positions only (stable): she keeps to the side of the other she is
+          // already on; dead level, the lower index goes to starboard
+          const lat0 = (x0 - pos[j * 3] - lx[j]) * stx + (z0 - pos[j * 3 + 2] - lz[j]) * stz;
+          // (a still hull: decisively off the side she is on, never half a shove)
+          let sgn = Math.tanh(lat0 / 1.5 + (i < j ? 0.3 : -0.3));
+          // running together, the faster hull passes to port of the slower (a side that holds while the
+          // paths converge or cross at a shallow angle; the lane order only breaks a tie). Twins (off one
+          // plan: the same lane line at the same pace) break it decisively, or they run on stacked.
+          // Instantaneous speed steps at path samples. Cruise speed is fixed for the leg.
+          const dv = this.legV[j] - this.legV[i];
+          const tie = 0.2 + TWIN_TIE * max(0, 1 - abs(lat0) / 1.5) * max(0, 1 - abs(dv) / 0.3);
+          const sPar = Math.tanh(dv / 0.35 + lat0 / 3 + (i < j ? tie : -tie));
+          const cosd = fx * gx + fz * gz;
+          // bigger hull, right of way: the yield share by size (squared, so a skiff gives nearly all of it)
+          const li = r.loa * r.loa, lj = rj.loa * rj.loa;
+          const sizeW = lj / (li + lj);
+          let w = 1;
+          if (uj > 0) {
+            const wPar = clamp01((cosd - 0.45) / 0.4), wHead = clamp01((-cosd - 0.15) / 0.8);
+            // head-on, both to starboard; crossing, aim astern of the other (stable through the crossing)
+            const sCross = Math.tanh(-4 * (stx * gx + stz * gz));
+            sgn += (wPar * sPar + wHead + (1 - wPar - wHead) * sCross - sgn) * uj;
+            // the overtaking hull (the other ahead) keeps clear; a big one overtaking a small one, the small also steps aside
+            const ahead = 0.5 + 0.5 * Math.tanh(-(dx * fx + dz * fz) / 4);
+            const mine = wPar * max(0.15 + 0.85 * ahead, sizeW) + (1 - wPar) * sizeW;
+            // both give way, so each shoves against the other's shove and the pair settles short of clear
+            // water (two equal hulls: ~2/3 of the way): share the whole of it instead
+            const wj = wPar * max(0.15 + 0.85 * (1 - ahead), 1 - sizeW) + (1 - wPar) * (1 - sizeW);
+            w += (mine / min(1, mine + wj - mine * wj) - w) * uj;
+          }
+          push += sgn * pen * w;
         }
-        if (push === 0) { sx[i] = lx[i]; sz[i] = lz[i]; this.pushX[i] = 0; this.pushZ[i] = 0; continue; }
-        const cap = Math.max(r.beam + 2.5, 5);
-        push = Math.max(-cap, Math.min(cap, push)) * this.pushF[i];
+        const own = 1 - at.detour[i], wayX = at.x[i], wayZ = at.z[i];
+        if (push === 0) { sx[i] = lx[i] + wayX; sz[i] = lz[i] + wayZ; continue; }
+        const cap = max(r.beam + 2.5, 5);
+        push = max(-cap, min(cap, push));
         let ox = lx[i] + stx * push, oz = lz[i] + stz * push;
         // never into a quay, pier or the shore (eased, so the shove never snaps)
         if (L.field) {
           const c = clearance(L.field, pos[i * 3] + ox, pos[i * 3 + 2] + oz), lo = r.beam / 2 + 0.3;
-          const f = Math.min(1, Math.max(0, (c - lo) / 5));
-          ox = lx[i] + (ox - lx[i]) * f * f * (3 - 2 * f); oz = lz[i] + (oz - lz[i]) * f * f * (3 - 2 * f);
+          const f = smooth01((c - lo) / 5);
+          ox = lx[i] + (ox - lx[i]) * f; oz = lz[i] + (oz - lz[i]) * f;
         }
-        this.pushX[i] = ox - lx[i]; this.pushZ[i] = oz - lz[i];
-        sx[i] = ox; sz[i] = oz;
+        sx[i] = lx[i] + (ox - lx[i]) * own + wayX; sz[i] = lz[i] + (oz - lz[i]) * own + wayZ;
       }
     }
-    const cw = Math.min(1, Math.max(0, (this.t - this.carryT0) / PUSH_FADE_S)), carry = cw < 1 ? 1 - cw * cw * (3 - 2 * cw) : 0;
     for (let m = 0; m < movers; m++) {
       const i = movingIndices[m];
-      if (carry > 0 && (this.carryX[i] !== 0 || this.carryZ[i] !== 0)) {
-        sx[i] += (this.carryX[i] - sx[i]) * carry; sz[i] += (this.carryZ[i] - sz[i]) * carry;
-      }
-      if (sx[i] === 0 && sz[i] === 0) continue;
-      this.keepOffHard(i);
+      if (sx[i] !== 0 || sz[i] !== 0) this.keepOffHard(i, pos[i * 3], pos[i * 3 + 2], p.heading[i], at.detour[i]);
     }
-    this.mooredYield();
-    // Summed give-way forces can squeeze a smaller hull between two larger neighbours.
-    // Resolve station penetration first, then protect the centres in a close squeeze.
-    // Merging forbidden intervals makes the whole displacement jump when two sets
-    // of intervals just touch. Instead each neighbour contributes continuously.
-    // One lateral pass for the outline, followed by two passes for centre clearance.
-    for (let pass = 0; pass <= SEP_PASSES; pass++) {
-      const centres = pass > 0;
-      for (let m = 0; m < movers; m++) {
-        const i = movingIndices[m];
-        const r = rt[i], oi = i * HullStations.stride, stx = -stations[oi + 11], stz = stations[oi + 10];
-        const xi = pos[i * 3] + sx[i], zi = pos[i * 3 + 2] + sz[i];
-        const ci = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3] + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((pos[i * 3 + 2] + O) / CELL)));
-        let left = 0, right = 0, cx = 0, cz = 0;
-        for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-          for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-            if (j === i) continue;
-            const phj = p.phase[j], moving = !this.pendingBoat[j] && (phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING);
-            if (moving && (r.loa > rt[j].loa || r.loa === rt[j].loa && i < j)) continue;
-            const dx = xi - pos[j * 3] - sx[j], dz = zi - pos[j * 3 + 2] - sz[j];
-            const other = rt[j], gap = (r.beam + other.beam) / 2 + 0.5;
-            const reach = centres ? gap : (r.loa + other.loa) * SEP_K[4] + gap;
-            if (dx * dx + dz * dz >= reach * reach) continue;
-            if (centres) {
-              const d = Math.sqrt(dx * dx + dz * dz);
-              const scale = (gap - d) / Math.max(gap * 0.18, d);
-              cx += dx * scale; cz += dz * scale;
-              continue;
-            }
-            // Each opposing station only needs the closest of our five evenly spaced
-            // stations. At the midpoint either choice yields the same distance.
-            const oj = j * HullStations.stride, spacing = r.loa * SEP_K[3];
-            let nearest = gap * gap;
-            for (let v = 0; v < 5; v++) {
-              const x = dx - stations[oj + v], z = dz - stations[oj + v + 5];
-              const forward = x * stz - z * stx, side = x * stx + z * stz;
-              const d = forward - spacing * Math.max(-2, Math.min(2, Math.round(forward / spacing)));
-              nearest = Math.min(nearest, side * side + d * d);
-            }
-            if (nearest >= gap * gap) continue;
-            const u = Math.min(1, (gap - Math.sqrt(nearest)) / (gap * 0.55)), weight = u * u * (3 - 2 * u);
-            const side = dx * stx + dz * stz;
-            const extent = gap + SEP_K[4] * other.loa * Math.abs(stx * stations[oj + 10] + stz * stations[oj + 11]);
-            left = Math.min(left, (-side - extent) * weight);
-            right = Math.max(right, (-side + extent) * weight);
-          }
-        }
-        if (centres) {
-          if (!cx && !cz) continue;
-          sx[i] += cx * this.pushF[i]; sz[i] += cz * this.pushF[i];
-        } else {
-          if (left === right) continue;
-          const want = Math.min(hullClearance(L.hard, xi, zi, p.heading[i], r.loa, r.beam), hullMargin(r.loa) * 0.8);
-          const costL = Math.max(0, want - hullClearance(L.hard, xi + stx * left, zi + stz * left, p.heading[i], r.loa, r.beam));
-          const costR = Math.max(0, want - hullClearance(L.hard, xi + stx * right, zi + stz * right, p.heading[i], r.loa, r.beam));
-          // Penalize scarce water on either side. Blend through the tie with a
-          // deterministic per-boat bias. Large hulls need more room to clear their ends.
-          const spread = Math.max(1, (right - left) * 0.8);
-          const t = Math.min(1, Math.max(0, 0.5 + (2 * (costL - costR) - left - right + r.side * 0.3) / spread));
-          const shift = (left + (right - left) * t * t * (3 - 2 * t)) * this.pushF[i] * Math.min(1, (r.loa / L.loa.flagship) ** 2) * (0.5 + 0.5 * this.sepW[i]);
-          sx[i] += stx * shift; sz[i] += stz * shift;
-        }
-        this.keepOffHard(i);
-        this.pushX[i] = sx[i] - lx[i]; this.pushZ[i] = sz[i] - lz[i];
-      }
-    }
-    const drift = p.drift;
-    for (let i = 0; i < n; i++) {
-      if (this.pendingBoat[i]) continue;
-      pos[i * 3] += sx[i]; pos[i * 3 + 2] += sz[i];
-      drift[i * 2] = sx[i]; drift[i * 2 + 1] = sz[i];
-    }
+    this.mooredYield(at);
   }
 
   /**
    * The lane offset and the give-way shove never put any part of the hull (bow, stern, either side)
    * on land or over a deck, nor closer to them than her path already runs: the offset is scaled back
-   * to the last safe point along the offset, by bisection.
+   * to the last safe point along the offset, by bisection. A Titan's detour (0..1) is already laid clear of both.
    */
-  private keepOffHard(i: number): void {
-    const L = this.layout, p = this.pose, r = this.rt[i];
-    const x = p.position[i * 3], z = p.position[i * 3 + 2], h = p.heading[i];
+  private keepOffHard(i: number, x: number, z: number, h: number, detour: number, extra = 0): void {
+    if (detour >= 1) return;
+    const safe = this.safeShare(i, x, z, h, extra), f = safe + (1 - safe) * detour;
+    this.sepX[i] *= f; this.sepZ[i] *= f;
+  }
+
+  /** How much (0..1) of her offset sepX/sepZ hull i can take from (x, z), lying at h. */
+  private safeShare(i: number, x: number, z: number, h: number, extra: number): number {
+    const L = this.layout, r = this.rt[i];
     const ox = this.sepX[i], oz = this.sepZ[i], ol = hypot(ox, oz);
-    if (L.field && clearance(L.field, x, z) > r.loa / 2 + ol + 3) return;
-    const c0 = hullClearance(L.hard, x, z, h, r.loa, r.beam);
-    const want = Math.min(c0, hullMargin(r.loa) * 0.8);
-    const c1 = hullClearance(L.hard, x + ox, z + oz, h, r.loa, r.beam);
-    if (c1 >= want) return;
+    if (L.field && clearance(L.field, x, z) > r.loa / 2 + ol + 3) return 1;
+    const c0 = this.afloat(i, x, z, h);
+    const want = min(c0, hullMargin(r.loa) * 0.8 + extra);
+    const c1 = this.afloat(i, x + ox, z + oz, h);
+    if (c1 >= want) return 1;
     let f = 0, hi = 1;
     for (let k = 0; k < 9; k++) {
       const mid = (f + hi) / 2;
-      if (hullClearance(L.hard, x + ox * mid, z + oz * mid, h, r.loa, r.beam) >= want) f = mid;
+      if (this.afloat(i, x + ox * mid, z + oz * mid, h) >= want) f = mid;
       else hi = mid;
     }
-    this.sepX[i] = ox * f; this.sepZ[i] = oz * f;
-    this.laneX[i] *= f; this.laneZ[i] *= f;
-    this.pushX[i] *= f; this.pushZ[i] *= f;
+    return f;
   }
 
   /**
    * A hull on a swinging mooring sheers away from a hull passing close: she swings round her buoy (on
    * the same rode, so she never drags), never more than MOORED_SHEER radians. Pure, like the give-way.
    */
-  private mooredYield(): void {
-    const p = this.pose, n = p.count, rt = this.rt, L = this.layout, pos = p.position, stations = this.hullStations.data;
-    const head = this.cellHead, next = this.cellNext;
+  private mooredYield(at: Second): void {
+    const { out: p, rt, layout: L, close } = this, n = p.count, pos = p.position, stations = this.hullStations.data;
     for (let i = 0; i < n; i++) {
       if (this.pendingBoat[i]) continue;
       if (p.phase[i] !== PH_MOORED) continue;
@@ -1935,76 +2468,71 @@ export class HarbourSim {
       if (!s || s.swing <= 0) continue;
       const r = rt[i], oi = i * HullStations.stride;
       const xi = pos[i * 3], zi = pos[i * 3 + 2];
-      const ci = Math.min(G - 1, Math.max(0, Math.floor((xi + O) / CELL))), cj = Math.min(G - 1, Math.max(0, Math.floor((zi + O) / CELL)));
       let px = 0, pz = 0;
-      for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-        for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-          const phj = p.phase[j];
-          if (!(phj === PH_CASTING_OFF || phj === PH_SAILING || phj === PH_APPROACHING)) continue;
-          const rj = rt[j];
-          const dx = xi - pos[j * 3] - this.sepX[j], dz = zi - pos[j * 3 + 2] - this.sepZ[j];
-          const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + 0.8;
-          if (dx * dx + dz * dz > reach * reach) continue;
-          const oj = j * HullStations.stride;
-          // All contacting stations contribute. A soft core avoids a normal flip
-          // as a station passes directly through another station's centre.
-          const reachQ = (r.beam + rj.beam) / 2 + 0.8;
-          let weight = 0, nx = 0, nz = 0;
-          for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
-            const ex = dx + stations[oi + u] - stations[oj + v], ez = dz + stations[oi + u + 5] - stations[oj + v + 5];
-            const d2 = ex * ex + ez * ez;
-            if (d2 >= reachQ * reachQ) continue;
-            const q = reachQ - Math.sqrt(d2), w = q * q, f = w * q / Math.sqrt(d2 + 1);
-            nx += f * ex; nz += f * ez; weight += w;
-          }
-          px += nx / (1 + weight); pz += nz / (1 + weight);
+      for (let m = this.near(xi, zi); m-- > 0;) {
+        const j = close[m];
+        if (!underWay(p.phase[j])) continue;
+        const rj = rt[j];
+        const dx = xi - pos[j * 3] - this.sepX[j], dz = zi - pos[j * 3 + 2] - this.sepZ[j];
+        const reach = (r.loa + rj.loa) * SEP_K[4] + (r.beam + rj.beam) / 2 + 0.8;
+        if (dx * dx + dz * dz > reach * reach) continue;
+        const oj = j * HullStations.stride;
+        // All contacting stations contribute. A soft core avoids a normal flip
+        // as a station passes directly through another station's centre.
+        const reachQ = (r.beam + rj.beam) / 2 + 0.8;
+        let weight = 0, nx = 0, nz = 0;
+        for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
+          const ex = dx + stations[oi + u] - stations[oj + v], ez = dz + stations[oi + u + 5] - stations[oj + v + 5];
+          const d2 = ex * ex + ez * ez;
+          if (d2 >= reachQ * reachQ) continue;
+          const q = reachQ - sqrt(d2), w = q * q, f = w * q / sqrt(d2 + 1);
+          nx += f * ex; nz += f * ez; weight += w;
         }
+        px += nx / (1 + weight); pz += nz / (1 + weight);
       }
       if (px === 0 && pz === 0) continue;
       // swing round the buoy: the tangential part of the shove, as an angle on her rode
       const bx = s.x, bz = s.z, rx = xi - bx, rz = zi - bz, rl = hypot(rx, rz);
       if (rl < 0.5) continue;
       const tx = -rz / rl, tz = rx / rl;
-      // (one about to slip her mooring, or just picked it up, lies as her leg begins / ended: no sheer)
-      let da = Math.max(-MOORED_SHEER, Math.min(MOORED_SHEER, (px * tx + pz * tz) / rl)) * this.settled[i];
-      // never sheer into a still neighbour (one swung the other way on her own mooring): ease it off
-      if (da && this.sheerHits(i, bx, bz, rx, rz, da, ci, cj)) {
-        let lo = 0, hi = da;
-        for (let k = 0; k < 9; k++) {
-          const mid = (lo + hi) / 2;
-          if (this.sheerHits(i, bx, bz, rx, rz, mid, ci, cj)) hi = mid;
-          else lo = mid;
-        }
-        da = lo;
-      }
+      let da = max(-MOORED_SHEER, min(MOORED_SHEER, (px * tx + pz * tz) / rl));
       if (da === 0) continue;
-      const c = Math.cos(da), sn = Math.sin(da);
-      const nrx = rx * c - rz * sn, nrz = rx * sn + rz * c;
-      pos[i * 3] = bx + nrx; pos[i * 3 + 2] = bz + nrz;
-      p.heading[i] -= da;
+      // Never sheer into a still neighbour (one swung the other way on her own mooring): each eighth of the swing
+      // counts only by the water left at the tightest point up to it, so she eases off as the gap closes.
+      let room = 1, share = 0;
+      for (let k = 1; k <= SHEER_STEPS && room > 0; k++) {
+        room = min(room, this.sheerRoom(i, bx, bz, rx, rz, (da * k) / SHEER_STEPS) / SHEER_ROOM);
+        share += max(0, room) / SHEER_STEPS;
+      }
+      da *= share;
+      if (da === 0) continue;
+      // (one about to slip her mooring, or just picked it up, lies as her leg begins / ended: no sheer)
+      at.sheer[i] = da;
+      this.sheerBy(i, s, da * this.settled[i]);
       this.hullStations.update(i, p.heading[i], r.loa, n);
     }
   }
 
-  /** Would hull i, sheered by `da` round her buoy (bx, bz) from rode (rx, rz), overlap a still hull? */
-  private sheerHits(i: number, bx: number, bz: number, rx: number, rz: number, da: number, ci: number, cj: number): boolean {
-    const p = this.pose, rt = this.rt, pos = p.position, head = this.cellHead, next = this.cellNext;
-    const c = Math.cos(da), sn = Math.sin(da), nrx = rx * c - rz * sn, nrz = rx * sn + rz * c;
-    const xi = bx + nrx, zi = bz + nrz, hi = Math.atan2(-nrx, -nrz), fx = Math.sin(hi), fz = Math.cos(hi), r = rt[i];
-    for (let a = Math.max(0, ci - 1); a <= Math.min(G - 1, ci + 1); a++) for (let b = Math.max(0, cj - 1); b <= Math.min(G - 1, cj + 1); b++) {
-      for (let j = head[a * G + b]; j >= 0; j = next[j]) {
-        const phj = p.phase[j];
-        if (j === i || !(phj === PH_DOCKED || phj === PH_MOORED || phj === PH_ANCHORED)) continue;
-        const rj = rt[j], dx = xi - pos[j * 3], dz = zi - pos[j * 3 + 2], reach = (r.loa + rj.loa) / 2 + 1;
-        if (dx * dx + dz * dz > reach * reach) continue;
-        const gx = Math.sin(p.heading[j]), gz = Math.cos(p.heading[j]);
-        for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
-          const ex = dx + fx * r.loa * SEP_K[u] - gx * rj.loa * SEP_K[v], ez = dz + fz * r.loa * SEP_K[u] - gz * rj.loa * SEP_K[v];
-          if (ex * ex + ez * ez < ((r.beam + rj.beam) / 2 + 0.3) ** 2) return true;
-        }
+  /** Water left (m, at most SHEER_ROOM) between hull i, sheered by `da` round her buoy (bx, bz) from rode (rx, rz), and any still hull. */
+  private sheerRoom(i: number, bx: number, bz: number, rx: number, rz: number, da: number): number {
+    const { out: p, rt, close } = this, pos = p.position, stations = this.hullStations.data;
+    const c = cos(da), sn = sin(da), nrx = rx * c - rz * sn, nrz = rx * sn + rz * c;
+    const xi = bx + nrx, zi = bz + nrz, hi = atan2(-nrx, -nrz), fx = sin(hi), fz = cos(hi), r = rt[i];
+    let room = SHEER_ROOM;
+    for (let m = this.near(bx + rx, bz + rz); m-- > 0;) {
+      const j = close[m];
+      if (j === i || underWay(p.phase[j])) continue;
+      const rj = rt[j], dx = xi - pos[j * 3], dz = zi - pos[j * 3 + 2], reach = (r.loa + rj.loa) / 2 + 1 + SHEER_ROOM;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const oj = j * HullStations.stride, gap = (r.beam + rj.beam) / 2 + 0.3;
+      let near = (gap + room) ** 2;
+      for (let u = 0; u < 5; u++) for (let v = 0; v < 5; v++) {
+        const ex = dx + fx * r.loa * SEP_K[u] - stations[oj + v], ez = dz + fz * r.loa * SEP_K[u] - stations[oj + v + 5];
+        near = min(near, ex * ex + ez * ez);
       }
+      room = min(room, sqrt(near) - gap);
     }
-    return false;
+    return room;
   }
 
   /** Poses for every boat at wall-clock nowMs. Returns the shared buffer (overwritten each call). */
@@ -2017,45 +2545,32 @@ export class HarbourSim {
       return this.pose;
     }
     const t = nowMs / 1000;
-    const n = this.rt.length;
+    const n = this.rt.length, p = this.pose;
     const st = this.stats;
     this.builtThisFrame = 0;
     st.underWay = 0; st.docked = 0; st.moored = 0; st.anchored = 0; st.voyages = 0; st.outings = 0;
     const prev = this.prevPhase;
-    this.pendingBoat.fill(0);
     this.setPoseTime(t);
+    const seconds = this.solveSeconds();
+    this.pendingBoat.fill(0);
     this.wind.veer = windVeer(t);
     this.displayWind = this.wind.displayFromRad;
     for (let i = 0; i < n; i++) {
-      const r = this.rt[i];
       if (!this.evalBoat(i)) {
-        if (!this.hasPose[i]) {
-          const plan = r.plan, c = r.cursor;
-          const slot = plan.segKind[c] === SEG_DOCK ? plan.segSlot[c] : plan.segFrom[c];
-          this.blend = 1;
-          this.restPose(i, r, this.layout.slots[slot], PH_DOCKED);
-        }
+        if (!this.hasPose[i]) this.restUnrouted(i);
         this.pendingBoat[i] = 1;
       }
       this.hasPose[i] = 1;
-      if (this.pendingBoat[i]) {
-        this.pendingPose[i * 5] = this.pose.position[i * 3]; this.pendingPose[i * 5 + 1] = this.pose.position[i * 3 + 2]; this.pendingPose[i * 5 + 2] = this.pose.heading[i];
-        this.pendingPose[i * 5 + 3] = this.pose.drift[i * 2]; this.pendingPose[i * 5 + 4] = this.pose.drift[i * 2 + 1];
-      }
-      const ph = this.pose.phase[i];
-      if (ph === PH_CASTING_OFF || ph === PH_SAILING || ph === PH_APPROACHING) { st.underWay++; if (this.pose.outing[i]) st.outings++; }
+      const ph = p.phase[i];
+      if (underWay(ph)) { st.underWay++; if (p.outing[i]) st.outings++; }
       else if (ph === PH_DOCKED) st.docked++;
       else if (ph === PH_MOORED) st.moored++;
       else st.anchored++;
-      if (prev[i] === PH_APPROACHING && (ph === PH_DOCKED || ph === PH_MOORED)) { st.dockings++; this.emit(this.rt[i].id, "docking", this.pose.position[i * 3], this.pose.position[i * 3 + 2]); }
+      if (prev[i] === PH_APPROACHING && (ph === PH_DOCKED || ph === PH_MOORED)) { st.dockings++; this.emit(this.rt[i].id, "docking", p.position[i * 3], p.position[i * 3 + 2]); }
       prev[i] = ph;
-      if (this.pose.event[i] !== EV_NONE) st.voyages++;
+      if (p.event[i] !== EV_NONE) st.voyages++;
     }
-    this.separate();
-    for (let i = 0; i < n; i++) if (this.pendingBoat[i]) {
-      this.pose.position[i * 3] = this.pendingPose[i * 5]; this.pose.position[i * 3 + 2] = this.pendingPose[i * 5 + 1]; this.pose.heading[i] = this.pendingPose[i * 5 + 2];
-      this.pose.drift[i * 2] = this.pendingPose[i * 5 + 3]; this.pose.drift[i * 2 + 1] = this.pendingPose[i * 5 + 4];
-    }
+    this.separate(seconds);
     this.poseTugs();
     this.drainLookahead();
     this.posedAt = nowMs;
@@ -2064,6 +2579,13 @@ export class HarbourSim {
     this.posedWindStrength = this.wind.strength;
     this.posed = true;
     return this.pose;
+  }
+
+  /** First seen while her route is still on its way: she lies at the berth her leg starts from. */
+  private restUnrouted(i: number): void {
+    const r = this.rt[i], plan = r.plan, c = r.cursor;
+    this.blend = 1;
+    this.restPose(i, r, this.layout.slots[plan.segKind[c] === SEG_DOCK ? plan.segSlot[c] : plan.segFrom[c]], PH_DOCKED);
   }
 
   /** Independent of pose caching: held clocks must not starve queued paths. */

@@ -115,6 +115,9 @@ export function resetShadowSpokes(): void {
   shadowSpokeUniforms.uSpokesOn.value = 0;
 }
 
+/** Engine teardown: free the stand-in in the renderer going away; the next one uploads it again (as sun-shadow's placeholders). */
+export function releaseSpokePlaceholder(): void { OPEN.dispose(); OPEN.needsUpdate = true; }
+
 /** Wrap the baked bytes in the R8 texture the shaders sample (azimuth repeats, rows clamp, linear). */
 export function spokeTexture(data: Uint8Array): THREE.DataTexture {
   const tex = new THREE.DataTexture(data, SPOKE_MAP.width, SPOKE_MAP.height, THREE.RedFormat, THREE.UnsignedByteType);

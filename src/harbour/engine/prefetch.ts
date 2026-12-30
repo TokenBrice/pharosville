@@ -25,7 +25,7 @@ export const ARCHIPELAGO_GROUNDCOVER_URL = "/harbour/archipelago-groundcover.bin
 
 const prefetchedBins = new WeakMap<AssetStore, Map<string, Promise<ArrayBuffer | null>>>();
 
-/** Fetch a same-origin binary payload once per AssetStore; missing/404 resolves to null. */
+/** Fetch a same-origin binary payload once per AssetStore; missing/404 resolves to null, and is asked for again next time. */
 export function prefetchBinary(assets: AssetStore, url: string): Promise<ArrayBuffer | null> {
   if (assets.signal.aborted) return Promise.resolve(null);
   let map = prefetchedBins.get(assets);
@@ -42,6 +42,8 @@ export function prefetchBinary(assets: AssetStore, url: string): Promise<ArrayBu
       return null;
     });
     map.set(url, p);
+    const own = p, bins = map, release = () => { if (bins.get(url) === own) bins.delete(url); };
+    void p.then((bytes) => { if (!bytes) release(); }, release);
   }
   return p;
 }
@@ -49,9 +51,8 @@ export function prefetchBinary(assets: AssetStore, url: string): Promise<ArrayBu
 /** Consume a prefetched binary payload (or fetch it now) and release the cache entry once taken. */
 export async function consumeBinary(assets: AssetStore, url: string): Promise<ArrayBuffer | null> {
   assets.signal.throwIfAborted();
-  const map = prefetchedBins.get(assets);
-  const p = map?.get(url) ?? prefetchBinary(assets, url);
-  map?.delete(url);
+  const p = prefetchBinary(assets, url), map = prefetchedBins.get(assets); // (a cold miss has only now made the map)
+  if (map?.get(url) === p) map.delete(url);
   return p;
 }
 

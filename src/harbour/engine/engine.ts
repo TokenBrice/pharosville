@@ -20,7 +20,10 @@ import { BootFailure, failureCode, type HarbourLifecycle } from "./failure";
 import { GraphicsValidity, probeGraphics } from "./graphics";
 import { getHarbourMaterials, shaderFeatureKey } from "../world/materials";
 import { releaseWorldPlaceholderTextures } from "../world/sun-shadow";
+import { releaseSpokePlaceholder } from "../beam/spokes";
+import { releaseFleetPlaceholder } from "../fleet/fleet-material";
 import { abortable } from "./transport";
+import type { FleetReadiness } from "../sim/system";
 
 /**
  * Systems nothing else needs at init and the first frame can do without (overlays and decoration):
@@ -874,9 +877,11 @@ export class Engine {
     if (!this.ctx.assets.decorationsReady) {
       const now = performance.now();
       this.firstRenderedAt ??= now;
-      const readiness = this.ctx.services.get("readiness"), model = this.ctx.services.get("model");
+      const readiness: FleetReadiness | undefined = this.ctx.services.get("readiness"), model = this.ctx.services.get("model");
       const complete = model?.hasFleet && readiness?.prepared && readiness.revision > 0
-        && this.rendered.revision === readiness.revision && this.rendered.drawn === readiness.boats;
+        && this.rendered.revision === readiness.revision
+        // (or as many of its boats as will ever draw: DataSystem gives a persistently partial fleet 3 s)
+        && (this.rendered.drawn === readiness.boats || readiness.partialRevision === readiness.revision);
       const snapshot = this.ctx.services.get("feed")?.payloads.stablecoins;
       const boatless = model?.boats.length === 0 && this.rendered.drawn === 0;
       const waiting = snapshot === undefined || snapshot.data === null || this.ctx.services.get("simulation-status")?.unavailable;
@@ -1061,7 +1066,7 @@ export class Engine {
       guard("post", () => this.post.dispose());
       guard("composer", () => this.ctx.composer.dispose());
       // Module-owned textures outlive every engine: drop this renderer's listeners while it can still free their handles.
-      guard("placeholder textures", releaseWorldPlaceholderTextures);
+      for (const release of [releaseWorldPlaceholderTextures, releaseSpokePlaceholder, releaseFleetPlaceholder]) guard("placeholder textures", release);
       guard("renderer", () => this.ctx.renderer.dispose());
     }
   }

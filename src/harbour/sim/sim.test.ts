@@ -287,13 +287,17 @@ it("finds Titan bow and stern contacts across the former 36 m grid boundary", ()
   const pair = buildHarbourModel(makePayloads({ n: 2 }), T0_MS, opts);
   pair.boats[0].id = "usdt-tether"; pair.boats[1].id = "usdc-circle";
   const sim = new HarbourSim(pair, layout, T0_MS, null, memoPlanner("grid-titans"));
+  interface Second { x: Float32Array; z: Float32Array; sheer: Float32Array; detour: Float32Array }
   const p = sim.pose, internal = sim as unknown as {
-    separate(): void; pushF: Float32Array; sepW: Float32Array;
+    secondAt(k: number, mid: number): Second; shoveSecond(at: Second): void; laneW: Float32Array; sepW: Float32Array; sepZ: Float32Array;
   };
+  // one solved second of the give-way pass, the pair put where the old grid lost them and neither on a detour
+  const at = internal.secondAt(T0_MS / 1000, T0_MS / 1000);
+  for (const field of [at.x, at.z, at.sheer, at.detour, internal.laneW]) field.fill(0);
   p.phase.fill(PH_SAILING);
   p.heading.fill(Math.PI / 2);
   p.position.set([7.95, 0, 0, 44.05, 0, 0]);
-  internal.pushF.fill(1); internal.sepW.fill(1);
-  internal.separate();
-  expect(Math.abs(p.drift[1]) + Math.abs(p.drift[3])).toBeGreaterThan(0);
+  internal.sepW.fill(1);
+  internal.shoveSecond(at);
+  expect(Math.abs(internal.sepZ[0]) + Math.abs(internal.sepZ[1])).toBeGreaterThan(0);
 });

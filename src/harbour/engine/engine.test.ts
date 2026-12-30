@@ -19,6 +19,10 @@ import { QualityGovernor } from "./governor";
 import type { QualitySettings } from "./quality";
 import type { PreparedPrograms } from "./prepare";
 import { getHarbourMaterials } from "../world/materials";
+import type { FleetReadiness } from "../sim/system";
+import { resetShadowSpokes, shadowSpokeUniforms } from "../beam/spokes";
+import { createFleetMaterials } from "../fleet/fleet-material";
+import { assembleShader } from "./shader-recipes";
 import { chainedKitMaterial } from "../life/figure-kit";
 
 interface EngineHarness {
@@ -452,6 +456,25 @@ describe("engine preparation and rendered readiness", () => {
     expect(ctx.assets.decorationsReady).toBe(false);
     ctx.services.set("fleet-frame", { revision: 2, boats: 0 }); engine.frame(64);
     expect(ctx.assets.decorationsReady).toBe(false);
+  });
+
+  it("opens decoration for a prepared revision that stays partial, never for an unprepared, mismatched or superseded one (A09)", () => {
+    const { engine, ctx } = frameEngine();
+    ctx.services.set("model", { hasFleet: true, boats: [{}, {}, {}] } as ServiceMap["model"]);
+    const readiness: FleetReadiness = { revision: 2, boats: 3, prepared: true }, posed = { revision: 2, boats: 2, drawn: 2 };
+    ctx.services.set("readiness", readiness); ctx.services.set("fleet-frame", posed);
+    const opens = () => { engine.frame(16); return ctx.assets.decorationsReady; };
+    expect(opens()).toBe(false); // still within its wait
+    readiness.partialRevision = 2; readiness.revision = 3;
+    expect(opens()).toBe(false); // superseded: the old revision's wait does not count
+    posed.revision = 3;
+    expect(opens()).toBe(false);
+    readiness.partialRevision = 3; posed.revision = 2;
+    expect(opens()).toBe(false); // not the revision on screen
+    posed.revision = 3; readiness.prepared = false;
+    expect(opens()).toBe(false);
+    readiness.prepared = true;
+    expect(opens()).toBe(true);
   });
 
   it("publishes only composer-completed revisions, marks first fleet once, and shares the profiled path", () => {
@@ -1254,7 +1277,19 @@ describe("engine preparation and rendered readiness", () => {
     const vigilWake = vi.fn();
     Object.assign(engine, { vigilListening: true, vigilWake });
 
+    // F-06: the module-owned stand-ins let go of this renderer before it goes
+    resetShadowSpokes();
+    const kit = getHarbourMaterials(frameEngine().ctx), none = { value: new THREE.DataTexture(null, 1, 1) };
+    const ship = createFleetMaterials(kit, createWorldUniforms(), {
+      uFleetData: none, uFleetPaint: none, uEmblems: none, uBoards: none, uEmblemGrid: { value: new THREE.Vector4() }, uBoardGrid: { value: new THREE.Vector4() }, uWind: { value: 0 }, uFleetTime: { value: 0 },
+    });
+    const standIns = [shadowSpokeUniforms.uSpokes.value, assembleShader(ship.material).uniforms.uHullSdf!.value as THREE.Texture];
+    const freed = standIns.map(() => vi.fn(() => expect(rendererDispose).not.toHaveBeenCalled())), versions = standIns.map((t) => t.version);
+    standIns.forEach((t, i) => t.addEventListener("dispose", freed[i]!));
+
     expect(() => engine.dispose()).not.toThrow();
+    standIns.forEach((t, i) => { expect(freed[i]).toHaveBeenCalledOnce(); expect(t.version).toBeGreaterThan(versions[i]!); t.removeEventListener("dispose", freed[i]!); });
+    ship.material.dispose(); ship.depth.dispose(); kit.dispose();
     expect(warn).toHaveBeenCalledWith("[harbour] broken dispose failed", expect.any(Error));
     expect(warn).toHaveBeenCalledWith("[harbour] preparation failed during teardown", expect.any(Error));
     expect(otherDispose).toHaveBeenCalledOnce();

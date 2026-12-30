@@ -47,7 +47,7 @@ it("tracks the programs v3 ships, writing the ink attachment on the Full tiers o
     // the v2 programs of the same season stay single-output: the press's state never leaks back into them
     for (const id of [`kit/${signature}/static/colour`, `fleet/${signature}/batched/colour`]) expect(ink.get(id), id).toBe(false);
   }
-  for (const name of ["life", "house-flags", "pharos-lens", "arch", "groundcover", "sea", "sky"]) {
+  for (const name of ["life", "house-flags", "crest-flags", "pharos-lens", "arch", "groundcover", "sea", "sky"]) {
     expect(ink.get(`woodblock/${name}/full`), name).toBe(true);
     expect(ink.get(`woodblock/${name}/low`), name).toBe(false);
   }

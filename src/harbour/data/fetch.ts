@@ -155,7 +155,7 @@ export class HarbourFeed {
   private timers = new Map<PharosVilleApiEndpointKey, unknown>();
   private errors = new Map<PharosVilleApiEndpointKey, number>();
   private staleStreaks = new Map<PharosVilleApiEndpointKey, number>();
-  /** Empty registers received in a row while a fleet is on show. */
+  /** Authoritative empty registers in a row while a fleet is on show: a failed, rejected or outdated poll starts the count again. */
   private emptyFleets = 0;
   private listeners = new Set<(payloads: HarbourPayloads, key: PharosVilleApiEndpointKey) => void>();
   private abort = new AbortController();
@@ -276,7 +276,9 @@ export class HarbourFeed {
       const retryAfter = failure.status === 429 || failure.status === 502 || failure.status === 503 ? retryAfterMs(failure.retryAfter, this.now()) : null;
       // the server may ask for more patience, never for less: Retry-After: 0 must not start a tight loop
       if (retryAfter != null) delay = Math.max(delay, retryAfter);
-      if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + (retryAfter ?? delay));
+      // (a wake waits for that same moment; a failure without a server deadline is retried as soon as she is back online)
+      if (contractFailure || retryAfter != null) this.retryNotBefore.set(key, this.now() + delay);
+      if (key === "stablecoins") this.emptyFleets = 0;
       this.staleStreaks.delete(key);
       (this.payloads as Record<string, EndpointSnapshot<unknown>>)[key] = {
         data: prev?.data ?? null, meta: prev?.meta ?? null, fetchedAtMs: prev?.fetchedAtMs ?? null,
@@ -296,10 +298,15 @@ export class HarbourFeed {
     if (prev?.data == null) return next;
     const kept = { data: prev.data, meta: prev.meta, fetchedAtMs: prev.fetchedAtMs };
     // the edge's last-good copy can be older than the reading this visitor already has
-    if (next.staleFallback && next.meta && prev.meta && next.meta.updatedAt < prev.meta.updatedAt) return { ...next, ...kept };
+    if (next.staleFallback && next.meta && prev.meta && next.meta.updatedAt < prev.meta.updatedAt) {
+      if (key === "stablecoins") this.emptyFleets = 0;
+      return { ...next, ...kept };
+    }
     if (key !== "stablecoins") return next;
-    this.emptyFleets = fleetSize(next.data) === 0 && fleetSize(prev.data) > 0 ? this.emptyFleets + 1 : 0;
-    return this.emptyFleets > 0 && this.emptyFleets < EMPTY_FLEET_POLLS
+    const emptied = fleetSize(next.data) === 0 && fleetSize(prev.data) > 0;
+    // (the edge's fallback copy says what was, not that the register is empty now)
+    this.emptyFleets = emptied && !next.staleFallback ? this.emptyFleets + 1 : 0;
+    return emptied && this.emptyFleets < EMPTY_FLEET_POLLS
       ? { ...next, ...kept, staleFallback: prev.staleFallback ?? false, degradedTransport: prev.degradedTransport ?? false } : next;
   }
 

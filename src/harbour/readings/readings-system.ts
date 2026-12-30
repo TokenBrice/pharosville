@@ -94,7 +94,8 @@ export class ReadingsSystem implements WorldSystem {
   private fogS = 0;
   private periodS = 12;
   private litS = 1;
-  private lastLamp = -1;
+  /** The lamp last sent to the beam (-1 dark); null until the first, so that a PSI first installed as unavailable puts it out too. */
+  private lastLamp: number | null = null;
   private lastReach = -1;
   private lastSea: number | null = -1;
   private windS = 0.3;
@@ -269,8 +270,9 @@ export class ReadingsSystem implements WorldSystem {
     const U = ctx.uniforms;
 
     // ---- 1. PSI → the Pharos (rhythm, lamp colour, lit) and the beam (reach, colour)
-    // until /api/stability-index has been tried the Pharos keeps its boot state (SYNCING is not "unlit")
-    const psiTried = this.dev || ctx.services.get("feed")?.payloads.stability !== undefined;
+    // until the model on show was built with /api/stability-index tried (not merely answered: the feed runs ahead of
+    // the model) the Pharos keeps its boot state (SYNCING is not "unlit")
+    const psiTried = this.dev || this.modelPayloads(ctx)?.stability !== undefined;
     const lh = psiTried ? ctx.services.get("lighthouse") : undefined;
     const beam = psiTried ? ctx.services.get("beam") : undefined;
     if (lh) {

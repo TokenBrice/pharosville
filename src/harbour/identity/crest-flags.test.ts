@@ -5,7 +5,9 @@ import { heliographStore } from "../lights/heliograph";
 import { createWorldUniforms } from "../engine/uniforms";
 import { assembleShader } from "../engine/shader-recipes";
 import { HarbourMaterials } from "../world/materials";
-import { woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
+import { scarletGuard, woodblockGlobals, woodblockObjectId } from "../world/shaders/woodblock";
+import { houseFlagFragment } from "../fleet/house-flags";
+import { ALARM_SCARLET_BAND } from "../world/woodblock-palette";
 import { CREST_GLOW, CREST_NIGHT_DIM, crestFarScale, FLAG_SCALE, FLAG_TOPMAST } from "./identity-system";
 import { compileGlslBatch, compileGlslProgram, GLSL3_FRAG_PREFIX, GLSL3_VERT_PREFIX, GLSLANG } from "../test-support/glslang";
 
@@ -187,7 +189,7 @@ describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backl
     expect(mrt).toBeGreaterThan(0);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeGreaterThan(mrt);
     expect(src.indexOf("vec3 wbScarletGuard(vec3 c)")).toBeLessThan(ink);
-    const apply = src.indexOf("c = wbScarletGuard(d / k) / e;");
+    const apply = src.indexOf("c = wbScarletGuard(d / k) * k / e;");
     expect(apply).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
     expect(apply).toBeLessThan(src.indexOf("gl_FragColor = vec4(c, 1.0);"));
     expect(src.lastIndexOf("#ifdef HB_WB_MRT", apply)).toBeGreaterThan(src.indexOf("hbAerial(c, vWorldPos"));
@@ -196,6 +198,24 @@ describe("crest flags keep the One Scarlet on the v3 press (p3 19b: Tron's backl
     // v2 (no press defines): every guard line strips out
     const v2 = src.replace(/#ifdef HB_WB_(MRT|INK_OUT)[\s\S]*?#endif\n/g, "");
     expect(v2).not.toMatch(/wbScarletGuard|uWbExposure/);
+  });
+
+  it("keeps a highlight's scale past display white, as the house flags do (HDR parity)", () => {
+    const { src } = frag();
+    const tail = (code: string) => /wbScarletGuard\(d \/ k\)([^;]*);/.exec(code)![1]!.trim();
+    expect(tail(houseFlagFragment({ distress: ALARM_SCARLET_BAND.distressFlagHex }))).toBe(tail(src));
+    // the shader's own arithmetic about the guard, on the guard's CPU twin
+    const back = new Function("v", "k", "e", `return v ${tail(src)};`) as (v: number, k: number, e: number) => number;
+    const shade = (d: [number, number, number], e: number) => {
+      const k = Math.max(1, ...d);
+      return scarletGuard([d[0] / k, d[1] / k, d[2] / k]).map((v) => back(v, k, e) * e);
+    };
+    for (const e of [1, 0.6]) {
+      shade([2, 2, 2], e).forEach((v) => expect(v).toBeCloseTo(2, 6)); // neutral linen passes through
+      const red = shade([3, 0.4, 0.2], e), unit = scarletGuard([1, 0.4 / 3, 0.2 / 3]);
+      red.forEach((v, i) => expect(v).toBeCloseTo(unit[i]! * 3, 6)); // guarded, and still three times as bright
+      expect(Math.max(...red)).toBeGreaterThan(1);
+    }
   });
 
   it.skipIf(!GLSLANG)("compiles v3 Full, v3 Lite and v2 under glslangValidator (GLSL ES 3.00)", () => {

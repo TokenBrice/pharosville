@@ -85,6 +85,9 @@ export interface FleetUniforms {
 
 const FALLBACK_HULL_SDF = Object.assign(new THREE.DataTexture(new Uint8Array([255, 0, 0, 255]), 1, 1), { needsUpdate: true });
 
+/** Engine teardown: free the stand-in in the renderer going away; the next one uploads it again (as sun-shadow's placeholders). */
+export function releaseFleetPlaceholder(): void { FALLBACK_HULL_SDF.dispose(); FALLBACK_HULL_SDF.needsUpdate = true; }
+
 export function createFleetMaterials(mats: HarbourMaterials, u: WorldUniforms, fleet: FleetUniforms): { material: THREE.MeshStandardMaterial; depth: THREE.MeshDepthMaterial } {
   const kit = mats.kit();
   const baseHook = kit.onBeforeCompile.bind(kit);

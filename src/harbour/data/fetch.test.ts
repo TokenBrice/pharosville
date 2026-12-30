@@ -141,7 +141,7 @@ describe("HarbourFeed", () => {
 describe("what a new snapshot may replace (BUG-22, BUG-24)", () => {
   const coin = (id: string) => ({ id, name: id, symbol: id, pegType: "peggedUSD", circulating: { peggedUSD: 5e6 }, chainCirculating: {}, chains: ["Ethereum"] });
   const fleet = (...ids: string[]) => ({ peggedAssets: ids.map(coin) });
-  type Reply = { data: unknown; meta: ApiMeta | null; staleFallback?: boolean };
+  type Reply = { data: unknown; meta: ApiMeta | null; staleFallback?: boolean } | Error;
   /** A feed whose stablecoins reply is whatever `reply.current` holds. */
   function stableFeed(first: Reply) {
     const reply = { current: first };
@@ -183,6 +183,26 @@ describe("what a new snapshot may replace (BUG-22, BUG-24)", () => {
     await cold.feed.start();
     expect(cold.ids()).toEqual([]);
     cold.feed.stop();
+  });
+
+  it.each<[string, Reply]>([
+    ["a failed", new FeedError("/api/stablecoins: HTTP 503", "http", 503)],
+    ["a malformed", { data: { nope: 1 }, meta: meta() }],
+    ["a rejected", { data: { peggedAssets: [{ nope: true }] }, meta: meta() }],
+    ["an outdated", { data: fleet("old"), meta: { ...meta(), updatedAt: 400 }, staleFallback: true }],
+    ["an outdated empty", { data: { peggedAssets: [] }, meta: { ...meta(), updatedAt: 400 }, staleFallback: true }],
+    ["an empty fallback", { data: { peggedAssets: [] }, meta: meta(), staleFallback: true }],
+  ])("starts the empty count again after %s poll between two empty registers (A14)", async (_name, between) => {
+    const h = stableFeed({ data: fleet("a"), meta: meta() });
+    await h.feed.start();
+    const empty: Reply = { data: { peggedAssets: [] }, meta: meta() };
+    await h.poll(empty); await h.poll(between);
+    expect(h.ids()).toEqual(["a"]);
+    await h.poll(empty);
+    expect(h.ids()).toEqual(["a"]); // only the first in a row again
+    await h.poll(empty);
+    expect(h.ids()).toEqual([]);
+    h.feed.stop();
   });
 
   it("never lets an older Warning 110 copy replace a newer reading, but takes a newer one", async () => {
@@ -450,6 +470,36 @@ describe("classified retry lifecycle", () => {
     expect(removeDoc).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
     win.dispatchEvent(new Event("online")); expect(calls).toHaveLength(9);
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it("holds a wake to the deadline it shows when the server asks for less than the local floor (A22)", async () => {
+    vi.useFakeTimers(); vi.setSystemTime(TRUTH_NOW);
+    const win = new EventTarget();
+    let failure: FeedError | null = null, calls = 0;
+    const feed = new HarbourFeed({ windowTarget: win, isHidden: () => false, isOnline: () => true, random: () => 0.5, fetcher: async (path) => {
+      if (path !== "/api/stablecoins") return ok(path);
+      calls++; if (failure) throw failure; return ok(path);
+    } });
+    const wake = async () => { win.dispatchEvent(new Event("online")); for (let i = 0; i < 6; i++) await Promise.resolve(); };
+    await feed.start();
+    for (const after of ["0", "1"]) {
+      failure = new FeedError("limited", "http", 429, after);
+      await feed.refresh("stablecoins");
+      const due = feed.payloads.stablecoins!.nextRetryAtMs!, made = calls;
+      expect(due - Date.now()).toBeGreaterThanOrEqual(30_000);
+      vi.setSystemTime(due - 1); await wake();
+      expect(calls).toBe(made);
+      vi.setSystemTime(due); failure = null; await wake();
+      expect(calls).toBe(made + 1);
+    }
+    // with no deadline from the server, coming back online retries at once
+    failure = new FeedError("network", "network");
+    await feed.refresh("stablecoins");
+    failure = null;
+    const made = calls;
+    await wake();
+    expect(calls).toBe(made + 1);
+    expect(feed.payloads.stablecoins?.failureKind).toBeNull();
+    feed.stop();
   });
   it("shares one promise per endpoint across timer, explicit and wake refreshes", async () => {
     let resolve!: (value: Awaited<ReturnType<Fetcher>>) => void;

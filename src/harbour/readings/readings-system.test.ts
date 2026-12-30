@@ -184,3 +184,36 @@ it("reads the payloads its model was built from, not a newer poll the feed alrea
     expect(services.has("fx:textures")).toBe(false);
   } finally { readings.dispose(ctx); motion.dispose(); }
 });
+
+it("keeps the Pharos in its boot state until a model built with the PSI is installed, then puts it out if that PSI is unavailable (A15)", async () => {
+  const now = 1_790_000_000_000, camera = new THREE.PerspectiveCamera();
+  const psi = { stability: { data: { current: { score: 91, band: "BEDROCK" } }, meta: { updatedAt: now / 1000 - 60, ageSeconds: 60, status: "fresh" }, fetchedAtMs: now } } as unknown as HarbourPayloads;
+  const lost = { stability: { data: null, meta: null, fetchedAtMs: null, error: "HTTP 503" } } as unknown as HarbourPayloads;
+  const lh = { period: 12, sweepAngle: () => 0, lanternPosition: new THREE.Vector3(0, 90, 0), setSweep: vi.fn(), setLitLevel: vi.fn(), setLampColor: vi.fn(), hold: vi.fn(), setLens: vi.fn() };
+  const beam = { setColor: vi.fn(), setReach: vi.fn(), setQualified: vi.fn(), setDayPresence: vi.fn() };
+  const run = async (installed: HarbourPayloads) => {
+    for (const fn of [...Object.values(lh), ...Object.values(beam)]) if (vi.isMockFunction(fn)) fn.mockClear();
+    const services = new Map<string, unknown>([["layout", { version: 3 }], ["lighthouse", lh], ["beam", beam]]);
+    const ctx = { camera, services, scene: new THREE.Scene(), uniforms: createWorldUniforms(), composer: { addPass: vi.fn(), removePass: vi.fn() } } as unknown as EngineContext;
+    const motion = ensureMotionService(ctx);
+    const readings = new ReadingsSystem(); await readings.init(ctx);
+    let at = now;
+    const frames = () => { for (let i = 0; i < 12; i++) readings.update({ delta: 0.5, elapsed: (at - now) / 1000, nowMs: (at += 500) }, ctx); };
+    const install = (payloads: HarbourPayloads) => { services.set("model-payloads", payloads); services.set("model", buildHarbourModel(payloads, now)); };
+    try {
+      // the feed has its first PSI answer; the model on show was built before it
+      install({}); services.set("feed", { payloads: installed });
+      frames();
+      for (const fn of [lh.setLitLevel, lh.setLens, beam.setColor, beam.setReach]) expect(fn).not.toHaveBeenCalled();
+      install(installed);
+      frames();
+    } finally { readings.dispose(ctx); motion.dispose(); }
+  };
+  await run(psi);
+  expect(lh.setLitLevel.mock.calls.every(([v]) => v === 1)).toBe(true); // straight on from the boot state: no dip
+  expect(lh.setLitLevel).toHaveBeenCalled();
+  expect(beam.setColor.mock.calls.flat()).not.toContain("#000000");
+  await run(lost);
+  expect(lh.setLitLevel.mock.calls.at(-1)![0]).toBe(0);
+  expect(beam.setColor).toHaveBeenLastCalledWith("#000000");
+});
