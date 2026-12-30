@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { PreparationService } from "../engine/types";
 import type { AssetStore } from "../engine/assets";
+import { rigRadius } from "./visibility";
 import { hull2d, inscribedCircle, LOGO_R, planSails, printFill, ROLE_BODY, vertexUnionFind, type EmblemFrame, type SailMeshOut } from "./sail-plan";
 
 /**
@@ -56,7 +57,9 @@ export interface HullVariant {
   cls: string;
   loa: number;
   beam: number;
-  /** Full-detail hull; null on the LOD-first boot path until the deferred kit-full pack is baked. */
+  /** Batch slots outlive the sources. A placeholder is pending until its full upload succeeds. */
+  fullUploaded: boolean;
+  rigRadius: number;
   full: THREE.BufferGeometry | null;
   lod: THREE.BufferGeometry | null;
   /** Anchors in the hull frame (pre-heel). */
@@ -71,10 +74,18 @@ export interface HullVariant {
   oars: boolean;
 }
 
+interface PropInfo {
+  geometry: THREE.BufferGeometry | null;
+  loa: number;
+  nodes: ManifestNode[];
+  buoySize: number;
+  buoyReach: number;
+}
+
 export interface Kit {
   manifest: KitManifest;
   hulls: Map<string, HullVariant>;
-  props: Map<string, { geometry: THREE.BufferGeometry; loa: number; nodes: ManifestNode[] }>;
+  props: Map<string, PropInfo>;
 }
 
 const KIND: Record<string, number> = { hb_opaque: 0, hb_sail: 1, hb_cover: 2 };
@@ -1087,10 +1098,12 @@ async function releaseSource(assets: AssetStore, url: string): Promise<void> {
   if (release) await release.call(assets, url);
 }
 
-function variantFor(h: ManifestHull, full: THREE.BufferGeometry | null, lod: THREE.BufferGeometry | null, top: number): HullVariant {
+function variantFor(h: ManifestHull, geometry: THREE.BufferGeometry): HullVariant {
   return {
-    id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m, full, lod,
-    ...hullAnchors(h), top, oars: h.nodes.some((n) => n.name === "oars"),
+    id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m,
+    full: h.lod ? null : geometry, lod: h.lod ? geometry : null, fullUploaded: false,
+    rigRadius: rigRadius(geometry), top: geometry.boundingBox!.max.y,
+    ...hullAnchors(h), oars: h.nodes.some((n) => n.name === "oars"),
   };
 }
 
@@ -1126,8 +1139,7 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
           cloth: meta?.cloth ?? null, emblem: meta?.emblem ?? null,
         });
       });
-      const top = geometry.boundingBox?.max.y ?? hullAnchors(h).masthead.y;
-      return [h.id, variantFor(h, isLod ? null : geometry, isLod ? geometry : null, top)] as const;
+      return [h.id, variantFor(h, geometry)] as const;
     } finally { await releaseSource(assets, url); }
   }));
   const propEntries = await collect(manifest.props.filter((p) => p.id !== "dinghy").map(async (p) => {
@@ -1135,17 +1147,22 @@ export async function loadKitLod(assets: AssetStore, preparation?: PreparationSe
     const gltf = await assets.gltf(url);
     try {
       const geometry = await bake(() => bakeGltf(gltf, p.nodes));
-      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes }] as const;
+      const box = geometry.boundingBox!, sphere = geometry.boundingSphere!;
+      return [p.id, { geometry, loa: p.loa_m ?? 2, nodes: p.nodes,
+        buoySize: box.max.y - box.min.y, buoyReach: sphere.center.length() + sphere.radius }] as const;
     } finally { await releaseSource(assets, url); }
   }));
   return { manifest, hulls: new Map(hullEntries), props: new Map(propEntries) };
 }
 
-export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number }
+export interface LoadedFullHull { geometry: THREE.BufferGeometry; top: number; rigRadius: number }
 
 /** Bake the deferred full hulls (kit-full.pack) one hull at a time, ready to replace the LOD placeholders. */
 export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: PreparationService, current = () => true): Promise<Map<string, LoadedFullHull>> {
-  const pending = kit.manifest.hulls.filter((h) => kit.hulls.has(h.id) && !kit.hulls.get(h.id)!.full);
+  const pending = kit.manifest.hulls.filter((h) => {
+    const variant = kit.hulls.get(h.id);
+    return variant && !variant.fullUploaded && !variant.full;
+  });
   const out = new Map<string, LoadedFullHull>();
   const background = { signal: assets.signal, priority: "background" as const };
   const submit = <T>(work: () => T): Promise<T> => preparation
@@ -1160,8 +1177,11 @@ export async function loadKitFull(assets: AssetStore, kit: Kit, preparation?: Pr
           const gltf = await submit(() => assets.gltf(url));
           try {
             if (!current()) throw new DOMException("Fleet disposed", "AbortError");
-            const geometry = await submit(() => bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) }));
-            out.set(h.id, { geometry, top: geometry.boundingBox?.max.y ?? 0 });
+            const full = await submit(() => {
+              const geometry = bakeGltf(gltf, h.nodes, { loa: h.loa_m, beam: h.beam_m, fill: printFill(h.class) });
+              return { geometry, top: geometry.boundingBox!.max.y, rigRadius: rigRadius(geometry) };
+            });
+            out.set(h.id, full);
           } finally { await releaseSource(assets, url); }
           break;
         } catch (error) {
@@ -1185,10 +1205,23 @@ export interface WreckItem {
   loa: number;
   sits: "sand" | "water";
   /** Baked with its epitaph post (nameboard + lantern), and without it (the memorial's own wrecks). */
-  full: THREE.BufferGeometry;
+  full: THREE.BufferGeometry | null;
   bare: THREE.BufferGeometry | null;
+  hullTop: number;
+  bboxMaxY: number;
+  topVertex: THREE.Vector3;
   /** The lantern centre in the item frame (glTF, origin = ground under it), if it has one. */
   light: THREE.Vector3 | null;
+}
+
+/** Draft and perch use the hull without its epitaph. Labels include the full post. */
+export function wreckMetrics({ full, bare }: { full: THREE.BufferGeometry; bare: THREE.BufferGeometry | null }) {
+  const hull = bare ?? full;
+  if (!full.boundingBox) full.computeBoundingBox();
+  if (!hull.boundingBox) hull.computeBoundingBox();
+  const p = hull.attributes.position, topVertex = new THREE.Vector3(0, -Infinity, 0);
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > topVertex.y) topVertex.set(p.getX(i), p.getY(i), p.getZ(i));
+  return { hullTop: hull.boundingBox!.max.y, bboxMaxY: full.boundingBox!.max.y, topVertex };
 }
 
 /** Reject stale metadata before adding any deferred geometry to the live reserved batch. */
@@ -1221,16 +1254,16 @@ export async function loadWreckKit(assets: AssetStore, manifest: KitManifest, id
       catch (error) { full.dispose(); throw error; }
       const item: WreckItem = {
         id: it.id, loa: it.loa_m ?? 2, sits: it.sits === "water" ? "water" : "sand", light,
-        full, bare,
+        full, bare, ...wreckMetrics({ full, bare }),
       };
-      try { validateWreckCapacity(it, item.full, item.bare); }
-      catch (error) { item.full.dispose(); item.bare?.dispose(); throw error; }
+      try { validateWreckCapacity(it, full, bare); }
+      catch (error) { full.dispose(); bare?.dispose(); throw error; }
       out.set(it.id, item);
     } finally { await releaseSource(assets, url); }
   }));
   const failed = loaded.find((result) => result.status === "rejected");
   if (failed?.status === "rejected") {
-    for (const item of out.values()) { item.full.dispose(); item.bare?.dispose(); }
+    for (const item of out.values()) { item.full?.dispose(); item.bare?.dispose(); }
     throw failed.reason;
   }
   return out;

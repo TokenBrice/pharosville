@@ -123,7 +123,7 @@ describe("LOD-first kit loaders", () => {
     expect(loaded).not.toContain(`/harbour/kit/${kitManifest.hulls[0].file}`);
     expect(loaded).not.toContain("/harbour/kit/dinghy.glb");
     for (const h of kit.hulls.values()) h.lod?.dispose();
-    for (const p of kit.props.values()) p.geometry.dispose();
+    for (const p of kit.props.values()) p.geometry?.dispose();
   });
 
   it("loadKitFull loads only pending full hulls, slices every bake and releases each source GLTF", async () => {
@@ -134,7 +134,7 @@ describe("LOD-first kit loaders", () => {
       id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m,
       full: i === 0 ? existing : null, lod: new THREE.BoxGeometry(),
       bowCleat: new THREE.Vector3(), sternCleat: new THREE.Vector3(), masthead: new THREE.Vector3(), sternLantern: new THREE.Vector3(),
-      top: 1, oars: false,
+      top: 1, rigRadius: 1, fullUploaded: false, oars: false,
     }]));
     const kit: Kit = { manifest: kitManifest, hulls, props: new Map() };
     const loaded: string[] = [], released: string[] = [];
@@ -161,7 +161,7 @@ describe("LOD-first kit loaders", () => {
       id: h.id, family: h.family, cls: h.class, loa: h.loa_m, beam: h.beam_m,
       full: null, lod: new THREE.BoxGeometry(),
       bowCleat: new THREE.Vector3(), sternCleat: new THREE.Vector3(), masthead: new THREE.Vector3(), sternLantern: new THREE.Vector3(),
-      top: 1, oars: false,
+      top: 1, rigRadius: 1, fullUploaded: false, oars: false,
     }]));
     const kit: Kit = { manifest: kitManifest, hulls, props: new Map() };
     const events: string[] = [];
@@ -212,6 +212,6 @@ it("disposes completed LOD bakes on sibling failure and bounds retries to failed
   } finally {
     warn.mockRestore();
     for (const h of kit.hulls.values()) h.lod?.dispose();
-    for (const p of kit.props.values()) p.geometry.dispose();
+    for (const p of kit.props.values()) p.geometry?.dispose();
   }
 });

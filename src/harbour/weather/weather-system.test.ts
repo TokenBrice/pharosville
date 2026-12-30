@@ -153,13 +153,13 @@ describe("WeatherSystem lifecycle", () => {
   const NEW_MOON = Date.UTC(2000, 0, 6, 18, 14);
   const square = (r: number): Array<[number, number]> => [[-r, -r], [r, -r], [r, r], [-r, r]];
 
-  async function mount(over: { level?: number; island?: unknown; coastAt?: (x: number, z: number) => number } = {}) {
+  async function mount(over: { version?: number; level?: number; island?: unknown; coastAt?: (x: number, z: number) => number } = {}) {
     vi.stubGlobal("location", { search: "", hash: "" });
     const noise = new THREE.Texture(), release = vi.fn();
     vi.spyOn(oceanTextures, "acquireFxTextures").mockResolvedValue({ noise, release });
     const level = over.level ?? 0;
     const services = new Map<string, unknown>([
-      ["layout", { version: 3, bounds: { min: [-300, 0, -300], max: [300, 50, 300] }, landmarks: [], island: over.island }],
+      ["layout", { version: over.version ?? 3, bounds: { min: [-300, 0, -300], max: [300, 50, 300] }, landmarks: [], island: over.island }],
       ["ocean", {
         coastAt: over.coastAt ?? (() => 200),
         shared: {
@@ -180,7 +180,7 @@ describe("WeatherSystem lifecycle", () => {
     await weather.init(ctx);
     let elapsed = 0;
     const step = (nowMs = NEW_MOON) => { elapsed += 0.05; weather.update({ elapsed, delta: 0.05, nowMs } as FrameState, ctx); };
-    return { ctx, weather, step, camera, release };
+    return { ctx, weather, step, camera, release, services };
   }
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -223,11 +223,32 @@ describe("WeatherSystem lifecycle", () => {
     weather.dispose(ctx);
   });
 
+  it.each([2, 3])("assigns storm spray to one system on layout v%i", async (version) => {
+    const { ctx, weather, step, services } = await mount({ version, level: 4, island: { coast: square(100) } });
+    const setStorm = vi.fn();
+    services.set("spray", { storm: { stormStackCount: 1, setStorm } });
+    const update = vi.spyOn(Precipitation.prototype, "update");
+    const anchors = vi.spyOn(Precipitation.prototype, "setSprayAnchors");
+    step();
+    const { spray, stormSea } = update.mock.calls[0][0];
+    expect(stormSea).toBeGreaterThan(0);
+    if (version === 3) {
+      expect(spray).toBe(0);
+      expect(anchors).not.toHaveBeenCalled();
+      expect(setStorm.mock.calls[0][0]).toBeGreaterThanOrEqual(stormSea!);
+    } else {
+      expect(spray).toBeGreaterThan(0);
+      expect(anchors).toHaveBeenCalledOnce();
+      expect(setStorm).not.toHaveBeenCalled();
+    }
+    weather.dispose(ctx);
+  });
+
   it("anchors surf on every side of a closed coast, and never joins a breakwater's two ends", async () => {
     const inside = (x: number, z: number) => Math.max(Math.abs(x), Math.abs(z)) < 100;
     const breakwater: Array<[number, number]> = [[-300, 300], [0, 200], [300, 300]];
     const { ctx, weather, step } = await mount({
-      island: { coast: square(100), breakwater }, coastAt: (x, z) => (inside(x, z) ? -20 : 60),
+      version: 2, island: { coast: square(100), breakwater }, coastAt: (x, z) => (inside(x, z) ? -20 : 60),
     });
     const spy = vi.spyOn(Precipitation.prototype, "setSprayAnchors");
     step();

@@ -42,7 +42,7 @@ import { inPoly, seaZones } from "../layout/geometry";
 import { titanFor } from "./titans";
 import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM, woodblockLiveryActive } from "./livery";
 import { ensureMotionService, MotionClock } from "../engine/motion";
-import { fleetShadowFrustum, rigRadius } from "./visibility";
+import { fleetShadowFrustum } from "./visibility";
 import { castFadeUniforms, contactShare } from "../world/shadow-casters";
 import { lampGlow, lampJitter, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
 import type { DynPoolService, WakeCollarService, WakeRibbonService } from "../engine/services";
@@ -281,7 +281,6 @@ export class FleetSystem implements WorldSystem {
   private readonly uniforms: FleetUniforms;
   private data = new Float32Array(0);
   private paint = new Float32Array(0);
-  private readonly rigRadii = new Map<HullVariant, number>();
   /** Dirty whole rows, accumulated until the renderer has consumed the texture ranges. */
   private dataDirty = new Uint8Array(0);
   private geomIds = new Map<string, number>();
@@ -535,7 +534,7 @@ export class FleetSystem implements WorldSystem {
       if (h.full) { nv += h.full.attributes.position.count; ni += h.full.index!.count; }
       else if (h.lod) { const cap = reserveFull(h); nv += cap.vertices; ni += cap.indices; waitingFull = true; }
     }
-    for (const [, p] of kit.props) { nv += p.geometry.attributes.position.count; ni += p.geometry.index!.count; }
+    for (const p of kit.props.values()) if (p.geometry) { nv += p.geometry.attributes.position.count; ni += p.geometry.index!.count; }
     for (const it of kit.manifest.wreck_kit?.items ?? []) {
       if (!COVE_ITEMS.includes(it.id)) continue;
       for (const capacity of [it.capacity?.full, it.capacity?.bare]) if (capacity) { nv += capacity.vertices; ni += capacity.indices; }
@@ -555,23 +554,31 @@ export class FleetSystem implements WorldSystem {
     // Full-hull slots stay contiguous, ahead of every #lod slot, so batched geometry updates coalesce.
     for (const h of hulls) {
       let fullId: number;
-      if (h.full) fullId = mesh.addGeometry(h.full);
-      else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
+      if (h.full) {
+        fullId = mesh.addGeometry(h.full);
+        h.fullUploaded = true;
+        h.full.dispose();
+        h.full = null;
+      } else if (h.lod) { const cap = reserveFull(h); fullId = mesh.addGeometry(h.lod, cap.vertices, cap.indices); }
       else continue;
       this.geomIds.set(h.id, fullId);
     }
-    for (const h of hulls) if (h.lod) this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
-    for (const [id, p] of kit.props) this.geomIds.set(id, mesh.addGeometry(p.geometry));
+    // A placeholder and its LOD slot share one source until both copies are complete.
+    for (const h of hulls) if (h.lod) {
+      this.geomIds.set(`${h.id}#lod`, mesh.addGeometry(h.lod));
+      h.lod.dispose();
+      h.lod = null;
+    }
+    for (const [id, p] of kit.props) if (p.geometry) {
+      this.geomIds.set(id, mesh.addGeometry(p.geometry));
+      p.geometry.dispose();
+      p.geometry = null;
+    }
     this.mesh = mesh;
     this.fullState = waitingFull ? "wait" : "done";
     this.ensureData(maxInstances);
     ctx.scene.add(mesh);
     this.unregisterCaster = ctx.services.get("sun")?.casters.dynamic(mesh) ?? null;
-  }
-
-  private variantRadius(variant: HullVariant): number {
-    const full = variant.full ?? variant.lod;
-    return Math.max(full ? rigRadius(full) : 0, variant.lod ? rigRadius(variant.lod) : 0);
   }
 
   private ensureData(maxInstances: number): void {
@@ -772,7 +779,7 @@ export class FleetSystem implements WorldSystem {
         // A background upgrade may have finished between two staging slices.
         for (const b of boats) {
           b.top = b.variant.top * b.scale;
-          b.visualRadius = (this.rigRadii.get(b.variant) ?? this.variantRadius(b.variant)) * b.scale;
+          b.visualRadius = b.variant.rigRadius * b.scale;
         }
         if (atlas) for (const coin of emblems) byId.get(coin.id)!.slot = atlas.slots.get(coin.id)!;
         this.boats = boats; this.byId = byId;
@@ -853,13 +860,8 @@ export class FleetSystem implements WorldSystem {
           const inst = prev.inst;
           staging.commits.push(() => mesh.setGeometryIdAt(inst, geom));
         }
-        let radius = this.rigRadii.get(variant);
-        if (radius == null) {
-          radius = this.variantRadius(variant);
-          this.rigRadii.set(variant, radius);
-        }
         Object.assign(prev, { variant, scale, loa, beam: variant.beam * scale, geomFull, geomLod, geomWreck,
-          geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: radius * scale, bollardSlot: null });
+          geomCur: geom, wrecked, dead: wrecked, top: variant.top * scale, visualRadius: variant.rigRadius * scale, bollardSlot: null });
       }
       if (prev.source.brandColor !== boat.brandColor) { prev.brand.set(boat.brandColor); flagPigment(boat.brandColor, prev.flagBrand); }
       // the peg family is the coin's rig (a Titan's kit family is "titan"); the Titan hull key still picks her dye
@@ -888,11 +890,6 @@ export class FleetSystem implements WorldSystem {
     const geomLod = this.geomIds.get(`${variant.id}#lod`) ?? geomFull;
     const geomWreck = this.geomIds.get(WRECK_KITS[Math.floor(hash01(boat.id) * 3)]) ?? geomFull;
     const geomCur = wrecked ? geomWreck : geomLod;
-    let radius = this.rigRadii.get(variant);
-    if (radius == null) {
-      radius = this.variantRadius(variant);
-      this.rigRadii.set(variant, radius);
-    }
     const prop = hullProportions(boat.id);
     const basePaint = this.paintFor(wrecked || titan ? null : boat.id, boat.rig, wrecked || reserve ? null : boat.brandColor, sailPaintOf(boat, titan ? variant.id : null, reserve && !wrecked));
     const rec: BoatRec = {
@@ -904,7 +901,7 @@ export class FleetSystem implements WorldSystem {
       bollardSlot: null, bow: null, med: false, stern: null, visible: false, dist: 0,
       reading: sternLampLit(boat, "under-way"), lit: sternLampLit(boat, "moored"), flag: 1, flog: 0, row: 0, brail: 0, dox: 0, doz: 0, gyaw: 0, struck: false,
       mastK: titan ? 2 : hash01(boat.id + "#mast"), titan, reserve, cx: 0, cy: 0, cz: 0, r: loa * 0.5, top: variant.top * scale,
-      swell: hullSwellCache(), posed: false, visualRadius: radius * scale, sheer: sheerOf(boat.id), glyph: 1,
+      swell: hullSwellCache(), posed: false, visualRadius: variant.rigRadius * scale, sheer: sheerOf(boat.id), glyph: 1,
     };
     staging.allocated.push(rec.inst); mesh.setVisibleAt(rec.inst, false);
     this.paint.set(basePaint, rec.inst * PAINT_TEXELS * 4);
@@ -997,65 +994,58 @@ export class FleetSystem implements WorldSystem {
     const kit = this.kit, ctx = this.ctx, mesh = this.mesh;
     if (!kit || !ctx || !mesh || !ctx.assets) { this.fullState = "done"; return; }
     const preparation = ctx.services.get("preparation");
-    let fulls: Map<string, LoadedFullHull> | undefined;
+    const current = () => !this.failed && this.mesh === mesh && !ctx.signal?.aborted;
+    let pending: Map<string, LoadedFullHull> | undefined;
     try {
-      fulls = await loadKitFull(ctx.assets, kit, preparation, () => !this.failed && this.mesh === mesh && !ctx.signal?.aborted);
-      if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-        for (const full of fulls.values()) full.geometry.dispose();
-        return;
-      }
-      const entries = [...fulls.entries()];
-      // At most two BatchedMesh geometry upgrades per frame: background, frame-bound slices share one allowance.
-      for (let i = 0; i < entries.length; i += 2) {
-        if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-          for (const [, full] of entries.slice(i)) full.geometry.dispose();
-          return;
-        }
-        const batch = entries.slice(i, i + 2);
+      const fulls = await loadKitFull(ctx.assets, kit, preparation, current);
+      pending = fulls;
+      // Queue IDs only. Deleting a completed entry releases its source before the next frame.
+      const ids = [...fulls.keys()];
+      for (let i = 0; i < ids.length; i += 2) {
+        if (!current()) return;
         const apply = () => {
-          if (this.failed || this.mesh !== mesh || ctx.signal?.aborted) {
-            for (const [, full] of batch) full.geometry.dispose();
-            return;
-          }
-          for (const [id, full] of batch) {
-            const geometryId = this.geomIds.get(id);
-            if (geometryId !== undefined) mesh.setGeometryAt(geometryId, full.geometry);
-            const variant = kit.hulls.get(id);
-            if (variant) {
-              variant.full = full.geometry;
-              variant.top = Math.max(variant.top, full.top);
-              const radius = this.variantRadius(variant);
-              this.rigRadii.set(variant, radius);
-              for (const b of this.boats) if (b.variant === variant) { b.top = variant.top * b.scale; b.visualRadius = radius * b.scale; }
+          if (!current()) return;
+          for (const id of ids.slice(i, i + 2)) {
+            const geometryId = this.geomIds.get(id), variant = kit.hulls.get(id);
+            if (geometryId === undefined || !variant || variant.fullUploaded) continue;
+            const full = fulls.get(id)!;
+            mesh.setGeometryAt(geometryId, full.geometry);
+            fulls.delete(id);
+            full.geometry.dispose();
+            variant.fullUploaded = true;
+            variant.top = Math.max(variant.top, full.top);
+            variant.rigRadius = Math.max(variant.rigRadius, full.rigRadius);
+            for (const b of this.boats) if (b.variant === variant) {
+              b.top = variant.top * b.scale;
+              b.visualRadius = variant.rigRadius * b.scale;
             }
           }
         };
         if (preparation) await preparation.submit(apply, { signal: ctx.signal, priority: "background", nextFrame: true });
         else {
           apply();
-          if (i + 2 < entries.length && typeof requestAnimationFrame === "function") {
+          if (i + 2 < ids.length && typeof requestAnimationFrame === "function") {
             await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           }
         }
       }
       this.fullState = "done";
     } catch (error) {
-      if (fulls) for (const [id, full] of fulls) if (kit.hulls.get(id)?.full !== full.geometry) full.geometry.dispose();
       this.fullState = "done";
       if (this.failed || ctx.signal?.aborted || isAbort(error)) return;
       console.warn("[harbour] fleet: full kit upgrade unavailable, keeping LOD hulls", error);
+    } finally {
+      if (pending) for (const full of pending.values()) full.geometry.dispose();
     }
   }
 
   private placeBuoys(): void {
     const geom = this.geomIds.get(BUOY_KIT);
     if (geom == null) return;
-    const g = this.kit?.props.get(BUOY_KIT)?.geometry;
-    if (g) {
-      if (!g.boundingBox) g.computeBoundingBox();
-      this.buoySize = g.boundingBox!.max.y - g.boundingBox!.min.y;
-      if (!g.boundingSphere) g.computeBoundingSphere();
-      this.buoyReach = g.boundingSphere!.center.length() + g.boundingSphere!.radius;
+    const buoy = this.kit?.props.get(BUOY_KIT);
+    if (buoy) {
+      this.buoySize = buoy.buoySize;
+      this.buoyReach = buoy.buoyReach;
     }
     for (const m of this.layout!.moorings ?? []) {
       const inst = this.addInstance(geom);
@@ -2072,7 +2062,7 @@ export class FleetSystem implements WorldSystem {
       if (variant.full) geometries.add(variant.full);
       if (variant.lod) geometries.add(variant.lod);
     }
-    for (const prop of kit.props.values()) geometries.add(prop.geometry);
+    for (const prop of kit.props.values()) if (prop.geometry) geometries.add(prop.geometry);
     for (const geometry of geometries) geometry.dispose();
   }
 
@@ -2101,7 +2091,6 @@ export class FleetSystem implements WorldSystem {
     if (this.kit) { this.disposeKit(this.kit); this.kit = null; }
     this.uniforms.uFleetData.value.dispose();
     this.uniforms.uFleetPaint.value.dispose();
-    this.rigRadii.clear();
     this.debug?.remove(); this.debug = null;
     this.unsubQuality?.(); this.unsubQuality = null;
     this.unregisterCaster?.(); this.unregisterCaster = null;

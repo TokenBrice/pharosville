@@ -139,7 +139,9 @@ export const POOL_VERT = /* glsl */ `
           vec4 B = uArchPass > 0.5 ? uArchBounds : uBounds;
           vec2 uv = (w - B.xy) * B.zw;
           bool pass = (iArch > 0.5) == (uArchPass > 0.5);
-          gl_Position = R > 0.0 && iCol.a > 0.5 && pass ? vec4(uv * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+          // Never write MAX height for a dark lamp, even when it has a pool radius.
+          bool lit = iPar.z > 0.0 && max(iCol.r, max(iCol.g, iCol.b)) > 1e-4;
+          gl_Position = lit && pass ? vec4(uv * 2.0 - 1.0, 0.0, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
         }`;
 export const POOL_FRAG = /* glsl */ `
         varying vec2 vQ; varying vec3 vC; varying float vH; varying float vMount; varying float vR;

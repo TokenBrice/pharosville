@@ -265,6 +265,36 @@ describe("lights dirty tracking: hover fades and yaw do not repaint the baked po
     lights.dispose(ctx);
   });
 
+  it("projects sprite-less windows but clips dark, switched-off and removed lamps from the pool", () => {
+    const { ctx } = lightContext();
+    setLayout(ctx, 3);
+    ctx.uniforms.uWindowGlow.value = 1;
+    const lights = new LightsSystem();
+    lights.init(ctx);
+    const store = getLightsStore(ctx);
+    const pane = store.add("window", [0, 4, 0]), lamp = store.add("lamp", [0, 12, 0]);
+    store.setIntensity(lamp, 0);
+    lights.update(frame, ctx);
+    const shader = lights["poolMat"].vertexShader;
+    expect(shader).toContain("iPar.z > 0.0 && max(iCol.r, max(iCol.g, iCol.b)) > 1e-4");
+    expect(shader).toContain("gl_Position = lit && pass ?");
+    expect(shader).not.toContain("iCol.a");
+    const col = lights["iCol"], par = lights["iPar"];
+    const emits = (id: number) => par.getZ(id) > 0 && Math.max(col.getX(id), col.getY(id), col.getZ(id)) > 1e-4;
+    expect(col.getW(pane)).toBe(0);
+    expect(emits(pane)).toBe(true);
+    expect(emits(lamp)).toBe(false);
+    store.setIntensity(lamp, 1);
+    store.setOn(pane, false);
+    lights.update(frame, ctx);
+    expect(emits(pane)).toBe(false);
+    expect(emits(lamp)).toBe(true);
+    store.remove(lamp);
+    lights.update(frame, ctx);
+    expect(emits(lamp)).toBe(false);
+    lights.dispose(ctx);
+  });
+
   it("blocks dark pool heights and drops promotions immediately on removal, reuse or switch-off", () => {
     const { ctx } = lightContext();
     ctx.uniforms.uWindowGlow.value = 1;

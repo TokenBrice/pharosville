@@ -66,9 +66,9 @@ export function lampFar(distance: number, near: number, far: number): number {
 /** Seconds a pooled light's fade must hold still before its baked pool is re-projected at the new level. */
 export const POOL_SETTLE_S = 0.75;
 
-// Pool projection also gates on this attribute. A dark lamp must write no MAX height.
+// Windows cast pools without sprites or pillars.
 function spriteStrength(l: LightRecord, on: boolean): number {
-  return on && l.k * Math.max(l.color.r, l.color.g, l.color.b) > 1e-4 ? Math.max(l.spec.spriteK, 0.001) : 0;
+  return on && l.k * Math.max(l.color.r, l.color.g, l.color.b) > 1e-4 ? l.spec.spriteK : 0;
 }
 
 function quad(): THREE.InstancedBufferGeometry {
@@ -390,7 +390,7 @@ export class LightsSystem implements WorldSystem {
       Q[i * 4] = l.spec.sprite;
       // y: mounting height; negative = window (follows uWindowGlow), positive = lamp-like
       Q[i * 4 + 1] = (l.kind === "window" ? -1 : 1) * Math.max(0.5, l.spec.mount);
-      Q[i * 4 + 2] = l.spec.pool > 0 ? l.radius : 0;
+      Q[i * 4 + 2] = on && l.spec.pool > 0 ? l.radius : 0;
     }
     this.wetActive = wetActive;
     for (const g of [this.poolGeo, this.spriteGeo, this.pillarGeo]) g.instanceCount = L.length;

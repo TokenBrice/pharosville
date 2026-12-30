@@ -1,9 +1,9 @@
 import * as THREE from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { describe, expect, it } from "vitest";
-import { bakeGltf, KIND_LAMP, KIND_WINDOW } from "./hull-kit";
+import { bakeGltf, KIND_LAMP, KIND_WINDOW, wreckMetrics } from "./hull-kit";
 import { FLEET_LIGHTING } from "./shaders/lighting";
-import { waterDraft, wreathHeight, wreckHullTop } from "./fleet-cove-stage";
+import { waterDraft, wreathHeight } from "./fleet-cove-stage";
 import { composeCove, overflowSlots, slotsClear, type CoveDead, type CoveSlot } from "./wreck-cove";
 
 /** One box mesh per material, baked as the wreck kit bakes a cove building. */
@@ -61,10 +61,10 @@ describe("water wrecks stay readable above the sea", () => {
     for (const [hullTop, fullTop, scale] of [[1.1, 3.25, 0.58], [0.8, 2.95, 0.58]]) {
       const full = box(fullTop), bare = box(hullTop);
       try {
-        const bareTop = wreckHullTop({ full, bare });
+        const bareTop = wreckMetrics({ full, bare }).hullTop;
         expect(bareTop).toBeCloseTo(hullTop, 6);
         const draft = waterDraft(bareTop, scale);
-        const postDraft = waterDraft(wreckHullTop({ full, bare: null }), scale);
+        const postDraft = waterDraft(wreckMetrics({ full, bare: null }).hullTop, scale);
         expect(draft).toBeLessThan(postDraft);
         // two thirds of her hull stands proud of the waterline (the post's capped draft is far deeper)
         expect(bareTop * scale - draft).toBeGreaterThanOrEqual(bareTop * scale * 0.68 - 1e-6);
@@ -74,7 +74,7 @@ describe("water wrecks stay readable above the sea", () => {
     }
     // no #bare mesh: the full mesh is the hull
     const full = box(4);
-    try { expect(wreckHullTop({ full, bare: null })).toBeCloseTo(4, 6); } finally { full.dispose(); }
+    try { expect(wreckMetrics({ full, bare: null }).hullTop).toBeCloseTo(4, 6); } finally { full.dispose(); }
   });
 
   it("hangs a water slot's wreath above the sea, never on the seabed, and never above its lantern", () => {

@@ -3,6 +3,7 @@ import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { chainSlug } from "../model/classify";
 import type { OfficeState } from "../readings/bind";
 import { ensureMotionService, type MotionService } from "../engine/motion";
+import { archipelagoHandoff } from "../world/archipelago-system";
 import { getHarbourMaterials } from "../world/materials";
 import { CIVIC_BASE, cloneKit, type CivicManifest } from "./assemble";
 
@@ -68,7 +69,9 @@ export class OfficeWorksSystem implements WorldSystem {
       if (!spec) { this.state = "off"; return; }
       const src = await cloneKit(ctx.assets, CIVIC_BASE + spec.file, this.owned, ctx.signal);
       if (this.disposed || ctx.signal?.aborted) { this.dispose(); return; }
+      // Decode the kit transforms before recovering woodblock patterns and restoring moving pivots.
       getHarbourMaterials(ctx).apply(src);
+      archipelagoHandoff(ctx)?.materials?.apply(src, { legacyColors: true });
       // the wheel turns about its axle and the block swings from its rope top: re-pivot both on their manifest origins
       // (the material port baked them in place)
       const origin = (name: string) => spec.nodes.find((n) => n.name === name)?.origin;

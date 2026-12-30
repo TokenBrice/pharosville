@@ -674,17 +674,5 @@ export function buildWreath(): THREE.Mesh {
   return mesh;
 }
 
-const TOPS = new WeakMap<THREE.BufferGeometry, THREE.Vector3>();
-/** A geometry's highest vertex (item frame), cached: a hulk's masthead, a capsized hull's keel. */
-export function topVertex(g: THREE.BufferGeometry): THREE.Vector3 {
-  let t = TOPS.get(g);
-  if (!t) {
-    const p = g.attributes.position;
-    t = new THREE.Vector3(0, -Infinity, 0);
-    for (let i = 0; i < p.count; i++) if (p.getY(i) > t.y) t.set(p.getX(i), p.getY(i), p.getZ(i));
-    TOPS.set(g, t);
-  }
-  return t;
-}
 /** Wrecks a gull may stand on (big enough, and with a high point that is hull or spar, not rag). */
 export const PERCH_ITEMS = new Set(["wreck_great_hulk", "wreck_capsized", "wreck_stern_section", "wreck_burned", "wreck_merchant_sunk", "wreck_mast_stump"]);

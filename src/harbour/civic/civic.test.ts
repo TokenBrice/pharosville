@@ -10,7 +10,9 @@ import { castsInPassA, CivicSystem, clearMovingCivicShadows } from "./civic-syst
 import { Shipyard } from "./shipyard";
 import { activityForRate, applyFlowOverrides, civicFlows, dominanceFor, hasFlowDay, workLevels } from "./flows";
 import { allocateYard, gradeTally, launchedIds, stageFor, topMovers, type PrelaunchBook, type PrelaunchCoin } from "./yard";
-import { BLOCK_SWAY, blockSway } from "./office-works";
+import * as archipelago from "../world/archipelago-system";
+import type { EngineContext } from "../engine/types";
+import { BLOCK_SWAY, blockSway, OfficeWorksSystem } from "./office-works";
 import layoutJson from "../data/layout.json";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -345,6 +347,38 @@ describe("Burn plume lee routing (P0-09)", () => {
     expect(dot(pw.to, unitTo([150, -78]))).toBeLessThan(-0.5); // away from Customs House & stairs
     expect(dot(pw.to, unitTo([152, -14]))).toBeLessThan(0.1);  // off the Mint
     expect(dot(pw.to, unitTo([168, 52]))).toBeLessThan(0.5);   // off the Shipyard
+  });
+});
+
+describe("Office works on the woodblock press", () => {
+  it("skins the private scaffold clone, leaving cached pigments and moving shadows alone", async () => {
+    vi.stubGlobal("location", { search: "" });
+    const uniforms = createWorldUniforms(), materials = new WoodblockMaterials(uniforms), kit = new HarbourMaterials(uniforms);
+    const root = new THREE.Group(), system = new OfficeWorksSystem();
+    const source = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+    source.name = "works_wheel";
+    source.material.name = "hb_kit";
+    const colors = new THREE.Float32BufferAttribute(new Float32Array(source.geometry.attributes.position.count * 4).fill(0.5), 4);
+    source.geometry.setAttribute("color", colors);
+    const spec = { file: "office-works.glb", nodes: [{ name: source.name, origin: [1, 2, 3] }],
+      anchors: { flank: { base: { pos: [0, 0, 0], rotY: 0 } } } };
+    const ctx = { services: new Map([["materials", kit]]), assets: {
+      json: async () => ({ kinds: { "office-works": spec } }), gltf: async () => ({ scene: new THREE.Group().add(source) }),
+    } } as unknown as EngineContext;
+    const handoff = vi.spyOn(archipelago, "archipelagoHandoff").mockReturnValue({ root, materials });
+    try {
+      await system["load"](ctx, new Map([["base", { kind: "harbour-office:base", root }]]));
+      const wheel = root.getObjectByName(source.name) as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+      expect(wheel.material.userData.wbMrt).toBe(true);
+      expect(wheel.geometry.attributes.color.getW(0)).toBe(1);
+      expect(colors.getW(0)).toBe(0.5);
+      expect(wheel.position.toArray()).toEqual([1, 2, 3]);
+      expect(wheel.castShadow).toBe(false);
+    } finally {
+      handoff.mockRestore();
+      system.dispose(); kit.dispose(); materials.dispose();
+      source.geometry.dispose(); source.material.dispose(); vi.unstubAllGlobals();
+    }
   });
 });
 

@@ -60,7 +60,7 @@ function model(boats: Boat[], wrecks: HarbourModel["readings"]["wrecks"] = []): 
 function fixture(withTitan = false) {
   const geometry = new THREE.BoxGeometry(10, 8, 2);
   const variant = (id: string, family: string, cls: string, loa: number): HullVariant => ({
-    id, family, cls, loa, beam: 2, full: geometry, lod: geometry, top: 8,
+    id, family, cls, loa, beam: 2, full: geometry, lod: geometry, top: 8, rigRadius: Math.sqrt(42), fullUploaded: false,
     bowCleat: new THREE.Vector3(4, 1, 0), sternCleat: new THREE.Vector3(-4, 1, 0), masthead: new THREE.Vector3(0, 8, 0),
     sternLantern: new THREE.Vector3(-4, 2, 0), oars: false,
   });
@@ -70,7 +70,7 @@ function fixture(withTitan = false) {
   if (withTitan) for (const [id, loa] of [["titan_usdt", 32], ["titan_usdc", 28.5], ["titan_xaut", 22]] as const) hulls.set(id, variant(id, "titan", "flagship", loa));
   const kit: Kit = {
     manifest: { hulls: [], props: [] }, hulls,
-    props: new Map(["wreck_a", "wreck_b", "wreck_c", "mooring_buoy"].map((id) => [id, { geometry, loa: 10, nodes: [] }])),
+    props: new Map(["wreck_a", "wreck_b", "wreck_c", "mooring_buoy"].map((id) => [id, { geometry, loa: 10, nodes: [], buoySize: 8, buoyReach: Math.sqrt(42) }])),
   };
   const ctx = { scene: new THREE.Scene(), services: new Map<string, unknown>() as Services } as unknown as EngineContext;
   const material = new THREE.MeshStandardMaterial();
@@ -593,7 +593,7 @@ it("stages the final phase, adopts updated bounds and skips unchanged lens rows"
   } as unknown as PreparationService);
   const pending = await f.system.prepareFleet(model(rows), undefined, 1);
   f.usd.top = 17;
-  (f.system as unknown as { rigRadii: Map<HullVariant, number> }).rigRadii.set(f.usd, 19);
+  f.usd.rigRadius = 19;
   pending.commit(); pending.dispose();
   expect(f.fleet.uniforms.uFleetPaint.value.version).toBe(version);
   for (const boat of f.fleet.boats) {

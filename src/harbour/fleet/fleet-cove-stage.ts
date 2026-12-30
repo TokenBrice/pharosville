@@ -10,7 +10,7 @@ import type { HarbourSim } from "../sim/sim";
 import type { FleetUniforms } from "./fleet-material";
 import { loadWreckKit, type Kit, type WreckItem } from "./hull-kit";
 import { hash01, wreckScale } from "./variants";
-import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, topVertex, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
+import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATINA_FRESH, PERCH_ITEMS, WRECK_TINT, wreckPatina, type CoveDead, type CoveMark, type CovePiece, type CoveSlot } from "./wreck-cove";
 
 /**
  * How far a water-staged sand wreck settles below the sea (m): 0.8 m at scale 1, but never more than a third of her own
@@ -19,15 +19,6 @@ import { buildWreath, composeCove, CoveService, EpitaphBoards, freshDeath, PATIN
  */
 export function waterDraft(hullTop: number, scale: number): number {
   return Math.min(0.8, Math.max(0, hullTop) * 0.32) * scale;
-}
-
-/**
- * The hull's own top (m, unscaled) for the water draft: the #bare mesh when the kit bakes one, so the ~2.15 m
- * epitaph post in the full mesh cannot sink a skiff or dinghy underwater.
- */
-export function wreckHullTop(it: Pick<WreckItem, "full" | "bare">): number {
-  const hull = it.bare ?? it.full;
-  return (hull.boundingBox ?? (hull.computeBoundingBox(), hull.boundingBox))?.max.y ?? 3;
 }
 
 /**
@@ -266,14 +257,11 @@ export class FleetCoveStage {
     let items: Map<string, WreckItem> | undefined;
     try {
       items = await loadWreckKit(ctx.assets, manifest, new Set(COVE_ITEMS), ctx.services.get("preparation"));
-      if (port.mesh() !== mesh || ctx.signal?.aborted) {
-        for (const it of items.values()) { it.full.dispose(); it.bare?.dispose(); }
-        return false;
-      }
-      const geometries: Array<[string, THREE.BufferGeometry]> = [];
+      if (port.mesh() !== mesh || ctx.signal?.aborted) throw new DOMException("Cove disposed", "AbortError");
+      const geometries: Array<[WreckItem, "full" | "bare"]> = [];
       for (const it of items.values()) {
-        geometries.push([it.id, it.full]);
-        if (it.bare) geometries.push([`${it.id}#bare`, it.bare]);
+        geometries.push([it, "full"]);
+        if (it.bare) geometries.push([it, "bare"]);
       }
       let cursor = 0;
       const preparation = ctx.services.get("preparation");
@@ -281,8 +269,11 @@ export class FleetCoveStage {
         const slice = (deadline: number) => {
           if (port.mesh() !== mesh || ctx.signal?.aborted) throw new DOMException("Cove disposed", "AbortError");
           do {
-            const [id, geometry] = geometries[cursor++];
-            port.addGeometry(id, geometry);
+            const [item, part] = geometries[cursor++];
+            const geometry = item[part]!;
+            port.addGeometry(part === "bare" ? `${item.id}#bare` : item.id, geometry);
+            geometry.dispose();
+            item[part] = null;
           } while (cursor < geometries.length && performance.now() < deadline);
         };
         if (preparation) await preparation.submit(slice, { signal: ctx.signal }); else slice(Infinity);
@@ -290,7 +281,7 @@ export class FleetCoveStage {
       if (port.mesh() !== mesh || ctx.signal?.aborted) throw new DOMException("Cove disposed", "AbortError");
       this.items = items;
     } catch (e) {
-      if (items && this.items !== items) for (const item of items.values()) { item.full.dispose(); item.bare?.dispose(); }
+      if (items) for (const item of items.values()) { item.full?.dispose(); item.bare?.dispose(); }
       if (!port.mesh() || ctx.signal?.aborted || isAbort(e)) return false;
       console.warn("[harbour] fleet: wreck kit v2 failed, v1 hulks instead", e);
     }
@@ -346,13 +337,13 @@ export class FleetCoveStage {
       const it = items.get(p.item);
       if (!it) continue;
       const wreck = p.coin && p.item !== "wreck_cove_epitaph";
-      const geom = port.geometryId(wreck && !p.board && it.bare ? `${it.id}#bare` : it.id);
+      const bareId = wreck && !p.board ? port.geometryId(`${it.id}#bare`) : undefined;
+      const geom = bareId ?? port.geometryId(it.id);
       if (geom == null) continue;
       // baked pose (heel, burial): set on the sand under her (the lowest of her ends and middle), or on the sea
       const half = it.loa * p.scale * 0.32, fx = Math.sin(p.h) * half, fz = Math.cos(p.h) * half;
       // (a sand wreck in the shallows lies awash: her drifted sand and burial under the water)
-      const hullTop = wreckHullTop(it);
-      const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
+      const y = it.sits === "water" ? sea : p.water ? sea - waterDraft(it.hullTop, p.scale) : Math.min(gy(p.x, p.z), (gy(p.x + fx, p.z + fz) + gy(p.x - fx, p.z - fz)) / 2) - 0.05;
       const inst = port.addInstance(geom);
       const board = p.coin && p.board ? boards.slotOf(p.coin.id) : -1;
       // P2-A age patina: the wreck's timber by how long she has lain here (register deathDate); posts and furniture fresh
@@ -368,12 +359,11 @@ export class FleetCoveStage {
       }
       let perch: [number, number, number] | null = null;
       if (wreck && PERCH_ITEMS.has(p.item) && it.loa * p.scale > 6) {
-        const tv = topVertex(it.bare ?? it.full), th = p.h - Math.PI / 2, c = Math.cos(th), sn = Math.sin(th);
+        const tv = it.topVertex, th = p.h - Math.PI / 2, c = Math.cos(th), sn = Math.sin(th);
         perch = [p.x + (tv.x * c + tv.z * sn) * p.scale, y + tv.y * p.scale, p.z + (-tv.x * sn + tv.z * c) * p.scale];
       }
       if (p.coin) {
-        const bb = it.full.boundingBox ?? (it.full.computeBoundingBox(), it.full.boundingBox);
-        marks.push({ id: p.coin.id, inst, item: p.item, x: p.x, y, z: p.z, h: p.h, scale: p.scale, top: Math.max(1.5, (bb?.max.y ?? 3) * p.scale),
+        marks.push({ id: p.coin.id, inst, item: p.item, x: p.x, y, z: p.z, h: p.h, scale: p.scale, top: Math.max(1.5, it.bboxMaxY * p.scale),
           len: it.loa * p.scale, memorial: !wreck, perch, lamp, lit: p.lit, board, wash });
       }
       if (p.lit && lamp) staging.lamps.push(lamp);
@@ -435,7 +425,7 @@ export class FleetCoveStage {
     this.lights.length = 0;
     if (this.glow >= 0) lights?.remove(this.glow);
     this.glow = -1;
-    for (const item of this.items?.values() ?? []) { item.full.dispose(); item.bare?.dispose(); }
+    this.items = null;
     if (this.boards) this.boards.dispose(); else this.port.uniforms.uBoards.value.dispose();
   }
 }
