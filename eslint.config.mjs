@@ -141,4 +141,23 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // The world's lower layers never reach up into the DOM panels: what both need
+    // lives in a neutral module (`model/events.ts` carries the shared events).
+    files: ["src/harbour/{engine,layout,fleet}/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              regex: "^(?:@/harbour/|(?:\\./)?(?:\\.\\./)+(?:(?:.*/)?harbour/)?)ui(?:/|$)",
+              message:
+                "engine/, layout/ and fleet/ must not import src/harbour/ui/**; move the shared part to a neutral module such as model/.",
+            },
+          ],
+        },
+      ],
+    },
+  },
 );

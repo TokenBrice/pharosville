@@ -183,6 +183,27 @@ describe("plan adoption", () => {
     expect(sim.poseAt(Infinity)).toEqual(past);
   });
 
+  it.each([["fewer", 27], ["more", 39]] as const)("recovers from a failed adoption with %s boats, and adopts it on the retry", (_, n) => {
+    const next = buildHarbourModel(makePayloads({ n }), T0_MS, opts);
+    expect(next.boats.length).not.toBe(live.boats.length);
+    const sim = new HarbourSim(live, layout, T0_MS, null, buildPlan), control = new HarbourSim(live, layout, T0_MS, null, buildPlan);
+    const scratch = () => (sim as unknown as { probe: PoseBuffer }).probe;
+    sim.poseAt(T0_MS); control.poseAt(T0_MS);
+    const adopt = (target: HarbourSim, at: number) => { target.setModel(next, at); target.poseAt(at); };
+    expect(() => sim.transaction(() => { adopt(sim, T0_MS); throw new Error("commit failed"); })).toThrow("commit failed");
+    expect(sim.model).toBe(live);
+    expect(scratch().count).toBe(live.boats.length);
+    expect(scratch().ids).toEqual(sim.pose.ids);
+    expect(scratch().position).toHaveLength(live.boats.length * 3);
+    // the give-way solver writes whole seconds to the scratch pose: every later frame matches a sim that never tried
+    for (let k = 1; k <= 60; k++) expect(sim.poseAt(T0_MS + k * 500), `frame ${k}`).toEqual(control.poseAt(T0_MS + k * 500));
+    const t1 = T0_MS + 30_000;
+    sim.transaction(() => adopt(sim, t1))(); adopt(control, t1);
+    expect(sim.model).toBe(next);
+    for (let k = 1; k <= 60; k++) expect(sim.poseAt(t1 + k * 500), `retried frame ${k}`).toEqual(control.poseAt(t1 + k * 500));
+    expect(sim.pose.count).toBe(next.boats.length);
+  });
+
   it("preserves approaching hull identities on a rank reorder", () => {
     const sim = new HarbourSim(live, layout, T0_MS, null, buildPlan);
     const p = sim.poseAt(T0_MS);

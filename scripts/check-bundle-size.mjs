@@ -150,12 +150,14 @@ const CORE_JS_PATTERNS = [
   /^index-[A-Za-z0-9_-]+\.js$/,
   /^harbour-app-[A-Za-z0-9_-]+\.js$/,
   /^KeyList-[A-Za-z0-9_-]+\.js$/,
+  /^PortolanStrip-[A-Za-z0-9_-]+\.js$/,
   /^mount-[A-Za-z0-9_-]+\.js$/,
 ];
 
 /**
- * Assert no core-audio marker leaked into the entry, Harbour app, KeyList or mount JS chunks. Chunks may carry `content`
- * (for synthetic tests); otherwise their `path` or `distRoot/assets/<fileName>` is read when it exists.
+ * Assert no core-audio marker leaked into the entry, Harbour app, KeyList, PortolanStrip or mount JS chunks (Rollup
+ * names the chunk mount shares with the UI after either module). Chunks may carry `content` (for synthetic tests);
+ * otherwise their `path` or `distRoot/assets/<fileName>` is read when it exists.
  */
 export function checkCoreAudioIsolation(chunks, distRoot = resolve(process.cwd(), "dist")) {
   const errors = [];
@@ -203,7 +205,7 @@ export function checkCoreAudioIsolation(chunks, distRoot = resolve(process.cwd()
     }
   }
   if (checked.length === 0 && errors.length === 0) {
-    errors.push("No core JS chunk (index, harbour-app, KeyList, mount) was found, so core audio isolation was not checked.");
+    errors.push("No core JS chunk (index, harbour-app, KeyList, PortolanStrip, mount) was found, so core audio isolation was not checked.");
   }
   return { checked, errors };
 }

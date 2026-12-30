@@ -989,6 +989,12 @@ test("ESLint import boundaries", { skip: eslintMissing }, async () => {
       ["functions/x.ts", 'import "zod";', "no-restricted-imports"],
       ["functions/x.ts", 'import "react-dom/server";', "no-restricted-imports"],
       ["functions/x.ts", 'import "../src/error-diagnostic";', null],
+      ["src/harbour/engine/x.ts", 'import "../ui/places";', "no-restricted-imports"],
+      ["src/harbour/layout/x.ts", 'import "@/harbour/ui/places";', "no-restricted-imports"],
+      ["src/harbour/fleet/shaders/x.ts", 'import "../../ui/places";', "no-restricted-imports"],
+      ["src/harbour/fleet/x.tsx", 'import type {} from "../ui";', "no-restricted-imports"],
+      ["src/harbour/engine/x.ts", 'import "../model/events";', null],
+      ["src/harbour/app/x.ts", 'import "../ui/places";', null],
     ].map(async ([filePath, code, rule]) => assert.equal(await ruleFor(filePath, code), rule, `${filePath}: ${code}`)));
     for (const scratch of ["agents", ".agents", ".codex", ".superpowers"]) {
       assert.equal(await eslint.isPathIgnored(`${scratch}/probe.mjs`), true, scratch);
@@ -2642,29 +2648,33 @@ test("core audio isolation", () => {
     { fileName: "index-a1.js", content: "console.log('shell')", type: "js" },
     { fileName: "harbour-app-b2.js", content: "export const app = 1;", type: "js" },
     { fileName: "KeyList-d6.js", content: "export const keys = 1;", type: "js" },
+    { fileName: "PortolanStrip-f7.js", content: "export const strip = 1;", type: "js" },
+    { fileName: "washi-g8.js", content: 'const t="rain-stone-garden";', type: "js" },
     { fileName: "mount-c3.js", content: "export const mount = 1;", type: "js" },
     { fileName: "music-d4.js", content: 'const t="rain-stone-garden"; registerProcessor("limiter", {});', type: "js" },
     { fileName: "synthetic-e5.js", path: "/definitely/missing/synthetic-e5.js", type: "js" },
     { fileName: "mount-c3.css", content: "registerProcessor", type: "css" },
   ], "/definitely/missing/dist");
   assert.deepEqual(cleanCoreIsolation.errors, []);
-  assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
+  assert.deepEqual(cleanCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "PortolanStrip-f7.js", "mount-c3.js"]);
 
   const dirtyCoreIsolation = checkCoreAudioIsolation([
     { fileName: "index-a1.js", content: "import('audio-limiter.worklet-xyz.js');", type: "js" },
     { fileName: "harbour-app-b2.js", content: 'const t="rain-stone-garden";', type: "js" },
     { fileName: "KeyList-d6.js", content: 'const t="pine-wind-mole";', type: "js" },
+    { fileName: "PortolanStrip-f7.js", content: 'const t="pine-wind-mole";', type: "js" },
     { fileName: "mount-c3.js", content: 'registerProcessor("limiter", {}); const t="layer-c-water";', type: "js" },
     { fileName: "ambience-d4.js", content: 'pharos-lookahead-limiter', type: "js" },
     { fileName: "other-e5.js", content: 'pine-wind-mole', type: "js" },
   ], "/definitely/missing/dist");
-  assert.equal(dirtyCoreIsolation.errors.length, 5);
+  assert.equal(dirtyCoreIsolation.errors.length, 6);
   assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("index-a1.js") && error.includes("audio-limiter.worklet")), true);
   assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("harbour-app-b2.js") && error.includes("rain-stone-garden")), true);
   assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("KeyList-d6.js") && error.includes("pine-wind-mole")), true);
+  assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("PortolanStrip-f7.js") && error.includes("pine-wind-mole")), true);
   assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("registerProcessor")), true);
   assert.equal(dirtyCoreIsolation.errors.some((error) => error.includes("mount-c3.js") && error.includes("layer-c-water")), true);
-  assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "mount-c3.js"]);
+  assert.deepEqual(dirtyCoreIsolation.checked, ["index-a1.js", "harbour-app-b2.js", "KeyList-d6.js", "PortolanStrip-f7.js", "mount-c3.js"]);
 
   // Every forbidden marker survives Terser as a string literal; minified core chunks (mangled identifiers,
   // unchanged strings) must still be rejected.
@@ -2702,7 +2712,7 @@ test("core audio isolation", () => {
 
   assert.deepEqual(checkCoreAudioIsolation([{ fileName: "renamed-core.js", content: "", type: "js" }], "/definitely/missing/dist"), {
     checked: [],
-    errors: ["No core JS chunk (index, harbour-app, KeyList, mount) was found, so core audio isolation was not checked."],
+    errors: ["No core JS chunk (index, harbour-app, KeyList, PortolanStrip, mount) was found, so core audio isolation was not checked."],
   });
   const missingCorePathIsolation = checkCoreAudioIsolation([
     { fileName: "harbour-app-missing.js", path: "/definitely/missing/harbour-app-missing.js", type: "js" },

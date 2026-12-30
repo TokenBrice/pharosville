@@ -533,7 +533,8 @@ export class HarbourSim {
   transaction(apply: () => void): () => void {
     const events: SimEvent[] = [], listeners = this.listeners;
     const before = { ...this };
-    const slots = this.layout.slots.slice(), pose = structuredClone(this.pose), tugs = structuredClone(this.tugs);
+    // (a model with another boat count reallocates the probe's arrays as well as the shown pose's)
+    const slots = this.layout.slots.slice(), pose = structuredClone(this.pose), probe = structuredClone(this.probe), tugs = structuredClone(this.tugs);
     const stats = { ...this.stats }, wind = { strength: this.wind.strength, veer: this.wind.veer };
     const unavailable = new Set(this.routeUnavailable);
     this.prefetch = this.prefetch.slice(); this.prefetchKeys = new Set(this.prefetchKeys);
@@ -550,7 +551,7 @@ export class HarbourSim {
     catch (error) {
       Object.assign(this, before);
       restoreSeparation();
-      Object.assign(this.pose, pose); Object.assign(this.tugs, tugs);
+      Object.assign(this.pose, pose); Object.assign(this.probe, probe); Object.assign(this.tugs, tugs);
       Object.assign(this.stats, stats); Object.assign(this.wind, wind);
       this.layout.slots.splice(0, this.layout.slots.length, ...slots);
       this.routeUnavailable.clear();

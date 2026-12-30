@@ -54,6 +54,7 @@ const C04_MODULES = [
   "weather/precip.ts",
   "world/shaders/woodblock.ts",
   "world/waterfalls.ts",
+  "lights/lights-shaders.ts",
   "engine/woodblock-post.ts",
   "engine/hidden-keyline.ts",
   "sky/woodblock-sky.ts",

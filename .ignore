@@ -19,9 +19,5 @@
 /src/harbour/data/layout.json
 /tests/fixtures/overlap-*.json
 
-# Vendored upstream bulk catalog (remove these 2 lines once W2A-04-13 deletes them)
-/shared/data/stablecoins/coins/
-/shared/data/stablecoins/coins.generated.json
-
 # Generated SHA-256 shader-recipe hash lockfile (2,216 lines)
 /src/harbour/engine/shader-identity.json

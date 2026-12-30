@@ -442,7 +442,8 @@ export class Separation {
    * far it replaces the give-way rules. (One closure, so that its many small steps share plain locals.)
    */
   private titanWays(): (k: number, at: Second) => void {
-    const { rt, layout: L, titans, wind, laneX, laneZ, worst } = this, contact = f64(4);
+    // (never `rt`: a transaction swaps the hulls under this closure, so each step reads this.rt afresh)
+    const { layout: L, titans, wind, laneX, laneZ, worst } = this, contact = f64(4);
     // where each lies second by second (x, z, heading, state), her detours, and what both were worked out from
     const seconds = new Map<number, number[][]>();
     let ways: Detour[][] = [], key0 = "";
@@ -513,7 +514,7 @@ export class Separation {
      * bow vector times length, the distance that touches, and 1 + her rank. `detoured`: each on her own detour.
      */
     const rivals = (q: number, k: number, out: number[][], detoured: boolean): number[][] => {
-      const at = titansAt(k);
+      const rt = this.rt, at = titansAt(k);
       for (let o = 0; o < titans.length; o++) {
         const [x, z, own, state] = at[o], { loa, beam } = rt[titans[o]];
         if (o === q || state === 2 || (state === 1 && o > q)) continue;
@@ -525,7 +526,7 @@ export class Separation {
 
     /** Does Titan q's own course at second k nearly touch one of them? */
     const titanClose = (q: number, k: number): boolean => {
-      const [x, z, h] = titansAt(k)[q];
+      const rt = this.rt, [x, z, h] = titansAt(k)[q];
       return rivals(q, k, [], false).some((o) => gapTo(rt[titans[q]].loa, x, z, h, o) < DETOUR_NEAR);
     };
 
@@ -559,7 +560,7 @@ export class Separation {
      * plan alone says, so a path still on its way changes nothing.
      */
     const obstaclesFor = (q: number, k: number, boats: readonly number[]): number[][] => {
-      const out: number[][] = [], [X, Z] = titansAt(k)[q], me = rt[titans[q]], near = me.loa * SEP_K[4] + 24;
+      const rt = this.rt, out: number[][] = [], [X, Z] = titansAt(k)[q], me = rt[titans[q]], near = me.loa * SEP_K[4] + 24;
       const p = this.out;
       this.sim.setPoseTime(k * KNOT_S);
       for (const j of boats) {
@@ -580,7 +581,7 @@ export class Separation {
      * (plan, a, b), so a cold seek into the middle finds the same detour.
      */
     const solveDetour = (q: number, a: number, b: number): Detour => {
-      const n = b - a + 1, r = rt[titans[q]], hard = L.hard;
+      const rt = this.rt, n = b - a + 1, r = rt[titans[q]], hard = L.hard;
       const lever = r.loa * DETOUR_LEVER, twist = 1 / (lever * lever);
       const way: Detour = { a, b, x: f64(n), z: f64(n), turn: f64(n), pending: false, paths: this.sim.pathVersion(), atA: false, atB: false, others: [] };
       for (let o = 0; o < q; o++) if (titanState(o, a + (n >> 1)) === 1) way.others.push(o);

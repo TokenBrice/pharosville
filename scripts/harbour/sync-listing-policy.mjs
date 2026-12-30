@@ -78,7 +78,6 @@ export function buildListingPolicy({ registry, listingDecisions, reservesById = 
   const variantIdSet = new Set();
   const frozenIdSet = new Set();
   const activeNonFundCoins = [];
-  const activeNonFundIdSet = new Set();
   const activeCoreIdSet = new Set();
 
   for (const coin of byId.values()) {
@@ -93,7 +92,6 @@ export function buildListingPolicy({ registry, listingDecisions, reservesById = 
       fundIdSet.add(coin.id);
     } else if (ACTIVE_NON_FUND_CLASSES.has(cls)) {
       activeNonFundCoins.push(coin);
-      activeNonFundIdSet.add(coin.id);
       if (cls === "core-stablecoin") activeCoreIdSet.add(coin.id);
       if (cls === "review-hold") reviewHoldIdSet.add(coin.id);
       if (cls === "stablecoin-variant") variantIdSet.add(coin.id);

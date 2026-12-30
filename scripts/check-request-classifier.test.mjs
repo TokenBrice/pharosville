@@ -32,7 +32,7 @@ for (const prefix of ["poster-", "poster-night-"]) for (const size of [960, 1600
 }
 assert.equal(classify("/harbour/poster-night-800.webp"), true);
 const forbidden = [
-  ...["vendor-rendering", "vendor-react", "harbour-app", "react-entry", "mount", "DetailPanels", "KeyList", "vendor-zod",
+  ...["vendor-rendering", "vendor-react", "harbour-app", "react-entry", "mount", "DetailPanels", "KeyList", "PortolanStrip", "washi", "vendor-zod",
     "ambience", "music", "feed", "audio-shared", "audio-limiter.worklet", "audio-reverb.worklet", "sounding-stone",
     "unplayed-names", "cemetery-narratives", "cemetery-summary"].map((name) => `/assets/${name}-Ab1_2-x.js`),
   "/node_modules/.vite/deps/react-dom_client.js", "/node_modules/.vite/deps/react_jsx-runtime.js", "/node_modules/.vite/deps/three.js",

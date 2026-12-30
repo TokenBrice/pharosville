@@ -149,12 +149,20 @@ export async function freezeCapture({ elapsed, epoch, closest, band, filmstrip, 
     for (let i = 0; i < 4; i++) for (const system of e.systems) if (system.name === "readings" || system.name === "fleet" || system.name === "civic") system.update({ ...frame, delta: 120 }, e.ctx);
   } finally { clocks.forEach((clock, i) => { clock.step = steps[i]; clock.time = elapsed; }); }
   // Canonical initial wake history (zero trail at a held instant); live hull contact is rebuilt below.
-  const renderer = e.ctx.renderer, wake = e.ctx.services.get("wake"), target = renderer.getRenderTarget();
-  const clear = renderer.getClearColor(e.ctx.uniforms.uSunColor.value.clone()), alpha = renderer.getClearAlpha();
-  renderer.setClearColor(0x000000, 0);
-  for (const rt of [...wake.hist, wake.liveRT]) { renderer.setRenderTarget(rt); renderer.clear(true, false, false); }
-  renderer.setRenderTarget(target); renderer.setClearColor(clear, alpha);
-  wake.count = 0;
+  const renderer = e.ctx.renderer, wakeService = e.ctx.services.get("wake");
+  if (typeof wakeService?.clear === "function") wakeService.clear(renderer);
+  else {
+    // Older builds have no clear() on the service: reach the ocean's own field (liveRT is null in rgba16f mode).
+    const wake = ocean.wake;
+    if (!wake?.hist) throw new Error("Golden wake contract changed; update capture controls, do not accept a trailing still");
+    const target = renderer.getRenderTarget(), alpha = renderer.getClearAlpha();
+    const clear = renderer.getClearColor(e.ctx.uniforms.uSunColor.value.clone());
+    try {
+      renderer.setClearColor(0x000000, 0);
+      for (const rt of [...wake.hist, wake.liveRT].filter(Boolean)) { renderer.setRenderTarget(rt); renderer.clear(true, false, false); }
+    } finally { renderer.setRenderTarget(target); renderer.setClearColor(clear, alpha); }
+    wake.count = 0;
+  }
   let stamp = performance.now(), currentFrame = 0;
   let hasRendered = false;
   e.clock.last = stamp;
