@@ -9,6 +9,7 @@
  */
 import layoutJson from "../../src/harbour/data/layout.json";
 import type { AmbienceInputs } from "../../src/harbour/audio/ambience";
+import { MONUMENT_TINT } from "../../src/harbour/audio/feed";
 import { gust as gustAt } from "../../src/harbour/weather/gust";
 
 type Vec2 = [number, number];
@@ -49,7 +50,7 @@ interface LayoutV3Like {
   landmarks?: Array<{ id: string; position: Vec3 }>;
   lights?: Array<{ kind: string; position: Vec3 }>;
   waterfalls?: WaterfallLike[];
-  archipelago?: { digest?: string; portMonuments?: Array<{ position: Vec3 }> };
+  archipelago?: { digest?: string; portMonuments?: Array<{ position: Vec3; archetype: string }> };
 }
 
 const L = layoutJson as unknown as LayoutV3Like;
@@ -227,6 +228,11 @@ function islandTreeAnchor(isl: IslandLike): Vec2 | null {
   return (best ? polygonCentroid(best) : null) ?? islandCentre(isl);
 }
 
+export function cragYawRad(rotationY: number | undefined, baseYawDeg = 0): number {
+  return rotationY ?? (baseYawDeg * Math.PI) / 180;
+}
+
+const cragYaw = cragYawRad(L.pharos?.rotationY, L.camera.baseYawDeg);
 const pharosPosition: Vec3 | null = L.pharos?.position ?? L.landmarks?.find((l) => l.id === "pharos")?.position ?? null;
 const shoalsPoly = L.zones?.shoals?.polygon ?? [];
 const covePoly = L.zones?.wreckCove?.polygon ?? [];
@@ -236,7 +242,7 @@ const vertexMean = (pts: readonly Vec2[]): Vec2 | null => {
   for (let i = 0; i < pts.length; i++) { x += pts[i][0]; z += pts[i][1]; }
   return [x / pts.length, z / pts.length];
 };
-const reefPoint: Vec2 | null = shoalsPoly.length ? polygonCentroid(shoalsPoly) : null;
+const reefPoint = vertexMean(shoalsPoly);
 // Wreck Cove listens at the memorial arc (its posts are the cove's centre of attention), mirroring feed.ts;
 // fallback is the zone polygon's vertex mean.
 const coveArc = L.zones?.wreckCove?.memorialArc ?? [];
@@ -260,13 +266,12 @@ const berths: Vec2[] = (L.piers ?? []).flatMap((p) => (p.berths ?? []).map((b) =
 const townPoints: Vec2[] = (L.lights ?? []).filter((l) => l.kind === "window").map((l) => [l.position[0], l.position[2]] as Vec2);
 const waterfallPoints: Vec3[] = (L.waterfalls ?? []).map((w) => w.mistOrigin ?? w.bottom ?? w.top);
 const gardenIsland = (L.islands ?? []).find((i) => i.id === "stroll-garden");
-const gardenHole = gardenIsland?.land?.[0]?.holes?.[0];
-const gardenPoint: Vec2 | null = gardenHole?.length
-  ? polygonCentroid(gardenHole)
-  : gardenIsland ? [gardenIsland.center[0], gardenIsland.center[1]] : null;
-const reservePoly = L.zones?.reserveAnchorage?.polygon ?? [];
-const reservePoint: Vec2 | null = reservePoly.length ? polygonCentroid(reservePoly) : null;
-const monumentPoints: Vec3[] = (L.archipelago?.portMonuments ?? []).map((m) => m.position);
+const gardenHole = gardenIsland?.land?.flatMap((p) => p.holes ?? []).find((h) => h.length >= 3);
+const gardenPoint = gardenHole ? vertexMean(gardenHole) : gardenIsland ? islandCentre(gardenIsland) : null;
+const reservePoint = vertexMean(L.zones?.reserveAnchorage?.polygon ?? []);
+const monuments = L.archipelago?.portMonuments ?? [];
+const monumentPoints = monuments.map((m) => m.position);
+const archPoints = (L.lights ?? []).filter((l) => l.kind === "arch_lamp").map((l) => l.position);
 const treePoints: Vec2[] = (() => {
   const out: Vec2[] = [];
   if (gardenIsland) {
@@ -325,25 +330,25 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
   const townBack = townPoints.length ? back(hit[0], hit[1]) : 0;
   const treeDist = treePoints.length ? nearest(lx, lz, treePoints) : Infinity;
   const treePan = treePoints.length ? pan(hit[0], hit[1]) : 0;
-  const nearest3 = (pts: readonly Vec3[], ref: number): { near: number; pan: number } | null => {
-    let best: Vec3 | null = null, bd = Infinity;
+  const nearest3 = (pts: readonly Vec3[], ref: number) => {
+    let best = -1, bd = Infinity;
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
       const dd = Math.hypot(p[0] - lx, p[2] - lz);
-      if (dd < bd) { bd = dd; best = p; }
+      if (dd < bd) { bd = dd; best = i; }
     }
-    return best ? { near: near(bd, ly - best[1], ref), pan: pan(best[0], best[2]) } : null;
+    const point = pts[best];
+    return point ? { near: near(bd, ly - point[1], ref), pan: pan(point[0], point[2]), index: best } : null;
   };
-  const wf = waterfallPoints.length ? nearest3(waterfallPoints, 140) : null;
-  const waterfallNear = wf ? wf.near : 0;
-  const waterfallPan = wf ? wf.pan : 0;
+  const wf = nearest3(waterfallPoints, 140);
+  const other = wf && waterfallPoints.length > 1 ? waterfallPoints[wf.index === 0 ? 1 : 0] : null;
+  const waterfallNear = wf?.near ?? 0;
+  const totalNear = waterfallNear + panel(other, 140);
   const gardenNear = gardenPoint ? near(Math.hypot(gardenPoint[0] - lx, gardenPoint[1] - lz), ly, 120) : 0;
   const gardenPan = gardenPoint ? pan(gardenPoint[0], gardenPoint[1]) : 0;
   const reserveNear = reservePoint ? near(Math.hypot(reservePoint[0] - lx, reservePoint[1] - lz), ly, 160) : 0;
   const reservePan = reservePoint ? pan(reservePoint[0], reservePoint[1]) : 0;
-  const m3 = monumentPoints.length ? nearest3(monumentPoints, 140) : null;
-  const monumentNear = m3 ? m3.near : 0;
-  const monumentPan = m3 ? m3.pan : 0;
+  const monument = nearest3(monumentPoints, 140);
   const shore = landRings.length ? near(dc, ly, 150) : 0.4;
   const landNear = onLand ? near(0, ly, 170) : 0.4 * shore;
   const inputs: AmbienceInputs = {
@@ -400,13 +405,19 @@ function ambienceInputs(target: Vec3, eye: Vec3, yawRad: number, gustT0: number)
     deepAttention: 1,
     shoreBack: landRings.length ? back(cx, cz) : 0,
     waterfall: waterfallNear,
-    waterfallPan,
+    waterfallPan: wf?.pan ?? 0,
+    ...(other && {
+      waterfallPan2: pan(other[0], other[2]),
+      waterfallBalance: totalNear > 1e-6 ? waterfallNear / totalNear : 0.5,
+    }),
     garden: gardenNear,
     gardenPan,
     reserve: reserveNear,
     reservePan,
-    monument: monumentNear,
-    monumentPan,
+    monument: monument?.near ?? 0,
+    monumentPan: monument?.pan ?? 0,
+    monumentTint: monument ? MONUMENT_TINT[monuments[monument.index].archetype] ?? 0 : 0,
+    arch: nearest3(archPoints, 60)?.near ?? 0,
     precipGate: 0,
     recovery: false,
     dewsKnown: true,
@@ -435,6 +446,8 @@ export interface V3Snapshot {
   zoom: number;
   right: Vec2;
   forward: Vec2;
+  /** Layout heading of the Pharos Crag focus camera, in radians. */
+  cragYaw: number;
   downwind: Vec2;
   gustT0: number;
   beam: V3BeamConstants;
@@ -473,7 +486,7 @@ function presetSnapshot(name: SnapshotName, presetNames: string[]): V3Snapshot {
   const a = ambienceInputs(target, eye, yaw, baseGustT0);
   return {
     name, kind: "preset", preset: presetName, target, eye, ear: a.ear, zoom: a.zoom, right: a.right, forward: a.forward,
-    downwind: [downwind[0], downwind[1]], gustT0: baseGustT0, beam: beamFor(eye), inputs: a.inputs, focus: null,
+    cragYaw, downwind: [downwind[0], downwind[1]], gustT0: baseGustT0, beam: beamFor(eye), inputs: a.inputs, focus: null,
     layoutDigest: LAYOUT_V3_DIGEST,
   };
 }
@@ -490,7 +503,7 @@ function focusSnapshot(name: SnapshotName, id: string, label: string, anchor: Ve
   const a = ambienceInputs(target, eye, yaw, gustT0);
   return {
     name, kind: "focus", preset: null, target, eye, ear: a.ear, zoom: a.zoom, right: a.right, forward: a.forward,
-    downwind: [downwind[0], downwind[1]], gustT0, beam: beamFor(eye), inputs: a.inputs,
+    cragYaw, downwind: [downwind[0], downwind[1]], gustT0, beam: beamFor(eye), inputs: a.inputs,
     focus: { id, label, position: [round(anchor[0], 3), round(anchor[1], 3)], ...(waterfall ? { waterfall } : {}) },
     layoutDigest: LAYOUT_V3_DIGEST,
   };
@@ -535,7 +548,6 @@ function buildSnapshots(): Record<SnapshotName, V3Snapshot> {
   const pharosPos: Vec3 = pharosPosition ?? [0, 0, 0];
   const cragAnchor: Vec2 = [pharosPos[0], pharosPos[2]];
   const cragSpan = spanOf(cragIsland) || 140;
-  const cragYaw = (L.pharos?.rotationY ?? L.camera.baseYawDeg ?? 0) * (Math.PI / 180);
   const cragPitch = clamp((Math.atan2(maxElevationOf(cragIsland) || pharosPos[1], cragSpan * 0.45 * 0.35) * 180) / Math.PI, 12, 45);
   const pharosCrag = focusSnapshot("pharos-crag", "pharos-crag", "Pharos Crag", cragAnchor, pharosPos[1], cragYaw, cragPitch, cragSpan * 0.45);
 
@@ -548,7 +560,7 @@ function maxElevationOf(island: IslandLike | undefined): number {
 
 export const V3_SNAPSHOTS: Record<SnapshotName, V3Snapshot> = buildSnapshots();
 
-/** A compact serialisable receipt, written by `npm run audio:snapshot` and `mix-report --snapshot`. */
+/** A compact receipt printed by `audio:snapshot -- --json` and written by `mix-report --snapshot`. */
 export function snapshotReceipt(): Record<string, unknown> {
   return {
     schema: "pharosville.audio.v3-snapshots/1",
@@ -560,7 +572,11 @@ export function snapshotReceipt(): Record<string, unknown> {
     beam: { period: beamPeriod, reach: round(beamReach, 4) },
     snapshots: Object.fromEntries((Object.entries(V3_SNAPSHOTS) as Array<[SnapshotName, V3Snapshot]>).map(([name, s]) => [name, {
       kind: s.kind, preset: s.preset, target: s.target, eye: s.eye, ear: s.ear, zoom: s.zoom, downwind: s.downwind, gustT0: s.gustT0,
-      beam: s.beam, focus: s.focus,
+      cragYaw: s.cragYaw, beam: s.beam, focus: s.focus,
+      inputs: {
+        waterfallPan2: s.inputs.waterfallPan2, waterfallBalance: s.inputs.waterfallBalance,
+        monumentTint: s.inputs.monumentTint, arch: s.inputs.arch,
+      },
     }])),
   };
 }

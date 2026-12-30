@@ -16,7 +16,7 @@ import { runScoreSim } from "../../../scripts/audio/score-sim.mjs";
 import { AUDIO_GATE_SCENES } from "../../../scripts/pharosville/validate-deploy-gate.mjs";
 import {
   LAYOUT_V3_CANONICAL_DIGEST, LAYOUT_V3_DIGEST, PINNED_LAYOUT_V3_CANONICAL_DIGEST, PINNED_LAYOUT_V3_DIGEST,
-  SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, polygonCentroid, sha256Hex, verifyLayoutDigest,
+  SNAPSHOT_NAMES, V3_SNAPSHOTS, canonicalLayoutJson, cragYawRad, polygonCentroid, sha256Hex, snapshotReceipt, verifyLayoutDigest,
 } from "../../../scripts/audio/v3-snapshots.mjs";
 import layout from "../data/layout.json";
 import { gust } from "../weather/gust";
@@ -614,16 +614,36 @@ describe("offline mix gate: v3 snapshots", () => {
     }
   });
 
-  it("matches Feeder spatial proximity and pan inputs on every v3 snapshot (outer coasts, islandTreeAnchor, gust)", () => {
+  it("keeps the Pharos rotation in radians and converts only the camera fallback from degrees", () => {
+    // The pinned layout has zero rotation, which would hide a second degrees-to-radians conversion.
+    expect(cragYawRad(-Math.PI / 3, 90)).toBe(-Math.PI / 3);
+    expect(cragYawRad(0, 90)).toBe(0);
+    expect(cragYawRad(undefined, 90)).toBeCloseTo(Math.PI / 2, 12);
+    const crag = V3_SNAPSHOTS["pharos-crag"];
+    expect(crag.right[0]).toBeCloseTo(Math.cos(layout.pharos.rotationY), 12);
+    expect(crag.right[1]).toBeCloseTo(-Math.sin(layout.pharos.rotationY), 12);
+  });
+
+  it("hears the arch at Heart and Waterline, the canal monument at Waterline and both falls from Stroll Garden", () => {
+    expect(V3_SNAPSHOTS.heart.inputs.arch).toBe(1);
+    expect(V3_SNAPSHOTS.waterline.inputs).toMatchObject({ arch: 1, monumentTint: 0.8 });
+    expect(V3_SNAPSHOTS["stroll-garden"].inputs.waterfallBalance).toBeCloseTo(0.8504, 4);
+  });
+
+  it("matches Feeder spatial inputs and records the crag yaw on every v3 snapshot", () => {
     const noop = () => {};
     const keys = [
       "zoom", "shore", "shorePan", "shoreBack", "harbour", "reef", "reefPan", "reefBack", "fire", "firePan",
       "mint", "mintPan", "mintBack", "burn", "burnPan", "burnBack", "cove", "covePan", "ship", "shipPan", "shipBack",
       "town", "townPan", "townBack", "trees", "treesPan", "land", "waterfall", "waterfallPan",
-      "garden", "gardenPan", "reserve", "reservePan", "monument", "monumentPan", "paw",
+      "waterfallPan2", "waterfallBalance", "garden", "gardenPan", "reserve", "reservePan",
+      "monument", "monumentPan", "monumentTint", "arch", "paw",
     ] as const;
+    const receipt = snapshotReceipt();
     for (const name of SNAPSHOT_NAMES) {
       const s = V3_SNAPSHOTS[name];
+      expect(Number.isFinite(s.cragYaw), `${name}.cragYaw`).toBe(true);
+      expect(s.cragYaw).toBe(layout.pharos.rotationY);
       const [rx, rz] = s.right, [fx, fz] = s.forward;
       const ctx = {
         services: new Map<string, unknown>([
@@ -651,8 +671,13 @@ describe("offline mix gate: v3 snapshots", () => {
       const fed = feeder.feed(0);
       feeder.dispose();
       for (const k of keys) {
+        expect(Number.isFinite(s.inputs[k]), `${name}.${k}`).toBe(true);
         expect(s.inputs[k], `${name}.${k}`).toBeCloseTo(fed[k] as number, 6);
       }
+      const { waterfallPan2, waterfallBalance, monumentTint, arch } = s.inputs;
+      expect(receipt.snapshots).toMatchObject({
+        [name]: { cragYaw: s.cragYaw, inputs: { waterfallPan2, waterfallBalance, monumentTint, arch } },
+      });
     }
   });
 });
