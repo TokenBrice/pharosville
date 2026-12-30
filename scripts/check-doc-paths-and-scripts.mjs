@@ -60,9 +60,7 @@ export function listTrackedMarkdownFiles(repoRoot = process.cwd()) {
     .toString("utf8")
     .split("\0")
     .filter(Boolean)
-    .filter((path) => existsSync(resolve(repoRoot, path)))
-    // Design specs here describe files before they exist, so their paths are not checked.
-    .filter((path) => !path.startsWith("docs/superpowers/"));
+    .filter((path) => existsSync(resolve(repoRoot, path)));
 }
 
 export function findDocumentedNpmRunCommands(text) {

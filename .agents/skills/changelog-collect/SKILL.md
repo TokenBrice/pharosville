@@ -36,10 +36,11 @@ version and date are confirmed. Never invent either.
 ## Prepare and check a version
 
 For a release PR, use `## vX.Y.Z - YYYY-MM-DD - Title` in newest-first order.
-Update `src/content/pharosville-version.ts` and mirror the entry in
-`src/content/pharosville-changelog.ts` while that file is maintained.
-Run `npm run check:release-contract`, then `npm run docs:runtime-facts` and
-review the generated diff. Run `npm run typecheck` for TypeScript changes.
+Register the version and update `PHAROSVILLE_LATEST_VERSION` in
+`src/content/pharosville-version.ts`. Run `npm run check:release-contract`,
+then `npm run docs:runtime-facts`. Review the generated changes to
+`docs/pharosville/RUNTIME_FACTS.md` and commit all three files together.
+Run `npm run typecheck` for TypeScript changes.
 
 Check every edit with `git diff --check` and the smallest relevant tests.
 Follow `docs/pharosville/RELEASES.md` for `npm run validate:release` and

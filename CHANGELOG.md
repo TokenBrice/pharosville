@@ -1,6 +1,6 @@
 # Changelog
 
-PharosVille release notes are collected from commit history and mirrored into the in-app changelog panel. A version is published only when the protected workflow also creates its semantic tag and GitHub Release; see `docs/pharosville/RELEASES.md`.
+This changelog is the source of PharosVille release notes, collected from commit history. The [protected release workflow](docs/pharosville/RELEASES.md) publishes each version by creating its semantic tag and GitHub Release.
 
 ## v2.3.0 - 2026-12-20 - Prism and Tide
 

@@ -5,8 +5,9 @@ Last updated: 2026-12-30
 This is the canonical runbook for versioned releases. A PharosVille version is
 released only when all three records exist and agree:
 
-1. A `CHANGELOG.md` entry mirrored by `src/content/pharosville-changelog.ts` and
-   `src/content/pharosville-version.ts`.
+1. A `CHANGELOG.md` entry whose version matches the registry in
+   `src/content/pharosville-version.ts` and the generated release facts in
+   `docs/pharosville/RUNTIME_FACTS.md`.
 2. A semantic Git tag (`vMAJOR.MINOR.PATCH`) on a commit from `main`.
 3. A published GitHub Release created by `.github/workflows/release.yml`.
 
@@ -17,8 +18,7 @@ A feature branch that collects notes before a version exists writes them under
 a non-version heading such as `## Unreleased - Hour Print`. The release
 contract reads only `## vX.Y.Z - YYYY-MM-DD - Title` headings
 (`scripts/pharosville/release-contract.mjs`), so an unreleased section is
-ignored until the release PR renames it and mirrors it into the in-app
-changelog and version files.
+ignored until the release PR gives it a versioned heading.
 
 ## Non-Bypass Rules
 
@@ -26,7 +26,7 @@ changelog and version files.
   `gh release create` for a normal release.
 - Do not use a direct Wrangler deploy as a substitute for the protected
   release path.
-- Do not add a released version to only one changelog surface.
+- Keep release notes in `CHANGELOG.md` only.
 - Do not reuse or move an existing semantic tag.
 - Historical backfill is operator-only and must use the workflow operation
   documented below.
@@ -34,12 +34,14 @@ changelog and version files.
 ## Normal Release
 
 1. Create a `release/vX.Y.Z` branch from current `main`.
-2. Update `CHANGELOG.md`, `src/content/pharosville-changelog.ts`, and
-   `src/content/pharosville-version.ts` in the release pull request.
-3. Run focused checks while editing. The version bump changes
-   `RUNTIME_FACTS.md`, so regenerate it (and commit it) before validating:
+2. Add the newest entry at the top of `CHANGELOG.md`. Register the version
+   in `src/content/pharosville-version.ts` and point `PHAROSVILLE_LATEST_VERSION`
+   to the new entry.
+3. Check the release contract, regenerate `docs/pharosville/RUNTIME_FACTS.md`
+   and validate the release. Review and commit all three files together.
 
    ```bash
+   npm run check:release-contract
    npm run docs:runtime-facts
    npm run validate:release
    ```
