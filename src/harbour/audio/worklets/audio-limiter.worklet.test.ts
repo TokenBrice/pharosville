@@ -250,3 +250,14 @@ describe("audio limiter worklet CSP source contract", () => {
     expect(source).not.toMatch(/^\s*import\b/m);
   });
 });
+
+describe("pharos lookahead limiter boundaries", () => {
+  it.each([NaN, Infinity, -1, 0])("falls back to the specified lookahead for %s seconds and stays finite", (sec) => {
+    const limiter = new LookaheadLimiter(SAMPLE_RATE, { lookaheadSeconds: sec } as never);
+    expect(limiter.lookaheadSamples).toBeGreaterThan(0);
+    expect(limiter.lookaheadSamples).toBeLessThanOrEqual(Math.round(SAMPLE_RATE * LIMITER_LOOKAHEAD_SECONDS));
+    const out = runBlocks(limiter, [new Float32Array(1024).fill(2), new Float32Array(1024).fill(2)]);
+    expect(allFinite(out[0]!)).toBe(true);
+    expect(peakOf(out)).toBeLessThanOrEqual(LIMITER_CEILING + 1e-6);
+  });
+});

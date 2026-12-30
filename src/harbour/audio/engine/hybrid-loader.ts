@@ -49,6 +49,8 @@ export interface HybridLoaderOptions {
   readonly enabled?: boolean;
   readonly maxBytes?: number;
   readonly onReady?: (id: string, entry: HybridManifestEntry) => void;
+  /** A sample evicted while still read: its bytes stay on the ledger until every reader lets go, so stop them now. */
+  readonly onEvict?: (id: string) => void;
 }
 
 export interface HybridSampleStore {
@@ -64,6 +66,8 @@ export interface HybridSampleStore {
   materialize(ids: readonly string[]): void;
   prefetchTier(tier: HybridTier): Promise<void>;
   setPinned(id: string, pinned: boolean): void;
+  /** A source starts reading a cached sample; call the result (idempotent) once it has stopped. Null when not cached. */
+  acquire?(id: string): (() => void) | null;
   evict(id: string): void;
   /** Evict the oldest unpinned cached sample (e.g. when a data-coupled clip needs PCM room). */
   evictOldest?(): boolean;
@@ -179,6 +183,9 @@ export function createHybridLoader(
   const cache = new Map<string, AudioBuffer>();
   const pinned = new Set<string>();
   const listeners = new Set<(id: string, entry: HybridManifestEntry) => void>();
+  /** Live sources per buffer, and the bytes of buffers evicted under them: still held, so still counted. */
+  const readers = new Map<AudioBuffer, number>();
+  const lingering = new Map<AudioBuffer, number>();
   let bytes = 0;
 
   function reserveWithLru(id: string, size: number): boolean {
@@ -190,7 +197,8 @@ export function createHybridLoader(
     while (next > maxBytes || !ledger.reserveExternal(ledgerKey, next)) {
       const candidate = candidates.next();
       if (candidate.done) return false;
-      if (pinned.has(candidate.value)) continue;
+      // (a sample still sounding frees nothing yet)
+      if (pinned.has(candidate.value) || readers.has(cache.get(candidate.value)!)) continue;
       victims.push(candidate.value);
       next -= reserved.get(candidate.value)!;
     }
@@ -207,9 +215,24 @@ export function createHybridLoader(
     const size = reserved.get(id);
     if (size === undefined) return;
     reserved.delete(id);
+    free(size);
+  }
+
+  function free(size: number): void {
     bytes -= size;
     if (bytes) ledger.reserveExternal(ledgerKey, bytes);
     else ledger.releaseExternal(ledgerKey);
+  }
+
+  /** Drops a cached sample. A buffer still read moves to `lingering`: the budget never undercounts live PCM. */
+  function drop(id: string): void {
+    const buf = cache.get(id);
+    if (!buf) return;
+    cache.delete(id);
+    if (!readers.has(buf)) { release(id); return; }
+    lingering.set(buf, reserved.get(id)!);
+    reserved.delete(id);
+    opts.onEvict?.(id);
   }
 
   function publish(e: HybridManifestEntry, decoded: AudioBuffer): void {
@@ -232,14 +255,25 @@ export function createHybridLoader(
     }
   }
 
+  const decoders = new Map<string, BaseAudioContext>();
+  /** One decoder per format: Chromium limits how many contexts a page may hold. */
+  function decoderFor(e: HybridManifestEntry): BaseAudioContext {
+    const key = `${e.channels}:${e.sampleRate}`;
+    let decoder = decoders.get(key);
+    if (!decoder) {
+      try { decoder = new OfflineAudioContext(e.channels, 1, e.sampleRate); } catch { decoder = ac; }
+      decoders.set(key, decoder);
+    }
+    return decoder;
+  }
+
   async function download(e: HybridManifestEntry, signal: AbortSignal): Promise<void> {
     try {
       const response = await fetchLocal(e.path, signal);
       if (!response.ok || signal.aborted) return;
       const data = await response.arrayBuffer();
       if (signal.aborted) return;
-      const decoder = typeof OfflineAudioContext !== "undefined"
-        ? new OfflineAudioContext(e.channels, 1, e.sampleRate) : ac;
+      const decoder = decoderFor(e);
       const targetSr = decoder === ac ? ac.sampleRate : e.sampleRate;
       const estimate = Math.ceil(e.durationSec * targetSr + e.delaySamples) * e.channels * 4;
       if (!reserveWithLru(e.id, estimate)) return;
@@ -332,18 +366,32 @@ export function createHybridLoader(
       if (pin) pinned.add(id);
       else pinned.delete(id);
     },
+    acquire(id) {
+      const buf = cache.get(id);
+      if (!buf) return null;
+      readers.set(buf, (readers.get(buf) ?? 0) + 1);
+      let open = true;
+      return () => {
+        if (!open || disposed) return;
+        open = false;
+        const left = readers.get(buf)! - 1;
+        if (left) { readers.set(buf, left); return; }
+        readers.delete(buf);
+        const size = lingering.get(buf);
+        if (lingering.delete(buf)) free(size!);
+      };
+    },
     evict(id) {
       pinned.delete(id);
-      if (cache.delete(id)) release(id);
+      drop(id);
     },
     evictOldest() {
-      for (const id of cache.keys()) {
-        if (pinned.has(id)) continue;
-        cache.delete(id);
-        release(id);
-        return true;
-      }
-      return false;
+      const spare = [...cache.keys()].filter((id) => !pinned.has(id)), before = bytes;
+      // an idle sample frees its room at once; one still sounding only when its last reader stops
+      const id = spare.find((k) => !readers.has(cache.get(k)!)) ?? spare[0];
+      if (id === undefined) return false;
+      drop(id);
+      return bytes < before;
     },
     setPaused(value) {
       if (disposed || paused === value) return;
@@ -364,6 +412,9 @@ export function createHybridLoader(
       cache.clear();
       pinned.clear();
       reserved.clear();
+      readers.clear();
+      lingering.clear();
+      decoders.clear();
       bytes = 0;
       ledger.releaseExternal(ledgerKey);
     },

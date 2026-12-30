@@ -39,8 +39,8 @@ export const noiseOf = (r: Rng, sr: number): (() => number) => {
 export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 export const range = (r: Rng, a: number, b: number): number => a + (b - a) * r();
 export const logRange = (r: Rng, a: number, b: number): number => a * Math.pow(b / a, r());
-export const clamp01 = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x);
-export const smoothstep = (x: number): number => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+export const clamp01 = (x: number): number => (x > 0 ? (x < 1 ? x : 1) : 0);
+export const smoothstep = (x: number): number => (x > 0 ? (x < 1 ? x * x * (3 - 2 * x) : 1) : 0);
 /** One-pole smoothing coefficient for cutoff `fc` (y += k · (x − y)). */
 export const onePole = (fc: number, sr: number): number => 1 - Math.exp((-TAU * fc) / sr);
 

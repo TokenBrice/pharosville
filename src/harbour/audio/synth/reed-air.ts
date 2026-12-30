@@ -400,16 +400,34 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
 
   // A single setValueCurveAtTime cannot be interrupted mid-bloom on browsers without cancelAndHoldAtTime.
   const bloom: Ramp[] = [];
-  const holdMaster = (t: number): number => {
+  // After the bloom: a glide toward v1 (tau > 0), or a release from v0 that reaches silence at t1.
+  let curve = { v0: 0, v1: 0, t0: 0, t1: 0, tau: 0 };
+  const masterAt = (t: number): number => {
     const r = bloom.find((r) => r.t1 >= t) ?? bloom.at(-1);
-    const held = r ? rampAt(r, t) : master.gain.value;
-    if (r && t >= r.t0) holdRamp(master.gain, r, t);
-    else holdParam(master.gain, t);
+    if (r) return rampAt(r, t);
+    const { v0, v1, t0, t1, tau } = curve;
+    if (t <= t0) return v0;
+    if (tau > 0) return v1 + (v0 - v1) * Math.exp((t0 - t) / tau);
+    return t >= t1 ? 0 : v0 > FLOOR ? v0 * (FLOOR / v0) ** ((t - t0) / (t1 - t0)) : v0 * (1 - (t - t0) / (t1 - t0));
+  };
+  const holdMaster = (t: number): number => {
+    const r = bloom.find((r) => r.t1 >= t) ?? bloom.at(-1), held = masterAt(t);
+    const p = master.gain as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+    if (r) holdRamp(p, r, t);
+    else if (typeof p.cancelAndHoldAtTime === "function") p.cancelAndHoldAtTime(t);
+    else {
+      // the model, never `.value`: `t` may lie ahead, and the cancel drops a release's whole ramp
+      p.cancelScheduledValues(t);
+      if (!curve.tau && curve.v0 > FLOOR && t > curve.t0 && t < curve.t1) p.exponentialRampToValueAtTime(held, t);
+      else p.setValueAtTime(held, t);
+    }
     bloom.length = 0;
     return held;
   };
   const release = (t: number, sec: number) => {
     const held = holdMaster(t);
+    curve = { v0: held, v1: 0, t0: t, t1: t + sec, tau: 0 };
+    chorus?.pause(t + sec);
     if (held <= FLOOR) {
       master.gain.setValueAtTime(Math.max(0, held), t);
       master.gain.linearRampToValueAtTime(0, t + sec);
@@ -441,16 +459,16 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
     const t0 = t + REED_WAKE_DELAY_SEC;
     chorus?.start();
     // silence whatever is still fading, then bloom from zero
-    holdMaster(t);
+    bloom.push({ t0: t, t1: t0, v0: holdMaster(t), v1: 0 });
     master.gain.linearRampToValueAtTime(0, t0);
     for (const p of [...retiring]) retirePipe(p, t, REED_WAKE_DELAY_SEC);
     stopBreath(t0);
     startBreath(t0);
     for (let i = 1; i <= 32; i++) {
-      const prev = bloom.at(-1), t1 = t0 + REED_BLOOM_SEC * i / 32;
+      const prev = bloom.at(-1)!, t1 = t0 + REED_BLOOM_SEC * i / 32;
       const v1 = level * Math.sin(Math.PI * i / 64) ** 2;
       master.gain.linearRampToValueAtTime(v1, t1);
-      bloom.push({ t0: prev?.t1 ?? t0, t1, v0: prev?.v1 ?? 0, v1 });
+      bloom.push({ t0: prev.t1, t1, v0: prev.v1, v1 });
     }
     const at = spread(freqs.length);
     freqs.forEach((f, i) => {
@@ -461,7 +479,7 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
   };
 
   const move = (freqs: number[], level: number, T: number, t: number) => {
-    holdMaster(t);
+    curve = { v0: holdMaster(t), v1: level, t0: t, t1: Infinity, tau: T / 3 };
     master.gain.setTargetAtTime(level, t, T / 3);
     const todo: number[] = [];
     const held = new Set<Slot>();
@@ -502,13 +520,13 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       if (disposed) return;
       last = target;
       if (paused) return;
-      const t = Math.max(at, ac.currentTime);
+      const t = Math.max(at < Infinity ? at : 0, ac.currentTime);
       const freqs = sanitize(target.freqsHz), level = Math.max(0, target.gain) * REED_AIR_GAIN_SCALE;
-      if (!target.active || !(level > 0) || freqs.length === 0) {
+      if (!target.active || !(level > 0 && level < Infinity) || freqs.length === 0) {
         if (awake) release(t, REED_RELEASE_SEC);
         return;
       }
-      const T = Math.max(0.1, target.transitionSec ?? REED_TRANSITION_SEC);
+      const T = Math.max(0.1, target.transitionSec! < Infinity ? target.transitionSec! : REED_TRANSITION_SEC);
       for (const seat of seats) seat.target(reedSeatHz(target.darkness), t, T / 3);
       if (!awake) wake(freqs, level, t); else move(freqs, level, T, t);
       applyKento(t);
@@ -542,8 +560,8 @@ export function createReedAir(ac: BaseAudioContext, destination: AudioNode, seed
       if (disposed || paused) return;
       for (const p of retiring) stopPipe(p, ac.currentTime + 0.25);
       stopBreath(ac.currentTime + 0.25);
-      if (awake) release(ac.currentTime, 0.2);
-      chorus?.pause(ac.currentTime + 0.2);
+      // a release still ringing is faded too: its pipes stop in 0.25 s, long before its own ramp would end
+      if (awake || retiring.size || retiringBreath.size) release(ac.currentTime, 0.2);
       paused = true;
     },
     resume() {

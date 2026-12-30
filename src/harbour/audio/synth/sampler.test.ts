@@ -223,3 +223,32 @@ describe("sparse multi-sampler", () => {
     expect(gains[susBefore].gain.events[1][2]).toBeCloseTo(2 + 0.05 * attackShape(1), 9);
   });
 });
+
+describe("the sampler speaks the synth's language", () => {
+  it.each([0, -1, NaN])("takes no voice for velocity %s", (vel) => {
+    const c = context();
+    for (const trigger of [triggerSampledOneShot, triggerSampledSustained]) {
+      expect(trigger(c.ac, buffer, root, 1, 62, 1, vel, { destination: c.destination })).toBeNull();
+    }
+    expect(c.nodes).toHaveLength(0);
+  });
+
+  it("holds a harmonic an octave up, softer and darker, and presses an untied note up from 25 cents below", () => {
+    const play = (opts: Partial<Parameters<typeof triggerSampledSustained>[7]>) => {
+      const c = context();
+      expect(triggerSampledSustained(c.ac, buffer, root, 1, 62, 1.2, 0.7, { destination: c.destination, ...opts })).not.toBeNull();
+      const src = c.sources[0]!, tone = c.filters.map((f) => f.frequency.value).find((v) => v > 1) ?? 0;
+      return { src, rate: src.playbackRate.events.at(-1)?.[1] ?? src.playbackRate.value, tone };
+    };
+    const plain = play({}), harmonic = play({ orn: "h" });
+    expect(harmonic.rate / plain.rate).toBeCloseTo(2, 6);
+    expect(harmonic.tone).toBeLessThan(plain.tone);
+    const [onset, arrive] = play({ orn: "p" }).src.playbackRate.events;
+    expect(1200 * Math.log2(onset![1] / plain.rate)).toBeCloseTo(-25, 6);
+    expect(arrive![1]).toBeCloseTo(plain.rate, 9);
+    expect(arrive![2] - onset![2]).toBeCloseTo(0.11, 9);
+    // tied to the last note it glides from there instead
+    const tied = play({ orn: "p", prevFreqHz: 261.63 }).src.playbackRate.events;
+    expect(tied[0]?.[1]).not.toBeCloseTo(onset![1], 6);
+  });
+});

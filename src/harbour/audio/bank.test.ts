@@ -247,3 +247,22 @@ it("drops queued bank work on repeated disposal", () => {
   expect(bank.pending).toBe(false);
   expect(bank.pick("shore", () => 0)).toBeNull();
 });
+
+describe("harbour sound: a clip that could not be made", () => {
+  it("a refused buffer never stops the bank: the other kinds are built, and the lost one is asked for again later", () => {
+    const ac = fakeContext() as BaseAudioContext & { currentTime: number };
+    const bank = new ClipBank(ac, 3), make = ac.createBuffer.bind(ac);
+    bank.buildAll();
+    expect(bank.want("latch")).toBe(true);
+    ac.createBuffer = () => { throw new RangeError("out of memory"); };
+    expect(() => bank.buildAll()).not.toThrow();
+    expect(bank.ready("latch")).toBe(false);
+    ac.createBuffer = make;
+    expect(bank.want("latch")).toBe(false); // not on every tick
+    ac.currentTime += 5;
+    expect(bank.want("latch")).toBe(true);
+    bank.buildAll();
+    expect(bank.ready("latch")).toBe(true);
+    expect(bank.want("latch")).toBe(false);
+  });
+});

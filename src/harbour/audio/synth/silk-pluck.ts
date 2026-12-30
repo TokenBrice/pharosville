@@ -72,7 +72,11 @@ export function placedPanner(ac: BaseAudioContext, pan: number, f0Hz: number): S
 export function holdParam(p: AudioParam, t: number): void {
   const q = p as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
   if (typeof q.cancelAndHoldAtTime === "function") q.cancelAndHoldAtTime(t);
-  else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); }
+  else {
+    const level = p.value; // read first: the cancel reverts it to the anchor before the ramp
+    p.cancelScheduledValues(t);
+    p.setValueAtTime(level, t);
+  }
 }
 
 /** Glide a param that only ever receives setTargetAtTime events: no reliance on its current `value`. */
@@ -83,10 +87,11 @@ export function retarget(p: AudioParam, value: number, t: number, tau: number): 
 
 /**
  * Arm a one-shot: once EVERY source has ended, every node is disconnected (idempotent). Sources must already be
- * started and scheduled to stop at `stopAt`.
+ * started and scheduled to stop at `stopAt`, or at their own earlier `ends[i]` (a retract never extends one).
  */
 export function armOneShot(
   ac: BaseAudioContext, sources: readonly AudioScheduledSourceNode[], nodes: AudioNode[], out: GainNode, stopAt: number,
+  ends?: readonly number[],
 ): SynthVoice {
   let open = sources.length, done = false;
   const release = () => {
@@ -101,14 +106,14 @@ export function armOneShot(
     gain: out,
     source: sources[0],
     stop(at?: number) {
-      const t = Math.max(at ?? ac.currentTime, ac.currentTime);
+      const t = Math.max(at || 0, ac.currentTime);
       if (done || t >= voice.stopAt) return;
       try {
         holdParam(out.gain, t);
         out.gain.linearRampToValueAtTime(0, t + VOICE_STOP_FADE_SEC);
       } catch { /* ignore */ }
-      const end = t + VOICE_STOP_FADE_SEC + 0.005;
-      for (const s of sources) { try { s.stop(end); } catch { /* not started */ } }
+      const end = Math.min(voice.stopAt, t + VOICE_STOP_FADE_SEC + 0.005);
+      sources.forEach((s, i) => { try { s.stop(Math.min(end, ends?.[i] ?? end)); } catch { /* not started */ } });
       voice.stopAt = end;
     },
   };
@@ -408,6 +413,7 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     const fc = Math.min(1400 * Math.pow(6, pure ? 0.5 * v : v), (pure ? 6 : 14) * f, ac.sampleRate * 0.45);
     const lp = createLowpass(ac, fc, BUTTERWORTH_Q_DB);
     const out = ac.createGain();
+    out.gain.value = 0; // silent until its onset: a voice retracted before it never opens at the default 1
     const end = start + Math.min(buf.duration / rate, Math.max(0.05, dur) + 2.5);
     out.gain.setValueAtTime(level, start);
     if (end < start + buf.duration / rate - 1e-3) {           // truncated: a short fade to exact silence
@@ -437,6 +443,7 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
     env.gain.linearRampToValueAtTime(1, start + 0.004);
     env.gain.setTargetAtTime(0, start + 0.004, t60 / 6.908);
     const out = ac.createGain();
+    out.gain.value = 0;
     // exactly as long as the baked root will ring at this rate (no length jump once it is baked)
     const end = start + Math.min(Math.max(0.05, dur) + 2.5, silkBakeSamples(rootHz) / silkRate(rootHz) / (f / rootHz));
     out.gain.setValueAtTime(level * STANDIN_LEVEL, start);
@@ -463,7 +470,8 @@ export function createSilkPluckBank(ac: BaseAudioContext, seed: number): SilkPlu
       }
     },
     trigger(at, freqHz, dur, vel, opts) {
-      if (disposed || !(freqHz > 0) || !Number.isFinite(freqHz)) return null;
+      if (disposed || !(freqHz > 0) || !Number.isFinite(freqHz) || !Number.isFinite(at)) return null;
+      if (!(dur > 0)) dur = 0;
       const pure = opts.orn === "h", f = pure ? 2 * freqHz : freqHz, v = clamp01(vel);
       const level = velocityGain(v) * SILK_PLUCK_GAIN_SCALE * (pure ? 0.45 : 1);
       if (!(level > 0)) return null;

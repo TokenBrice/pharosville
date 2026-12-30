@@ -4,7 +4,7 @@ import type { KoiRipple } from "../life/koi";
 import { anniversaryToday, worldToday } from "../model/anniversary";
 import { TITANS } from "../fleet/titans";
 import { FRONT_HERE, FRONT_MIN, targetsForLevel } from "../weather/director";
-import { lampWaveUniforms } from "../lights/lamp-wave";
+import { lampSweepBin, lampSweepDelay, lampWaveUniforms } from "../lights/lamp-wave";
 import { BREATH_PEAK, NEUTRAL_SEA, type Ambience, type AmbienceInputs } from "./ambience";
 import type { ActiveCue, ActiveCues, CueStatus } from "./controller";
 import { SHIP_CLASS_HZ, type ShipClass } from "./engine/ui-foley";
@@ -72,22 +72,25 @@ const smoothstep = (x: number, lo: number, hi: number) => {
   return t * t * (3 - 2 * t);
 };
 
+const finite = (v: number | null | undefined, or: number): number => (Number.isFinite(v) ? v! : or);
+
 /** Weather and season → the ambience's weather inputs. Absent services read as fair weather, no season colour. */
 export function weatherInputs(w: WeatherLike | undefined, s: SeasonLike | undefined, fallbackWind: number, fallbackWet: number): Partial<AmbienceInputs> {
   const st = w?.state;
-  const level = st?.level ?? (w?.band ? BAND_LEVEL[w.band.toUpperCase()] : undefined);
+  // a reading that is not a number is no reading: never "known", never calm by accident
+  const level = Number.isFinite(st?.level) ? st!.level : w?.band ? BAND_LEVEL[w.band.toUpperCase()] : undefined;
   const storm = level == null ? 0 : clamp01(level / 4);
   const wt = s?.weights;
-  const rain = clamp01(w?.precip?.rain ?? st?.rain ?? 0);
-  const snow = clamp01(w?.precip?.snow ?? st?.snow ?? 0);
+  const rain = clamp01(finite(w?.precip?.rain, finite(st?.rain, 0)));
+  const snow = clamp01(finite(w?.precip?.snow, finite(st?.snow, 0)));
   return {
     storm,
     // the director's gust amplitude grows with the band (0.04 + 0.11 · level): 0..1 here
     gust: level == null ? 0.2 : clamp01((0.04 + 0.11 * level) / 0.48),
     // the eased, gusting wind the scene shows (windNow); older mocks only carry the mean wind
-    wind: clamp01(st?.windNow ?? st?.wind ?? fallbackWind),
+    wind: clamp01(finite(st?.windNow, finite(st?.wind, fallbackWind))),
     rain, snow,
-    wet: clamp01(st?.wetness ?? fallbackWet),
+    wet: clamp01(finite(st?.wetness, fallbackWet)),
     spring: clamp01(wt?.[0] ?? 0), summer: clamp01(wt?.[1] ?? 0), autumn: clamp01(wt?.[2] ?? 0), winter: clamp01(wt?.[3] ?? 0),
     snowCover: clamp01(s?.snowCover ?? 0),
     precipGate: smoothstep(rain + snow * 0.6, 0.05, 0.25),
@@ -440,6 +443,15 @@ export function cueStatuses(i: Partial<AmbienceInputs>, truth: TruthMap | undefi
   return out;
 }
 
+/** What happens at most once (or once an hour) per VISIT: it outlives the audio, which is released after ten minutes off. */
+export interface FeederVisitState {
+  /** the anniversary bell has rung */
+  rang: boolean;
+  /** the last conch and the last `death` bonshō (wall seconds; the latter coalesced to one per hour) */
+  conchAt: number;
+  lastDeathAt: number;
+}
+
 export class Feeder {
   private src: Sources | null = null;
   private srcFor: unknown = null;
@@ -449,8 +461,6 @@ export class Feeder {
   private beamAngle = Number.NaN;
   private beamTime = 0;
   private beamAt = -Infinity;
-  /** the anniversary bell rings at most once per visit; it waits until the sound has played a while */
-  private rang = false;
   /** the toro clock last observed while the lanterns were dark: watches for the anniversary count to arrive */
   private lastToroClock = -1;
   private readonly startedAt = performance.now();
@@ -464,7 +474,6 @@ export class Feeder {
   private last: Partial<AmbienceInputs> = {};
   private unsubMoment: (() => void) | null = null;
   private unsubSim: (() => void) | null = null;
-  private conchAt = -Infinity;
   /** lamp-wave chimes: tracker, cached anchors and the layout/wave key they were ranked for */
   private readonly lampWave = new LampWaveTracker();
   private lampAnchors: readonly LampAnchor[] = [];
@@ -477,8 +486,6 @@ export class Feeder {
   private nextBeamSec: number | null = null;
   /** the One Third recovery edge latch: the first reading only seeds it */
   private prevRecovery: boolean | null = null;
-  /** the last `death` bonshō (wall seconds), coalesced to one per hour */
-  private lastDeathAt = -Infinity;
   /** when the anniversary's rin is due (wall seconds): a death bonshō never lands inside its ma */
   private anniversaryAt = -Infinity;
   /** the last civic ripple's kind: when both qualify they alternate, so the burn is never starved */
@@ -501,7 +508,8 @@ export class Feeder {
   /** The By ear field guide's live statuses (the controller's snapshot reads them). */
   cues: ActiveCues = {};
 
-  constructor(private readonly ctx: EngineContext, private readonly amb: Ambience, private readonly hooks: FeederHooks = {}) {}
+  constructor(private readonly ctx: EngineContext, private readonly amb: Ambience, private readonly hooks: FeederHooks = {},
+    private readonly visit: FeederVisitState = { rang: false, conchAt: -Infinity, lastDeathAt: -Infinity }) {}
 
   /**
    * World → sound: zoom, wind (DEWS), stale fog, night, and where the sources lie. The listener sits on the
@@ -690,6 +698,7 @@ export class Feeder {
           windowGlow: ctx.uniforms.uWindowGlow?.value ?? 0,
           lampArrive: lampWaveUniforms.uLampArrive.value,
           wave, reduced: !!inputs.reduced, anchors: this.lampAnchors, panOf: pan,
+          sweepDelay: (x, z) => lampSweepDelay(lampSweepBin(x, z, wave.x, wave.z)),
         });
         for (const ev of events) this.lampNote(amb, ev);
       }
@@ -822,8 +831,8 @@ export class Feeder {
       this.unsubSim = sim.onEvent((e) => {
         if (e.kind !== "docking" || this.amb.active === false) return;
         const t = performance.now() / 1000;
-        if (!conchDue(e.id, t, this.conchAt, !!ctx.services.get("events")?.current, this.last.fog ?? 0)) return;
-        this.conchAt = t;
+        if (!conchDue(e.id, t, this.visit.conchAt, !!ctx.services.get("events")?.current, this.last.fog ?? 0)) return;
+        this.visit.conchAt = t;
         const p = this.place(e.x, e.z, 160);
         this.amb.conch(0.45 + 0.4 * p.near, p.pan * 0.7);
       });
@@ -875,8 +884,8 @@ export class Feeder {
     if (cue === "cove-bell") {
       // a `death` is coalesced to at most one bonshō per hour; weather/DANGER never triggers it
       const nowWall = performance.now() / 1000;
-      if (nowWall - this.lastDeathAt < DEATH_BONSHO_GAP_SEC || nowWall < this.anniversaryAt + 3) return;
-      this.lastDeathAt = nowWall;
+      if (nowWall - this.visit.lastDeathAt < DEATH_BONSHO_GAP_SEC || nowWall < this.anniversaryAt + 3) return;
+      this.visit.lastDeathAt = nowWall;
       const lvl = 0.45 + 0.4 * (I.cove ?? 0), pan = (I.covePan ?? 0) * 0.6;
       if (this.hooks.onBonsho) this.hooks.onBonsho(lvl, pan);
       else {
@@ -904,12 +913,12 @@ export class Feeder {
     const g = this.ctx.services.get("gust");
     const ux = -(g?.dirX ?? 0), uz = -(g?.dirZ ?? 0);
     const pan = Math.max(-1, Math.min(1, ux * this.right[0] + uz * this.right[1]));
-    amb.thunder(20 + 8 * due, 0.3, pan * 0.8, 0.4);
+    amb.thunder(20 + 8 * due, 0.3, pan * 0.8, 0.4, true);
   }
 
   /** A dead coin's anniversary today (the panel's "anniversary today"): the cove's bell, once per visit. */
   private knell(amb: Ambience, inputs: Partial<AmbienceInputs>): void {
-    if (this.rang) return;
+    if (this.visit.rang) return;
     const nowWall = performance.now() / 1000;
     const toro = this.ctx.services.get("life")?.toro;
     if (toro) {
@@ -918,10 +927,10 @@ export class Feeder {
       if (toro.count <= 0) { this.lastToroClock = toro.clock; return; }
       // after a dark checked read, only a newer clock (a fresh recheck) may bring the lanterns
       if (toro.clock <= this.lastToroClock) return;
-      if (nowWall - this.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
+      if (nowWall - this.visit.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
       this.lastToroClock = toro.clock;
       // the visuals' anniversary lanterns are the one truth: ring iff lanterns are adrift
-      this.rang = true;
+      this.visit.rang = true;
       this.ringAnniversary(amb, inputs);
       return;
     }
@@ -931,8 +940,8 @@ export class Feeder {
     if (!wrecks?.length) return;
     const liveIds = new Set(model?.boats?.map((b) => b.id) ?? []);
     const today = worldToday();
-    if (nowWall - this.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
-    this.rang = true;
+    if (nowWall - this.visit.lastDeathAt < ANNIVERSARY_DEATH_GUARD_SEC) return;
+    this.visit.rang = true;
     if (!wrecks.some((w) => !liveIds.has(w.id) && anniversaryToday(w.deathDate, today))) return;
     this.ringAnniversary(amb, inputs);
   }
@@ -992,7 +1001,8 @@ export class Feeder {
     this.beamAngle = angle;
     this.beamDelta = d; this.beamTime = now;
     if (!turning) {
-      this.beamDelta = Number.NaN; this.beamAt = -Infinity;
+      // (this reading is kept: the next one already measures the turn from it)
+      this.beamAt = -Infinity;
       this.nextBeamSec = null;
       amb.cancelBeam();
       return;
@@ -1015,10 +1025,10 @@ export class Feeder {
   /** A lightning strike: its thunder, delayed by its distance, from where it struck (azimuth 0 = -z, +π/2 = +x). */
   private strike(e: StrikeLike): void {
     const { amb } = this;
-    const az = e.azimuth ?? 0, dx = Math.sin(az), dz = -Math.cos(az);
+    const az = finite(e.azimuth, 0), dx = Math.sin(az), dz = -Math.cos(az);
     const pan = Math.max(-1, Math.min(1, dx * this.right[0] + dz * this.right[1]));
-    const km = e.distanceKm ?? 10;
-    amb.thunder(km, e.intensity ?? 0.6, pan * 0.8, e.thunderDelaySec ?? (km * 1000) / 343);
+    const km = finite(e.distanceKm, 10);
+    amb.thunder(km, finite(e.intensity, 0.6), pan * 0.8, finite(e.thunderDelaySec, (km * 1000) / 343));
   }
 
   dispose(): void {

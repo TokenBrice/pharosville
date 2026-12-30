@@ -468,7 +468,7 @@ describe("harbour sound: v2 storage, four modes and emergency guards", () => {
       ac: { currentTime: 1 }, cueIn: () => ({}), onAnniversary: null, onBonsho: null, onLampNote: null, onCivicRipple: null,
       setVolumeStep: vi.fn(), setBalance: vi.fn(), setOutputMode: vi.fn(), setSoftenSudden: vi.fn(), setModeGates: vi.fn(),
       fadeIn: vi.fn(), fadeOut: vi.fn(), pause: vi.fn(), resume: vi.fn(), trim: vi.fn(), dispose: vi.fn(async () => {}),
-      cue: vi.fn(), panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
+      panelCue: vi.fn(), hover: vi.fn(), selectShip: vi.fn(), musicIn: () => ({}), setPhraseActive: vi.fn(),
       engine: { voices: {} },
     };
     const music = {

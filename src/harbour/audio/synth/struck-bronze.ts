@@ -101,7 +101,7 @@ export function createStruckBronzeBank(ac: BaseAudioContext, seed: number): Bake
       a.connect(hum); b.connect(hum);
       hum.connect(lp).connect(out).connect(pn).connect(opts.destination);
       const srcs: AudioScheduledSourceNode[] = [a, b];
-      if (buf) { const s = bufferSource(ac, buf, rate); s.connect(lp); srcs.unshift(s); }
+      if (buf) { const s = bufferSource(ac, buf, rate); s.connect(lp); srcs.push(s); }   // never the primary: its 1.1 s end would release the 22 s hum
       for (const s of srcs) { s.start(start); s.stop(stopAt); }
       return armOneShot(ac, srcs, [...srcs, hum, lp, out, pn], out, stopAt);
     }

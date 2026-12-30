@@ -71,6 +71,8 @@ export function buildLampAnchors(layout: LampLayout, wave: LampWaveParams): Lamp
 export interface LampTrackState {
   nowSec: number; windowGlow: number; lampArrive: number; wave: LampWaveParams; reduced: boolean;
   anchors: readonly LampAnchor[]; panOf: (x: number, z: number) => number;
+  /** The Kindling (uLampSweep): the live rank delay of a point's bearing until the beam's next pass; none by default. */
+  sweepDelay?: (x: number, z: number) => number;
 }
 
 /** Tracks glow/arrival crossings and returns the chimes to dispatch (offset on the audio clock). */
@@ -96,7 +98,9 @@ export class LampWaveTracker {
     this.prevGlow = s.windowGlow; this.prevArrive = s.lampArrive;
     const out: LampEvent[] = [];
     const pan = (x: number, z: number) => Math.max(-1, Math.min(1, s.panOf(x, z)));
-    const rankOf = (a: LampAnchor) => a.rank ?? computeLampRank(a.x, a.y, a.z, computeLampJitter(a.x, a.z), s.wave);
+    // the anchors' own ranks are cached per layout; the sweep moves every frame (never inside the tower's bracket)
+    const rankOf = (a: LampAnchor) => (a.rank ?? computeLampRank(a.x, a.y, a.z, computeLampJitter(a.x, a.z), s.wave))
+      + (s.sweepDelay && Math.hypot(a.x - s.wave.x, a.z - s.wave.z) >= s.wave.rMin ? s.sweepDelay(a.x, a.z) : 0);
 
     // Wall-clock punctuation: one gentle D–G–A note per crossing, at least MIN_WALL_GAP_SEC apart.
     if (s.reduced) {

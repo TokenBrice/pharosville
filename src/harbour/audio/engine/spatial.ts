@@ -36,8 +36,8 @@ const FAR_LPF_HZ = 2_000;
 const FAR_ATTEN_DB = -18;
 const BACK_ATTEN_DB = -2;
 
-const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
-const clampPan = (v: number) => (v <= -1 ? -1 : v >= 1 ? 1 : v);
+const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
+const clampPan = (v: number) => (v <= -1 ? -1 : v >= 1 ? 1 : v || 0);
 
 /** How much of a voice's pan survives at fundamental `f0Hz`: 0 below 140 Hz, 1 at/above 250 Hz, linear between. */
 export function bassPanFactor(f0Hz: number | null | undefined): number {

@@ -51,6 +51,8 @@ export const BANK_REFRESH: readonly ClipKind[] = CLIP_REFRESH;
 const KINDS = Object.keys(CLIP_PLAN) as ClipKind[];
 const ACTIVE_SECONDS = 30;
 const RETAIN_SECONDS = 120;
+/** A lazy kind left without a clip (evicted, refused or failed) is synthesised again at most this often (s). */
+const REQUEUE_SECONDS = 2;
 const COPY_SAMPLES = 6144;
 
 /** Conversion and native copies share the same pump budget as synthesis. */
@@ -89,6 +91,7 @@ export class ClipBank {
   private seed: number;
   private refreshN = 0;
   private readonly wanted = new Map<ClipKind, number>();
+  private readonly retryAt = new Map<ClipKind, number>();
   /** When each held buffer was made (eviction order: oldest first). */
   private readonly born = new Map<AudioBuffer, number>();
   private made = 0;
@@ -114,12 +117,16 @@ export class ClipBank {
     for (const k of KINDS) if (!BANK_LAZY.has(k)) while (filled[k] < CLIP_PLAN[k]) this.queue.push({ kind: k, slot: filled[k]++ });
   }
 
-  /** Ask for a lazy kind: queues its variants the first time (true), refreshes its lease after. */
+  /** Ask for a lazy kind: queues its variants the first time (true), or one again once it has lost them all. */
   want(kind: ClipKind): boolean {
     if (!BANK_LAZY.has(kind)) return false;
-    const wanted = this.wanted.has(kind);
-    this.wanted.set(kind, this.ac.currentTime);
-    if (wanted) return false;
+    const wanted = this.wanted.has(kind), now = this.ac.currentTime;
+    this.wanted.set(kind, now);
+    if (wanted) {
+      if (this.ready(kind) || this.job?.kind === kind || this.queue.some((q) => q.kind === kind) || now < (this.retryAt.get(kind) ?? 0)) return false;
+      this.queue.push({ kind, slot: 0 });
+      return true;
+    }
     for (let i = 0; i < CLIP_PLAN[kind]; i++) this.queue.push({ kind, slot: i });
     return true;
   }
@@ -141,6 +148,7 @@ export class ClipBank {
 
   private drop(kind: ClipKind): void {
     this.wanted.delete(kind);
+    this.retryAt.delete(kind);
     for (const b of this.clips[kind]) this.born.delete(b);
     this.clips[kind].length = 0;
     this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
@@ -181,21 +189,24 @@ export class ClipBank {
         this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
         this.job = { ...next, gen: render(this.ac, next.kind, this.seed) };
       }
-      const s = this.job.gen.next();
-      if (s.done) {
-        const { kind, slot } = this.job;
-        this.job = null;
-        this.store(kind, slot, s.value);
-      }
+      const { kind, slot, gen } = this.job;
+      let kept = false;
+      try {
+        const s = gen.next();
+        if (!s.done) continue;
+        kept = this.store(kind, slot, s.value);
+      } catch { /* no memory for this clip: the next one may still fit */ }
+      this.job = null;
+      if (!kept) this.retryAt.set(kind, this.ac.currentTime + REQUEUE_SECONDS);
     }
     return this.pending;
   }
 
   /** Puts a finished variant in its slot, planning evictions and reserving ledger room before dropping victims. */
-  private store(kind: ClipKind, slot: number, buf: AudioBuffer): void {
+  private store(kind: ClipKind, slot: number, buf: AudioBuffer): boolean {
     const list = this.clips[kind];
     const bytes = bytesOf(buf);
-    if (bytes > this.budgetBytes) return;
+    if (bytes > this.budgetBytes) return false;
     const replaced = list[slot];
     const delta = bytes - (replaced ? bytesOf(replaced) : 0);
     const planned: Array<{ kind: ClipKind; buf: AudioBuffer }> = [];
@@ -204,7 +215,7 @@ export class ClipBank {
     let projected = this.bytes + delta;
     while (projected > this.budgetBytes) {
       const v = this.victim(kind, replaced, excluded, removedByKind);
-      if (!v) return;
+      if (!v) return false;
       planned.push(v);
       excluded.add(v.buf);
       removedByKind.set(v.kind, (removedByKind.get(v.kind) ?? 0) + 1);
@@ -213,7 +224,7 @@ export class ClipBank {
     while (this.ledger && !this.ledger.reserveExternal(this.ledgerKey, projected)) {
       if (this.reclaim?.()) continue;
       const v = this.victim(kind, replaced, excluded, removedByKind);
-      if (!v) return;
+      if (!v) return false;
       planned.push(v);
       excluded.add(v.buf);
       removedByKind.set(v.kind, (removedByKind.get(v.kind) ?? 0) + 1);
@@ -225,6 +236,7 @@ export class ClipBank {
     if (replaced) this.born.delete(replaced);
     list[i] = buf;
     this.born.set(buf, this.made++);
+    return true;
   }
 
   /**
@@ -266,6 +278,8 @@ export class ClipBank {
     list.splice(i, 1);
     this.born.delete(buf);
     this.last[kind] = -1;
+    // two kinds squeezed for the same room must not re-synthesise each other out on every tick
+    if (!list.length) this.retryAt.set(kind, this.ac.currentTime + REQUEUE_SECONDS);
     if (syncLedger) this.ledger?.reserveExternal(this.ledgerKey, this.bytes);
     this.evictions++;
   }

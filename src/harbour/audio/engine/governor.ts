@@ -114,6 +114,12 @@ export class CueGovernor {
     return n;
   }
 
+  /** Forgets cues still coalescing (one kind, or all) without spending or clearing any cooldown. */
+  discardPending(kind?: string): void {
+    if (kind === undefined) this.groups.clear();
+    else this.groups.delete(kind);
+  }
+
   /** Reduced motion from now on also discards every motion-derived cue still pending (a sweep queued before the toggle). */
   setReduced(reduced: boolean): void {
     this.reduced = reduced;

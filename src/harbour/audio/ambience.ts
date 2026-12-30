@@ -41,7 +41,7 @@ import { NOISE_POOL_BYTES, NOISE_RMS as POOL_NOISE_RMS, type NoisePool } from ".
 import { admitLive, armLive, triggerOneThird } from "./engine/one-third";
 import { createUiFoley, type PanelCue, type SelectFoley, type UiFoley } from "./engine/ui-foley";
 import { place } from "./engine/spatial";
-import type { VoicePool } from "./engine/voices";
+import type { Voice, VoicePool } from "./engine/voices";
 import { BELL_A4, CONCH_A3, TOLL_D2 } from "./synth/clips";
 import { NOISE_RMS as BED_NOISE_RMS } from "./synth/kit";
 
@@ -221,6 +221,8 @@ export const farAirSend = (airSend: number, dist: number): number => (dist > FAR
 export const AUDITION_SEC = 2;
 export const AUDITION_GAIN = 0.6;
 
+/** Which whole buses a sound mode opens. */
+export interface ModeGates { music?: boolean; ambience?: boolean; cue?: boolean }
 export interface AmbienceOptions {
   /** Lazy CC0 samples by default live, disabled by default offline, or predecoded for a deterministic render. */
   readonly hybrid?: boolean | HybridPreload;
@@ -233,6 +235,10 @@ export interface AmbienceOptions {
   destination?: AudioNode | null;
   /** User volume step 0..10 (engine/mix.ts). */
   volumeStep?: number;
+  /** The mode's bus gates from the first sample (a muted bus never opens, not even for the glide of a later set). */
+  modeGates?: ModeGates;
+  /** The beds can never start (the noise pool or the beds failed to build): the owner reports it and may retry. */
+  onBedsFailed?: () => void;
   /** Wait for the limiter worklet with no timeout (offline renders always do). */
   waitForWorklet?: boolean;
   /** Called with the audio time of each foghorn blast. */
@@ -245,21 +251,13 @@ export interface AmbienceOptions {
 export const ONRAMP = 4, ONRAMP_FLOOR = 10 ** (-24 / 20);
 /** The composed arrival: the bell buoy answers the second swell if it comes this soon (s) after the start. */
 const ARRIVAL = 20;
-/** The ambience's dip while a music phrase plays (E34): the graph's musicPhrase duck. */
-export const POCKET = dbToGain(DUCK_TABLE.musicPhrase.ambienceDb);
-/** Where the music joins the mix (musicIn()): an audio input whose phrases may open the ambience's pocket. */
-export interface MusicInput extends AudioNode { pocket?(at: number, span: number): void }
 const TICK_MS = 120;
 /** Scheduler lookahead (s): events are queued this far ahead of the audio clock. */
 const LOOKAHEAD = 0.3;
 /** The UI foley's gain: a cue's peak (≤ 0.4 in the clip) lands under −24 dBFS. */
 export const CUE_GAIN = 0.12;
-/**
- * The chart table's foley: a panel opened, a panel closed, a ledger page. "evening-gun" is kept for callers but
- * is silent: the gun clip was retired with the legacy kit.
- */
-export type CueName = "open" | "close" | "page" | "evening-gun";
-const CUE_KIND: Partial<Record<CueName, ClipKind>> = { open: "unroll", close: "latch", page: "flick" };
+/** The chart table's foley: a panel opened, a panel closed, a ledger page. */
+export type CueName = PanelCue;
 /** The far event cues' gain (a titan's conch): under the bell buoy (dsp.test.ts). */
 export const FAR_GAIN = 0.1;
 /** The titan's conch sits mostly in the Air: 80 % of its amplitude at masterSum is wet (power ≈ 0.94). */
@@ -303,6 +301,8 @@ export const HARBOUR_VOICE_LANES: Readonly<Record<VoiceLane, number>> = VOICE_LA
 export const AMBIENCE_LANES: readonly VoiceLane[] = ["world", "ceremonial", "ui"];
 /** The droplet loop's PCM (the beds bake it once). */
 export const DROPLET_BYTES = Math.round(DROPLET_SEC * DROPLET_RATE) * 4;
+/** A manifest that would not load is asked for again after 30, 60 and 120 s, then not until the next play session. */
+const MANIFEST_RETRIES = 3, MANIFEST_BACKOFF_SEC = 30;
 const DROPLET_KEY = Symbol("droplets");
 const NATURE_IDS = { birds: "garden-birds", crickets: "night-crickets", brook: "garden-brook" };
 interface HybridBed {
@@ -311,6 +311,8 @@ interface HybridBed {
   sources: AudioBufferSourceNode[];
   gain: GainNode;
   nodes: AudioNode[];
+  /** Lets go of the store's PCM once both reads have stopped. */
+  free: (() => void) | null | undefined;
   evictId?: string | undefined;
 }
 /** The one-shots' fade when the sound is switched off or hidden, before they are released outright. */
@@ -502,7 +504,7 @@ export const AUDITION_CLIP: Readonly<Record<string, readonly [ClipKind, number] 
 /** A one-shot kind's linear gain on its clip (tests, the mix report). */
 export const kindGain = (kind: ClipKind): number => KIND[kind].gain;
 
-interface PendingThunder { kind: ClipKind; at: number; level: number; pan: number; rate: number; near: boolean }
+interface PendingThunder { kind: ClipKind; at: number; level: number; pan: number; rate: number; near: boolean; motion: boolean }
 /** A cold roll may trail its original deadline by at most one second. */
 const THUNDER_LATENESS = 1;
 
@@ -518,6 +520,8 @@ interface QueuedCue {
   /** its level, for onPlay's report of a cue that never sounded */
   level: number;
   motion?: boolean;
+  /** Asked again when the cue falls due: false drops it (the truth or the setting behind it has gone). */
+  valid?: () => boolean;
   run: (at: number) => void;
 }
 
@@ -532,6 +536,9 @@ export class Ambience {
   private readonly hybridBeds = new Map<HybridNatureRole, HybridBed>();
   private readonly fadingBeds = new Set<HybridBed>();
   private manifestRequested = false;
+  /** Failed manifest reads this play session, and when the next may go out (audio time). */
+  private manifestFails = 0;
+  private manifestAt = -Infinity;
   private hybridWanted = "";
   private hybridRetryAt = 0;
   /** Phase 3's ritual hooks (the controller sets them while the music is loaded). */
@@ -563,9 +570,13 @@ export class Ambience {
   private auditioning = false;
   private auditionGate: GainNode | null = null;
   private auditionSources: AudioScheduledSourceNode[] = [];
+  private auditionEnd = 0;
+  /** The mode lets the cue bus sound: a muted cue never ducks what does. */
+  private cueEnabled: boolean;
+  private readonly onBedsFailed: (() => void) | undefined;
   private readonly musicGate: GainNode;
   private readonly musicLayerGates: Record<MusicLayerName, GainNode>;
-  private music: MusicInput | null = null;
+  private music: AudioNode | null = null;
   private phraseActive: boolean | null = null;
   /** The music's formant hint (setMusicFormantHz); null when none. */
   musicFormantHz: number | null = null;
@@ -618,6 +629,9 @@ export class Ambience {
     this.paused = !!opts.paused;
     this.onHorn = opts.onHorn;
     this.onPlay = opts.onPlay;
+    this.onBedsFailed = opts.onBedsFailed;
+    const open: ModeGates = opts.modeGates ?? {}, cue = open.cue === false ? 0 : 1;
+    this.cueEnabled = !!cue;
     this.seed = (opts.seed ?? Math.floor(Math.random() * 2 ** 31)) >>> 0;
     this.rnd = makeRng(this.seed);
     const bankSeed = Math.floor(this.rnd() * 2 ** 31);
@@ -626,7 +640,6 @@ export class Ambience {
     const engineOptions: HarbourAudioOptions = {
       seed: this.seed,
       manual: this.manual,
-      manualTransport: this.manual,
       noise: this.manual ? "sync" : "sliced",
       paused: this.paused && !this.manual,
       voiceLanes: HARBOUR_VOICE_LANES,
@@ -641,6 +654,7 @@ export class Ambience {
       : createHybridLoader(ac, this.engine, {
         ...(preload ? { manifest: preload.manifest, predecoded: preload.predecoded } : {}),
         onReady: () => this.syncHybridBeds(),
+        onEvict: (id) => this.stopBedsOf(id),
       });
     if (this.paused) this.hybrid?.setPaused(true);
     const graph = this.engine.graph;
@@ -663,18 +677,19 @@ export class Ambience {
     });
 
     const gain = (v: number) => { const g = ac.createGain(); g.gain.value = v; return g; };
-    this.ambGate = gain(AMBIENCE_TRIM); this.ambGate.connect(graph.input.ambience);
+    const ambLevel = open.ambience === false ? 0 : AMBIENCE_TRIM;
+    this.ambGate = gain(ambLevel); this.ambGate.connect(graph.input.ambience);
     this.ambIn = gain(1); this.ambIn.connect(this.ambGate);
     this.bedTrim = gain(BED_TRIM); this.bedTrim.connect(this.ambIn);
-    this.cueGate = gain(1); this.cueGate.connect(graph.input.cue);
-    this.cueWetGate = graph.input.air ? gain(1) : null;
+    this.cueGate = gain(cue); this.cueGate.connect(graph.input.cue);
+    this.cueWetGate = graph.input.air ? gain(cue) : null;
     if (this.cueWetGate && graph.input.air) this.cueWetGate.connect(graph.input.air);
-    this.ambAirGate = graph.input.air ? gain(AMBIENCE_TRIM) : null;
+    this.ambAirGate = graph.input.air ? gain(ambLevel) : null;
     this.ambAirIn = this.ambAirGate ? gain(1) : null;
     if (this.ambAirGate && this.ambAirIn && graph.input.air) { this.ambAirIn.connect(this.ambAirGate); this.ambAirGate.connect(graph.input.air); }
-    this.musicGate = gain(1); this.musicGate.connect(graph.input.music);
+    this.musicGate = gain(open.music === false ? 0 : 1); this.musicGate.connect(graph.input.music);
     const layerGate = (name: MusicLayerName) => {
-      const g = gain(MUSIC_TRIM);
+      const g = gain(open.music === false ? 0 : MUSIC_TRIM);
       g.connect(graph.input.musicLayers[name]);
       return g;
     };
@@ -692,7 +707,7 @@ export class Ambience {
     };
 
     if (this.engine.noisePool) this.startBeds(this.engine.noisePool);
-    else void this.engine.noiseReady.then((pool) => this.startBeds(pool));
+    else void this.engine.noiseReady.then((pool) => { if (pool) this.startBeds(pool); else if (!this.disposed) this.onBedsFailed?.(); });
     if (this.manual) this.bank.buildAll();
     else if (!this.paused) {
       this.pump();
@@ -731,15 +746,20 @@ export class Ambience {
     if (this.beds && !this.paused) this.beds.update(this.bedInputs(), this.ac.currentTime);
   }
   setVolumeStep(step: number): void {
-    if (this.disposed) return;
-    if (step <= 0) this.stopAudition();
+    if (this.disposed || !Number.isFinite(step)) return;
+    if (step <= 0) {
+      this.stopAudition();
+      this.queued = this.queued.filter((q) => q.kind !== "audition");
+      this.governor.discardPending("audition");
+    }
     this.engine.graph.setVolumeStep(step);
   }
   setBalance(mode: BalanceMode): void { if (!this.disposed) this.engine.graph.setBalance(mode); }
   setOutputMode(mode: OutputMode): void { if (!this.disposed) this.engine.graph.setOutputMode(mode); }
   /** Mute or open whole buses (a sound mode's choice), with a short glide. */
-  setModeGates(gates: { music?: boolean; ambience?: boolean; cue?: boolean }): void {
+  setModeGates(gates: ModeGates): void {
     if (this.disposed) return;
+    if (gates.cue !== undefined) this.cueEnabled = gates.cue;
     const t = this.ac.currentTime;
     const glide = (p: AudioParam, on: boolean | undefined) => {
       if (on === undefined) return;
@@ -781,6 +801,8 @@ export class Ambience {
   /** The master fade (the controller's toggle-off and toggle-on). */
   fadeOut(seconds = 0.16): void { if (!this.disposed) this.engine.graph.fadeOut(seconds); }
   fadeIn(seconds = 0.4): void { if (!this.disposed) this.engine.graph.fadeIn(seconds); }
+  /** The emergency mute: the master gate at `level` at once, whatever the clock is doing (fadeIn reopens it). */
+  holdGate(level: number, target?: number): void { if (!this.disposed) this.engine.graph.holdGate(level, target); }
 
   // ---------------------------------------------------------------------------------------------------------
   // lifecycle
@@ -793,7 +815,12 @@ export class Ambience {
     const b = pool.buffers;
     if (!b.seaBrown || !b.windLowBrown || !b.foamPink || !b.windPink || !b.rainPink) return;
     const set: BedNoiseSet = { seaBrown: b.seaBrown, windLowBrown: b.windLowBrown, foamPink: b.foamPink, windPink: b.windPink, rainPink: b.rainPink };
-    this.beds = createAudioBeds(this.ac, set, { ambience: this.bedTrim, cue: this.cueGate }, this.seed);
+    try { this.beds = createAudioBeds(this.ac, set, { ambience: this.bedTrim, cue: this.cueGate }, this.seed); }
+    catch (e) {
+      if (!this.onBedsFailed) throw e;
+      this.onBedsFailed();
+      return;
+    }
     this.dropletsReserved = this.engine.reserveExternal(DROPLET_KEY, DROPLET_BYTES);
     // A warm sample cache can fill before the sliced noise build finishes on high-rate live contexts.
     if (!this.dropletsReserved && this.hybrid) {
@@ -835,6 +862,7 @@ export class Ambience {
       }
       this.hybridWanted = "";
       this.manifestRequested = false;
+      this.manifestFails = 0; this.manifestAt = -Infinity;
       this.engine.pause();
       // the ambience's own lanes only: the music pauses (and releases) its voices itself
       this.voices.retractLanes(AMBIENCE_LANES, PAUSE_RETRACT_SEC);
@@ -847,8 +875,11 @@ export class Ambience {
     this.paused = true;
     this.stopAudition();
     this.cancelBeam();
+    this.beds?.cancelFoghorn();
     this.pendingThunder.length = 0;
     this.queued.length = 0;
+    // a frozen clock stamps these with the very moment it resumes at: flush() alone would keep them
+    this.governor.discardPending();
     this.lastHour = -1;
     clearInterval(this.timer); this.timer = 0;
     this.pumpEpoch++;
@@ -870,6 +901,8 @@ export class Ambience {
   resume(): void {
     if (this.disposed || !this.paused) return;
     this.paused = false;
+    // the last pause's release would otherwise cut short the fade of the next one
+    if (this.releaseTimer !== null) { clearTimeout(this.releaseTimer); this.releaseTimer = null; }
     this.engine.resume();
     // the noise pool may have finished (or finish) while paused: the beds start now, not while paused
     if (!this.beds && this.engine.noisePool) this.startBeds(this.engine.noisePool);
@@ -955,6 +988,7 @@ export class Ambience {
       // reduced motion: no breath, and no motion-derived sweep (a passing hull) still waiting for its time
       this.cancelBeam();
       if (this.queued.some((q) => q.motion)) this.queued = this.queued.filter((q) => !q.motion);
+      if (this.pendingThunder.some((e) => e.motion)) this.pendingThunder = this.pendingThunder.filter((e) => !e.motion);
     }
     this.syncHybridBeds();
   }
@@ -963,9 +997,15 @@ export class Ambience {
     const store = this.hybrid;
     if (!this.active || !store?.enabled) return;
     if (!store.manifest) {
-      if (!this.manifestRequested) {
+      if (!this.manifestRequested && this.manifestFails <= MANIFEST_RETRIES && this.ac.currentTime >= this.manifestAt) {
+        const epoch = this.pumpEpoch;
         this.manifestRequested = true;
-        void store.loadManifest().then((manifest) => { if (manifest) this.syncHybridBeds(); });
+        void store.loadManifest().then((manifest) => {
+          if (epoch !== this.pumpEpoch) return; // a pause aborted it, and has already reset the count
+          this.manifestRequested = false;
+          if (manifest) { this.syncHybridBeds(); return; }
+          this.manifestAt = this.ac.currentTime + MANIFEST_BACKOFF_SEC * 2 ** this.manifestFails++;
+        });
       }
       return;
     }
@@ -1021,7 +1061,7 @@ export class Ambience {
     const gain = this.ac.createGain();
     gain.gain.value = 0;
     gain.connect(this.ambIn);
-    const bed: HybridBed = { id, buf, sources: [], gain, nodes: [gain] };
+    const bed: HybridBed = { id, buf, sources: [], gain, nodes: [gain], free: this.hybrid?.acquire?.(id) };
     try {
       for (const right of [false, true]) {
         const src = this.ac.createBufferSource();
@@ -1060,6 +1100,18 @@ export class Ambience {
     catch { this.disconnectHybridBed(bed); }
   }
 
+  /** The store dropped `id` under pressure: its reads end now, so the bytes they hold really come back. */
+  private stopBedsOf(id: string): void {
+    const now = this.manual || this.ac.state !== "running";
+    for (const [role, bed] of this.hybridBeds) {
+      if (bed.id !== id) continue;
+      if (!now) { this.fadeHybridBed(role); continue; }
+      this.hybridBeds.delete(role);
+      this.disconnectHybridBed(bed);
+    }
+    if (now) for (const bed of [...this.fadingBeds]) if (bed.id === id) this.disconnectHybridBed(bed);
+  }
+
   private disconnectHybridBed(bed: HybridBed): void {
     this.fadingBeds.delete(bed);
     const evictId = bed.evictId;
@@ -1073,6 +1125,8 @@ export class Ambience {
       try { src.buffer = null; } catch { /* already released */ }
     }
     for (const node of bed.nodes) { try { node.disconnect(); } catch { /* already disconnected */ } }
+    bed.free?.();
+    bed.free = null;
     if (evictId && !this.disposed && ![...this.hybridBeds.values()].some((b) => b.buf === bed.buf) && this.hybrid?.get(evictId) === bed.buf) {
       this.hybrid.evict(evictId);
     }
@@ -1106,6 +1160,7 @@ export class Ambience {
   /** Scheduler: the beds and the graph follow the inputs; events are queued a little ahead of the audio clock. */
   step(): void {
     this.syncHybridBeds();
+    if (this.auditionGate && this.ac.currentTime > this.auditionEnd) this.stopAudition();
     if (this.disposed || this.paused || !this.beds) return;
     const ac = this.ac, graph = this.engine.graph, now = ac.currentTime, ahead = now + LOOKAHEAD, r = this.rnd;
     const dt = this.lastStep < 0 ? 0 : Math.max(0, Math.min(60, now - this.lastStep));
@@ -1364,7 +1419,7 @@ export class Ambience {
    */
   private play(kind: ClipKind, at: number, level: number, pan = 0, rate = 1, dist = 0, back = 0, wet?: number): number {
     const buf = this.bank.pick(kind, this.rnd);
-    if (!buf || !(level > 0) || this.disposed) { this.onPlay?.({ kind, at, ok: false, level }); return 0; }
+    if (!buf || !(level > 0 && level < Infinity) || !(rate > 0 && rate < Infinity) || !Number.isFinite(at) || this.disposed) { this.onPlay?.({ kind, at, ok: false, level }); return 0; }
     const spec = KIND[kind], ac = this.ac, start = Math.max(at, ac.currentTime), dur = buf.duration / rate;
     const p = place({ pan, distanceNorm: dist, f0Hz: spec.f0 ?? null, back: back > 0.5, panScale: this.engine.graph.panScale });
     // a mono clip through an equal-power panner loses 3 dB at the centre: √2 puts it back (the ui bus is dry)
@@ -1407,19 +1462,28 @@ export class Ambience {
       this.onPlay?.({ kind, at, ok: false, level });
       return 0;
     }
-    src.start(start);
-    if (this.auditioning) {
-      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
-      this.auditionSources.push(src);
+    return this.begin(voice, src, kind, at, start, dur, level);
+  }
+
+  /** Start an admitted clip. A source the browser refuses gives its seat back: nothing else would ever release it. */
+  private begin(voice: Voice, src: AudioBufferSourceNode, kind: ClipKind, at: number, start: number, dur: number, level: number): number {
+    try {
+      src.start(start);
+      if (this.auditioning && dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
+    } catch {
+      this.voices.release(voice);
+      this.onPlay?.({ kind, at, ok: false, level });
+      return 0;
     }
+    if (this.auditioning) this.auditionSources.push(src);
     this.onPlay?.({ kind, at, ok: true, level });
     return dur;
   }
 
   /** Queue an event cue for its time; it meets the governor (cooldowns, coalescing, the voice cap) when due. */
-  private event(kind: string, tier: CueTier, at: number, run: (at: number) => void, o: { clip?: ClipKind; wait?: number; motion?: boolean; level?: number } = {}): void {
+  private event(kind: string, tier: CueTier, at: number, run: (at: number) => void, o: { clip?: ClipKind; wait?: number; motion?: boolean; level?: number; valid?: () => boolean } = {}): void {
     if (this.disposed || this.paused) return;
-    this.queued.push({ kind, tier, at, run, wait: o.wait ?? 0, level: o.level ?? 1, ...(o.clip ? { clip: o.clip } : {}), ...(o.motion ? { motion: true } : {}) });
+    this.queued.push({ kind, tier, at, run, wait: o.wait ?? 0, level: o.level ?? 1, ...(o.clip ? { clip: o.clip } : {}), ...(o.motion ? { motion: true } : {}), ...(o.valid ? { valid: o.valid } : {}) });
     this.pumpCues();
   }
 
@@ -1428,6 +1492,7 @@ export class Ambience {
     const now = this.ac.currentTime;
     this.queued = this.queued.filter((q) => {
       if (q.at > now + 0.02) return true;
+      if (q.valid && !q.valid()) return false;
       if (q.clip && !this.bank.ready(q.clip)) {
         if (now <= q.at + q.wait) return true;
         this.onPlay?.({ kind: q.clip, at: q.at, ok: false, level: q.level }); // waited its whole allowance
@@ -1450,7 +1515,7 @@ export class Ambience {
     if (!this.beds || this.disposed) return;
     // Compensates for the ambience bus stale-veil/EQ (−4.4 dB) so the horn lands ~+5.3 LU over the veiled floor (≤ +8 LU).
     this.beds.triggerFoghorn(at, pan, 0.6);
-    this.engine.graph.duck("foghorn", at, HORN_SEC);
+    if (this.cueEnabled) this.engine.graph.duck("foghorn", at, HORN_SEC);
     this.onHorn?.(at);
   }
 
@@ -1458,10 +1523,12 @@ export class Ambience {
    * Thunder for a lightning flash `km` away: it arrives with the sound's own delay (343 m/s), compressed
    * beyond ~10 s so a far strike's roll still answers its flash (monotonic: farther is always later). A near
    * strike (≤ NEAR_THUNDER_KM) cracks and rolls and ducks the mix; a far one is only the low rumble, quieter
-   * with distance. Placed at `pan`. At most three rolls at once. Reduced motion: never a crack, and softer.
+   * with distance. Placed at `pan`. At most three rolls at once. Reduced motion: never a crack, and softer; a
+   * `motion` roll (a rising front's, no flash behind it) not at all.
    */
-  thunder(km: number, intensity = 1, pan = 0, delaySec = (km * 1000) / 343): void {
-    if (this.disposed || this.paused) return;
+  thunder(km: number, intensity = 1, pan = 0, delaySec = (km * 1000) / 343, motion = false): void {
+    if (this.disposed || this.paused || !Number.isFinite(km) || !Number.isFinite(delaySec) || (motion && this.inputs.reduced)) return;
+    pan = clampPan(pan);
     const now = this.ac.currentTime;
     this.flushThunder();
     const d = Math.max(0.3, km), reduced = this.inputs.reduced;
@@ -1477,7 +1544,7 @@ export class Ambience {
     const lvl = strength * (near ? 0.85 * Math.min(1, Math.sqrt(2.5 / d)) : Math.max(0.6, Math.min(0.9, 6 / d))) * (reduced ? 0.6 : 1);
     const kind: ClipKind = near ? "thunder" : "rumble";
     this.need(kind);
-    this.pendingThunder.push({ kind, at, level: lvl, pan, rate: 0.88 + this.rnd() * 0.2, near });
+    this.pendingThunder.push({ kind, at, level: lvl, pan, rate: 0.88 + this.rnd() * 0.2, near, motion });
     this.flushThunder();
   }
 
@@ -1494,7 +1561,7 @@ export class Ambience {
       if (times.some((t) => this.thunders.filter((s) => s.at <= t && s.end > t).length >= 3)) return false;
       if (!this.play(event.kind, at, event.level, event.pan, event.rate, event.near ? 0.2 : 0.8)) return true;
       // Duck only for an audible clap, never for a cold or expired request: 60 ms before it lands.
-      if (event.near) this.engine.graph.duck("nearThunder", Math.max(now, at - DUCK_TABLE.nearThunder.attack), 0.6);
+      if (event.near && this.cueEnabled) this.engine.graph.duck("nearThunder", Math.max(now, at - DUCK_TABLE.nearThunder.attack), 0.6);
       this.thunders.push({ at, end });
       return false;
     });
@@ -1520,7 +1587,7 @@ export class Ambience {
   bonsho(level: number, pan: number): void {
     if (this.disposed || this.paused) return;
     const at = this.ac.currentTime + 0.2, lvl = clamp01(level), p = clampPan(pan, 0.8);
-    const duck = (t: number) => this.engine.graph.duck("bonsho", t, 1.5);
+    const duck = (t: number) => { if (this.cueEnabled) this.engine.graph.duck("bonsho", t, 1.5); };
     if (!this.onBonsho) this.coveBell(lvl, p, duck);
     else if (this.onBonsho(lvl, p, at)) duck(at);
   }
@@ -1554,12 +1621,13 @@ export class Ambience {
   civicRipple(kind: "mint" | "burn", pan: number, level: number): void {
     if (this.disposed || this.paused) return;
     const p = clampPan(pan, 0.8), lvl = clamp01(level), at = this.ac.currentTime + 0.05;
+    const live = () => !!(kind === "mint" ? this.inputs.mintAvailable : this.inputs.burnAvailable), was = live();
     this.event(kind, "world", at, (t) => {
       if (this.onCivicRipple) { this.onCivicRipple(kind, p, lvl, t); return; }
       const [a, b] = kind === "mint" ? [D4, 1.5 * D4] : [1.5 * D4, D4];
       this.chime(t, a, CIVIC_GAIN * lvl, p, [[1, 1]], 0.9, "world", 2);
       this.chime(t + 0.32, b, 0.85 * CIVIC_GAIN * lvl, p, [[1, 1]], 0.9, "world", 2);
-    }, { level: lvl });
+    }, { level: lvl, valid: () => !was || live() });
   }
 
   /**
@@ -1570,9 +1638,10 @@ export class Ambience {
     at: number, hz: number, level: number, pan: number, partials: ReadonlyArray<readonly [number, number]>,
     t60: number, lane: VoiceLane, priority: number, options?: { destination: AudioNode; attack: number; detunes: readonly number[] },
   ): boolean {
-    if (this.disposed || !(level > 0) || !(hz > 0)) return false;
+    if (this.disposed || !(level > 0 && level < Infinity) || !(hz > 0 && hz < Infinity) || !Number.isFinite(at)) return false;
     const ac = this.ac, t = Math.max(at, ac.currentTime), stopAt = t + t60 + 0.005;
     const out = ac.createGain(), pn = ac.createStereoPanner(), srcs: OscillatorNode[] = [], nodes: AudioNode[] = [out, pn];
+    out.gain.value = 0;
     out.gain.setValueAtTime(level, t);
     out.gain.setValueAtTime(level, t + t60 - 0.1);
     out.gain.linearRampToValueAtTime(0, t + t60);
@@ -1599,15 +1668,18 @@ export class Ambience {
     const lvl = clamp01(level), p = clampPan(pan, 0.8);
     // its own governor kind (a "tolling" hour strike in the same 180 ms must not swallow it), at the clip's own
     // pitch: D2 73.42 Hz is in the harbour's key (a 0.6 rate would put it at 44 Hz, F1 +16 cents, out of key)
-    this.event("cove-bell", "ceremonial", this.ac.currentTime + 0.2, (t) => { if (this.play("tolling", t, lvl, p, COVE_BELL_RATE, 0.6)) onSound?.(t); }, { clip: "tolling", wait: 30, level: lvl });
+    this.event("cove-bell", "ceremonial", this.ac.currentTime + 0.2, (t) => { if (this.play("tolling", t, lvl, p, COVE_BELL_RATE, 0.6)) onSound?.(t); }, { clip: "tolling", wait: 30, level: lvl, valid: this.stillStaged });
   }
+
+  /** Staged moments are never sounded under reduced motion, even one asked for just before the setting changed. */
+  private readonly stillStaged = () => !this.inputs.reduced;
 
   /** A launch (staged moment): the bell buoy struck twice, softly, a slow breath apart. */
   launchBell(pan: number): void {
     if (this.disposed || this.paused) return;
     const at = this.ac.currentTime + 0.4, p = clampPan(pan, 0.8);
-    this.event("bell", "world", at, (t) => { this.play("bell", t, 0.55, p, 1, 0.4); });
-    this.event("bell", "world", at + 1.9, (t) => { this.play("bell", t, 0.42, p, 0.995, 0.4); });
+    this.event("bell", "world", at, (t) => { this.play("bell", t, 0.55, p, 1, 0.4); }, { valid: this.stillStaged });
+    this.event("bell", "world", at + 1.9, (t) => { this.play("bell", t, 0.42, p, 0.995, 0.4); }, { valid: this.stillStaged });
   }
 
   /**
@@ -1643,13 +1715,7 @@ export class Ambience {
       this.onPlay?.({ kind, at, ok: false, level });
       return 0;
     }
-    src.start(start);
-    if (this.auditioning) {
-      if (dur > AUDITION_SEC) src.stop(start + AUDITION_SEC);
-      this.auditionSources.push(src);
-    }
-    this.onPlay?.({ kind, at, ok: true, level });
-    return dur;
+    return this.begin(voice, src, kind, at, start, dur, level);
   }
 
   /** A titan home at her berth: a soft, distant conch from where she lies. */
@@ -1657,19 +1723,16 @@ export class Ambience {
     if (this.disposed || this.paused) return;
     this.need("conch");
     const lvl = clamp01(level) * settleRate(this.inputs.attention), p = clampPan(pan, 0.8);
-    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8, 0, CONCH_WET); }, { clip: "conch", wait: 2 });
+    this.event("conch", "ceremonial", this.ac.currentTime + 0.3, (t) => { this.play("conch", t, lvl, p, 1, 0.8, 0, CONCH_WET); }, { clip: "conch", wait: 2, valid: () => !(this.inputs.fog >= HORN_FOG) });
   }
 
-  /**
-   * Where the (separately loaded) music joins the mix; each of its phrases opens the ambience's pocket
-   * through `pocket(at, span)` (E34): the 561 Hz pocket deepens and the ambience dips POCKET under the phrase.
-   */
-  musicIn(): MusicInput {
+  /** Where the (separately loaded) music joins the mix; its phrases open the 561 Hz pocket (setPhraseActive). */
+  musicIn(): AudioNode {
     if (!this.music) {
       const input = this.ac.createGain();
       input.gain.value = MUSIC_TRIM;
       input.connect(this.musicGate);
-      this.music = Object.assign(input, { pocket: (at: number, span: number) => this.makeRoom(at, span) });
+      this.music = input;
     }
     return this.music;
   }
@@ -1681,15 +1744,6 @@ export class Ambience {
   cueIn(): AudioNode { return this.cueGate; }
   /** The UI/foley bus: dry, never ducked. */
   uiIn(): AudioNode { return this.engine.graph.input.ui; }
-
-  /** A music phrase from `at` for `span` s: the ambience makes room just before it and returns after it. */
-  private makeRoom(at: number, span: number): void {
-    if (this.disposed) return;
-    const now = this.ac.currentTime, graph = this.engine.graph;
-    graph.setPocket(1, Math.max(now, at - 0.5));
-    graph.setPocket(0, at + span + 0.5);
-    graph.duck("musicPhrase", Math.max(now, at - DUCK_TABLE.musicPhrase.attack), span + 0.5);
-  }
 
   /** Phase 3's tactile foley (dry on the ui bus, never ducked), built on first use. */
   private foley(): UiFoley | null {
@@ -1736,6 +1790,7 @@ export class Ambience {
     gate.gain.linearRampToValueAtTime(0, t + AUDITION_SEC);
     gate.connect(this.uiIn());
     this.auditionGate = gate;
+    this.auditionEnd = t + AUDITION_SEC + 0.05; // step() clears it away then
     const o = { destination: gate, attack: 0.006, detunes: [-0.35, 0.35] };
     const ring = (hz: number, lvl: number, sec = AUDITION_SEC, at = t, partials: ReadonlyArray<readonly [number, number]> = [[1, 1]]) =>
       this.chime(at, hz, lvl, 0, partials, Math.min(sec, Math.max(0.2, t + AUDITION_SEC - at)), "ui", 0, o);
@@ -1765,15 +1820,6 @@ export class Ambience {
         if (a) this.play(a[0], t, AUDITION_GAIN * a[1], 0, 1, 0.2);
       }
     }
-  }
-
-  /** A UI cue: one tiny paper-or-wood sound, centred and dry on the ui bus (never ducked, no Air). */
-  cue(name: CueName): void {
-    if (this.disposed || this.paused) return;
-    const kind = CUE_KIND[name];
-    if (!kind) return;
-    const rate = 0.97 + this.rnd() * 0.06;
-    this.event(kind, "ui", this.ac.currentTime, (t) => { this.play(kind, t, 1, 0, rate); });
   }
 
   /**

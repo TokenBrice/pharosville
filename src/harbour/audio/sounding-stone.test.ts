@@ -12,17 +12,27 @@ function fakeContext() {
   const oscillators: Array<{ freq: number; start: number; stop: number[] }> = [];
   const param = () => ({ value: 0, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn(), cancelScheduledValues: vi.fn() });
   const node = () => ({ connect: vi.fn((n: unknown) => n), disconnect: vi.fn() });
+  const made: Array<ReturnType<typeof node>> = [];
+  const keep = <T extends ReturnType<typeof node>>(n: T): T => { made.push(n); return n; };
+  // the audio clock follows the (fake) wall clock only while the context runs
+  let at = 1, since = Date.now();
+  const listeners = new Set<() => void>();
   const ctx = {
-    currentTime: 1, destination: node(),
-    createGain: () => ({ ...node(), gain: param() }),
+    state: "running",
+    get currentTime() { return ctx.state === "running" ? at + (Date.now() - since) / 1000 : at; },
+    set(state: string) { at = ctx.currentTime; since = Date.now(); ctx.state = state; for (const fn of [...listeners]) fn(); },
+    addEventListener: (_: string, fn: () => void) => { listeners.add(fn); },
+    removeEventListener: (_: string, fn: () => void) => { listeners.delete(fn); },
+    destination: node(),
+    createGain: () => keep({ ...node(), gain: param() }),
     createOscillator: () => {
       const rec = { freq: 0, start: 0, stop: [] as number[] };
       oscillators.push(rec);
-      return { ...node(), type: "sine", detune: param(), frequency: { set value(v: number) { rec.freq = v; }, get value() { return rec.freq; } },
-        start: (t: number) => { rec.start = t; }, stop: (t: number) => { rec.stop.push(t); } };
+      return keep({ ...node(), type: "sine", detune: param(), frequency: { set value(v: number) { rec.freq = v; }, get value() { return rec.freq; } },
+        start: (t: number) => { rec.start = t; }, stop: (t: number) => { rec.stop.push(t); } });
     },
   };
-  return { ctx: ctx as unknown as AudioContext, oscillators };
+  return { ctx: ctx as unknown as AudioContext, set: ctx.set, oscillators, made, listeners };
 }
 
 afterEach(() => { vi.useRealTimers(); });
@@ -68,19 +78,87 @@ describe("the Sounding Stone", () => {
 
   it("schedules every voice on the gestured context, captions on time, and stops cleanly on demand", async () => {
     vi.useFakeTimers();
-    const { ctx, oscillators } = fakeContext(), captions: string[] = [];
+    const { ctx, oscillators, made, listeners } = fakeContext(), captions: string[] = [];
     const score = soundingScore(delta());
     const perf = performScore(ctx, score, (t) => captions.push(t));
     expect(oscillators.length).toBe(score.events.reduce((n, e) => n + (e.voice === "breath" ? 2 : 3), 0));
     expect(Math.min(...oscillators.map((o) => o.start))).toBeCloseTo(1.05);
-    vi.advanceTimersByTime(2000);
+    vi.advanceTimersByTime(2100);
     expect(captions).toHaveLength(2);
     perf.stop(); perf.stop();
     vi.advanceTimersByTime(200);
     await perf.done;
-    expect(oscillators.every((o) => o.stop.at(-1) === 1.13)).toBe(true);
+    expect(oscillators.every((o) => o.stop.at(-1)! > 3 && o.stop.at(-1)! < 3.24)).toBe(true);
+    expect(made.every((n) => n.disconnect.mock.calls.length > 0)).toBe(true); // every node, not only the output
+    expect(listeners.size).toBe(0);
     vi.advanceTimersByTime(20000);
     expect(captions).toHaveLength(2);
+  });
+
+  for (const [name, start, seconds] of [
+    ["the stone", (ctx: AudioContext, cb: (t: string) => void) => performScore(ctx, soundingScore(delta()), cb), SOUNDING_SECONDS],
+    ["the memorial", (ctx: AudioContext, cb: (t: string) => void) => performMemorial(ctx, memorialScore([], false), cb), 4],
+  ] as const) {
+    it(`${name} holds its captions and its end while the context is interrupted, and picks up where the sound does`, async () => {
+      vi.useFakeTimers();
+      const { ctx, set } = fakeContext(), captions: string[] = [];
+      let done = false;
+      const perf = start(ctx, (t) => captions.push(t));
+      void perf.done.then(() => { done = true; });
+      vi.advanceTimersByTime(1000);
+      expect(captions).toHaveLength(1);
+      set("interrupted");
+      vi.advanceTimersByTime(60_000); // a minute's phone call
+      await Promise.resolve();
+      expect(captions).toHaveLength(1);
+      expect(done).toBe(false);
+      set("running");
+      vi.advanceTimersByTime(1200);
+      expect(captions).toHaveLength(2);
+      vi.advanceTimersByTime((seconds - 2.5) * 1000);
+      await Promise.resolve();
+      expect(done).toBe(false);
+      vi.advanceTimersByTime(700);
+      await perf.done;
+      expect(captions.at(-1)).toMatch(/^End of the/);
+    });
+
+    it(`${name} stops at once while suspended, and ends itself when the context is closed`, async () => {
+      vi.useFakeTimers();
+      const held = fakeContext(), perf = start(held.ctx, () => {});
+      held.set("suspended");
+      perf.stop();
+      vi.advanceTimersByTime(200);
+      await perf.done;
+      expect(held.made.every((n) => n.disconnect.mock.calls.length > 0)).toBe(true);
+      const gone = fakeContext(), other = start(gone.ctx, () => {});
+      gone.set("closed");
+      vi.advanceTimersByTime(200);
+      await other.done;
+    });
+  }
+
+  it("tells a rise from nothing, and never reads a missing number as a fall", () => {
+    const text = (d: Partial<SoundingDelta>) => soundingScore(delta(d)).captions.map((c) => c.text).join("\n");
+    expect(text({ supply: { from: 0, to: 200_000, count: 1 } })).toContain("rose from $0 to $200,000");
+    expect(text({ supply: { from: 0, to: 0, count: 1 } })).toContain("held from $0 to $0");
+    for (const bad of [NaN, Infinity]) {
+      expect(text({ supply: { from: 1e9, to: bad, count: 1 } })).toContain("Supply comparison unavailable");
+      expect(text({ psi: { from: bad, to: 60 } })).toContain("PSI comparison unavailable");
+      expect(text({ previousAtMs: bad })).toContain("No comparable earlier reading");
+    }
+  });
+
+  it("ends every tail inside the twelve seconds, and says so when only four of many coins chime", () => {
+    const ids = (n: number, p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`);
+    for (const [a, b] of [[0, 0], [1, 0], [4, 4], [6, 6], [0, 9], [9, 0], [2, 3]]) {
+      const score = soundingScore(delta({ shoals: { entered: ids(a, "E"), left: ids(b, "L") } }));
+      expect(Math.max(...score.events.map((e) => e.at + e.dur)), `${a}+${b}`).toBeLessThanOrEqual(SOUNDING_SECONDS);
+      const chimes = score.events.filter((e) => e.voice === "stone").map((e) => e.at);
+      expect(chimes).toHaveLength(Math.min(4, a) + Math.min(4, b));
+      for (let i = 1; i < chimes.length; i++) expect(chimes[i] - chimes[i - 1]).toBeGreaterThan(0.3);
+      expect(score.captions[3].text.match(/the first 4 chimed/g)?.length ?? 0).toBe(Number(a > 4) + Number(b > 4));
+    }
   });
 });
 
@@ -121,13 +199,14 @@ describe("the Unplayed Names", () => {
 
   it("performs on the gestured context and releases every node on Stop", async () => {
     vi.useFakeTimers();
-    const { ctx, oscillators } = fakeContext(), captions: string[] = [];
+    const { ctx, oscillators, made } = fakeContext(), captions: string[] = [];
     const perf = performMemorial(ctx, memorialScore(wrecks, true), (t) => captions.push(t));
     vi.advanceTimersByTime(2100);
     expect(captions).toHaveLength(2);
     perf.stop();
     vi.advanceTimersByTime(200);
     await perf.done;
-    expect(oscillators.every((o) => o.stop.at(-1)! <= 1.16 + 1e-9)).toBe(true);
+    expect(oscillators.every((o) => o.stop.at(-1)! <= 3.26 + 1e-9)).toBe(true);
+    expect(made.every((n) => n.disconnect.mock.calls.length > 0)).toBe(true);
   });
 });

@@ -305,7 +305,7 @@ export function* velvetIrSteps(options: VelvetIrOptions): Generator<void, [Float
   return out;
 }
 
-const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 export const AIR_MOOD_TAU_SEC = 6;
 /** The genius loci's glide between rooms (s); reduced motion lengthens it (AIR_ROOM_STILL_TAU_SEC). */
@@ -314,7 +314,7 @@ export const AIR_DORMANT_WEIGHT = 0.02;
 export const AIR_DORMANT_AFTER_SEC = 12;
 
 /** Night/fog/rain → crossfade position x (0 = day pavilion, 1 = night mist). */
-export const airMoodX = (night: number, fog: number, rain: number) => clamp01(Math.max(night, 0.8 * fog, 0.6 * rain));
+export const airMoodX = (night: number, fog: number, rain: number) => Math.max(clamp01(night), 0.8 * clamp01(fog), 0.6 * clamp01(rain));
 
 type LaneName = "day" | "night";
 
@@ -382,6 +382,8 @@ export class HarbourAir {
   private job: { which: LaneName; gen: Generator<void, [Float32Array, Float32Array], void> } | null = null;
   private done: { which: LaneName; ir: [Float32Array, Float32Array] } | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Lanes whose bake threw once: each gets one retry, then rests dry. */
+  private readonly failed = new Set<LaneName>();
   private paused = false;
   private disposed = false;
 
@@ -524,7 +526,7 @@ export class HarbourAir {
 
   private enqueue(which: LaneName): void {
     const lane = this.lanes?.[which];
-    if (!lane || lane.bake !== "none" || this.disposed) return;
+    if (!lane || lane.bake !== "none" || this.failed.has(which) || this.disposed) return;
     if (this.manual) { this.assign(which, generateVelvetIr({ sampleRate: this.ac.sampleRate, ...lane.preset })); return; }
     lane.bake = "queued";
     this.queue.push(which);
@@ -543,6 +545,20 @@ export class HarbourAir {
   private readonly slice = (): void => {
     this.timer = null;
     if (this.disposed || this.paused || !this.lanes) return;
+    const which = this.done?.which ?? this.job?.which ?? this.queue[0]!;
+    try { this.bakeSlice(); } catch {
+      // out of memory, or a refused buffer: drop this lane's work and let the other one bake
+      this.job = this.done = null;
+      if (this.queue[0] === which) this.queue.shift();
+      const retry = !this.failed.has(which);
+      this.failed.add(which);
+      this.lanes[which].bake = retry ? "queued" : "none";
+      if (retry) this.queue.push(which);
+    }
+    this.schedule();
+  };
+
+  private bakeSlice(): void {
     if (this.done) {
       const { which, ir } = this.done;
       this.done = null;
@@ -553,16 +569,16 @@ export class HarbourAir {
         if (!this.job) {
           const which = this.queue.shift();
           if (!which) break;
-          this.lanes[which].bake = "baking";
-          this.job = { which, gen: velvetIrSteps({ sampleRate: this.ac.sampleRate, ...this.lanes[which].preset }) };
+          const lane = this.lanes![which];
+          lane.bake = "baking";
+          this.job = { which, gen: velvetIrSteps({ sampleRate: this.ac.sampleRate, ...lane.preset }) };
         }
         const r = this.job.gen.next();
         if (r.done) { this.done = { which: this.job.which, ir: r.value }; this.job = null; break; }
         if (nowMs() >= until) break;
       }
     }
-    this.schedule();
-  };
+  }
 
   /** Hold (or resume) the IR bake: a hidden or switched-off harbour does no work. */
   setPaused(paused: boolean): void {

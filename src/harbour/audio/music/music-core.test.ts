@@ -36,7 +36,7 @@ import {
   type Cell,
   type ScheduledNote,
 } from "./score-kit";
-import { AIR_DUTY_BAND, AIR_RUN_CAP_SEC, AirTimeline, isUnavailable, MUSIC_POLYPHONY, valleyPipe } from "./sequencer";
+import { AIR_DUTY_BAND, AirTimeline, isUnavailable, MUSIC_POLYPHONY, pickCell, valleyPipe } from "./sequencer";
 
 const simulate = (seed: number, seconds: number, inputAt: (t: number) => DirectorInput) =>
   simulateDirector(seed, CORE_MOVEMENTS, seconds, inputAt);
@@ -346,9 +346,11 @@ describe("music director: rests and cuts", () => {
   it("opens Layer C and releases the melody mask during a ma inside a cell", () => {
     const cell: Cell = { id: "pause", voice: "silkPluck", baseOctave: 4, vel: 0.5, tokens: [[0, 1], [null, 1, "ma"], [2, 1]] };
     const plays: CellPlay[] = [];
-    const director = new MusicDirector(7, [{
+    const make = (onCell?: (p: CellPlay) => void) => new MusicDirector(7, [{
       ...CORE_MOVEMENTS[0], jo: [cell], ha: [cell], bpm: 60, rubato: 0, maRangeSec: [4, 4],
-    }], { onCell: (p) => plays.push(p), layerC: true });
+    }], { layerC: true, ...(onCell ? { onCell } : {}) });
+    make((p) => plays.push(p)).poll(0, 60, calm()); // (a twin that hears the whole opening tells where the first cell lies)
+    const director = make();
     director.poll(0, 1, calm());
     const t = plays[0].t;
     expect(director.poll(t, t + 1, calm()).phraseActive).toBe(true);
@@ -365,14 +367,133 @@ describe("music director: rests and cuts", () => {
     air.add(100, 200, [64], "colour");
     air.add(230, 260, [50, 57], "full");
     air.truncate(180);
-    expect(air.runLengthAt(180)).toBe(180);
     air.add(180, 480, [50, 57], "full");
-    expect(air.runLengthAt(180)).toBe(180);
-    expect(air.at(AIR_RUN_CAP_SEC + 1)).not.toBeNull();
-    expect(air.runLengthAt(480)).toBe(480);
-    expect(air.duty(0, 480)).toBe(1);
+    expect(air.segments.map((s) => [s.start, s.end])).toEqual([[0, 100], [100, 180], [180, 480]]);
+    expect(air.at(301)).not.toBeNull();
     air.truncate(0);
-    expect(air.runLengthAt(0)).toBe(0);
+    expect(air.at(0)).toBeNull();
+  });
+});
+
+describe("music director: state transitions", () => {
+  interface Inner {
+    cellSpans: [number, number][]; motifs: { t: number; recalledAt: number | null }[]; queue: { q: ScheduledNote[] };
+    spans: [number, number, boolean][]; lastSwap: number; pendingCut: number | null; timeline: { start: number; end: number; section: string }[];
+    inValley: boolean;
+  }
+  const inside = (d: MusicDirector) => d as unknown as Inner;
+  const step = 0.25;
+  const play = (d: MusicDirector, from: number, to: number, at: (t: number) => DirectorInput, notes: ScheduledNote[] = []) => {
+    for (let t = from; t < to; t += step) notes.push(...d.poll(t, t + step, at(t)).notes);
+    return notes;
+  };
+
+  it("keeps the opening Awakening whole when the first readings arrive at 1.5 s", () => {
+    const melody = (known: (t: number) => boolean) => {
+      const d = new MusicDirector(11, CORE_MOVEMENTS);
+      return play(d, 0, 12, (t) => calm({ dewsKnown: known(t) })).filter((n) => n.isAwakening && n.isForeground);
+    };
+    const alone = melody(() => false);
+    expect(alone.length).toBeGreaterThan(2);
+    expect(melody((t) => t >= 1.5).map((n) => [n.t, n.midi])).toEqual(alone.map((n) => [n.t, n.midi]));
+  });
+
+  it("withdraws a recall already queued when the readings go stale in the rain (no movement swap to clear it)", () => {
+    const rain = (stale: boolean) => calm({ rain: 0.4, stale });
+    let withdrawn = 0;
+    for (let seed = 1; seed < 40 && withdrawn < 2; seed++) {
+      const d = new MusicDirector(seed, CORE_MOVEMENTS), state = inside(d);
+      let t = 0;
+      const queued = () => state.queue.q.filter((n) => n.cellId === "valley-recall");
+      for (; t < 1500 && queued().length === 0; t += step) d.poll(t, t + step, rain(false));
+      const recall = queued();
+      if (recall.length < 3) continue;
+      withdrawn++;
+      expect(state.motifs.some((m) => m.recalledAt !== null)).toBe(true);
+      const late = play(d, t, recall.at(-1)!.t + 1, () => rain(true));
+      expect(late.some((n) => n.cellId === "valley-recall")).toBe(false);
+      expect(state.motifs.every((m) => m.recalledAt === null)).toBe(true); // unheard: it may return on a better day
+      expect(state.spans.some(([a, b]) => recall.some((n) => n.t === a && n.t + n.dur === b))).toBe(false);
+    }
+    expect(withdrawn).toBe(2);
+  });
+
+  it("reports and remembers a phrase only once it plays: a cancelled plan leaves its variants and contours unspent", () => {
+    const plays: CellPlay[] = [];
+    const d = new MusicDirector(21, CORE_MOVEMENTS, { onCell: (p) => plays.push(p) });
+    const heard = play(d, 0, 60, () => calm());
+    let now = 60;
+    const planned = () => d.memory.recent(0).length;
+    while (now < 400 && planned() < plays.length + 3) { play(d, now, now + step, () => calm(), heard); now += step; }
+    expect(now).toBeLessThan(400); // (the plan runs ahead of the ear)
+    expect(plays.length).toBeGreaterThan(0);
+    expect(plays.every((p) => p.t < now)).toBe(true);
+    play(d, now, now + step, () => calm({ rain: 0.5 }), heard); // under the eaves
+    const cut = inside(d).pendingCut!;
+    expect(cut).toBeLessThanOrEqual(now + 12);
+    play(d, now + step, now + 300, () => calm({ rain: 0.5 }), heard);
+    for (const p of plays) expect(heard.some((n) => n.cellId === p.cellId && Math.abs(n.t - p.t) < 20), `${p.cellId} at ${p.t}`).toBe(true);
+    expect(plays.filter((p) => p.t >= cut).every((p) => p.movement === "rain-stone-garden")).toBe(true);
+    expect(inside(d).motifs.every((m) => plays.some((p) => p.t === m.t) || m.t >= now + 300)).toBe(true);
+  });
+
+  it("VariantMemory.rollback restores exactly what was heard before the cut", () => {
+    const mem = new VariantMemory();
+    mem.record("m", "a", 0, 10);
+    mem.record("m", "a", 0, 100);
+    mem.record("m", "b", 2, 110);
+    mem.rollback(100);
+    expect(mem.recent(120)).toHaveLength(1);
+    expect(mem.seen("m", "a")).toBe(true);
+    expect(mem.seen("m", "b")).toBe(false);
+    expect(mem.isRecent("m", "b", 2, 120)).toBe(false);
+    expect(mem.isRecent("m", "a", 0, 3609)).toBe(true);
+    expect(mem.isRecent("m", "a", 0, 3610)).toBe(false); // the 10 s hearing counts again, not the cancelled one
+  });
+
+  it("restarts after a 90 s hidden gap even mid-ha, where the plan reaches further ahead, with the pad alone for 6 s", () => {
+    let tried = 0;
+    for (let seed = 1; seed <= 6; seed++) {
+      const d = new MusicDirector(seed, CORE_MOVEMENTS, { layerC: true });
+      let t = 0;
+      const ahead = () => inside(d).timeline.at(-1)!.end - t;
+      for (; t < 900 && (t < 60 || ahead() < 110); t += step) d.poll(t, t + step, calm());
+      if (ahead() < 110) continue;
+      tried++;
+      const back = t + 95, notes = play(d, back, back + 12, () => calm());
+      const first = notes.find((n) => n.isForeground)!;
+      expect(first.isAwakening, `seed ${seed}`).toBe(true);
+      expect(first.t - back).toBeLessThanOrEqual(3.5);
+      expect(notes.filter((n) => !n.isAwakening && (n.layer === "B1" || n.layer === "C") && n.t < back + 6)).toEqual([]);
+      expect(d.chordAt(back + 1)?.startedAt).toBeCloseTo(back + 0.05, 6);
+    }
+    expect(tried).toBeGreaterThan(2);
+  });
+
+  it("counts the shelter's cooldown from the cut, so two changes never land under 30 s apart", () => {
+    const d = new MusicDirector(3, CORE_MOVEMENTS);
+    play(d, 0, 100, () => calm());
+    const cuts: number[] = [];
+    for (let t = 100; t < 700; t += step) {
+      d.poll(t, t + step, calm({ rain: Math.floor(t / 5) % 2 ? 0.5 : 0 }));
+      const cut = inside(d).pendingCut; // where the change lands, up to 12 s after the poll that decided it
+      if (cut !== null && cut !== cuts.at(-1)) cuts.push(cut);
+    }
+    expect(cuts.length).toBeGreaterThan(3);
+    for (let i = 1; i < cuts.length; i++) expect(cuts[i] - cuts[i - 1]).toBeGreaterThanOrEqual(30);
+  });
+
+  it("prefers an unheard phrase of the same voice to repeating the answering voice within the hour", () => {
+    const silk: Cell = { id: "silk", voice: "silkPluck", baseOctave: 4, vel: 0.5, tokens: [[0, 1], [1, 1], [2, 1]] };
+    const tine: Cell = { ...silk, id: "tine", voice: "feltTine" };
+    const mem = new VariantMemory();
+    for (let i = 0; i < variantCount(tine); i++) mem.record("m", "tine", i, i);
+    for (let k = 0; k < 20; k++) {
+      const pick = pickCell([silk, tine], "m", mem, 100, makeRng(k), { avoidVoice: "silkPluck", allowFlute: false, avoidCell: null });
+      expect(pick.cell.id).toBe("silk");
+      // …but never the very same cell twice in a row
+      expect(pickCell([silk, tine], "m", mem, 100, makeRng(k), { avoidVoice: "silkPluck", allowFlute: false, avoidCell: "silk" }).cell.id).toBe("tine");
+    }
   });
 });
 
@@ -648,7 +769,7 @@ describe("music + ambience on the engine's one VoicePool", () => {
     expect(peak).toBeLessThanOrEqual(VOICE_CAP);
     expect(lanePeak.music).toBeLessThanOrEqual(VOICE_LANES.music);
     expect(lanePeak.ui).toBeLessThanOrEqual(VOICE_LANES.ui);
-    pool.releaseAll();
+    pool.releaseLanes();
     expect(pool.size).toBe(0);
     expect(pool.retiringCount).toBe(0);
     expect(nodes.every((n) => n.disconnected)).toBe(true);

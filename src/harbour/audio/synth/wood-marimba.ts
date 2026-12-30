@@ -95,6 +95,7 @@ export function sine(ac: BaseAudioContext, hz: number): OscillatorNode {
 /** An output gain holding `level` from `start`, fading linearly to exact zero over the last `fade` s before `end`. */
 export function fadeGain(ac: BaseAudioContext, level: number, start: number, end: number, fade: number): GainNode {
   const g = ac.createGain();
+  g.gain.value = 0;
   g.gain.setValueAtTime(level, start);
   g.gain.setValueAtTime(level, Math.max(start, end - fade));
   g.gain.linearRampToValueAtTime(0, end);

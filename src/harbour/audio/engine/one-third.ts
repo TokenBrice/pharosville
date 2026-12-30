@@ -34,11 +34,12 @@ export function armLive(
       if (done || t >= voice.stopAt) return;
       try {
         const p = out.gain as AudioParam & { cancelAndHoldAtTime?: (t: number) => AudioParam };
+        const level = p.value; // read before the cancel reverts it
         if (typeof p.cancelAndHoldAtTime === "function") p.cancelAndHoldAtTime(t);
-        else { p.cancelScheduledValues(t); p.setValueAtTime(p.value, t); }
+        else { p.cancelScheduledValues(t); p.setValueAtTime(level, t); }
         p.linearRampToValueAtTime(0, t + 0.03);
       } catch { /* ignore */ }
-      const end = t + 0.035;
+      const end = Math.min(voice.stopAt, t + 0.035); // a later stop() never extends a source
       for (const s of sources) { try { s.stop(end); } catch { /* not started */ } }
       voice.stopAt = end;
     },
@@ -67,6 +68,7 @@ export function triggerOneThird(ac: BaseAudioContext, at: number, destination: A
   const offsets = [0, 0.36, 0.76, 1.18, 1.60];
   const pans = [-0.28, -0.12, 0, 0.16, 0.30];
   const out = ac.createGain();
+  out.gain.value = 0; // a voice retracted before its onset must not open at the node's default 1
   out.gain.setValueAtTime(level, start);
   out.gain.setValueAtTime(level, end - 0.15);
   out.gain.linearRampToValueAtTime(0, end);

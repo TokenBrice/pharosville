@@ -77,10 +77,9 @@ export interface DuckPreset {
   readonly attack: number;
   readonly release: number;
 }
-export type DuckKind = "nearThunder" | "bonsho" | "foghorn" | "musicPhrase";
+export type DuckKind = "nearThunder" | "bonsho" | "foghorn";
 export const DUCK_TABLE: Readonly<Record<DuckKind, DuckPreset>> = {
   nearThunder: { musicDb: -6, ambienceDb: -4, attack: 0.06, release: 1.8 },
   bonsho: { musicDb: -4, ambienceDb: -3, attack: 0.12, release: 6 },
   foghorn: { musicDb: -3, ambienceDb: -3, attack: 0.25, release: 1.5 },
-  musicPhrase: { musicDb: 0, ambienceDb: -2.5, attack: 1.2, release: 2.5 },
 };

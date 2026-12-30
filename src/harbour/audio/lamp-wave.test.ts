@@ -5,6 +5,9 @@ import {
   LAMP_WAVE_START as LIGHTS_LAMP_WAVE_START,
   lampJitter,
   lampRank,
+  lampSweepBin,
+  lampSweepDelay,
+  lampWaveUniforms,
 } from "../lights/lamp-wave";
 import {
   buildLampAnchors, computeLampJitter, computeLampRank, LAMP_ARRIVE_WIDTH, LAMP_WAVE_HZ, LAMP_WAVE_SPREAD,
@@ -209,5 +212,30 @@ describe("lamp-wave: the Dusk/Dawn tracker", () => {
     expect(day.step(st(0, 0.2, 0))).toEqual([]);
     expect(day.step(st(1, 0.2, 1))).toEqual([]);
     expect(LAMP_WAVE_START).toBe(0.45);
+  });
+});
+
+describe("lamp-wave: the Kindling's sweep", () => {
+  const swept = (fn: () => void) => {
+    const bins = lampWaveUniforms.uLampSweep.value, kept = bins.map((v) => v.clone());
+    bins.forEach((v, i) => v.set(0.02 * i, 0.02 * i + 0.005, 0.02 * i + 0.01, 0.25));
+    try { fn(); } finally { bins.forEach((v, i) => v.copy(kept[i]!)); }
+  };
+
+  it("chimes a lamp when its light catches: the beam's rank delay counts, except inside the tower's bracket", () => {
+    swept(() => {
+      const w = wave(), sweepDelay = (x: number, z: number) => lampSweepDelay(lampSweepBin(x, z, w.x, w.z));
+      // one lamp per bearing: the chime must come with the poll in which the lamp's own (delayed) threshold passes
+      for (const [x, z] of [[100, 0], [60, 90], [-120, 30], [-40, -200], [5, 5]] as const) {
+        const rank = 0.3, delay = Math.hypot(x, z) < w.rMin ? 0 : sweepDelay(x, z);
+        const lit = LAMP_WAVE_START + (rank + delay) * w.spread;
+        const t = new LampWaveTracker(), list: LampAnchor[] = [{ id: "a", x, y: 5, z, rank }];
+        const at = (nowSec: number, windowGlow: number) => t.step({ nowSec, windowGlow, lampArrive: 1, wave: w, reduced: false, anchors: list, panOf, sweepDelay });
+        at(0, 0.4);
+        expect(at(10, lit - 0.002), `${x},${z}`).toEqual([]);
+        expect(at(20, lit + 0.002), `${x},${z}`).toHaveLength(1);
+      }
+      expect(sweepDelay(-1, 100)).toBeGreaterThan(0);
+    });
   });
 });

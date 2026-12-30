@@ -480,8 +480,12 @@ export function compileCellDetailed(
       const third = k >= 0 ? degreeToMidi(k + 2, scale, midi - scale[k]) - midi : degreeToMidi(deg + 2, scale, base) - degreeToMidi(deg, scale, base);
       const offsets = landing ? [0, fifthUp, 12] : [0, third, 12];
       const rollVel = offsets.length >= 3 ? vel * ROLL_VELOCITY_SCALE : vel;
+      const used: number[] = [];
       offsets.forEach((off, k) => {
-        const m = k === 0 ? midi : fitRegister(midi + off, cell.voice, undefined, tonic);
+        // with no octave left above, the roll opens onto the octave below; a tone it already holds is left out
+        const m = k === 0 ? midi : fitRegister(midi + (k === 2 && midi + off > LEAD_CEILING_MIDI ? -off : off), cell.voice, undefined, tonic);
+        if (used.includes(m)) return;
+        used.push(m);
         push(t + k * ROLL_SPREAD_SEC, dur, m, rollVel * (1 - k * 0.12), "r");
       });
     } else {
@@ -582,7 +586,7 @@ export const VARIANT_MEMORY_SEC = 3600;
 export class VariantMemory {
   private readonly last = new Map<string, number>();
   private readonly seenCells = new Set<string>();
-  private ring: { key: string; t: number }[] = [];
+  private ring: { key: string; t: number; cell: string; first: boolean; before: number | undefined }[] = [];
 
   constructor(readonly windowSec = VARIANT_MEMORY_SEC) {}
 
@@ -632,12 +636,23 @@ export class VariantMemory {
 
   record(movement: string, cellId: string, idx: number, t: number): void {
     const key = VariantMemory.key(movement, cellId, idx);
-    this.seenCells.add(`${movement}\u0000${cellId}`);
+    const cell = `${movement}\u0000${cellId}`;
+    this.ring.push({ key, t, cell, first: !this.seenCells.has(cell), before: this.last.get(key) });
+    this.seenCells.add(cell);
     this.last.set(key, t);
-    this.ring.push({ key, t });
     if (this.ring.length > 512) {
       const cutoff = t - this.windowSec;
       this.ring = this.ring.filter((e) => e.t >= cutoff);
+    }
+  }
+
+  /** Take back every placement planned at or after `t`: a cancelled phrase was never heard, so it stays unspent. */
+  rollback(t: number): void {
+    for (let e = this.ring.at(-1); e && e.t >= t; e = this.ring.at(-1)) {
+      this.ring.pop();
+      if (e.before === undefined) this.last.delete(e.key);
+      else this.last.set(e.key, e.before);
+      if (e.first) this.seenCells.delete(e.cell);
     }
   }
 

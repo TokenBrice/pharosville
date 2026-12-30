@@ -956,3 +956,76 @@ describe("baren — the printer's rubbing pad", () => {
     expect(injected.offset).toBe(0);
   });
 });
+
+describe("reed air — pauses, planned releases and the valley's chorus", () => {
+  const D3 = SILK_D3_HZ, A3 = D3 * 1.5, D4 = D3 * 2;
+  const target = (freqsHz: number[], active = true) => ({ active, freqsHz, gain: 1, darkness: 0.5 });
+  const masterOf = (ctx: FakeContext) => ofKind(ctx, FakeGain).find((g) => g.out.has(ctx.destination)) as FakeGain;
+  /** The loudest the master may step between two instants 1 ms apart. */
+  const click = (p: FakeParam, from: number, to: number) => {
+    let worst = 0;
+    for (let t = from; t < to; t += 0.001) worst = Math.max(worst, Math.abs(p.at(t + 0.001) - p.at(t)));
+    return worst;
+  };
+
+  it("a pause in the middle of a release fades what still rings before its pipes stop", () => {
+    const ctx = new StereoContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    reed.setTarget(target([D3, A3, D4]), 0);
+    ctx.currentTime = 10;
+    reed.setTarget(target([], false), 10); // a 3 s release begins
+    ctx.currentTime = 10.3;
+    const master = masterOf(ctx), level = master.gain.at(10.3);
+    expect(level).toBeGreaterThan(0.05 * REED_AIR_GAIN_SCALE);
+    reed.pause();
+    const lastPipe = Math.max(...ctx.oscs().map((o) => o.stoppedAt ?? Infinity));
+    expect(lastPipe).toBeLessThan(10.7);
+    expect(master.gain.at(lastPipe)).toBeLessThan(0.001 * REED_AIR_GAIN_SCALE); // silent before the oscillators are cut
+    expect(click(master.gain, 10.3, 10.7)).toBeLessThan(0.03 * REED_AIR_GAIN_SCALE);
+    reed.dispose();
+  });
+
+  it("a release planned ahead of the clock starts from the level the bloom has reached by then, never a step", () => {
+    const ctx = new StereoContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    reed.setTarget(target([D3, A3, D4]), 0);
+    ctx.currentTime = 5;
+    reed.setTarget({ ...target([D3, A3, D4]), gain: 0.6 }, 5);
+    ctx.currentTime = 6;
+    const master = masterOf(ctx), before = master.gain.at(6.399);
+    reed.setTarget(target([], false), 6.4); // 0.4 s ahead, inside the glide
+    expect(master.gain.at(6.401)).toBeCloseTo(before, 2);
+    expect(click(master.gain, 6, 10)).toBeLessThan(0.02 * REED_AIR_GAIN_SCALE);
+    expect(master.gain.at(9.41)).toBe(0);
+    reed.dispose();
+  });
+
+  it("the valley rests the chorus LFOs with the pipes, and a bloom starts them again", () => {
+    const ctx = new StereoContext(), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    reed.setTarget(target([D3, A3]), 0);
+    const running = () => ctx.oscs().filter((o) => o.stoppedAt === null).length;
+    expect(running()).toBeGreaterThan(2);
+    reed.setTarget(target([], false), 10);
+    expect(running()).toBe(0);
+    ctx.currentTime = 20;
+    ctx.endAll();
+    reed.setTarget(target([D3, A3]), 20);
+    expect(running()).toBeGreaterThan(2);
+    reed.dispose();
+  });
+
+  it("no pitch, time or level that is not a number reaches a param (a browser would throw)", () => {
+    const ctx = new StereoContext(48000, { strict: true }), reed = createReedAir(asAc(ctx), asNode(ctx.destination), 9);
+    const bank = createSilkPluckBank(asAc(ctx), 7), to = { destination: asNode(ctx.destination) };
+    expect(() => {
+      for (const bad of [NaN, Infinity]) {
+        reed.setTarget({ ...target([D3, A3]), transitionSec: bad }, bad);
+        reed.setTarget({ ...target([D3, A3]), gain: bad, darkness: bad }, 1);
+        for (const [at, hz, dur, vel] of [[bad, 440, 1, 0.5], [1, bad, 1, 0.5], [1, 440, bad, 0.5], [1, 440, 1, bad]]) bank.trigger(at!, hz!, dur!, vel!, to);
+        triggerBaren(asAc(ctx), to.destination, bad);
+        triggerBaren(asAc(ctx), to.destination, 1, { gain: bad, vel: bad } as never);
+        triggerFeltTine(asAc(ctx), bad, 440, 1, 0.5, to); triggerFeltTine(asAc(ctx), 1, bad, 1, 0.5, to);
+        triggerBambooFlute(asAc(ctx), bad, 440, 1, 0.5, to); triggerBambooFlute(asAc(ctx), 1, bad, 1, 0.5, to);
+      }
+    }).not.toThrow();
+    reed.dispose();
+  });
+});

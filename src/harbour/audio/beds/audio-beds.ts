@@ -375,6 +375,8 @@ export interface BedState {
 }
 
 const SMOOTH = 0.6;
+/** A stop() can be moved but not withdrawn: a read kept playing is given this long. */
+const TAKI_FOREVER_SEC = 1e8;
 const NEEDLE_SWEEP = 0.18, SWEEP_A = 0.055, SWEEP_B = 0.097;
 const FORMANT_GLIDE = 4;
 /** The widest pan a voice whose body lies under 250 Hz may take (the low end stays centred). */
@@ -397,6 +399,12 @@ export class AudioBeds {
   private formantFrom = D6;
   private formantStart = 0;
   private taki: AudioBufferSourceNode[] = [];
+  /** Falls out of earshot, still fading: each frees its buffer on its end, on a quick return, or on teardown. */
+  private readonly retiringTaki = new Set<AudioBufferSourceNode>();
+  private takiStopAt = -Infinity;
+  private readonly horns = new Set<{ env: GainNode; srcs: AudioScheduledSourceNode[] }>();
+  /** The last target sent to each param (`aim`). */
+  private readonly aims = new Map<AudioParam, number>();
   private readonly rnd: () => number;
   private readonly swellPhase: number;
   private air: AudioBuffer | null;
@@ -517,6 +525,14 @@ export class AudioBeds {
     return trim;
   }
 
+  /** Send a target only when it moved: an unchanged setTargetAtTime every tick only grows the event list. */
+  private aim(p: AudioParam, v: number, at: number, tau = SMOOTH): void {
+    const was = this.aims.get(p);
+    if (was !== undefined && (was === v || (v !== 0 && Math.abs(v - was) <= 1e-4 * Math.abs(was)))) return;
+    this.aims.set(p, v);
+    p.setTargetAtTime(v, at, tau);
+  }
+
   /** Drive every bed from the inputs; call on the ambience tick (~120 ms). */
   update(i: BedInputs, at = this.ac.currentTime): void {
     if (this.state.disposed) return;
@@ -525,30 +541,30 @@ export class AudioBeds {
     // the moorings and the followed hull creak with a slow sway (held at its mean under reduced motion)
     const sway = Math.sqrt(i.reduced ? CREAK_MS : 0.1 + 0.8 * Math.sin(Math.PI * ((at / CREAK_SWAY_SEC + this.swellPhase) % 1)) ** 2);
     for (const k of Object.keys(this.g) as Array<keyof typeof this.g>) {
-      this.g[k].gain.setTargetAtTime(k === "creak" || k === "deckCreak" ? l[k] * sway : l[k], at, SMOOTH);
+      this.aim(this.g[k].gain, k === "creak" || k === "deckCreak" ? l[k] * sway : l[k], at);
     }
 
     // placement (the sub-250 Hz bodies — the Shoals, the Cove, the Burn — stay near the centre)
-    this.pans.shoals.pan.setTargetAtTime(cpan(i.reefPan, LOW_PAN), at, SMOOTH);
-    this.pans.needle.pan.setTargetAtTime(cpan(i.windPan, 0.5), at, SMOOTH);
-    this.pans.cove.pan.setTargetAtTime(cpan(i.covePan, LOW_PAN), at, SMOOTH);
-    this.pans.burn.pan.setTargetAtTime(cpan(i.burnPan, LOW_PAN), at, SMOOTH);
+    this.aim(this.pans.shoals.pan, cpan(i.reefPan, LOW_PAN), at);
+    this.aim(this.pans.needle.pan, cpan(i.windPan, 0.5), at);
+    this.aim(this.pans.cove.pan, cpan(i.covePan, LOW_PAN), at);
+    this.aim(this.pans.burn.pan, cpan(i.burnPan, LOW_PAN), at);
     // each Taki read follows its own fall when two are placed (else both spread about the nearest), sharing power
     const fallPan = cpan(i.waterfallPan), two = i.waterfallPan2 !== undefined && Number.isFinite(i.waterfallPan2);
     const share = two ? c01(i.waterfallBalance ?? 0.5) : 0.5;
     for (const [k, { pan, spread, input, trim }] of this.takiReads.entries()) {
-      pan.setTargetAtTime(two ? cpan(k ? i.waterfallPan2! : fallPan, 0.9) : cpan(fallPan + spread, 0.9), at, SMOOTH);
-      input.gain.setTargetAtTime(trim * Math.sqrt(2 * (k ? 1 - share : share)), at, SMOOTH);
+      this.aim(pan, two ? cpan(k ? i.waterfallPan2! : fallPan, 0.9) : cpan(fallPan + spread, 0.9), at);
+      this.aim(input.gain, trim * Math.sqrt(2 * (k ? 1 - share : share)), at);
     }
-    this.pans.reserve.pan.setTargetAtTime(cpan(i.reservePan ?? 0, 0.7), at, SMOOTH);
-    this.pans.stone.pan.setTargetAtTime(cpan(i.monumentPan ?? 0, 0.8), at, SMOOTH);
-    this.pans.psi.pan.setTargetAtTime(cpan(i.psiPan ?? 0, 0.4), at, SMOOTH);
-    this.stone.frequency.setTargetAtTime(l.stoneHz, at, SMOOTH);
-    this.hull.frequency.setTargetAtTime(l.deckHz, at, SMOOTH);
+    this.aim(this.pans.reserve.pan, cpan(i.reservePan ?? 0, 0.7), at);
+    this.aim(this.pans.stone.pan, cpan(i.monumentPan ?? 0, 0.8), at);
+    this.aim(this.pans.psi.pan, cpan(i.psiPan ?? 0, 0.4), at);
+    this.aim(this.stone.frequency, l.stoneHz, at);
+    this.aim(this.hull.frequency, l.deckHz, at);
     const sp = cpan(i.shorePan, 0.6);
-    this.foamPan[0].pan.setTargetAtTime(cpan(sp - 0.35), at, SMOOTH);
-    this.foamPan[1].pan.setTargetAtTime(cpan(sp + 0.35), at, SMOOTH);
-    this.foamLp.frequency.setTargetAtTime(l.foamLpHz, at, 1);
+    this.aim(this.foamPan[0].pan, cpan(sp - 0.35), at);
+    this.aim(this.foamPan[1].pan, cpan(sp + 0.35), at);
+    this.aim(this.foamLp.frequency, l.foamLpHz, at, 1);
 
     // the needle band's slow co-prime sweep (frozen at its centre under reduced motion)
     const centre = F.needle[1];
@@ -581,15 +597,22 @@ export class AudioBeds {
         + 0.3 * Math.sin(t / 47.9 + 3 * phase));
       this.state.swellsScheduled++;
     }
-    this.seaSwell.gain.setTargetAtTime(sea ? Math.sqrt(SWELL_MS) * drift : HUSH_SWELL, at, SMOOTH);
-    this.foamSwell.gain.setTargetAtTime(sea ? Math.sqrt(FOAM_MS) * drift : 0, at, SMOOTH);
+    this.aim(this.seaSwell.gain, sea ? Math.sqrt(SWELL_MS) * drift : HUSH_SWELL, at);
+    this.aim(this.foamSwell.gain, sea ? Math.sqrt(FOAM_MS) * drift : 0, at);
   }
 
   /** Bed D's sources exist only while a fall is heard: built on approach, released after the fade. */
   private fall(on: boolean, lpHz: number, at: number): void {
-    this.takiLp.frequency.setTargetAtTime(lpHz, at, SMOOTH);
+    this.aim(this.takiLp.frequency, lpHz, at);
     if (on && !this.taki.length) {
-      for (const { buf, rate, off, input } of this.takiReads) {
+      const again = [...this.retiringTaki];
+      if (at < this.takiStopAt - 0.05) {
+        // back within the fade: the same two reads play on (a second pair would sum with them, +3 dB)
+        for (const s of again) { s.onended = null; s.stop(at + TAKI_FOREVER_SEC); }
+        this.taki = again;
+        this.retiringTaki.clear();
+      } else for (const s of again) this.freeTaki(s);
+      if (!this.taki.length) for (const { buf, rate, off, input } of this.takiReads) {
         const s = this.ac.createBufferSource();
         s.buffer = buf; s.loop = true; s.playbackRate.value = rate;
         s.connect(input);
@@ -598,13 +621,23 @@ export class AudioBeds {
       }
       this.state.takiRunning = true;
     } else if (!on && this.taki.length) {
+      this.takiStopAt = at + 4 * SMOOTH;
       for (const s of this.taki) {
-        s.onended = () => s.disconnect();
-        try { s.stop(at + 4 * SMOOTH); } catch { /* already stopped */ }
+        this.retiringTaki.add(s);
+        s.onended = () => this.freeTaki(s);
+        try { s.stop(this.takiStopAt); } catch { /* already stopped */ }
       }
       this.taki = [];
       this.state.takiRunning = false;
     }
+  }
+
+  private freeTaki(s: AudioBufferSourceNode): void {
+    s.onended = null;
+    try { s.stop(); } catch { /* already stopped */ }
+    s.disconnect();
+    s.buffer = null;
+    this.retiringTaki.delete(s);
   }
 
   /**
@@ -619,26 +652,44 @@ export class AudioBeds {
     const hold = Math.max(HORN_ATTACK + 0.05, total - rel), end = start + total;
     const lp = ac.createBiquadFilter(); lp.type = F.horn[0]; lp.frequency.value = F.horn[1]; lp.Q.value = F.horn[2];
     const env = ac.createGain();
+    env.gain.value = 0;
     env.gain.setValueAtTime(0, start);
     env.gain.linearRampToValueAtTime(peak, start + Math.min(HORN_ATTACK, hold * 0.5));
     env.gain.setValueAtTime(peak, start + hold);
+    // exponential to the last 50 ms, then a straight line to silence (a ramp to `end` alone would replace the decay)
     env.gain.setTargetAtTime(0, start + hold, rel / 5);
+    env.gain.setValueAtTime(peak * Math.exp((-5 * (rel - 0.05)) / rel), end - 0.05);
     env.gain.linearRampToValueAtTime(0, end);
     const p = ac.createStereoPanner(); p.pan.value = cpan(pan, LOW_PAN); // D2 + A2: under 250 Hz, near the centre
     lp.connect(env).connect(p).connect(dest);
     const wave = ac.createPeriodicWave(new Float32Array(REED.length + 1), Float32Array.from([0, ...REED]), { disableNormalization: true });
     const parts: AudioNode[] = [lp, env, p], srcs: AudioScheduledSourceNode[] = [];
+    const horn = { env, srcs };
+    this.horns.add(horn);
     let open = HORN_VOICES.length;
     for (const [f, a] of HORN_VOICES) {
       const o = ac.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = f;
       const og = ac.createGain(); og.gain.value = a;
       o.connect(og).connect(lp);
       parts.push(o, og); srcs.push(o);
-      o.onended = () => { if (--open === 0) for (const n of parts) { n.disconnect(); this.live.delete(n); } };
+      o.onended = () => { if (--open === 0) { this.horns.delete(horn); for (const n of parts) { n.disconnect(); this.live.delete(n); } } };
       o.start(start); o.stop(end + (maxSec !== undefined ? 0 : 0.05));
     }
     for (const n of parts) this.live.add(n);
     return srcs;
+  }
+
+  /** Silence every foghorn, sounding or still ahead, over 30 ms. */
+  cancelFoghorn(): void {
+    const now = this.ac.currentTime;
+    for (const { env, srcs } of this.horns) {
+      const level = env.gain.value;
+      env.gain.cancelScheduledValues(now);
+      env.gain.setValueAtTime(level, now);
+      env.gain.linearRampToValueAtTime(0, now + 0.03);
+      for (const s of srcs) { try { s.stop(now + 0.03); } catch { /* already stopped */ } }
+    }
+    this.horns.clear();
   }
 
   /**
@@ -726,6 +777,9 @@ export class AudioBeds {
     this.state.disposed = true;
     this.air = null;
     this.cancelBeam();
+    this.cancelFoghorn();
+    for (const s of [...this.retiringTaki]) this.freeTaki(s);
+    this.aims.clear();
     for (const o of this.oscs) { try { o.stop(); } catch { /* already stopped */ } }
     this.oscs.length = 0;
     for (const s of [...this.sources, ...this.taki]) {

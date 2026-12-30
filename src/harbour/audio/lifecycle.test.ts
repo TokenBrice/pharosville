@@ -336,7 +336,7 @@ describe("harbour sound: the scheduler on the beds", () => {
     amb.thunder(20, 1, 0, 0.4);
     expect(graph.pendingThunder).toHaveLength(1);
     amb.pause();
-    amb.cue("open"); amb.thunder(1);
+    amb.panelCue("open"); amb.thunder(1);
     expect(graph.pendingThunder).toHaveLength(0);
     amb.resume();
     play.mockReturnValue(1).mockClear();
@@ -498,6 +498,25 @@ describe("harbour sound: switched off or hidden mid-sound", () => {
     vi.advanceTimersByTime(60);
     expect(src.disconnect).toHaveBeenCalled();
     expect(amb.engine.voices.retiringCount).toBe(0);
+  });
+
+  it("a quick resume cancels the last pause's release: what plays next keeps its own fade", () => {
+    vi.useFakeTimers();
+    const ac = new AudioContextStub();
+    const amb = new Ambience(audioContext(ac), { seed: 7, manual: true });
+    ambiences.push(amb);
+    (amb as unknown as { manual: boolean }).manual = false;
+    playing(ac, amb);
+    amb.pause();
+    vi.advanceTimersByTime(20);
+    amb.resume();
+    (amb as unknown as { manual: boolean }).manual = false;
+    const next = playing(ac, amb);
+    amb.pause();
+    vi.advanceTimersByTime(45); // the first pause's timer would have come due here
+    expect(next.disconnect).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(30);
+    expect(next.disconnect).toHaveBeenCalled();
   });
 
   it("stops slicing the noise pool while hidden (no beds until resume), and a dispose mid-build never hangs", async () => {
@@ -691,6 +710,50 @@ describe("harbour sound: one AudioContext per mount (the controller)", () => {
     expect(ctl.playing).toBe(true);
     vi.advanceTimersByTime(250);
     expect(feed).toHaveBeenCalled();
+  });
+
+  const gateOf = (amb: Ambience) => amb.engine.graph;
+
+  it.each(["suspended", "interrupted"])("switched off while %s, the gate is shut at once: a late resume cannot blast the loops", async (state) => {
+    const ctl = controller();
+    const { ac, amb } = await playing(ctl);
+    ac.change(state);
+    const hold = vi.spyOn(amb, "holdGate");
+    ctl.toggle();
+    expect(hold).toHaveBeenCalledWith(0, 0);
+    expect(gateOf(amb).gateTarget).toBe(0);
+    ac.suspend.mockClear();
+    ac.change("running"); // the system hands the clock back after the sound was switched off
+    await settle(ctl);
+    expect(gateOf(amb).gateTarget).toBe(0);
+    expect(ac.suspend).toHaveBeenCalled();
+    expect(ac.state).toBe("suspended");
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    await settle(ctl);
+    expect(ctl.playing).toBe(true);
+    expect(gateOf(amb).gateTarget).toBe(1);
+  });
+
+  it("switched off with the page hidden, or with a suspend that is refused, the loops stay behind a shut gate", async () => {
+    const ctl = controller();
+    const { ac, amb } = await playing(ctl);
+    ac.suspend.mockRejectedValue(new Error("refused"));
+    visibility(true);
+    await settle(ctl);
+    expect(ac.state).toBe("running");
+    ctl.toggle();
+    expect(gateOf(amb).gateTarget).toBe(0);
+    vi.advanceTimersByTime(STOP_FADE_MS + 10);
+    await settle(ctl);
+    expect(ac.state).toBe("running"); // the browser never let go of the clock
+    expect(gateOf(amb).gateTarget).toBe(0);
+    visibility(false);
+    ctl.toggle();
+    await vi.dynamicImportSettled();
+    await settle(ctl);
+    expect(ctl.playing).toBe(true);
+    expect(gateOf(amb).gateTarget).toBe(1);
   });
 
   it("lets resume win when a native suspend settles after the page becomes visible again", async () => {

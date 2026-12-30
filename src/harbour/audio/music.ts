@@ -64,6 +64,8 @@ export const DEFAULT_MASTER_GAIN = 2.46;
 export const MUSIC_LOOKAHEAD_SEC = 1.5;
 /** Notes due sooner than this are dropped (never played late). */
 export const MUSIC_LATE_SEC = 0.01;
+/** A pause's fade of whatever is already sounding. */
+const PAUSE_FADE_SEC = 0.03;
 /** The first poll opens this far ahead of the clock. */
 export const MUSIC_START_LEAD_SEC = 0.05;
 /** A hidden gap longer than this restarts with a fresh, gentle Awakening instead of resuming mid-phrase. */
@@ -231,6 +233,10 @@ export class Music {
   private polled = false;
   private timer = 0;
   private paused = false;
+  /** Pending: releases what a pause faded out (cleared by a resume). */
+  private pauseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Sampled voices still reading a store buffer: its bytes stay accounted until they are let go. */
+  private readonly reads = new Map<SynthVoice, () => void>();
   private pausedAt: number | null = null;
   private disposed = false;
   private finishFade: (() => void) | null = null;
@@ -368,7 +374,11 @@ export class Music {
           ...(kind !== "bell" && (n.orn === "s" || n.orn === "p" || n.orn === "h") ? { orn: n.orn } : {}),
           ...(kind === "flute" && n.prevMidi !== undefined ? { prevFreqHz: midiToHz(n.prevMidi) } : {}),
         });
-        if (voice) return voice;
+        if (voice) {
+          const free = store.acquire?.(hit.entry.id);
+          if (free) this.reads.set(voice, free);
+          return voice;
+        }
       }
       return fallback(a, at, hz, n, dest);
     };
@@ -463,7 +473,7 @@ export class Music {
 
   /** A lone baren stroke (a hanko's press) on the music bus. */
   triggerBaren(at = this.ac.currentTime, vel = 1): SynthVoice | null {
-    if (this.disposed) return null;
+    if (this.disposed || this.paused) return null;
     const t = Math.max(at, this.ac.currentTime);
     return this.admit(this.triggers.get("baren")?.(this.ac, t, 0, {
       t, dur: 0.5, voice: "baren", midi: 0, vel, isForeground: false, movement: "", cellId: "baren",
@@ -482,7 +492,7 @@ export class Music {
 
   /** Phase 3's distant temple bell (D2 bonshō) on the music bus. */
   triggerBonsho(at = this.ac.currentTime, pan = VOICE_PAN.struckBronze, vel = 0.7, destination?: AudioNode): SynthVoice | null {
-    if (this.disposed || !this.bronze) return null;
+    if (this.disposed || this.paused || !this.bronze) return null;
     const t = Math.max(at, this.ac.currentTime);
     try {
       const h = this.bronze.trigger(t, BONSHO_HZ, 22, vel, { kind: "bonsho", pan, destination: destination ?? this.musicOut });
@@ -499,7 +509,7 @@ export class Music {
     flageolet = false,
     destination?: AudioNode,
   ): SynthVoice | null {
-    if (this.disposed || !this.bronze) return null;
+    if (this.disposed || this.paused || !this.bronze) return null;
     const t = Math.max(at, this.ac.currentTime);
     try {
       const h = this.bronze.trigger(t, freqHz, RIN_MAX_SEC, vel, {
@@ -514,7 +524,7 @@ export class Music {
    * A4 → D4, snapped to the clock's scale, very soft (vel 0.14–0.24) and at priority 0.6, so it never steals melody.
    */
   triggerCivicRipple(kind: "mint" | "burn", pan: number, level: number, at = this.ac.currentTime): void {
-    if (this.disposed) return;
+    if (this.disposed || this.paused) return;
     const voice = kind === "mint" ? "silkPluck" : "woodMarimba", fn = this.triggers.get(voice);
     if (!fn) return;
     const t0 = Math.max(at, this.ac.currentTime), vel = 0.14 + 0.1 * clamp01(level), p = Math.max(-1, Math.min(1, num(pan, 0)));
@@ -589,26 +599,36 @@ export class Music {
     this.pauseEpoch++;
     this.pausedAt = Date.now();
     if (this.timer) { clearInterval(this.timer); this.timer = 0; }
+    // what already sounds fades over 30 ms and is released: left on a frozen clock it would ring on over whatever
+    // the music resumes with (a 22 s bonshō under a fresh Awakening)
+    const now = this.ac.currentTime, live = !this.manual && this.ac.state === "running";
     this.reed?.pause();
     // notes handed out ahead of the clock but not yet begun go back to the score: nothing sounds while paused,
     // and a short pause resumes them on time (resume() rewinds the cursor to the clock). A cue scheduled ahead
     // (a baren, the One Third, a bonshō, a rin: no note to requeue) is retracted, never fired late on resume.
-    const now = this.ac.currentTime, back: ScheduledNote[] = [];
+    const back: ScheduledNote[] = [];
     for (const h of this.held) {
-      if (h.scheduledAt < now + MUSIC_LATE_SEC) continue;
+      const ahead = h.scheduledAt >= now + MUSIC_LATE_SEC;
+      if (!ahead && live) {
+        if (h.pooled) h.pooled.retract(PAUSE_FADE_SEC);
+        else h.handle.stop(now);
+        continue;
+      }
       this.release(h);
-      this.held.delete(h);
-      if (h.note) back.push(h.note);
+      if (ahead && h.note) back.push(h.note);
     }
     this.director.requeue(back);
+    if (this.held.size) this.pauseTimer = setTimeout(() => this.releaseHeld(), 80);
   }
 
   resume(): void {
     if (this.disposed || !this.paused) return;
     this.paused = false;
+    clearTimeout(this.pauseTimer);
     this.prefetchHybrid();
     const now = this.ac.currentTime;
     if (this.pausedAt !== null && Date.now() - this.pausedAt > MUSIC_RESUME_RESET_MS && this.polled) {
+      this.releaseHeld();
       // a long hidden gap: open with a fresh, gentle hanko rather than whatever was planned
       this.director.resetForResume(now + MUSIC_START_LEAD_SEC);
       this.cursor = now + MUSIC_START_LEAD_SEC;
@@ -679,9 +699,11 @@ export class Music {
     this.disconnect();
   }
 
+  private releaseHeld(): void { for (const h of this.held) this.release(h); }
+
   private disconnect(): void {
-    for (const h of this.held) this.release(h);
-    this.held.clear();
+    clearTimeout(this.pauseTimer);
+    this.releaseHeld();
     this.reed?.dispose();
     for (const m of this.metas.values()) { try { m.dispose?.(); } catch { /* ignore */ } }
     this.metas.clear();
@@ -769,7 +791,7 @@ export class Music {
         lane, priority, startedAt: at, expectedEnd: Math.max(h.stopAt, at + dur), gainNode: h.gain, nodes: h.nodes, source: h.source,
         stop: (t) => h.stop(t),
       });
-      if (!pooled) { h.stop(); return null; }
+      if (!pooled) { h.stop(); this.freeRead(h); return null; }
       // the pool claimed `onended`: run the voice's own release too
       const poolEnded = h.source.onended;
       h.source.onended = function (this: AudioScheduledSourceNode, ev: Event) {
@@ -781,7 +803,14 @@ export class Music {
     return h;
   }
 
+  private freeRead(voice: SynthVoice): void {
+    this.reads.get(voice)?.();
+    this.reads.delete(voice);
+  }
+
   private release(h: Held): void {
+    this.held.delete(h);
+    this.freeRead(h.handle);
     try { h.handle.stop(); } catch { /* ignore */ }
     if (h.pooled) this.options.voices?.release(h.pooled);
     else for (const n of h.handle.nodes) { try { n.disconnect(); } catch { /* ignore */ } }
@@ -792,6 +821,7 @@ export class Music {
     for (const h of this.held) {
       if (h.handle.stopAt >= now - 1 && !h.pooled?.released) continue;
       if (h.pooled && !h.pooled.released) this.options.voices?.release(h.pooled);
+      this.freeRead(h.handle);
       this.held.delete(h);
     }
   }

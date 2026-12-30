@@ -85,7 +85,7 @@ export function barenEnvelope(points = CURVE_POINTS): Float32Array {
 
 /** One circular stroke at `at` into `destination`. Null when silent or the time is invalid. */
 export function triggerBaren(ac: BaseAudioContext, destination: AudioNode, at: number, opts: BarenOptions = {}): SynthVoice | null {
-  const level = BAREN_GAIN_SCALE * Math.max(0, opts.gain ?? 1);
+  const level = BAREN_GAIN_SCALE * (opts.gain === undefined ? 1 : opts.gain > 0 && opts.gain < Infinity ? opts.gain : 0);
   if (!(level > 0) || !Number.isFinite(at)) return null;
   const start = Math.max(at, ac.currentTime), end = start + BAREN_SEC;
   const buf = opts.noiseBuffer ?? sharedPinkBuffer(ac);
@@ -105,7 +105,7 @@ export function triggerBaren(ac: BaseAudioContext, destination: AudioNode, at: n
   const out = ac.createGain();
   out.gain.value = level;
   src.connect(bp).connect(lp).connect(env).connect(out).connect(destination);
-  const offset = Math.max(0, Math.min(Math.max(0, buf.duration - BAREN_SEC), opts.offset ?? 0));
+  const offset = Math.max(0, Math.min(Math.max(0, buf.duration - BAREN_SEC), opts.offset || 0));
   src.start(start, offset);
   src.stop(end + 0.005);
   return armOneShot(ac, [src], [src, bp, lp, env, out], out, end + 0.005);

@@ -31,6 +31,7 @@ import {
   MAX_LANDING_APPROACH,
   MAX_MELODIC_LEAP,
   maxLeap,
+  ROLL_SPREAD_SEC,
   variantCount,
   type ScheduledNote,
 } from "./score-kit";
@@ -666,5 +667,47 @@ describe("the seven movements with Layer C: 4 seeds × 8 h, every season, rain, 
       }
       expect(cuts.length, `${seed}`).toBeGreaterThan(10);
     }
+  });
+});
+
+describe("the lead's register on real winter days", () => {
+  // 2026-01-02 and eleven more winter days: each day's own seed, from 07:00 through the short day
+  const DAYS = [2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((day) => new Date(2026, 0, day));
+  let results: ReturnType<typeof simulateDirector>[] = [];
+  beforeAll(() => {
+    results = DAYS.map((date) => simulateDirector(daySeed(date), ALL, 3 * 3600, (t) => calm({
+      hour: (7 + t / 3600) % 24, seasons: [0, 0, 0, 1], attention: 0.2,
+    })));
+  }, 60_000);
+
+  it("never writes a lead note above the ceiling, a valley's recall and dew included", () => {
+    let recalls = 0;
+    for (const [i, r] of results.entries()) {
+      for (const n of r.notes.filter((x) => x.isForeground && x.orn !== "h")) {
+        expect(n.midi, `${DAYS[i]!.toDateString()} ${n.cellId} at ${n.t}`).toBeLessThanOrEqual(LEAD_CEILING_MIDI);
+      }
+      const recall = r.notes.filter((n) => n.cellId === "valley-recall");
+      recalls += recall.length;
+      expect(recall.every((n) => n.midi >= 62)).toBe(true);
+      expect(r.outOfScale).toBe(0);
+    }
+    expect(recalls).toBeGreaterThan(30);
+  });
+
+  it("rolls three different pitches (or two), never the same one twice", () => {
+    let rolls = 0, three = 0;
+    for (const r of results) {
+      const notes = r.notes.filter((n) => n.orn === "r").sort((a, b) => a.t - b.t);
+      for (let i = 0; i < notes.length;) {
+        const roll = [notes[i]!];
+        while (++i < notes.length && notes[i]!.cellId === roll[0]!.cellId && notes[i]!.t - roll.at(-1)!.t < ROLL_SPREAD_SEC * 1.5 && roll.length < 3) roll.push(notes[i]!);
+        const midis = roll.map((n) => n.midi);
+        expect(new Set(midis).size, `${roll[0]!.cellId} ${midis.join(" ")}`).toBe(midis.length);
+        rolls++;
+        if (midis.length === 3) three++;
+      }
+    }
+    expect(rolls).toBeGreaterThan(100);
+    expect(three / rolls).toBeGreaterThan(0.9);
   });
 });

@@ -138,6 +138,7 @@ export function triggerBambooFlute(
   seat.frequency.linearRampToValueAtTime(1500 + 1300 * v, start + 0.08);
   if (meri) seat.frequency.exponentialRampToValueAtTime(900, start + Math.min(0.6, held));
   const out = ac.createGain();
+  out.gain.value = 0;
   out.gain.setValueAtTime(level, start);
   out.gain.setValueAtTime(level, end - 0.05);
   out.gain.linearRampToValueAtTime(0, end);

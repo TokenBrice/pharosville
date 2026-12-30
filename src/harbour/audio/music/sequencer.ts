@@ -21,10 +21,6 @@ import {
 /** At most this many music notes ring at once: the music lane's share of the engine's one voice pool. */
 export const MUSIC_POLYPHONY = Math.min(VOICE_LANES.music, VOICE_CAP);
 
-/** Legacy rest constants retained for callers comparing earlier scores. */
-export const AIR_RUN_CAP_SEC = 300;
-export const AIR_RUN_HARD_MAX_SEC = 360;
-export const BREATH_REST_SEC: readonly [number, number] = [15, 25];
 /** The air's hourly duty band the sequencer steers into. */
 export const AIR_DUTY_BAND: readonly [number, number] = [0.95, 1.0];
 
@@ -48,15 +44,6 @@ export class AirTimeline {
     return this.segs;
   }
 
-  /** Include the right endpoint when extending a run. Read the retained segments so cuts cannot leave stale state. */
-  runLengthAt(t: number): number {
-    let i = this.segs.length - 1;
-    while (i >= 0 && this.segs[i].start > t) i--;
-    if (i < 0 || this.segs[i].end < t - 1e-6) return 0;
-    while (i > 0 && this.segs[i - 1].end >= this.segs[i].start - 1e-6) i--;
-    return t - this.segs[i].start;
-  }
-
   /** Adjacent chords share a boundary. Even a short tail before a cut remains audible. */
   add(start: number, end: number, midis: readonly number[], kind: AirKind, chord?: ActiveChord): void {
     const at = Math.max(start, this.segs.at(-1)?.end ?? start);
@@ -69,18 +56,6 @@ export class AirTimeline {
     while (this.cursor < this.segs.length && this.segs[this.cursor].end <= t) this.cursor++;
     const seg = this.segs[this.cursor];
     return seg && seg.start <= t && t < seg.end ? seg : null;
-  }
-
-  /** Fraction of [from, to) the air is on. */
-  duty(from: number, to: number): number {
-    if (to <= from) return 0;
-    let on = 0;
-    for (const s of this.segs) {
-      if (s.end <= from) continue;
-      if (s.start >= to) break;
-      on += Math.min(s.end, to) - Math.max(s.start, from);
-    }
-    return on / (to - from);
   }
 
   /** Drop everything from `t` on (resume). */
@@ -132,6 +107,13 @@ export class NoteQueue {
   /** Forget every note planned at or after `t` (a shelter swap). */
   dropFrom(t: number): void {
     this.q = this.q.filter((n) => n.t < t);
+  }
+
+  /** Withdraw one cell's queued notes (a recall the data no longer allows) and hand them back. */
+  dropCell(cellId: string): ScheduledNote[] {
+    const out = this.q.filter((n) => n.cellId === cellId);
+    if (out.length > 0) this.q = this.q.filter((n) => n.cellId !== cellId);
+    return out;
   }
 
   clear(): void {
@@ -244,9 +226,13 @@ export function pickCell(
   const avoid = opts.avoidVoice;
   const keepPreferred = avoid !== null && opts.voiceWeight !== undefined && opts.voiceWeight(avoid) > 1
     && rng() < PREFERRED_REPEAT_CHANCE;
+  const everyVoice = pool;
   const answer = pool.filter((c) => (keepPreferred || c.voice !== avoid) && c.id !== opts.avoidCell);
   if (answer.length > 0) pool = answer;
-  const fresh = pool.filter((c) => memory.available(movement, c.id, variantCount(c), t, okOf(c)) > 0);
+  const isFresh = (c: Cell): boolean => memory.available(movement, c.id, variantCount(c), t, okOf(c)) > 0;
+  let fresh = pool.filter(isFresh);
+  // the hour without a repeat outranks the call-and-response: an unheard phrase of the same voice goes first
+  if (fresh.length === 0) fresh = everyVoice.filter((c) => c.id !== opts.avoidCell && isFresh(c));
   if (fresh.length > 0) pool = fresh;
   const weights = pool.map((c) => {
     const free = memory.available(movement, c.id, variantCount(c), t, okOf(c));

@@ -115,7 +115,9 @@ export class VoicePool {
       if (!v) return null;
       this.steal(v);
     }
-    const voice = this.makeVoice(spec);
+    // a NaN deadline would outlive the watchdog's comparison for ever
+    const now = this.now(), startedAt = Number.isFinite(spec.startedAt) ? spec.startedAt : now;
+    const voice = this.makeVoice({ ...spec, startedAt, expectedEnd: Number.isFinite(spec.expectedEnd) ? spec.expectedEnd : Math.max(now, startedAt) });
     this.active.set(voice.id, voice);
     return voice;
   }
@@ -144,12 +146,14 @@ export class VoicePool {
     const t = this.now();
     const fade = Math.max(0.005, fadeSec);
     const g = voice.gainNode.gain;
+    // what sounds now, read before any cancel (`stop`'s or ours) can revert the param
+    const level = g.value;
     // every source of the voice stops when the fade ends; called first, so the pool's ramp below (which cancels
     // anything scheduled from `t` on) is the gain trajectory that sounds
     try { voice.stop?.(t + fade); } catch { /* ignore */ }
     try {
       g.cancelScheduledValues(t);
-      g.setValueAtTime(g.value, t);
+      g.setValueAtTime(level, t);
       g.linearRampToValueAtTime(0, t + fade);
     } catch { /* ignore */ }
     try { voice.source?.stop(t + fade + 0.005); } catch { /* not started / already stopped */ }
@@ -184,13 +188,6 @@ export class VoicePool {
     return n;
   }
 
-  /** Fades out every voice in a lane (mode/weather transitions). */
-  retractLane(lane: VoiceLane, fadeSec = 0.5): number {
-    let n = 0;
-    for (const v of [...this.active.values()]) if (v.lane === lane) { this.fade(v, fadeSec); n++; }
-    return n;
-  }
-
   /** Fades out every voice in these lanes (the ambience pausing leaves the music's own voices alone). */
   retractLanes(lanes: readonly VoiceLane[], fadeSec = 0.5): number {
     let n = 0;
@@ -198,31 +195,16 @@ export class VoicePool {
     return n;
   }
 
-  /** Stops and releases every voice of these lanes at once, active or still fading (see releaseAll). */
-  releaseLanes(lanes: readonly VoiceLane[]): number {
-    let n = 0;
-    for (const v of [...this.active.values(), ...this.retiring.values()]) {
-      if (!lanes.includes(v.lane)) continue;
-      this.stopNow(v);
-      this.release(v);
-      n++;
-    }
-    return n;
-  }
-
-  retractAll(fadeSec = 0.5): void {
-    for (const v of [...this.active.values()]) this.fade(v, fadeSec);
-  }
-
   /**
-   * Stops and releases every voice at once, active or still fading (toggle-off, hidden tab, teardown): its
-   * source is stopped now (a started source is otherwise kept alive, with its buffer, until it finishes) and
-   * every node it owns is disconnected, so nothing resumes later on a frozen clock or pins a clip's PCM.
-   * Returns how many were released. Call it after a short retract fade, or when the output is already silent.
+   * Stops and releases every voice of these lanes (default: all) at once, active or still fading (toggle-off,
+   * hidden tab, teardown): its source is stopped now (a started source is otherwise kept alive, with its buffer,
+   * until it finishes) and every node it owns is disconnected, so nothing resumes later on a frozen clock or pins
+   * a clip's PCM. Returns how many were released. Call it after a short fade, or when the output is already silent.
    */
-  releaseAll(): number {
+  releaseLanes(lanes?: readonly VoiceLane[]): number {
     let n = 0;
     for (const v of [...this.active.values(), ...this.retiring.values()]) {
+      if (lanes && !lanes.includes(v.lane)) continue;
       this.stopNow(v);
       this.release(v);
       n++;
@@ -230,10 +212,5 @@ export class VoicePool {
     return n;
   }
 
-  dispose(): void {
-    for (const v of [...this.active.values(), ...this.retiring.values()]) {
-      this.stopNow(v);
-      this.release(v);
-    }
-  }
+  dispose(): void { this.releaseLanes(); }
 }

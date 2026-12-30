@@ -65,7 +65,8 @@ export interface AudioTaps {
 }
 export const STEM_ORDER = ["master", "music", "ambience", "cue", "air"] as const;
 
-const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
+/** A reading that is not a number rests at 0: AudioParam setters throw on NaN and Infinity. */
+const clamp01 = (v: number) => (v > 0 ? (v < 1 ? v : 1) : 0);
 
 /**
  * Stale/fog veil cutoff, continuous in both inputs: open (22 kHz) until fog 0.2, log-glide to 3.2 kHz by fog
@@ -73,6 +74,7 @@ const clamp01 = (v: number) => (v <= 0 ? 0 : v >= 1 ? 1 : v);
  */
 export function veilHz(fog: number, stale: number, sampleRate: number): number {
   const open = Math.min(VEIL_OPEN_HZ, sampleRate * 0.49);
+  if (!Number.isFinite(fog)) fog = 0;
   const logLerp = (a: number, b: number, x: number) => a * (b / a) ** clamp01(x);
   const fogHz = fog <= 0.4
     ? logLerp(open, VEIL_FOG_TOP_HZ, (fog - 0.2) / 0.2)
@@ -174,7 +176,22 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
   const fadeGate = gain(1);
   /** Where the gate is meant to be (a fade-out's 0, a fade-in's or an on-ramp's 1): a fallback restores it. */
   let gateTarget = 1;
-  let ramp: { from: number; start: number; duration: number } | null = null;
+  /** The gate's own trajectory: `cancelScheduledValues` reverts `.value` in some engines, so a splice never reads it. */
+  let gate = { from: 1, to: 1, start: 0, duration: 0, exp: false };
+  const levelAt = (at: number) => {
+    const { from, to, start, duration, exp } = gate;
+    if (at >= start + duration) return to;
+    const x = clamp01((at - start) / duration);
+    return exp ? from * (to / from) ** x : from + (to - from) * x;
+  };
+  const fadeGateTo = (level: number, seconds: number, t: number) => {
+    const g = fadeGate.gain, from = levelAt(t);
+    gateTarget = level;
+    gate = { from, to: level, start: t, duration: seconds, exp: false };
+    g.cancelScheduledValues(t);
+    g.setValueAtTime(from, t);
+    g.linearRampToValueAtTime(level, t + seconds);
+  };
   const limiter = new Limiter(ac, {
     ...(options.waitForWorklet !== undefined ? { waitForWorklet: options.waitForWorklet } : {}),
     onFallback: () => {
@@ -183,18 +200,15 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       const t = ac.currentTime;
       const g = fadeGate.gain;
       const rise = t + FALLBACK_RISE_SEC;
-      const levelAt = (at: number) => ramp
-        ? ramp.from * (gateTarget / ramp.from) ** clamp01((at - ramp.start) / ramp.duration)
-        : gateTarget;
-      const current = ramp ? levelAt(t) : g.value;
+      const end = gate.start + gate.duration;
       g.cancelScheduledValues(t);
-      g.setValueAtTime(current, t);
+      g.setValueAtTime(levelAt(t), t);
       g.linearRampToValueAtTime(0, t + FALLBACK_DIP_SEC);
-      g.linearRampToValueAtTime(levelAt(rise), rise);
-      if (ramp && rise < ramp.start + ramp.duration) {
-        if (rise < ramp.start) g.setValueAtTime(ramp.from, ramp.start);
-        g.exponentialRampToValueAtTime(gateTarget, ramp.start + ramp.duration);
-      }
+      g.linearRampToValueAtTime(gate.exp ? levelAt(rise) : gateTarget, rise);
+      if (gate.exp && rise < end) {
+        if (rise < gate.start) g.setValueAtTime(gate.from, gate.start);
+        g.exponentialRampToValueAtTime(gateTarget, end);
+      } else gate = { from: 0, to: gateTarget, start: t + FALLBACK_DIP_SEC, duration: FALLBACK_RISE_SEC - FALLBACK_DIP_SEC, exp: false };
     },
   });
   const userVolume = gain(volumeGain(options.volumeStep ?? VOLUME_DEFAULT_STEP));
@@ -271,16 +285,9 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       glide(pocket.gain, POCKET_IDLE_DB + (POCKET_PHRASE_DB - POCKET_IDLE_DB) * clamp01(phrase), t, 0.8);
     },
     setAttention(gainLinear: number, t = ac.currentTime) {
-      glide(attnTrim.gain, Math.max(0, gainLinear), t, 0.5);
-      if (wetBus) glide(wetBus.attention.gain, Math.max(0, gainLinear), t, 0.5);
-    },
-    setAirSends(sends: Partial<Record<"music" | "ambience" | "cue", number>>, t = ac.currentTime) {
-      if (sends.music !== undefined) {
-        glide(musicAirSend.gain, sends.music, t);
-        if (wetBus) glide(wetBus.subtractDry.gain, -sends.music, t);
-      }
-      if (sends.ambience !== undefined) glide(ambienceAirSend.gain, sends.ambience, t);
-      if (sends.cue !== undefined) glide(cueAirSend.gain, sends.cue, t);
+      const v = Number.isFinite(gainLinear) ? Math.max(0, gainLinear) : 1;
+      glide(attnTrim.gain, v, t, 0.5);
+      if (wetBus) glide(wetBus.attention.gain, v, t, 0.5);
     },
     /** Zoom → Air geography: the ambience's Air send alone glides (τ 0.6 s), clamped to [0, 0.5]. */
     setAmbienceAirSend(send: number, t = ac.currentTime) {
@@ -303,30 +310,17 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
     duck(kind: DuckKind, at: number, holdSec = 0) {
       const p = DUCK_TABLE[kind];
       at = Math.max(Number.isFinite(at) ? at : 0, ac.currentTime + DUCK_SPLICE_SEC);
-      const until = at + p.attack + Math.max(0, holdSec);
+      const until = at + p.attack + (holdSec > 0 && holdSec < Infinity ? holdSec : 0);
       if (p.musicDb < 0) duckers.music.schedule({ from: at, until, depthDb: p.musicDb, attack: p.attack, release: p.release });
       if (p.ambienceDb < 0) duckers.ambience.schedule({ from: at, until, depthDb: p.ambienceDb, attack: p.attack, release: p.release });
       return applyDucks();
     },
-    fadeIn(seconds = 0.6, t = ac.currentTime) {
-      ramp = null;
-      gateTarget = 1;
-      const g = fadeGate.gain;
-      g.cancelScheduledValues(t);
-      g.setValueAtTime(g.value, t);
-      g.linearRampToValueAtTime(1, t + seconds);
-    },
-    fadeOut(seconds = 0.4, t = ac.currentTime) {
-      ramp = null;
-      gateTarget = 0;
-      const g = fadeGate.gain;
-      g.cancelScheduledValues(t);
-      g.setValueAtTime(g.value, t);
-      g.linearRampToValueAtTime(0, t + seconds);
-    },
+    fadeIn(seconds = 0.6, t = ac.currentTime) { fadeGateTo(1, seconds, t); },
+    fadeOut(seconds = 0.4, t = ac.currentTime) { fadeGateTo(0, seconds, t); },
     /** Hold the gate at `level` now (an on-ramp's floor before it starts); its intended level stays `target`. */
     holdGate(level: number, target = gateTarget) {
-      ramp = null;
+      level = clamp01(level);
+      gate = { from: level, to: level, start: 0, duration: 0, exp: false };
       gateTarget = target;
       const g = fadeGate.gain;
       g.cancelScheduledValues(ac.currentTime);
@@ -337,13 +331,13 @@ export function createAudioGraph(ac: BaseAudioContext, options: AudioGraphOption
       gateTarget = 1;
       const g = fadeGate.gain;
       g.cancelScheduledValues(t);
-      const floor = Math.max(1e-6, from);
-      ramp = seconds > 0 ? { from: floor, start: t, duration: seconds } : null;
+      const floor = Math.max(1e-6, clamp01(from));
+      gate = { from: floor, to: 1, start: t, duration: Math.max(0, seconds), exp: true };
       g.setValueAtTime(floor, t);
       g.exponentialRampToValueAtTime(1, t + seconds);
     },
-    /** A hidden or switched-off harbour does no background work (the Air's IR bake waits). */
-    setPaused(paused: boolean) { if (!disposed) air?.setPaused(paused); },
+    /** A hidden or switched-off harbour does no background work (the Air's IR bake and the limiter's poll wait). */
+    setPaused(paused: boolean) { if (!disposed) { air?.setPaused(paused); limiter.setPaused(paused); } },
     tick(t = ac.currentTime) { air?.tick(t); },
     dispose() {
       if (disposed) return;

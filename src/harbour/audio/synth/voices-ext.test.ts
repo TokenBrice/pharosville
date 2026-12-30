@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   ALL_DISCONNECTED, asAc, asNode, band, cents, created, FakeBiquad, FakeBufferSource, FakeContext, FakeGain,
-  FakeOsc, FakePanner, ofKind, outOf, pitch, spectrum,
+  FakeOsc, FakePanner, type FakeParam, ofKind, outOf, pitch, spectrum,
 } from "../__fixtures__/fake-audio";
 import { sameSamples } from "../__fixtures__/pcm";
+import { admitLive } from "../engine/one-third";
 import { place } from "../engine/spatial";
+import { VoicePool } from "../engine/voices";
 import { D4_HZ, ONE_THIRD_HZ as CLOCK_ONE_THIRD_HZ } from "../music/music-clock";
 import { SHARED_PINK_RATE, SHARED_PINK_SEC } from "./baren";
 import { pitchClassFromD } from "./reed-air";
-import { SILK_D3_HZ, silkBankBytes, velocityGain } from "./silk-pluck";
+import { createSilkPluckBank, SILK_D3_HZ, silkBankBytes, velocityGain, type SynthVoice } from "./silk-pluck";
 import {
   BONSHO_GAIN_SCALE, BONSHO_HZ, BONSHO_RATE, BONSHO_SEC, ONE_THIRD_BLOOM_HZ, ONE_THIRD_GAIN_SCALE, ONE_THIRD_HZ, RIN_MAX_SEC, RIN_RATE, RIN_ROOTS,
   STRUCK_BRONZE_GAIN_SCALE, STRUCK_BRONZE_PCM_BUDGET, bonshoSynth, createStruckBronzeBank, rinSamples, rinSynth, struckBronzeBankBytes,
@@ -480,5 +482,58 @@ describe("warm bass", () => {
     expect(ctx.waves).toHaveLength(2);
     expect(triggerWarmBass(asAc(ctx), 0, f, 1, 0, { destination: dest(ctx) })).toBeNull();
     expect(triggerWarmBass(asAc(ctx), 0, Number.NaN, 1, 1, { destination: dest(ctx) })).toBeNull();
+  });
+});
+
+describe("retracting a voice", () => {
+  const make = (ctx: FakeContext, at: number): Array<[string, SynthVoice | null, FakeContext]> => {
+    const to = asNode(ctx.destination), silk = createSilkPluckBank(asAc(ctx), 7), marimba = createWoodMarimbaBank(asAc(ctx)), bronze = createStruckBronzeBank(asAc(ctx), 7);
+    for (const b of [silk, marimba, bronze]) b.bakeAllSync();
+    return [
+      ["silk", silk.trigger(at, 440, 2, 0.7, { destination: to }), ctx],
+      ["marimba", marimba.trigger(at, 293.66, 2, 0.7, { destination: to }), ctx],
+      ["rin", bronze.trigger(at, RIN_ROOTS[1]!, 1, 0.7, { destination: to, kind: "rin" }), ctx],
+      ["bonsho", bronze.trigger(at, BONSHO_HZ, 22, 0.7, { destination: to, kind: "bonsho" }), ctx],
+      ["one third", triggerOneThird(asAc(ctx), at, to), ctx],
+    ];
+  };
+  const peak = (p: FakeParam, from: number, to: number) => { let m = 0; for (let t = from; t <= to; t += 0.001) m = Math.max(m, Math.abs(p.at(t))); return m; };
+
+  it("before its onset is silent: the output gain never opens at the node's default 1", () => {
+    for (const [name, v, ctx] of make(new FakeContext(), 2)) {
+      expect(v, name).not.toBeNull();
+      ctx.currentTime = 1.9;
+      v!.stop(1.95);
+      expect(peak(outOf(v!), 1.9, 2.2), name).toBe(0);
+      ctx.currentTime = 0;
+    }
+  });
+
+  it("while it sounds never jumps above the level it had", () => {
+    for (const [name, v, ctx] of make(new FakeContext(), 0)) {
+      ctx.currentTime = 0.5;
+      const out = outOf(v!), level = Math.max(...[0.498, 0.499, 0.5].map((t) => Math.abs(out.at(t))));
+      v!.stop(0.5);
+      expect(peak(out, 0.5, 0.6), name).toBeLessThanOrEqual(level + 1e-9);
+      expect(out.at(0.54), name).toBe(0);
+      ctx.currentTime = 0;
+    }
+  });
+
+  it("the baked bonshō hums on for its 22 s in the pool after its 1.1 s strike has ended", () => {
+    const ctx = new FakeContext(), bronze = createStruckBronzeBank(asAc(ctx), 7);
+    bronze.bakeAllSync();
+    const pool = new VoicePool(() => ctx.currentTime);
+    const v = bronze.trigger(1, BONSHO_HZ, 22, 0.7, { destination: asNode(ctx.destination), kind: "bonsho" })!;
+    expect(admitLive(pool, v, "ceremonial", 3, 1)).toBe(v);
+    const strike = ofKind(ctx, FakeBufferSource).at(-1)!, hum = ctx.oscs();
+    ctx.currentTime = 2.2;
+    strike.end();
+    expect(pool.size).toBe(1);
+    for (const o of hum) expect(o.disconnects).toBe(0);
+    ctx.currentTime = 23.1;
+    for (const o of hum) o.end();
+    expect(pool.size).toBe(0);
+    expect(hum.every((o) => o.disconnects > 0)).toBe(true);
   });
 });
