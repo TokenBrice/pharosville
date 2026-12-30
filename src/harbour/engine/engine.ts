@@ -9,7 +9,7 @@ import { extraEnabled } from "./extras";
 import { prefetchHarbour } from "./prefetch";
 import { CameraRig, type CameraPreset } from "./camera-rig";
 import { CameraInput } from "./input";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "./motion";
 import { TimeOfDay } from "./time-of-day";
 import { createWorldUniforms } from "./uniforms";
 import type { EngineContext, HarbourStats, RenderedFleetState, TierPreparationScope, WorldSystem } from "./types";

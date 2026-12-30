@@ -28,7 +28,7 @@ vi.mock("../data/fetch", () => ({ HarbourFeed: class {
   stop() {}
   publish(p: HarbourPayloads) { this.payloads = p; this.listener(); }
 } }));
-vi.mock("../ui/services", () => ({ ensureMotionService: () => ({ reduced: state.reduced, subscribe: (fn: (v: boolean) => void) => { state.motion = fn; return () => {}; } }) }));
+vi.mock("../engine/motion", () => ({ ensureMotionService: () => ({ reduced: state.reduced, subscribe: (fn: (v: boolean) => void) => { state.motion = fn; return () => {}; } }) }));
 vi.mock("./warm-legs", () => ({ warmLegsOffThread: (layout: ReturnType<typeof makeLayout>) => {
   const L = buildSimLayout(layout), base = L.slots.length;
   return {

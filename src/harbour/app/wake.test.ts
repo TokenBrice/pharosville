@@ -9,7 +9,7 @@ import type { HarbourLayout } from "../layout/types";
 import { fitPresetToAspect, footPoints, heroPoints } from "../layout/framing";
 import { toCameraPreset } from "../layout/layout-system";
 import { lampWaveUniforms } from "../lights/lamp-wave";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import {
   arrivalFade, beatAt, BEAT_FROM_S, BEAT_SETTLE_S, BEAT_TO_S, fitSimilarity, posterRegistration, startWake, wakePivot, wakeStart, wantsWake,
   WAKE_MS, WAKE_PULLBACK, wakeDrifts, ARRIVAL_CUES_S, ARRIVAL_END_S, ARRIVAL_EVENT, arrivalStepAt,

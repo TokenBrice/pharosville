@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { applyDevCueOverrides, deriveTargets, OFFICE_FURL_HOLD, OFFICE_FURL_ON, OFFICE_WORKS_HOLD, OFFICE_WORKS_ON, officeStates, officeWorks } from "../readings/bind";
-import { boatFact, harbourFact, MAIDEN_LINE, officeLine, SIGNAL_HOISTED, stormSignalLine } from "../ui/facts";
-import { buildHarbourModel } from "./build";
-import { isMaiden, MAIDEN_MAX_GAP_SHARE, STORM_FLAGS_MAX, weekAgoGapShare } from "./readings";
-import type { CoinRow, HarbourPayloads } from "./types";
+import { boatFact, harbourFact, MAIDEN_LINE, officeLine, SIGNAL_HOISTED, stormSignalLine } from "./facts";
+import { buildHarbourModel } from "../model/build";
+import { isMaiden, MAIDEN_MAX_GAP_SHARE, STORM_FLAGS_MAX, weekAgoGapShare } from "../model/readings";
+import type { CoinRow, HarbourPayloads } from "../model/types";
 
 const NOW = 1_790_000_000_000;
 const meta = (status: "fresh" | "stale") => ({ updatedAt: NOW / 1000 - 60, ageSeconds: 60, status });

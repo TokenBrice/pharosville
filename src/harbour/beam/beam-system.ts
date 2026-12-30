@@ -6,7 +6,7 @@ export { SHIMMER_FRAG, ShimmerEffect } from "./shaders/shimmer";
 import { BeamEffect } from "./shaders/shaft";
 export { BEAM_FRAG, BeamEffect } from "./shaders/shaft";
 import * as THREE from "three";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { EffectPass } from "postprocessing";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualitySettings } from "../engine/quality";

@@ -9,15 +9,14 @@ import type { EngineContext } from "../engine/types";
 import { accessFixture } from "./access-test-support";
 import { HarbourUI } from "./App";
 import * as moves from "./camera-moves";
-import { KEY_ORBIT_NUDGE, stepKeyOrbit } from "./camera-moves";
 import { preloadDetails } from "./details";
 import { HelpSheet } from "./HelpSheet";
 import { VISUAL_CUE_CLAUSES } from "../readings/visual-legend";
 import { StoreContext } from "./hooks";
 import { ACTIONS, performAction } from "./KeyList";
-import { ensureMotionService } from "./services";
+import { ensureMotionService } from "../engine/motion";
 import { ShipChooser } from "./ShipChooser";
-import { readShortcuts, saveShortcuts, SHORTCUTS_KEY } from "./shortcuts";
+import { KEY_ORBIT_NUDGE, readShortcuts, saveShortcuts, SHORTCUTS_KEY, stepKeyOrbit } from "../engine/key-orbit";
 import type { HarbourUIStore } from "./store";
 
 let f: ReturnType<typeof accessFixture>;

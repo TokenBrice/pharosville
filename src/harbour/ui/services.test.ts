@@ -1,6 +1,6 @@
 import type { Services } from "../engine/services";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ensureMotionService, MotionClock } from "./services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import type { EngineContext } from "../engine/types";
 
 afterEach(() => vi.unstubAllGlobals());

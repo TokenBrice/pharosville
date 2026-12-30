@@ -7,7 +7,7 @@ import type { HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { HarbourModel } from "../model/types";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getHarbourMaterials, type HarbourMaterials } from "../world/materials";
 import type { WoodblockMaterials } from "../world/woodblock-materials";
 import { archipelagoHandoff, shoalsDisc } from "../world/archipelago-system";

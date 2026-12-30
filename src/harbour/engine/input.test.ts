@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { CameraInput, classifyWheel, PINCH_GAIN, WHEEL_GAIN } from "./input";
 import { CameraRig } from "./camera-rig";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "./motion";
 import type { EngineContext } from "./types";
 
 let now = 0;

@@ -5,7 +5,7 @@ import type { BridgeV3, HarbourLayout } from "../layout/types";
 import { getLightsStore } from "../lights/lights-service";
 import type { GroundService } from "../world/ground";
 import type { OceanService } from "../ocean/ocean-system";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
 import { runIdleSteps } from "../engine/idle-steps";
 import { CrestFlags } from "./crest-flags";
 import { labelSpecs, lineWidth, placeLabelSteps, zoneCrowd, type FitObstacle, type LabelSpec, type PlaceView } from "./labels";

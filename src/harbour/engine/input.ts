@@ -1,6 +1,6 @@
-import { orbitKey, releaseKeyOrbit } from "../ui/camera-moves";
+import { orbitKey, releaseKeyOrbit } from "./key-orbit";
 import type { CameraRig } from "./camera-rig";
-import type { MotionService } from "../ui/services";
+import type { MotionService } from "./motion";
 
 export const TOUCH_COMMIT_PX = 10;
 export const primaryPointer = (e: Pick<PointerEvent, "pointerType" | "button">): boolean => e.pointerType === "touch" || e.button === 0;

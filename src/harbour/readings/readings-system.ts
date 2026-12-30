@@ -1,6 +1,6 @@
 import { sceneParams } from "./scene-params";
 import * as THREE from "three";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { HarbourModel, HarbourPayloads, StormFlag } from "../model/types";
 import { HarbourEventHub } from "../model/event-hub";

@@ -21,7 +21,7 @@ import { Guide } from "./Guide";
 import { WatchControls } from "./WatchControls";
 import { HelpSheet } from "./HelpSheet";
 import { ACTIONS, ActionContext, ledgerVisible, openLedger, performAction, type HarbourAction } from "./KeyList";
-import { readShortcuts, saveShortcuts } from "./shortcuts";
+import { readShortcuts, saveShortcuts } from "../engine/key-orbit";
 import { useOverlayRects } from "./measurements";
 import type { LabelBox } from "./cull";
 import { isAwaitingReveal } from "../engine/input";

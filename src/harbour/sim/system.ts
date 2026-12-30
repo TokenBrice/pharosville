@@ -28,7 +28,7 @@ import type { CoastGrid } from "./obstacles";
 import { SimDebugMarkers } from "./debug-markers";
 import { warmLegsOffThread, type WarmLegs } from "./warm-legs";
 import { loadSdfCoast } from "../ocean/sdf-image";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import type { PharosVilleApiEndpointKey } from "@shared/types/pharosville-endpoint-keys";
 
 /** Re-evaluate freshness this often even without new payloads (a silent feed must turn stale). */

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReadingsSystem, type ReadingsService } from "./readings-system";
 import { buildHarbourModel } from "../model/build";
 import { createWorldUniforms } from "../engine/uniforms";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import type { EngineContext } from "../engine/types";
 import type { HarbourPayloads } from "../model/types";
 

@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import { createWorldUniforms } from "../engine/uniforms";
-import { PRINT_RULE } from "../ui/facts";
 import type { EmblemAtlas } from "./emblems";
 import { BUOY_EASE, BUOY_FAR_SCALE, BUOY_HIDE_PX, buoyScale } from "./fleet-system";
 import { compileFleetShader } from "./fleet-test-harness";
@@ -69,10 +68,6 @@ describe("the print law", () => {
     expect(shader.vertexShader).toContain("vFleetRig = vec4(furl, node, aMeta.w, n.z);");
     expect(shader.vertexShader).not.toContain("lodSail");
     dispose();
-  });
-
-  it("names the amendment in the ledger's own words", () => {
-    expect(PRINT_RULE).toBe("Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.");
   });
 });
 

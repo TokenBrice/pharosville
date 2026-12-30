@@ -1,7 +1,6 @@
 import * as THREE from "three";
 import { fleetPreparation, type PreparedFleet } from "./preparation";
 import type { PreparedPlan } from "../sim/plan-paths";
-import { isPointOccluded, occlusionSources } from "../ui/pick-visibility";
 import { Mastheads } from "./mastheads";
 import { BootFailure, isAbort } from "../engine/failure";
 import type { EngineContext, FrameState, PreparationEntry, WorldSystem } from "../engine/types";
@@ -40,10 +39,10 @@ import { coastDistance } from "../sim/obstacles";
 import type { QualityTier } from "../engine/quality";
 import { approach, hash01, indexVariants, pickVariant, pegLampsLive, sternLampLit, targetSwing, wrapAngle, wreckScale, type VariantIndex } from "./variants";
 import { ensureGustService } from "../weather/gust";
-import { inPoly, seaZones } from "../ui/places";
+import { inPoly, isPointOccluded, occlusionSources, seaZones } from "../layout/geometry";
 import { titanFor } from "./titans";
 import { DECK, flagPigment, linear, liveryFor, sailDye, TOPSIDE, TRIM, woodblockLiveryActive } from "./livery";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { fleetShadowFrustum, rigRadius } from "./visibility";
 import { castFadeUniforms, contactShare } from "../world/shadow-casters";
 import { lampGlow, lampJitter, lampRank, lampWaveUniforms } from "../lights/lamp-wave";
@@ -1321,7 +1320,7 @@ export class FleetSystem implements WorldSystem {
     const yaw = THREE.MathUtils.degToRad(this.layout?.camera.presets.overview?.yawDeg ?? 45);
     const env = coast && ground ? {
       coast: (x: number, z: number) => coastDistance(coast, x, z), ground: (x: number, z: number) => ground.heightAt(x, z),
-      inside: (x: number, z: number) => poly.length < 3 || inPolygon(poly, x, z), toViewer: [Math.sin(yaw), Math.cos(yaw)] as const,
+      inside: (x: number, z: number) => poly.length < 3 || inPoly(x, z, poly), toViewer: [Math.sin(yaw), Math.cos(yaw)] as const,
     } : null;
     const pieces = staging.pieces = composeCove(dead, slots, env, arc);
     // the island's own props (bell, pennants, the warden's hut and lifeboat station, wrack clutter): furniture, no coin
@@ -2619,13 +2618,4 @@ export class FleetSystem implements WorldSystem {
     ctx.services.delete("fleet-frame");
     ctx.services.delete("fleet-preparation");
   }
-}
-
-function inPolygon(poly: ReadonlyArray<readonly [number, number]>, x: number, z: number): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const [xi, zi] = poly[i], [xj, zj] = poly[j];
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
 }

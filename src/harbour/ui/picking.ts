@@ -11,13 +11,13 @@
 import * as THREE from "three";
 import { canonicalPlaceId } from "@shared/lib/selection-link";
 import { raycastOcclusionBVH, type OcclusionBVH } from "../engine/bvh";
-import { isPointOccluded, occlusionSources, vesselSampleHeights, vesselVisibility } from "./pick-visibility";
+import { inPoly, isPointOccluded, occlusionSources, seaZones, vesselSampleHeights, vesselVisibility, type GroundLike } from "../layout/geometry";
 import type { EngineContext } from "../engine/types";
 import type { HarbourLayout, Vec2 } from "../layout/types";
 import { pierIdFor } from "../model/classify";
-import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, inPoly, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, seaZones, zoneFor, ZONE_PANEL, type CivicPlot } from "./places";
+import { bridgeAt, chainIslands, CIVIC_PANEL_ID, civicPlots, civicTop, inPlot, INSPECTABLE_PLACES, islandAt, officeChain, plotFor, zoneFor, ZONE_PANEL, type CivicPlot } from "./places";
 import { acropolisSide, boundsCenter, buildPlaceIndex, inBounds, placeFor, type PlaceBounds, type PlaceEntry } from "./place-index";
-import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type GroundLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
+import { getCove, getGround, getLayout, getModel, getSim, getWorldPicking, type CoveMarkLike, type PickHit, type PickingService, type ScreenPoint } from "./services";
 import { landmarkHover } from "../world/landmark-hover";
 import { letteringHover } from "../identity/lettering";
 import { yardCoins, yardHullPosition } from "./yard";

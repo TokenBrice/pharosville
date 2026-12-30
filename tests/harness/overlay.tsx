@@ -5,7 +5,7 @@ import { HarbourUI } from "../../src/harbour/ui/App";
 import { StoreContext } from "../../src/harbour/ui/hooks";
 import type { HarbourUIStore, UIState } from "../../src/harbour/ui/store";
 import { newLedgerContext, type LedgerContext, type LedgerTab, type LedgerView } from "../../src/harbour/ui/ledger-state";
-import { ensureMotionService } from "../../src/harbour/ui/services";
+import { ensureMotionService } from "../../src/harbour/engine/motion";
 import { postcardReceipt } from "../../src/harbour/ui/postcard";
 import { readPresentation, publishPresentation } from "../../src/harbour/ui/presentation";
 import type { EngineContext } from "../../src/harbour/engine/types";

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { MathUtils } from "three";
 import { describe, expect, it, vi } from "vitest";
-import { MotionClock } from "../ui/services";
+import { MotionClock } from "../engine/motion";
 import { RUNUP_GLSL, SHORE_RUNUP_GLSL, SWASH_GLSL } from "../world/runup";
 import { OCEAN_FRAG, OCEAN_VERT } from "./ocean-material";
 import { OCEAN_DISP_GLSL } from "./shaders/ocean-disp";

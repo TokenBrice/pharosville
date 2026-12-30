@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { ensureMotionService } from "../ui/services";
+import { ensureMotionService } from "../engine/motion";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { StagedMoment } from "../model/event-hub";
 import type { HarbourLayout } from "../layout/types";

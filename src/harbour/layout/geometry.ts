@@ -1,7 +1,36 @@
 import type { Vector3 } from "three";
 import { segmentOccludedByBVH, type OcclusionBVH } from "../engine/bvh";
 import type { EngineContext } from "../engine/types";
-import type { GroundLike } from "./services";
+import type { HarbourLayout, Vec2 } from "./types";
+
+export interface SeaZone { id: string; name: string; kind: string; chain?: string; polygon: Vec2[]; labelAnchor: Vec2 }
+
+export const isVec = (v: unknown, n: number): boolean => Array.isArray(v) && v.length >= n && v.slice(0, n).every((x) => typeof x === "number" && Number.isFinite(x));
+
+const zoneCache = new WeakMap<object, SeaZone[]>();
+export function seaZones(L: HarbourLayout | null): SeaZone[] {
+  if (!L) return [];
+  let out = zoneCache.get(L);
+  if (out) return out;
+  const raw = (L as { seaZones?: unknown }).seaZones;
+  out = Array.isArray(raw) ? raw.filter((z): z is SeaZone => !!z && typeof z === "object" && typeof (z as SeaZone).id === "string"
+    && Array.isArray((z as SeaZone).polygon) && (z as SeaZone).polygon.length >= 3 && isVec((z as SeaZone).labelAnchor, 2)) : [];
+  zoneCache.set(L, out);
+  return out;
+}
+
+export function inPoly(x: number, z: number, poly: readonly Vec2[]): boolean {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    // indexed, not destructured: no iterator per vertex on a per-frame path (galleys' brailing)
+    const pi = poly[i], pj = poly[j], xi = pi[0], zi = pi[1], xj = pj[0], zj = pj[1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+/** The island's top-down height field (src/harbour/world/ground.ts), read structurally. */
+export interface GroundLike { heightAt(x: number, z: number): number }
 
 /** Height-field march only for a screen/ray hit candidate; keep visible mast tips accessible. */
 export function terrainOccludes(ground: GroundLike | null, eye: Vector3, x: number, y: number, z: number): boolean {

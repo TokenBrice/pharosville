@@ -41,7 +41,7 @@ vi.mock("../model/build", () => ({ buildHarbourModel: (payloads: Payloads, nowMs
 }); } }));
 vi.mock("../model/truth", () => ({ allTruth: (payloads: Payloads, nowMs: number) => ({ stablecoins: { state: !payloads.stablecoins?.data ? "unavailable" : nowMs - payloads.stablecoins.fetchedAtMs > 40_000 ? "stale" : "current" } }) }));
 vi.mock("../ocean/sdf-image", () => ({ loadSdfImage: vi.fn(), loadSdfCoast: vi.fn() }));
-vi.mock("../ui/services", () => ({ ensureMotionService: () => ({ reduced: false, subscribe: () => () => {} }) }));
+vi.mock("../engine/motion", () => ({ ensureMotionService: () => ({ reduced: false, subscribe: () => () => {} }) }));
 vi.mock("./debug-markers", () => ({ SimDebugMarkers: class {} }));
 vi.mock("./warm-legs", () => ({ warmLegsOffThread: (_layout: unknown, _coast: unknown, onError: (error: Error) => void) => {
   state.fail = onError;

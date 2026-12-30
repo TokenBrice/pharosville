@@ -1,6 +1,6 @@
 import { patch } from "../engine/shader-patch";
 import * as THREE from "three";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { GroundService } from "../world/ground";
 import { getHarbourMaterials } from "../world/materials";

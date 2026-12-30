@@ -24,7 +24,7 @@ import type { SeasonService } from "../season/season-system";
 import type { HarbourSim } from "../sim/sim";
 import type { SimulationClock } from "../sim/system";
 import type { SkyService } from "../sky/sky-system";
-import type { MotionService } from "../ui/services";
+import type { MotionService } from "./motion";
 import type { GustService } from "../weather/gust";
 import type { WeatherService } from "../weather/weather-system";
 import type { GroundService } from "../world/ground";

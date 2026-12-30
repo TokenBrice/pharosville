@@ -13,7 +13,7 @@ import { WakeField, type WakeMode, type WakeService } from "./wake";
 import { updateAerial } from "../world/aerial";
 import { runupUniforms } from "../world/runup";
 import { hullSwell, pointSwell, SEA_STATES, waveHeight } from "./waves";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { buildZoneMask, type SeaZoneLike } from "./zone-mask";
 import { loadSdfImage } from "./sdf-image";
 import { buildSdfMipChain, type SdfMipLevel } from "./sdf-codec";

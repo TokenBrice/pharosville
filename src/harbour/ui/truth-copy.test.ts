@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { truthCopy, type ReadingName } from "./truth-copy";
-import { seaGapLine, SEA_RULE } from "./facts";
+import { PRINT_RULE, seaGapLine, SEA_RULE } from "./facts";
 import type { HarbourModel, SeaStateReading } from "../model/types";
 
 const stamp = Date.UTC(2026, 10, 8, 12, 34, 56);
 describe("shared truth sentences", () => {
+  it("names the print amendment in the ledger's own words", () => {
+    expect(PRINT_RULE).toBe("Coin marks are printed on cloth. At a distance their contrast softens; hover, select or search to inspect a coin.");
+  });
   it.each<ReadingName>(["Supply", "Chain comparisons", "PSI", "Peg readings", "Stress readings", "Safety grades", "Flow readings", "Depeg events", "Reserves", "DEX liquidity"])("formats dated current and stale %s", (reading) => {
     expect(truthCopy({ kind: "reading", reading, truth: { state: "current", sourceUpdatedAtMs: stamp } })).toBe(`${reading}: current. Updated 2026-11-08 12:34:56 UTC.`);
     expect(truthCopy({ kind: "reading", reading, truth: { state: "stale", sourceUpdatedAtMs: stamp } })).toBe(`${reading}: stale. Last observed 2026-11-08 12:34:56 UTC.`);

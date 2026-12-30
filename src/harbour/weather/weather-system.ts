@@ -5,7 +5,7 @@ import { abortable } from "../engine/transport";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import { extraEnabled } from "../engine/extras";
 import { acquireFxTextures, type FxTextures } from "../ocean/textures";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
 import {
   moonbowLight, recoveryLine, stormOf, targetsForLevel, WeatherDirector, type DirectorInput, type WeatherState,

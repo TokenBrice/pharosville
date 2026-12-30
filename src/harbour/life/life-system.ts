@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { EngineContext, FrameState, WorldSystem } from "../engine/types";
 import type { QualityService, QualityTier } from "../engine/quality";
-import { ensureMotionService, type MotionService } from "../ui/services";
+import { ensureMotionService, type MotionService } from "../engine/motion";
 import { getHarbourMaterials } from "../world/materials";
 import { chainedKitMaterial } from "./figure-kit";
 import { dolphinForce, Dolphins } from "./dolphins";

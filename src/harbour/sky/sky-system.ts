@@ -12,7 +12,7 @@ import { HORIZON_PAPER } from "../world/woodblock-palette";
 import { updateAerialSun } from "../world/aerial";
 import { discWeights } from "./palette";
 import { stormOf } from "../weather/director";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import {
   moonAge, moonIllumination, NOMINAL_LATITUDE, parseMoonOverride, SYNODIC_DAYS,
 } from "../season/calendar";

@@ -13,7 +13,8 @@ import { resolveChainId } from "@shared/lib/chains";
 import { canonicalPlaceId, parseSubject, parseSubjectUrl, SUBJECT_ALIASES, type SubjectLink } from "@shared/lib/selection-link";
 import { altitudeAt } from "../engine/camera-rig";
 import type { CameraAltitudeKnot, HarbourLayout, IslandV3, Vec2 } from "../layout/types";
-import { archipelagoIslands, chainIslands, civicPlots, placeName, seaZones, ZONE_PANEL, type CivicPlot } from "./places";
+import { seaZones } from "../layout/geometry";
+import { archipelagoIslands, chainIslands, civicPlots, placeName, ZONE_PANEL, type CivicPlot } from "./places";
 import type { PickHit } from "./services";
 
 /** A selection (the store's PickHit): what a destination opens and frames. */

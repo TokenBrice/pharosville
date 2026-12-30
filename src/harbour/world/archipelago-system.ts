@@ -23,7 +23,7 @@ import { consumeBinary } from "../engine/prefetch";
 import { getHarbourMaterials } from "./materials";
 import { disableWoodblockFleet, enableWoodblockFleet } from "../fleet/fleet-material";
 import { setWoodblockLivery } from "../fleet/livery";
-import { ensureMotionService, MotionClock } from "../ui/services";
+import { ensureMotionService, MotionClock } from "../engine/motion";
 import type { WoodblockMaterials } from "./woodblock-materials";
 import type { Waterfalls } from "./waterfalls";
 import type { PortMonumentLive, PortMonuments } from "./port-monuments";

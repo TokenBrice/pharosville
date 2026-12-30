@@ -5,12 +5,10 @@
  * (customs → "customs-house", the storm station → "storm-mast", the shipyard → "slipway"), so search,
  * the ledger and the readings keep one id per place.
  */
+import { inPoly, isVec, seaZones, type SeaZone } from "../layout/geometry";
 import type { HarbourLayout, IslandV3, Vec2, Vec3 } from "../layout/types";
 
 export interface CivicPlot { id: string; kind: string; position: Vec3; rotationY: number; footprint: [number, number] }
-export interface SeaZone { id: string; name: string; kind: string; chain?: string; polygon: Vec2[]; labelAnchor: Vec2 }
-
-const isVec = (v: unknown, n: number): boolean => Array.isArray(v) && v.length >= n && v.slice(0, n).every((x) => typeof x === "number" && Number.isFinite(x));
 
 const plotCache = new WeakMap<object, CivicPlot[]>();
 export function civicPlots(L: HarbourLayout | null): CivicPlot[] {
@@ -22,18 +20,6 @@ export function civicPlots(L: HarbourLayout | null): CivicPlot[] {
     && typeof (c as CivicPlot).kind === "string" && isVec((c as CivicPlot).position, 3) && isVec((c as CivicPlot).footprint, 2))
     .map((c) => ({ ...c, rotationY: Number.isFinite(c.rotationY) ? c.rotationY : 0 })) : [];
   plotCache.set(L, out);
-  return out;
-}
-
-const zoneCache = new WeakMap<object, SeaZone[]>();
-export function seaZones(L: HarbourLayout | null): SeaZone[] {
-  if (!L) return [];
-  let out = zoneCache.get(L);
-  if (out) return out;
-  const raw = (L as { seaZones?: unknown }).seaZones;
-  out = Array.isArray(raw) ? raw.filter((z): z is SeaZone => !!z && typeof z === "object" && typeof (z as SeaZone).id === "string"
-    && Array.isArray((z as SeaZone).polygon) && (z as SeaZone).polygon.length >= 3 && isVec((z as SeaZone).labelAnchor, 2)) : [];
-  zoneCache.set(L, out);
   return out;
 }
 
@@ -170,16 +156,6 @@ export function plotFor(L: HarbourLayout | null, panelId: string): CivicPlot | n
 /** The display name of a landmark / place id. */
 export function placeName(L: HarbourLayout | null, id: string): string {
   return PLACE_NAME[id] ?? seaZones(L).find((z) => z.id === id)?.name ?? L?.landmarks.find((l) => l.id === id)?.name ?? id;
-}
-
-export function inPoly(x: number, z: number, poly: readonly Vec2[]): boolean {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    // indexed, not destructured: no iterator per vertex on a per-frame path (galleys' brailing)
-    const pi = poly[i], pj = poly[j], xi = pi[0], zi = pi[1], xj = pj[0], zj = pj[1];
-    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
-  }
-  return inside;
 }
 
 /** House colours of the eight piered chains (civic manifest `chains`), by display name. */
