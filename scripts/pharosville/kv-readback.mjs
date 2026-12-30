@@ -47,6 +47,7 @@ export async function readback({ env, runToken, storage }, {
         redirect: "error",
         signal: AbortSignal.timeout(10_000),
       });
+      if (response.status !== 200) await response.body?.cancel(); // an unread body holds its connection open
       const result = classifyReadback(response.status, response.status === 200 ? await response.text() : "");
       if (result === "found") return { state: "found", reason: "retrieved", attempts };
       if (result === "failed") return { state: "failed", reason: "read-refused-or-invalid-record", attempts };

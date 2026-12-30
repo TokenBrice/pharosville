@@ -29,10 +29,22 @@ const onboardingLintRules = [
     pattern: /\bplaning artifacts\b/gi,
   },
 ];
-const repoRootPathPattern =
-  /\b(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/[A-Za-z0-9._~!$&'()+,;=:@%/\-[\]*{}]+)(?=$|[\s`),.;])/g;
-const repoRootPathStartPattern =
-  /^(?:README\.md|AGENTS\.md|CLAUDE\.md|package\.json|package-lock\.json|wrangler\.toml|vite\.config\.ts|vitest\.config\.ts|playwright\.config\.ts|tsconfig\.json|(?:data|docs|functions|public|scripts|shared|src|tests)\/)/;
+// Repository-root paths recognised in prose and code spans. `outputs/` and `agents/` are untracked scratch.
+const rootFiles = [
+  "AGENTS.md", "CHANGELOG.md", "CLAUDE.md", "README.md", "eslint.config.mjs", "index.html", "package-lock.json",
+  "package.json", "playwright.config.ts", "playwright.dist.config.ts", "tsconfig.json", "vite.config.ts",
+  "vitest.config.ts", "wrangler.toml",
+];
+const rootDirectories = [
+  ".agents", ".githooks", ".github", "assets", "data", "docs", "functions", "public", "scripts", "shared", "src", "tests",
+];
+const alternatives = (names) => names.map((name) => name.replaceAll(".", "\\.")).join("|");
+// The lookbehind skips matches inside longer paths, URLs and package names.
+const repoRootPathPattern = new RegExp(
+  `(?<![A-Za-z0-9_@/.-])(?:${alternatives(rootFiles)}|(?:${alternatives(rootDirectories)})/[A-Za-z0-9._~!$&'()+,;=:@%/\\-[\\]*{}]+)(?=$|[\\s\`),.;])`,
+  "g",
+);
+const repoRootPathStartPattern = new RegExp(`^(?:${alternatives(rootFiles)}|(?:${alternatives(rootDirectories)})/)`);
 
 const ignoredReferencePattern =
   /^(?:https?:|mailto:|#|\/(?:api|pharosville)(?:\/|$)|[a-z]+:)/i;
@@ -49,9 +61,7 @@ export function listTrackedMarkdownFiles(repoRoot = process.cwd()) {
     .split("\0")
     .filter(Boolean)
     .filter((path) => existsSync(resolve(repoRoot, path)))
-    // Active repository plans are documentation contracts and must not carry
-    // stale paths or commands. Delete completed plans instead of exempting
-    // the entire planning directory.
+    // Design specs here describe files before they exist, so their paths are not checked.
     .filter((path) => !path.startsWith("docs/superpowers/"));
 }
 
@@ -79,11 +89,9 @@ export function isOnboardingMarkdownPath(filePath) {
 }
 
 // Maximum age of a "Last updated:" date in onboarding-scope docs before we
-// emit a warning. Set to 0 to disable. Override with PV_DOC_STALENESS_DAYS env.
-const DOC_STALENESS_DAYS = Number.parseInt(
-  process.env.PV_DOC_STALENESS_DAYS ?? "30",
-  10,
-);
+// emit a warning. Override with PV_DOC_STALENESS_DAYS: 0 disables it, a non-number falls back to 30.
+const configuredStalenessDays = Number(process.env.PV_DOC_STALENESS_DAYS || "30");
+const DOC_STALENESS_DAYS = Number.isFinite(configuredStalenessDays) ? configuredStalenessDays : 30;
 
 const lastUpdatedDatePattern = /^Last updated:\s*(\d{4}-\d{2}-\d{2})/m;
 
@@ -176,14 +184,14 @@ export function checkMarkdownFiles({ repoRoot = process.cwd(), markdownFiles, pa
     }
 
     for (const reference of findPathReferencesInMarkdown(file.path, text)) {
-      const resolved = resolveReferencePath(repoRoot, file.path, reference.target);
-      if (!resolved) continue;
-      if (!exists(resolved.checkPath) && !existsAsDirectoryImport(resolved.checkPath, exists)) {
+      for (const target of expandBraces(reference.target)) {
+        const candidates = resolveReferencePaths(repoRoot, file.path, { ...reference, target });
+        if (candidates.length === 0 || candidates.some(({ path }) => referenceExists(path, exists))) continue;
         missingPaths.push({
           filePath: file.path,
           line: reference.line,
-          target: reference.target,
-          checkedPath: resolved.displayPath,
+          target,
+          checkedPath: candidates.map(({ displayPath }) => displayPath).join(" or "),
         });
       }
     }
@@ -198,6 +206,7 @@ function collectMarkdownLinkReferences(filePath, text, references) {
     const target = cleanReference(match[1]);
     if (target) {
       references.push({
+        kind: "link",
         filePath,
         target,
         line: lineNumberForIndex(text, match.index ?? 0),
@@ -212,6 +221,7 @@ function collectCodeSpanReferences(filePath, text, references) {
     const target = cleanReference(match[1]);
     if (!target || !isPathLikeReference(target)) continue;
     references.push({
+      kind: "code",
       filePath,
       target,
       line: lineNumberForIndex(text, match.index ?? 0),
@@ -224,9 +234,9 @@ function collectBarePathReferences(filePath, text, references) {
   for (const match of text.matchAll(repoRootPathPattern)) {
     const target = cleanReference(match[0]);
     if (!target) continue;
-    if (isEmbeddedBarePathMatch(text, match.index ?? 0)) continue;
     if (!hasBarePathSignal(target)) continue;
     references.push({
+      kind: "bare",
       filePath,
       target,
       line: lineNumberForIndex(text, match.index ?? 0),
@@ -247,11 +257,6 @@ function hasBarePathSignal(target) {
   return lastPart.includes(".");
 }
 
-function isEmbeddedBarePathMatch(text, index) {
-  const previous = index > 0 ? text[index - 1] : "";
-  return /[A-Za-z0-9_@/.-]/.test(previous);
-}
-
 function cleanReference(rawTarget) {
   const withoutAnchor = rawTarget.trim().split("#")[0];
   const withoutQuery = withoutAnchor.split("?")[0];
@@ -264,26 +269,38 @@ function cleanReference(rawTarget) {
   return cleaned;
 }
 
-function resolveReferencePath(repoRoot, markdownPath, target) {
-  if (isAbsolute(target)) {
-    const absolute = resolve(target);
-    const repoRelative = relative(repoRoot, absolute);
-    if (repoRelative.startsWith("..") || isAbsolute(repoRelative)) return null;
-    return {
-      checkPath: globCheckPath(absolute),
-      displayPath: repoRelative || ".",
-    };
-  }
+/** `a/{b,c}.ts` names both files; a brace group without a comma is a placeholder and stays as written. */
+function expandBraces(target) {
+  const group = /\{([^{}]*,[^{}]*)\}/.exec(target);
+  if (!group) return [target];
+  const [before, after] = [target.slice(0, group.index), target.slice(group.index + group[0].length)];
+  return group[1].split(",").flatMap((option) => expandBraces(`${before}${option.trim()}${after}`));
+}
 
-  const basePath = target.startsWith("./") || target.startsWith("../")
-    ? resolve(repoRoot, dirname(markdownPath), target)
-    : resolve(repoRoot, target);
-  const repoRelative = relative(repoRoot, basePath);
-  if (repoRelative.startsWith("..") || isAbsolute(repoRelative)) return null;
-  return {
-    checkPath: globCheckPath(basePath),
-    displayPath: normalizeDisplayPath(repoRelative),
-  };
+/** Where a reference may live, in order; empty when it points outside the repository. */
+function resolveReferencePaths(repoRoot, markdownPath, { kind, target }) {
+  const fromDocument = () => resolve(repoRoot, dirname(markdownPath), target);
+  const paths = [];
+  if (isAbsolute(target)) {
+    // GitHub resolves `/docs/...` from the repository root.
+    paths.push(repoRootPathStartPattern.test(target.slice(1)) ? resolve(repoRoot, target.slice(1)) : resolve(target));
+  } else if (target.startsWith("./") || target.startsWith("../")) {
+    paths.push(fromDocument());
+  } else if (kind === "link") {
+    paths.push(fromDocument());
+    if (repoRootPathStartPattern.test(target)) paths.push(resolve(repoRoot, target));
+  } else {
+    paths.push(resolve(repoRoot, target));
+  }
+  return [...new Set(paths)]
+    .map((path) => ({ path, displayPath: normalizeDisplayPath(relative(repoRoot, path)) }))
+    .filter(({ displayPath }) => !displayPath.startsWith("..") && !isAbsolute(displayPath));
+}
+
+/** A literal match wins, so `functions/api/[[path]].ts` is a file; otherwise a glob is checked up to its first wildcard. */
+function referenceExists(path, exists) {
+  const checkPath = globCheckPath(path);
+  return exists(path) || (checkPath !== path && exists(checkPath)) || existsAsDirectoryImport(path, exists);
 }
 
 // Falls back to TypeScript-style directory imports when a doc reference points

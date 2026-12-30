@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
@@ -35,7 +35,7 @@ export function collectBundleChunks(distRoot = resolve(process.cwd(), "dist")) {
         fileName,
         gzipBytes: gzipSync(bytes).length,
         path,
-        rawBytes: statSync(path).size,
+        rawBytes: bytes.length,
         type: fileName.endsWith(".css") ? "css" : "js",
       };
     })
@@ -72,10 +72,10 @@ export function evaluateBundleBudgets(chunks, {
     const chunk = matches[0];
     checks.push({ key, label: budget.label, ...chunk, budget });
     if (chunk.rawBytes > budget.maxRawBytes) {
-      errors.push(`${budget.label} ${chunk.fileName} is ${formatBytes(chunk.rawBytes)} raw; budget is ${formatBytes(budget.maxRawBytes)}.`);
+      errors.push(overBudget(`${budget.label} ${chunk.fileName}`, chunk.rawBytes, budget.maxRawBytes, "raw"));
     }
     if (chunk.gzipBytes > budget.maxGzipBytes) {
-      errors.push(`${budget.label} ${chunk.fileName} is ${formatBytes(chunk.gzipBytes)} gzip; budget is ${formatBytes(budget.maxGzipBytes)}.`);
+      errors.push(overBudget(`${budget.label} ${chunk.fileName}`, chunk.gzipBytes, budget.maxGzipBytes, "gzip"));
     }
   }
 
@@ -83,10 +83,10 @@ export function evaluateBundleBudgets(chunks, {
   const jsRawBytes = sum(jsChunks, "rawBytes");
   const jsGzipBytes = sum(jsChunks, "gzipBytes");
   if (jsRawBytes > aggregate.maxJsRawBytes) {
-    errors.push(`Total JS is ${formatBytes(jsRawBytes)} raw; budget is ${formatBytes(aggregate.maxJsRawBytes)}.`);
+    errors.push(overBudget("Total JS", jsRawBytes, aggregate.maxJsRawBytes, "raw"));
   }
   if (jsGzipBytes > aggregate.maxJsGzipBytes) {
-    errors.push(`Total JS is ${formatBytes(jsGzipBytes)} gzip; budget is ${formatBytes(aggregate.maxJsGzipBytes)}.`);
+    errors.push(overBudget("Total JS", jsGzipBytes, aggregate.maxJsGzipBytes, "gzip"));
   }
 
   const lazyCssChunks = chunks.filter(
@@ -99,17 +99,13 @@ export function evaluateBundleBudgets(chunks, {
     typeof aggregate.maxLazyCssRawBytes === "number"
     && lazyCssRawBytes > aggregate.maxLazyCssRawBytes
   ) {
-    errors.push(
-      `Lazy CSS is ${formatBytes(lazyCssRawBytes)} raw; budget is ${formatBytes(aggregate.maxLazyCssRawBytes)}.`,
-    );
+    errors.push(overBudget("Lazy CSS", lazyCssRawBytes, aggregate.maxLazyCssRawBytes, "raw"));
   }
   if (
     typeof aggregate.maxLazyCssGzipBytes === "number"
     && lazyCssGzipBytes > aggregate.maxLazyCssGzipBytes
   ) {
-    errors.push(
-      `Lazy CSS is ${formatBytes(lazyCssGzipBytes)} gzip; budget is ${formatBytes(aggregate.maxLazyCssGzipBytes)}.`,
-    );
+    errors.push(overBudget("Lazy CSS", lazyCssGzipBytes, aggregate.maxLazyCssGzipBytes, "gzip"));
   }
 
   const audioChunks = chunks.filter(
@@ -121,17 +117,13 @@ export function evaluateBundleBudgets(chunks, {
     typeof aggregate.maxAudioJsRawBytes === "number"
     && audioRawBytes > aggregate.maxAudioJsRawBytes
   ) {
-    errors.push(
-      `Audio JS is ${formatBytes(audioRawBytes)} raw; budget is ${formatBytes(aggregate.maxAudioJsRawBytes)}.`,
-    );
+    errors.push(overBudget("Audio JS", audioRawBytes, aggregate.maxAudioJsRawBytes, "raw"));
   }
   if (
     typeof aggregate.maxAudioJsGzipBytes === "number"
     && audioGzipBytes > aggregate.maxAudioJsGzipBytes
   ) {
-    errors.push(
-      `Audio JS is ${formatBytes(audioGzipBytes)} gzip; budget is ${formatBytes(aggregate.maxAudioJsGzipBytes)}.`,
-    );
+    errors.push(overBudget("Audio JS", audioGzipBytes, aggregate.maxAudioJsGzipBytes, "gzip"));
   }
 
   return {
@@ -216,11 +208,20 @@ export function checkCoreAudioIsolation(chunks, distRoot = resolve(process.cwd()
       }
     }
   }
+  if (checked.length === 0 && errors.length === 0) {
+    errors.push("No core JS chunk (index, harbour-app, KeyList, mount) was found, so core audio isolation was not checked.");
+  }
   return { checked, errors };
 }
 
 export function formatBytes(bytes) {
   return `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+/** The exact overage matters: a few bytes over rounds to the same KiB as the budget. */
+function overBudget(label, bytes, maxBytes, unit) {
+  const over = (bytes - maxBytes).toLocaleString("en-US");
+  return `${label} is ${formatBytes(bytes)} ${unit}; budget is ${formatBytes(maxBytes)} (over by ${over} B).`;
 }
 
 function sum(items, key) {

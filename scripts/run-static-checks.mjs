@@ -4,11 +4,17 @@
  * Spawns plain `node` children in parallel (avoiding per-check `npm` hops),
  * buffers stdout/stderr so output never interleaves, prints in deterministic
  * order, and exits non-zero if any check fails.
+ *
+ *   (default)        every static check
+ *   --docs           the subset that needs no installed dependencies
+ *   --script-tests   the script tests alone
  */
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
+/** Every `node --test` file under scripts/ except the guard tests, which run as their own check. */
 export const SCRIPT_TEST_FILES = [
   "scripts/harbour/analyze-frame.test.mjs",
   "scripts/harbour/capture-hooks.test.mjs",
@@ -20,7 +26,7 @@ export const SCRIPT_TEST_FILES = [
 ];
 
 export const DOCS_STATIC_CHECKS = [
-  { name: "test:guard-scripts", args: ["scripts/check-guards.test.mjs"] },
+  { name: "test:guard-scripts", args: ["--test", "scripts/check-guards.test.mjs"] },
   { name: "check:doc-paths-and-scripts", args: ["scripts/check-doc-paths-and-scripts.mjs"] },
   { name: "check:release-contract", args: ["scripts/pharosville/release-contract.mjs", "check"] },
   { name: "check:runtime-facts", args: ["scripts/pharosville/generate-runtime-facts.mjs", "--check"] },
@@ -30,12 +36,14 @@ export const DOCS_STATIC_CHECKS = [
   { name: "check:committed-secrets", args: ["scripts/check-committed-secrets.mjs"] },
 ];
 
+const SCRIPT_TESTS_CHECK = { name: "test:script-tests", args: ["--test", ...SCRIPT_TEST_FILES] };
+
 export const STATIC_CHECKS = [
-  { name: "check:committed-secrets", args: ["scripts/check-committed-secrets.mjs"] },
   ...DOCS_STATIC_CHECKS,
-  { name: "test:script-tests", args: ["--test", ...SCRIPT_TEST_FILES] },
+  SCRIPT_TESTS_CHECK,
   { name: "check:runtime-media", args: ["scripts/pharosville/validate-runtime-media.mjs"] },
   { name: "check:harbour-contracts", args: ["scripts/harbour/check-civic-contract.mjs"] },
+  { name: "check:wreck-capacity", args: ["scripts/harbour/wreck-capacity.mjs", "--check"] },
 ];
 
 function runOne(check, cwd) {
@@ -93,8 +101,9 @@ export async function runStaticChecks({ cwd = process.cwd(), docs = false, check
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const docs = process.argv.includes("--docs");
-  runStaticChecks({ docs }).catch((error) => {
+  const { values } = parseArgs({ options: { docs: { type: "boolean" }, "script-tests": { type: "boolean" } } });
+  const run = values["script-tests"] ? { checks: [SCRIPT_TESTS_CHECK] } : { docs: values.docs };
+  runStaticChecks(run).catch((error) => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   });

@@ -4,4 +4,5 @@ paths-ignore:
   - "**/__test-utils__/**"
   - "**/*.test.ts"
   - "**/*.test.tsx"
+  - "**/*.test.mjs"
   - "tests/**"

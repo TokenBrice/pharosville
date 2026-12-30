@@ -30,17 +30,17 @@ export const bundleBudgets = {
   renderer: {
     label: "Three.js renderer chunk",
     pattern: /^vendor-rendering-[A-Za-z0-9_-]+\.js$/,
-    // Measured 837.3 KiB raw / 241.2 KiB gzip (+~14%); three r186 + postprocessing.
-    maxRawBytes: 960 * 1024,
-    maxGzipBytes: 276 * 1024,
+    // Measured 769,782 B raw / 189,601 B gzip (+~16%); three r186 + postprocessing.
+    maxRawBytes: 870 * 1024,
+    maxGzipBytes: 215 * 1024,
     required: true,
   },
   css: {
     label: "Harbour CSS",
     pattern: /^harbour-app-[A-Za-z0-9_-]+\.css$/,
-    // Measured 51,521 B raw / 11,559 B gzip (+5%, rounded up); loaded with the lazy app chunk.
-    maxRawBytes: 54_098,
-    maxGzipBytes: 12_137,
+    // Measured 274 B raw / 203 B gzip: the app shell only. The interface's stylesheet is mountCss below.
+    maxRawBytes: 2_048,
+    maxGzipBytes: 800,
     required: true,
   },
   mountCss: {
@@ -76,7 +76,7 @@ export const aggregateBudgets = {
   // Dedicated cap for lazy stylesheets outside harbour-app/mount CSS (e.g. sound-popover).
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
-  // Measured 263,782 B raw / 93,696 B gzip (+5%, rounded up; v3 Phase 1 Genius Loci, on-deck follow, By Ear auditions) across the six lazy audio chunks.
+  // Measured 263,782 B raw / 93,696 B gzip (+5%, rounded up; v3 Phase 1 Genius Loci, on-deck follow, By Ear auditions) across the eight lazy audio chunks.
   maxAudioJsRawBytes: 277_000,
   maxAudioJsGzipBytes: 98_400,
 };

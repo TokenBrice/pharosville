@@ -11,6 +11,7 @@ function run(command, args, options = {}) {
   return execFileSync(command, args, {
     cwd: options.cwd ?? process.cwd(),
     encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
     stdio: options.stdio ?? ["ignore", "pipe", "pipe"],
   }).trim();
 }
@@ -26,6 +27,18 @@ function tryRun(command, args, options = {}) {
     stderr: result.stderr?.trim() ?? "",
     stdout: result.stdout?.trim() ?? "",
   };
+}
+
+/** Headings that name a version but would be skipped by the parser: an em dash, a missing date, the wrong level. */
+function malformedReleaseHeadings(source) {
+  const parsed = new Set([...source.matchAll(CHANGELOG_HEADING_PATTERN)].map((match) => match[0]));
+  return [...source.matchAll(/^#{2,3}[ \t]+.*v\d+\.\d+\.\d+.*$/gm)].map((match) => match[0]).filter((line) => !parsed.has(line));
+}
+
+function isCalendarDate(date) {
+  const [year, month, day] = date.split("-").map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  return utc.getUTCFullYear() === year && utc.getUTCMonth() === month - 1 && utc.getUTCDate() === day;
 }
 
 export function parseChangelogReleases(source) {
@@ -88,6 +101,14 @@ export function validateReleaseContract({ changelogSource, versionSource }) {
   }
   if (new Set(registryVersions).size !== registryVersions.length) {
     errors.push("PHAROSVILLE_RELEASE_VERSIONS contains duplicate versions.");
+  }
+
+  for (const heading of malformedReleaseHeadings(changelogSource)) {
+    errors.push(`CHANGELOG.md release heading must read "## vX.Y.Z - YYYY-MM-DD - Title": ${heading}`);
+  }
+  for (const release of releases) {
+    if (!isCalendarDate(release.date)) errors.push(`CHANGELOG.md ${release.version} has an impossible date: ${release.date}.`);
+    if (!release.notes) errors.push(`CHANGELOG.md ${release.version} has no release notes.`);
   }
 
   const sortedVersions = [...changelogVersions].sort(compareSemverDescending);
@@ -174,7 +195,7 @@ function readFileAtCommit(targetSha, path, cwd) {
 }
 
 function resolveTarget(target, cwd) {
-  return run("git", ["rev-parse", "--verify", `${target}^{commit}`], { cwd });
+  return run("git", ["rev-parse", "--verify", "--end-of-options", `${target}^{commit}`], { cwd });
 }
 
 function assertTargetOnMain(targetSha, cwd) {
@@ -237,8 +258,11 @@ function prepareRelease({ cwd, githubOutput, historical, notesFile, tag, target 
     : "";
   writeFileSync(notesFile, `${provenance}${release.notes}\n`);
 
+  // Recovering an older release must not move GitHub's Latest badge back from what main already declares.
+  const [newestOnMain] = parseChangelogReleases(readFileAtCommit("origin/main", "CHANGELOG.md", cwd));
   const values = {
     historical: historical ? "true" : "false",
+    is_latest: !historical && releaseTag === newestOnMain?.version ? "true" : "false",
     tag: releaseTag,
     tag_exists: tagTarget ? "true" : "false",
     tag_matches_target: tagMatchesTarget ? "true" : "false",
@@ -258,18 +282,9 @@ function checkLocalContract(cwd) {
 function auditGithub({ cwd, repo }) {
   if (!repo) throw new Error("--repo owner/name is required for audit-github.");
   const contract = assertValidContract(readContractSources(cwd));
-  const githubReleases = JSON.parse(
-    run("gh", [
-      "release",
-      "list",
-      "--repo",
-      repo,
-      "--limit",
-      "100",
-      "--json",
-      "tagName,name,isDraft",
-    ], { cwd }),
-  );
+  const githubReleases = JSON.parse(run("gh", ["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`], { cwd }))
+    .flat()
+    .map((release) => ({ tagName: release.tag_name, name: release.name, isDraft: release.draft }));
   const gitTags = run("git", ["tag", "--list", "v*"], { cwd }).split(/\r?\n/).filter(Boolean);
   const errors = compareGithubReleaseState({
     releases: contract.releases,

@@ -158,11 +158,11 @@ for (const file of (await walk(resolve(dist))).filter((path) => /\.(?:html|js|cs
 // Two-release deploy, cold old-tab lazy request, bounded third release, and rollback republish.
 const fixture = await mkdtemp(resolve(tmpdir(), "pv-retention-"));
 const bodies = new Map(); let live;
-const makeRelease = async (letter) => {
+const makeRelease = async (letter, name = letter) => {
   const stored = brotliCompressSync(Buffer.from(`never-fetched lazy model ${letter}`)), digest = hash(stored);
   const file = { url: `/harbour/_immutable/${digest.slice(0, 24)}/lazy.glb.br`, sha256: digest, bytes: stored.length, encoding: "br", type: "model/gltf-binary" };
   bodies.set(file.url, stored);
-  const value = { version: 1, release: letter.repeat(24), files: [file] }, dir = resolve(fixture, letter);
+  const value = { version: 1, release: letter.repeat(24), files: [file] }, dir = resolve(fixture, name);
   await mkdir(dirname(resolve(dir, `.${file.url}`)), { recursive: true });
   await writeFile(resolve(dir, `.${file.url}`), stored); await writeFile(resolve(dir, "asset-registry.json"), JSON.stringify(value));
   return { dir, registry: value };
@@ -181,7 +181,8 @@ try {
   assert.ok((await readFile(resolve(b.dir, `.${a.registry.files[0].url}`))).equals(bodies.get(a.registry.files[0].url)));
   live = JSON.parse(await readFile(resolve(b.dir, "asset-registry.json"), "utf8"));
   // Fresh artifact of B redeployed over live B (A→B→B): A stays retained and A-only lazy assets stay served.
-  const b2 = await makeRelease("b");
+  const b2 = await makeRelease("b", "b2");
+  assert.ok(!existsSync(resolve(b2.dir, `.${a.registry.files[0].url}`)), "a fresh artifact carries no earlier release");
   await retainAssets(b2.dir, origin);
   const redeployed = JSON.parse(await readFile(resolve(b2.dir, "asset-registry.json"), "utf8"));
   assert.equal(redeployed.previous.release, a.registry.release); assert.equal(redeployed.previous.previous, undefined);
@@ -195,4 +196,4 @@ try {
   await retainAssets(a.dir, origin);
   assert.ok((await readFile(resolve(a.dir, `.${b.registry.files[0].url}`))).equals(bodies.get(b.registry.files[0].url)));
 } finally { server.closeAllConnections(); await new Promise((done) => server.close(done)); await rm(fixture, { recursive: true, force: true }); }
-console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 32 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);
+console.log(`Verified ${registry.files.length} hashed objects, ${parsed}/${shippedGlbs.length} exact GLBs with shipped parser, 38/34/17 kit-lod/kit-full/civic pack bounds, exact RGBA/coast, 20 MiB sea decode bound, ${immutableReferences} immutable shell/chunk references, pruned dist and two-release/rollback retention`);

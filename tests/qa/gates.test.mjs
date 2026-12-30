@@ -1,6 +1,5 @@
 import { provenance as baseProvenance } from "./v180-fixtures.mjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +12,7 @@ import { evaluateSteady } from "../../scripts/perf/steady-gate.mjs";
 import { evaluateArrival, observeArrival } from "../../scripts/harbour/arrival-smoke.mjs";
 import { probeShader } from "../../scripts/perf/frame.mjs";
 import { runSoak, trackResources } from "../../scripts/perf/soak-scenarios.mjs";
+import { GPU_TRIPWIRE_STEPS, runGpuTripwireSteps } from "../../scripts/pharosville/validate-deploy-gate.mjs";
 import { isBrowserNotice } from "../../scripts/harbour/console-notices.mjs";
 
 const provenance = () => {
@@ -154,10 +154,38 @@ describe("arrival smoke", () => {
     expect(result).toEqual(r);
     expect(stop).toHaveBeenCalledOnce(); expect(unrender).toHaveBeenCalledOnce();
   });
-  it("local GPU release arm calls arrival beside load", () => {
-    const gate = readFileSync(new URL("../../scripts/pharosville/validate-deploy-gate.mjs", import.meta.url), "utf8");
-    expect(gate).toContain('"scripts/harbour/arrival-smoke.mjs"');
-    expect(gate.indexOf('"scripts/harbour/arrival-smoke.mjs"')).toBeGreaterThan(gate.indexOf('"scripts/perf/load.mjs"'));
+  it("local GPU release arm runs load, arrival and links, and keeps the worst outcome", async () => {
+    expect(GPU_TRIPWIRE_STEPS.map((step) => step.script)).toEqual([
+      "scripts/perf/load.mjs", "scripts/harbour/arrival-smoke.mjs", "scripts/harbour/links-smoke.mjs",
+    ]);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const context = { cwd: "/repo", out: "/out", origin: "http://127.0.0.1:4180/", baselinePath: "/baseline.json" };
+    const arm = async ({ codes = {}, judged = 0, priorCode = 0 } = {}) => {
+      const ran = [];
+      const code = await runGpuTripwireSteps(context, {
+        priorCode,
+        judge: async () => judged,
+        run: async (_cwd, script, args) => {
+          expect(args[args.indexOf("--url") + 1].startsWith(context.origin)).toBe(true);
+          const { name } = GPU_TRIPWIRE_STEPS.find((step) => step.script === script);
+          ran.push(name);
+          return codes[name] ?? 0;
+        },
+      });
+      return [code, ran.join(" ")];
+    };
+    const all = "load arrival links";
+    try {
+      expect(await arm()).toEqual([0, all]);
+      expect(await arm({ judged: 1 })).toEqual([1, all]);
+      expect(await arm({ codes: { links: 78 } })).toEqual([78, all]);
+      expect(await arm({ priorCode: 78 })).toEqual([78, all]);
+      expect(await arm({ judged: 1, priorCode: 78, codes: { arrival: 78 } })).toEqual([1, all]);
+      expect(await arm({ codes: { load: 78 }, judged: 1 })).toEqual([78, "load"]);
+      for (const name of ["load", "arrival", "links"]) {
+        await expect(arm({ codes: { [name]: 1 } })).rejects.toThrow(`Harbour ${name} tripwire exited 1`);
+      }
+    } finally { log.mockRestore(); }
   });
 });
 

@@ -14,27 +14,37 @@ const kitDir = join(root, "public/harbour/kit");
 
 const range = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}${i}`);
 
-/** Required nodes per civic kind (manifest key). `anchors` are the painted boards and hoists
- *  the runtime reads from the manifest entry's `anchors` (not GLB nodes): `frieze`,
- *  `grade_board`, `register_flag` (registry), `weather_board`, `signal` (storm station) and
- *  `mover_up|down` (harbourmaster). */
+const CHAINS = ["ethereum", "tron", "bsc", "solana", "hyperliquid-l1", "base", "arbitrum", "polygon"];
+
+// Shapes the runtime destructures without checking: a malformed anchor fails here instead of throwing at boot.
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+const vector = (v) => Array.isArray(v) && v.length === 3 && v.every(finite);
+const size = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => finite(n) && n > 0);
+const wall = (v) => vector(v?.centre) && vector(v.normal) && size(v.size);
+const hoist = (v) => vector(v?.hoist) && size(v.size);
+const signal = (v) => Array.isArray(v?.slots) && v.slots.length > 0 && v.slots.every(vector) && vector(v.foot) && vector(v.masthead);
+const flank = (v) => CHAINS.every((chain) => vector(v?.[chain]?.pos) && finite(v[chain].rotY));
+
+/** Required nodes per civic kind (manifest key). `anchors` are the painted boards, hoists and
+ *  points the runtime reads from the manifest entry's `anchors` (not GLB nodes), each with the
+ *  shape it must have. */
 const OFFICE = ["crest_panel", "awning", "flag_pole_top"];
 const CIVIC = {
   mint: { required: [...range("press_", 3), "furnace_glow", "wheel", "worker_path"], atLeastOne: /^chimney_\d+$/ },
   burn: { required: ["fire_core", "fire_emitter", "smoke_emitter", "grate_glow", "coin_chute", "coin_chute_end"] },
-  shipyard: { required: [...range("slip_", 6), ...range("berth_", 37), ...range("crane_", 3)] },
+  shipyard: { required: [...range("slip_", 6), ...range("berth_", 37), ...range("crane_", 3), ...range("crane_", 3).map((n) => `${n}_wheel`)] },
   "hull-stages": { required: ["keel_only", "ribs", "planked", "painted"] },
-  customs: { required: ["flag_pole_top"] },
+  customs: { required: ["flag_pole_top"], anchors: { clock: vector, podium_y: finite } },
   // flag_pole_top is ~28 m from the Ethereum office and would be dressed as Ethereum's
-  registry: { required: ["bell"], anchors: ["frieze", "grade_board", "register_flag"], forbidden: ["crest_panel", "awning", "flag_pole_top"] },
-  stormstation: { required: [], anchors: ["weather_board", "signal"] },
-  harbourmaster: { required: [], anchors: ["mover_up", "mover_down"] },
-  chartroom: { required: ["chartroom_body", "chartroom_body_lamps", "chartroom_body_windows"], anchors: ["entrance", "telescope_tip"] },
+  registry: { required: ["bell"], anchors: { frieze: wall, grade_board: wall, register_flag: hoist }, forbidden: ["crest_panel", "awning", "flag_pole_top"] },
+  stormstation: { required: [], anchors: { weather_board: wall, signal } },
+  harbourmaster: { required: [], anchors: { mover_up: hoist, mover_down: hoist } },
+  chartroom: { required: ["chartroom_body", "chartroom_body_lamps", "chartroom_body_windows"], anchors: { entrance: vector, telescope_tip: vector } },
   keeperslog: { required: ["vane"] },
   // T6 works dressing beside a harbour office; anchors.flank.<chain> places it in each office plot
-  "office-works": { required: ["works_body", "works_wheel"], anchors: ["flank"] },
+  "office-works": { required: ["works_body", "works_wheel", "works_block"], anchors: { flank } },
 };
-for (const chain of ["ethereum", "tron", "bsc", "solana", "hyperliquid-l1", "base", "arbitrum", "polygon"]) {
+for (const chain of CHAINS) {
   CIVIC[`harbour-office:${chain}`] = { required: OFFICE };
 }
 
@@ -67,8 +77,8 @@ function checkCivic() {
     if (rule.atLeastOne && ![...names].some((n) => rule.atLeastOne.test(n))) {
       fail(kind, `${rel(file)} has no node matching ${rule.atLeastOne}`);
     }
-    const noAnchor = (rule.anchors ?? []).filter((a) => !spec.anchors?.[a]);
-    if (noAnchor.length) fail(kind, `manifest.json anchors missing: ${noAnchor.join(", ")}`);
+    const badAnchors = Object.entries(rule.anchors ?? {}).filter(([name, valid]) => !valid(spec.anchors?.[name])).map(([name]) => name);
+    if (badAnchors.length) fail(kind, `manifest.json anchors missing or malformed: ${badAnchors.join(", ")}`);
     const present = (rule.forbidden ?? []).filter((n) => names.has(n));
     if (present.length) fail(kind, `${rel(file)} must NOT contain: ${present.join(", ")}`);
     // every manifest node entry must exist in the GLB (the runtime looks them up by manifest name)

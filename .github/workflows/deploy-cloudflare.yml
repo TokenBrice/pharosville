@@ -17,12 +17,15 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
-      - name: Build and verify bundle/byte budgets
+      - name: Build and verify bundle/byte budgets and the asset registry
         run: npm run validate:build
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: pharosville-dist
           path: dist
@@ -31,8 +34,11 @@ jobs:
 
   validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
       - name: Install glslang-tools
         run: |
@@ -44,10 +50,14 @@ jobs:
 
   world:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          fetch-depth: 0
+          persist-credentials: false
+          # affected.mjs diffs a pull request against its merge base, which needs history but no old file contents.
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          filter: ${{ github.event_name == 'pull_request' && 'blob:none' || '' }}
       - uses: ./.github/actions/setup-workspace
       - name: Check whether archipelago compile inputs changed
         id: affected
@@ -70,6 +80,7 @@ jobs:
     # Run even when build fails so a skipped required check cannot count as pass.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container:
       image: mcr.microsoft.com/playwright:v1.63.0-noble
     # The Playwright container runs as root while Actions injects a HOME owned
@@ -84,8 +95,10 @@ jobs:
           echo "Build job finished with result '${{ needs.build.result }}'; refusing to pass required visual check." >&2
           exit 1
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: pharosville-dist
           path: dist
@@ -95,7 +108,7 @@ jobs:
       # full real-GPU visual and performance contracts.
       - name: Built-dist cross-browser DOM and accessibility contract
         run: npm run test:visual:dist:ci
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
           name: pharosville-visual-artifacts
@@ -113,11 +126,14 @@ jobs:
       - visual
       - world
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment: production
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: pharosville-dist
           path: dist
@@ -150,23 +166,4 @@ jobs:
           echo "Pages deployment did not become ready within the propagation window." >&2
           exit 1
       - name: Verify production immutable asset delivery
-        run: |
-          npx playwright install --with-deps --only-shell chromium
-          node --input-type=module <<'NODE'
-          import { chromium } from "playwright";
-          import { spawn } from "node:child_process";
-
-          // Transport needs HTTP decoding, not a GPU. Give the checker one shared CDP browser.
-          const browser = await chromium.launch({ headless: true, args: ["--remote-debugging-port=9333"] });
-          try {
-            const check = spawn(process.execPath, [
-              "scripts/harbour/check-asset-delivery.mjs", "dist", "https://pharosville.pharos.watch",
-            ], { stdio: "inherit" });
-            process.exitCode = await new Promise((resolve, reject) => {
-              check.once("error", reject);
-              check.once("exit", (code) => resolve(code ?? 1));
-            });
-          } finally {
-            await browser.close();
-          }
-          NODE
+        run: node scripts/harbour/check-asset-delivery.mjs dist https://pharosville.pharos.watch --http

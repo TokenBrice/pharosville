@@ -1,5 +1,5 @@
 name: Setup Workspace
-description: Install the pinned Node version and (optionally) a cached PharosVille dependency tree.
+description: Install the major-pinned Node (24) and (optionally) a cached PharosVille dependency tree.
 
 inputs:
   install-deps:
@@ -11,7 +11,7 @@ runs:
   using: composite
   steps:
     - id: node
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
       with:
         node-version-file: .node-version
     - name: Read OS release version
@@ -22,7 +22,7 @@ runs:
     - name: Cache node_modules
       id: node-modules-cache
       if: inputs.install-deps == 'true'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: node_modules
         key: ${{ runner.os }}-${{ steps.os.outputs.version-id }}-${{ runner.arch }}-node-${{ steps.node.outputs.node-version }}-${{ hashFiles('package.json', 'package-lock.json', '.npmrc') }}

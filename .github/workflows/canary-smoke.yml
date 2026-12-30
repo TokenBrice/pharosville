@@ -10,14 +10,20 @@ on:
     - cron: "23 7 * * *"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   smoke:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     concurrency:
       group: canary-smoke
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/setup-workspace
         with:
           install-deps: "false"
@@ -47,6 +53,8 @@ jobs:
       # PHAROSVILLE_CANARY_PROBE and never in the real-error signal.
       - name: Probe client error log endpoint
         id: log-probe
+        # Failed smoke or header checks say nothing about /_log, so they must not hide it.
+        if: ${{ !cancelled() }}
         env:
           SMOKE_UI_URL: ${{ vars.SMOKE_UI_URL || 'https://pharosville.pharos.watch' }}
         run: |
@@ -110,6 +118,7 @@ jobs:
           echo "storage=$storage" >> "$GITHUB_OUTPUT"
       - name: Check KV readback credentials
         id: kv-config
+        if: ${{ !cancelled() }}
         env:
           CF_KV_READ_TOKEN: ${{ secrets.CF_KV_READ_TOKEN }}
           CLIENT_ERROR_KV_NAMESPACE_ID: ${{ secrets.CLIENT_ERROR_KV_NAMESPACE_ID }}
@@ -121,7 +130,7 @@ jobs:
             echo "::notice::KV readback: not configured (repository read credentials absent); persistence not verified."
           fi
       - name: Read back synthetic KV report
-        if: steps.kv-config.outputs.configured == 'true' && steps.log-probe.outputs.storage == 'accepted'
+        if: ${{ !cancelled() && steps.kv-config.outputs.configured == 'true' && steps.log-probe.outputs.storage == 'accepted' }}
         timeout-minutes: 5
         env:
           CF_KV_READ_TOKEN: ${{ secrets.CF_KV_READ_TOKEN }}

@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Staleness guard for the vendored pharos-watch data (`npm run check:pharos-watch-sync`, part of validate:docs).
- * FAILS when the order book or the logo book points at a file that is not in public/ (or a yard logo is not in
- * data/logos.json). WARNS, never fails, when the sync stamp (data/pharos-watch-sync.json) is missing or older than
+ * FAILS when the order book, the logo book or the cemetery register points at a file that is not in public/ (or a yard
+ * logo is not in data/logos.json). WARNS, never fails, when the sync stamp (data/pharos-watch-sync.json) is missing or older than
  * 30 days: run `npm run sync:pharos-watch -- --source <pharos-watch checkout>` (docs/pharosville/OPERATIONS.md).
  * Also FAILS when the synced Listing Policy 2.0 catalogs (`listing-policy.json`, `runtime-active-ids.json`,
  * `runtime-slim.json`, `social-cards.json`, `prelaunch.json`) violate structural or cross-file invariants.
@@ -40,6 +40,9 @@ function main() {
 
   const logos = readJson("data/logos.json");
   for (const [id, p] of Object.entries(logos)) if (!onDisk(p)) errors.push(`data/logos.json ${id} → ${p} does not exist in public/`);
+  for (const [id, p] of Object.entries(readJson("src/harbour/model/cemetery-logos.json"))) {
+    if (!onDisk(p)) errors.push(`src/harbour/model/cemetery-logos.json ${id} → ${p} does not exist in public/`);
+  }
   const book = readJson("src/harbour/data/prelaunch.json");
   const listed = new Set(Object.values(logos));
   for (const c of book.coins ?? []) {
@@ -48,6 +51,13 @@ function main() {
     else if (!listed.has(c.logo)) errors.push(`src/harbour/data/prelaunch.json ${c.id} → ${c.logo} is not registered in data/logos.json`);
   }
   if (book.count !== (book.coins ?? []).length) errors.push(`src/harbour/data/prelaunch.json count ${book.count} ≠ ${(book.coins ?? []).length} coins`);
+  const phases = {};
+  for (const c of book.coins ?? []) phases[c.launchPhase ?? "null"] = (phases[c.launchPhase ?? "null"] ?? 0) + 1;
+  for (const phase of new Set([...Object.keys(phases), ...Object.keys(book.phases ?? {})])) {
+    if (book.phases?.[phase] !== phases[phase]) {
+      errors.push(`src/harbour/data/prelaunch.json phases.${phase} is ${book.phases?.[phase] ?? "missing"}, but ${phases[phase] ?? 0} coins are in that phase`);
+    }
+  }
 
   let stamp = null;
   try { stamp = readJson("data/pharos-watch-sync.json"); } catch { /* reported below */ }
@@ -175,6 +185,7 @@ function main() {
       errors.push(`src/harbour/data/prelaunch.json contains invalid id: ${JSON.stringify(c.id)}`);
       continue;
     }
+    if (prelaunchIds.has(c.id)) errors.push(`src/harbour/data/prelaunch.json contains duplicate id: ${c.id}`);
     prelaunchIds.add(c.id);
     if (excludedSet.has(c.id)) errors.push(`src/harbour/data/prelaunch.json entry ${c.id} is excluded in ${LISTING_POLICY_PATH}`);
     if (activeIdSet.has(c.id)) errors.push(`src/harbour/data/prelaunch.json entry ${c.id} also appears in ${RUNTIME_ACTIVE_IDS}`);
