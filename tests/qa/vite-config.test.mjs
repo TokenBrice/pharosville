@@ -1,12 +1,19 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { rollup } from "rollup";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildArrivalShellCss } from "../../scripts/harbour/build-asset-registry.mjs";
 import { resolveLocalPharosEnv } from "../../scripts/pharosville/local-api-env.mjs";
 import { PHAROSVILLE_PROJECTION_EPOCH } from "../../shared/lib/pharosville-endpoint-registry";
-import viteConfig, { assertImmutableHtml, desktopChunkPreloadTags, rewriteImmutableHtml } from "../../vite.config";
+import viteConfig, {
+  assertImmutableHtml,
+  desktopChunkPreloadTags,
+  enforceCoreAudioIsolation,
+  isCoreAudioModuleId,
+  rewriteImmutableHtml,
+} from "../../vite.config";
 
 vi.mock("../../scripts/pharosville/local-api-env.mjs", () => ({ resolveLocalPharosEnv: vi.fn(() => ({})) }));
 
@@ -25,6 +32,15 @@ function plugin(name) {
 }
 
 const desktopPlugin = () => plugin("pharosville-desktop-chunk-modulepreload");
+
+it("resolves projections and the local API environment from the config root in a nested working directory", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  vi.spyOn(process, "cwd").mockReturnValue(join(root, "tests"));
+  const projections = plugin("pharosville-static-data-projections");
+  expect(projections.resolveId(join(root, "shared/data/dead-stablecoins.json")))
+    .toBe("\0virtual:pharosville-cemetery-narratives");
+  expect(resolveLocalPharosEnv).toHaveBeenLastCalledWith(root, expect.any(Object));
+});
 
 const hash = "0123456789abcdef01234567";
 const dayAvif = `/harbour/_immutable/${hash}/harbour/poster-960.avif`;
@@ -131,8 +147,12 @@ describe("desktop world preload hints", () => {
   });
 
   it("accepts core audio only in the chunks the Audio JS budget counts", () => {
+    expect(isCoreAudioModuleId("C:\\src\\harbour\\audio\\legend.ts?raw")).toBe(false);
+    expect(isCoreAudioModuleId("C:\\src\\harbour\\audio\\synth\\bake.ts?raw")).toBe(true);
     const error = vi.fn();
-    const emit = (fileName, module) => plugin("pharosville-enforce-core-audio-isolation").generateBundle.call({ error }, {}, {
+    const isolation = plugin("pharosville-enforce-core-audio-isolation");
+    expect(isolation.name).toBe(enforceCoreAudioIsolation().name);
+    const emit = (fileName, module) => isolation.generateBundle.call({ error }, {}, {
       [fileName]: { ...chunk(fileName), moduleIds: [`/repo/src/harbour/audio/${module}`] },
     });
     for (const name of ["music", "audio-shared", "audio-limiter.worklet"]) emit(`assets/${name}-Ab_1.js`, "music.ts");
