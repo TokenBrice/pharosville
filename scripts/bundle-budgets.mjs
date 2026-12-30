@@ -6,7 +6,7 @@ export const bundleBudgets = {
   entry: {
     label: "entry chunk",
     pattern: /^index-[A-Za-z0-9_-]+\.js$/,
-    // Measured 9,327 B raw / 4,022 B gzip; cap keeps the pre-React viewport-gate shell tiny.
+    // Measured 9,327 B raw / 4,021 B gzip; cap keeps the pre-React viewport-gate shell tiny.
     maxRawBytes: 10 * 1024,
     maxGzipBytes: 4 * 1024,
     required: true,
@@ -14,7 +14,7 @@ export const bundleBudgets = {
   desktop: {
     label: "Harbour lazy chunk",
     pattern: /^harbour-app-[A-Za-z0-9_-]+\.js$/,
-    // Measured 1,167,072 B raw / 389,509 B gzip after the Track 4 dead-code retirement (+~2%).
+    // Measured 1,166,295 B raw / 389,281 B gzip after the Track 4 dead-code retirement (+~2%).
     maxRawBytes: 1_190_000,
     maxGzipBytes: 397_000,
     required: true,
@@ -22,7 +22,7 @@ export const bundleBudgets = {
   detailPanels: {
     label: "Detail panels lazy chunk",
     pattern: /^DetailPanels-[A-Za-z0-9_-]+\.js$/,
-    // Measured 127,151 B raw / 39,000 B gzip after the campaign (+~2%): the Track 2 fixes keep gzip above the old 38,000 cap.
+    // Measured 127,151 B raw / 38,999 B gzip after the campaign (+~2%): the Track 2 fixes keep gzip above the old 38,000 cap.
     maxRawBytes: 130_000,
     maxGzipBytes: 39_800,
     required: true,
@@ -70,13 +70,13 @@ export const bundleBudgets = {
 };
 
 export const aggregateBudgets = {
-  // Measured 3,903,089 B raw / 1,268,895 B gzip (+5%, rounded up); all emitted JS chunks combined.
+  // Measured 3,900,273 B raw / 1,268,227 B gzip (+5%, rounded up); all emitted JS chunks combined.
   maxJsRawBytes: 4_100_000,
   maxJsGzipBytes: 1_333_000,
   // Dedicated cap for lazy stylesheets outside harbour-app/mount CSS (e.g. sound-popover).
   maxLazyCssRawBytes: 2_048,
   maxLazyCssGzipBytes: 800,
-  // Measured 270,647 B raw / 97,828 B gzip (+~2% raw / ~0.6% gzip) across the eight lazy audio chunks.
+  // Measured 270,647 B raw / 97,826 B gzip (+~2% raw / ~0.6% gzip) across the eight lazy audio chunks.
   maxAudioJsRawBytes: 277_000,
   maxAudioJsGzipBytes: 98_400,
 };

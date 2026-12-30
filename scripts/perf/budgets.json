@@ -1,14 +1,14 @@
 {
   "note": "Static first-frame and media byte ceilings (measured + 5%, rounded up; text uses gzip-9/Brotli-11 estimates, not CDN wire bytes). totals.harbourMediaStoredBytes covers public/harbour/ only; media[\"/og-card.png\"] is a separate social-crawler cap enforced fail-closed. Eager kit-lod.pack (38), civic.pack (17), deferred kit-full.pack (34); hybrid MP3s are lazy post-click (0 B first-frame). Prior re-baseline history: git log -p scripts/perf/budgets.json.",
   "totals": {
-    "firstFrameStoredBytes": 4633135,
-    "firstFrameGzipBodyBytes": 2633994,
-    "firstFrameBrotliBodyBytes": 2492042,
+    "firstFrameStoredBytes": 4632319,
+    "firstFrameGzipBodyBytes": 2633760,
+    "firstFrameBrotliBodyBytes": 2491980,
     "harbourMediaStoredBytes": 13447417
   },
   "categories": {
-    "shell": 130673,
-    "javascript": 689817,
+    "shell": 130674,
+    "javascript": 689582,
     "world-preload": 1247971,
     "geometry": 561965,
     "metadata": 3570

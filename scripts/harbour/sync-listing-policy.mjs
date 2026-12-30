@@ -140,7 +140,8 @@ export function buildListingPolicy({ registry, listingDecisions, reservesById = 
         : null;
     const meta = {
       navToken: Boolean(coin.flags?.navToken),
-      pegCurrency: typeof coin.flags?.pegCurrency === "string" ? coin.flags.pegCurrency : "USD",
+      // Default only when absent: a supplied null or malformed value stays as it is, for sync-check.mjs to refuse.
+      pegCurrency: coin.flags?.pegCurrency === undefined ? "USD" : coin.flags.pegCurrency,
       archetype,
       backedIds,
     };

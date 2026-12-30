@@ -120,6 +120,21 @@ describe("sync-listing-policy (Listing Policy 2.0)", () => {
     expect(policy.excludedIds).toEqual([]);
   });
 
+  it("defaults a fund's pegCurrency only when absent, leaving a supplied null for the gates to refuse", () => {
+    const { policy } = buildListingPolicy({
+      registry: [
+        { id: "absent-peg", name: "Absent", symbol: "ABS", flags: { navToken: true } },
+        { id: "null-peg", name: "Null", symbol: "NUL", flags: { navToken: true, pegCurrency: null } },
+      ],
+      listingDecisions: {
+        policyVersion: "2.0",
+        listingClassById: { "absent-peg": "tokenized-fund", "null-peg": "tokenized-fund" },
+      },
+    });
+    expect(policy.funds["absent-peg"].pegCurrency).toBe("USD");
+    expect(policy.funds["null-peg"].pegCurrency).toBeNull();
+  });
+
   it("omits reviewed live-adapter links when the target coin is inactive or absent", () => {
     const { policy, problems } = buildListingPolicy({
       registry: [
