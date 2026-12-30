@@ -144,8 +144,8 @@ export async function runLinksSmoke({ url, canary, name, second, secondName, sna
 async function main() {
   const { values: a } = parseArgs({ options: { help: { type: "boolean" }, url: { type: "string", default: "http://127.0.0.1:4180/" },
     canary: { type: "string", default: "usdc-circle" }, name: { type: "string", default: "USDC" }, second: { type: "string", default: "place.pharos" },
-    "second-name": { type: "string", default: "Pharos" }, snapshot: { type: "string" }, out: { type: "string", default: "outputs/perf/links" } } });
-  if (a.help) { console.log("Usage: node scripts/harbour/links-smoke.mjs [--url BUILT_ORIGIN --snapshot FILE --canary usdc-circle --name USDC --second place.pharos --second-name Pharos --out DIR]\nClipboard write is stubbed before scripts; clipboard-read is never requested. Exit 0 PASS / 1 FAIL / 78 no real GPU. Uses connectShared only; no browser launch or publication."); return; }
+    "second-name": { type: "string", default: "The Pharos" }, snapshot: { type: "string" }, out: { type: "string", default: "outputs/perf/links" } } });
+  if (a.help) { console.log("Usage: node scripts/harbour/links-smoke.mjs [--url BUILT_ORIGIN --snapshot FILE --canary usdc-circle --name USDC --second place.pharos --second-name 'The Pharos' --out DIR]\nClipboard write is stubbed before scripts; clipboard-read is never requested. Exit 0 PASS / 1 FAIL / 78 no real GPU. Uses connectShared only; no browser launch or publication."); return; }
   const out = resolve(a.out); await mkdir(out, { recursive: true });
   const result = await runLinksSmoke({ ...a, secondName: a["second-name"] });
   await writeFile(resolve(out, "summary.json"), JSON.stringify({ tool: "links-smoke", ...result }, null, 2) + "\n");
